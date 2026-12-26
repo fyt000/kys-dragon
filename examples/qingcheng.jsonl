@@ -1,0 +1,16 @@
+{"tool":"new_game","arguments":{"seed":9173}}
+{"tool":"choose","arguments":{"index":0}}
+{"tool":"choose","arguments":{"index":1}}
+{"tool":"interact","arguments":{"slot":2}}
+{"tool":"choose","arguments":{"index":1}}
+{"tool":"navigate","arguments":{"x":31,"y":41}}
+{"tool":"travel","arguments":{"scene":36}}
+{"tool":"interact","arguments":{"slot":4,"item":234}}
+{"tool":"use_item","arguments":{"item":134,"recipient":0}}
+{"tool":"interact","arguments":{"slot":0}}
+{"tool":"choose","arguments":{"index":1}}
+{"tool":"battle_action","arguments":{"action":"poison","x":23,"y":25}}
+{"tool":"battle_action","arguments":{"action":"poison","x":23,"y":25}}
+{"tool":"battle_action","arguments":{"action":"poison","x":23,"y":26}}
+{"tool":"battle_action","arguments":{"action":"poison","x":23,"y":25}}
+{"tool":"battle_action","arguments":{"action":"poison","x":23,"y":26}}

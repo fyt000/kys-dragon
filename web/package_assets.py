@@ -39,8 +39,8 @@ def web_font(data: bytes, source: Path) -> bytes:
     ):
         for position in range(start, end, size):
             points.update(map(ord, records[position + field:position + field + length].decode("cp950", errors="ignore")))
-    code = Path(__file__).resolve().parents[1] / "bin-c"
-    for path in [*code.glob("*.cpp"), *code.glob("*.h")]:
+    code = Path(__file__).resolve().parents[1] / "src"
+    for path in [*code.rglob("*.cpp"), *code.rglob("*.h")]:
         points.update(map(ord, path.read_text(encoding="utf-8")))
     for path in [*(source / "resource").glob("*.txt"), *(source / "list").glob("*.txt")]:
         data = path.read_bytes()

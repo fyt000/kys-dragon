@@ -42,6 +42,35 @@ The stdio MCP supports character creation, navigation, event decisions, items,
 manual or automatic combat, packed saves and inspection. Use `tools/list` for the
 current schema. Debug shortcuts require an explicit `--debug`.
 
+### CLI and verification
+
+`kys_cli` accepts one JSON object per line on stdin or with `--run`. Each
+object has a `tool` name and optional `arguments` object. `--tools` prints the
+same catalog as MCP. The executable exits with 2 on rejected actions and 1 on
+input or execution errors. For example, the following route visits 小村,
+travels to 青城派, exchanges the introduction letter, practices 松風劍法
+and completes a training encounter. It targets the repaired Dragon data.
+
+```powershell
+./build/Release/kys_cli.exe --mod work/game --run examples/qingcheng.jsonl --record build/first.replay.jsonl
+./build/Release/kys_cli.exe --mod work/game --verify build/first.replay.jsonl
+python -B -m unittest discover -s tests -v
+```
+
+Either native frontend accepts `--record NEW_FILE`. End the process via normal
+EOF to seal its journal. The verifier re-executes commands, including pending
+script choices and combat turns. It replays the recorded RNG seeds and script
+clock samples, checks the game inputs, then compares the result, RNG and game
+state after every command. The footer covers the full ordered journal. These
+checksums detect regressions and accidental corruption. They provide no authentication. Debug
+recordings require `--debug` again. A journal starting from an external player
+slot requires the same packed slot via `--save-dir`. Verification routes all
+writes to disposable storage. Player saves continue to initialize fresh RNG.
+
+Journals include names and player decisions. Keep them private. The bundled
+example contains only commands. Set `KYS_BIN` and `KYS_GAME` for integration
+tests outside the default Release and work/game paths.
+
 ## Web
 
 Install the Emscripten SDK, supply `EMSDK` and `VCPKG_ROOT`, and run

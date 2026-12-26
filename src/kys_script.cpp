@@ -706,10 +706,10 @@ ScriptMachine::ScriptMachine(const GameContent& content) : content_(content), da
 ScriptMachine::~ScriptMachine() = default;
 void ScriptMachine::bind(ScriptView view, Campaign& campaign, GameplayRandom& random,
     std::vector<PresentationEvent>& events, Exploration& exploration, BattleSystem& battle,
-    std::chrono::steady_clock::time_point clock)
+    GameplayInputs& inputs)
 {
     view_ = std::make_unique<ScriptView>(view); campaign_ = &campaign; random_ = &random;
-    events_ = &events; exploration_ = &exploration; battle_ = &battle; clockOrigin_ = clock;
+    events_ = &events; exploration_ = &exploration; battle_ = &battle; external_ = &inputs;
 }
 
 void ScriptMachine::resumeBattle(size_t depth, bool victory, int winJump, int lossJump)
@@ -1451,7 +1451,7 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
         case scriptAddress::scriptWord: memory.word(e5) = memory.word(28100); break;
         case scriptAddress::aimX: memory.word(e5) = inputs().state.battle.battleAimX; break;
         case scriptAddress::aimY: memory.word(e5) = inputs().state.battle.battleAimY; break;
-        case scriptAddress::clock: memory.word(e5) = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - clockOrigin_).count() / 55 % 65536; break;
+        case scriptAddress::clock: memory.word(e5) = external_->scriptClock(); break;
         }
         if (t1 - scriptAddress::inventory >= 0 && t1 - scriptAddress::inventory < 800)
         {

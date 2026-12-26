@@ -14,6 +14,7 @@ struct ScriptView;
 
 class Campaign;
 class GameplayRandom;
+class GameplayInputs;
 class Exploration;
 class BattleSystem;
 // Instruction lengths in int16 words, shared by execution and inspection.
@@ -133,13 +134,13 @@ private:
     const ScriptView& inputs() const { return *view_; }
     void bind(ScriptView view, Campaign& campaign, GameplayRandom& random,
         std::vector<PresentationEvent>& events, Exploration& exploration, BattleSystem& battle,
-        std::chrono::steady_clock::time_point clock);
+        GameplayInputs& inputs);
     Campaign* campaign_ = nullptr;
     GameplayRandom* random_ = nullptr;
     std::vector<PresentationEvent>* events_ = nullptr;
     Exploration* exploration_ = nullptr;
     BattleSystem* battle_ = nullptr;
-    std::chrono::steady_clock::time_point clockOrigin_;
+    GameplayInputs* external_ = nullptr;
     ScriptTransfer transfer_;
     const GameContent& content_;
     std::unique_ptr<ScriptData> data_;

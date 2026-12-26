@@ -53,7 +53,7 @@ inline bool jsonBoolean(const JsonValue& args, const std::string& key, bool fall
 {
     if (!args.contains(key)) return fallback;
     if (!args[key].is_boolean()) throw std::runtime_error(key + " must be a boolean");
-    return args[key].as<bool>();
+    return args[key].get_boolean();
 }
 
 inline std::string string(const JsonValue &args, const std::string &key, std::string fallback = {})

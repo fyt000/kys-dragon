@@ -33,17 +33,19 @@ public:
     Campaign campaign{contentStorage_};
     ScriptMachine scripts{contentStorage_};
     Exploration exploration{contentStorage_, campaign};
+    GameplayInputs defaults;
+    GameplayInputs& inputs;
     GameplayRandom random;
     std::vector<PresentationEvent> presentationEvents;
     BattleSystem battle{campaign, random, presentationEvents};
     GameControlData control;
     GameStateView state{control, campaign.view(), scripts.view(), exploration.view(), battle.view(), random.state()};
     ChineseConversion conversion;
-    std::chrono::steady_clock::time_point clockOrigin = std::chrono::steady_clock::now();
-    Impl()
+    explicit Impl(GameplayInputs* source = nullptr)
+        : inputs(source ? *source : defaults), random(inputs.seed())
     {
         campaign.bind(random, presentationEvents);
-        scripts.bind(view(), campaign, random, presentationEvents, exploration, battle, clockOrigin);
+        scripts.bind(view(), campaign, random, presentationEvents, exploration, battle, inputs);
         battle.bind(view(), scripts);
         exploration.bind(view(), presentationEvents);
     }
@@ -60,7 +62,8 @@ public:
 };
 
 Game::Game() : runtime_(std::make_unique<Impl>()) {}
-Game::Game(const std::filesystem::path& contentDirectory, const std::filesystem::path& commonDirectory) : Game()
+Game::Game(const std::filesystem::path& contentDirectory, const std::filesystem::path& commonDirectory, GameplayInputs* inputs)
+    : runtime_(std::make_unique<Impl>(inputs))
 {
     auto& content = runtime_->contentStorage_;
     content.appPath = std::filesystem::absolute(contentDirectory).generic_string() + "/";
@@ -360,7 +363,7 @@ void Game::beginCreation(std::optional<uint32_t> seed)
 {
     auto& runtime = *runtime_;
     loadInitialCampaign();
-    runtime.random.seed(seed.value_or(systemRandomSeed()));
+    runtime.random.seed(seed ? *seed : runtime.inputs.seed());
     runtime.control.location = 3;
     runtime.control.campaignStarted = false;
     runtime.exploration.resetEntry();
@@ -518,7 +521,7 @@ void Game::restorePackedCampaign(PackedCampaign loaded, bool started)
     auto empty = std::make_unique<ExplorationData>();
     std::vector<PresentationEvent> events;
     events.emplace_back(SceneRefreshEvent{});
-    const auto seed = systemRandomSeed();
+    const auto seed = runtime.inputs.seed();
     // Assign in place so borrowed field references keep their bindings.
     *runtime.campaign.state_ = std::move(*loaded.records);
     auto& e = *runtime.exploration.data_;

@@ -17,13 +17,15 @@ struct ExplorationTransfer;
 struct BattleTransfer;
 struct ScriptTransfer;
 struct ScriptInvocation;
+class GameplayInputs;
 
 // Each instance owns its live campaign. Public state access is read-only.
 class Game
 {
 public:
     Game();
-    explicit Game(const std::filesystem::path& contentDirectory, const std::filesystem::path& commonDirectory = {});
+    explicit Game(const std::filesystem::path& contentDirectory, const std::filesystem::path& commonDirectory = {},
+        GameplayInputs* inputs = nullptr);
     ~Game();
     Game(const Game&) = delete;
     Game& operator=(const Game&) = delete;

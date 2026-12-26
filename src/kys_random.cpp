@@ -39,6 +39,12 @@ uint32_t systemRandomSeed()
 #endif
 }
 
+int16_t GameplayInputs::scriptClock()
+{
+    using namespace std::chrono;
+    return static_cast<int16_t>(duration_cast<milliseconds>(steady_clock::now() - origin_).count() / 55);
+}
+
 int GameplayRandom::next()
 {
     state_ = state_ * 1664525u + 1013904223u;

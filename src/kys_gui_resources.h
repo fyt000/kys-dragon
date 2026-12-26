@@ -3,6 +3,7 @@
 #include "kys_gui_renderer.h"
 #include "kys_presentation_events.h"
 #include "kys_presenter.h"
+#include "kys_hd_pack.h"
 #include <SDL3/SDL.h>
 #include "kys_audio.h"
 #include "kys_resource_handle.h"
@@ -95,10 +96,13 @@ public:
     int ePicAmount = 0, cPicAmount = 0, hPicAmount = 0;
 
     ResourceHandle<SDL_Palette, SDL_DestroyPalette> palette;
+    HdPack hd;
+    HdMapCache terrain;
     SpriteGroup mSprites, sSprites, wSprites, eSprites, hSprites, cSprites, titleSprites;
     SpriteGroup fSprites[1000];
 
     std::vector<SDL_Surface*> bHead; // Borrows from surfaces().headSurface.
+    std::vector<int> progressHeads;
 
     std::vector<TCloud> cloud;
 

@@ -34,7 +34,7 @@ public:
     void drawSPic(int num, int px, int py, int xx, int yy, int xw, int yh, int shadow, int alpha, uint32_t mixColor, int mixAlpha);
     void drawSPic(int num, int px, int py, int shadow, int alpha, int depth, uint32_t mixColor, int mixAlpha);
     void initialSPic(int num, int px, int py, SDL_Surface* img, char* blockW, int depth, uint32_t mixColor = 0, int mixAlpha = 0);
-    void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int needBlock = 0, int depth = 0);
+    void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int needBlock = 0, int depth = 0, int layer = 0);
     void drawHeadPic(int num, int px, int py);
     void drawHeadPic(int num, int px, int py, SDL_Surface* scr);
     void drawHeadPic(int num, int px, int py, int shadow, int alpha, int depth, uint32_t mixColor, int mixAlpha);
@@ -57,6 +57,7 @@ public:
     GuiBackground background(std::function<void()> paint) { return GuiBackground(display, std::move(paint)); }
     void repaint();
     void paintScriptOverlays();
+    int worldActorPicture() const;
     void drawMMap();
     void drawScene();
     void drawScene(const SceneImage& image);
@@ -77,7 +78,7 @@ public:
     void drawBfieldWithoutRole();
     void drawRoleOnBfield(int x, int y, uint32_t mixColor = 0, int mixAlpha = 0, int alpha_ = 75);
     void drawBattleActorImage(const BattleActorImage& image, int x, int y, int cameraX, int cameraY,
-    int face, uint32_t mixColor = 0, int mixAlpha = 0, int alpha = 75);
+        int face, uint32_t mixColor = 0, int mixAlpha = 0, int alpha = 75, bool aiming = false);
     void initialBFieldImage();
     void initialBFieldImage(const BattleMapImage& map);
     void initialBFieldPosition(const BattleMapImage& map, int x, int y);
@@ -161,6 +162,11 @@ public:
     void startTextInput(const SDL_Rect& area);
     void stopTextInput();
 private:
+    TPosition battleCamera{};
+    void blitTerrain(int x, int y, bool battle, bool buildings = false);
+    void ensureTerrainResolution();
+    bool drawHdPortrait(int num, int x, int y, SDL_Surface* target, int shadow = 0,
+                        int alpha = 0, uint32_t mixColor = 0, int mixAlpha = 0);
     GuiDisplayState& display;
     GuiPreferences& preferences;
     AudioPlayer& audio;

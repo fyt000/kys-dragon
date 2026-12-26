@@ -90,6 +90,9 @@ endif()
 
 option(KYS_BUILD_MCP "Build the native CLI, replay verifier and stdio MCP frontend" ON)
 option(KYS_BUILD_UI_DEMO "Build the standalone coroutine UI example" OFF)
+if(KYS_BUILD_GUI OR KYS_BUILD_MCP)
+    find_package(glaze CONFIG REQUIRED)
+endif()
 if(KYS_BUILD_GUI)
     find_package(asio CONFIG REQUIRED)
     find_package(SDL3 REQUIRED)
@@ -109,9 +112,10 @@ if(KYS_BUILD_GUI)
     add_library(kys_gui STATIC
         kys_frontend.cpp kys_gui_context.cpp kys_gui_resources.cpp kys_gui_renderer.cpp
         kys_gui_input.cpp kys_gui_menus.cpp kys_gui_exploration.cpp kys_gui_travel.cpp
-        kys_draw.cpp kys_main.cpp kys_presenter.cpp kys_sprite.cpp
+        kys_draw.cpp kys_main.cpp kys_presenter.cpp kys_sprite.cpp kys_hd_pack.cpp
         kys_audio.cpp kys_assets.cpp kys_gui_utils.cpp)
     target_link_libraries(kys_gui PUBLIC kys_backend kys_ui SDL3::SDL3 SDL3_image::SDL3_image SDL3_ttf::SDL3_ttf SDL3_mixer::SDL3_mixer)
+    target_link_libraries(kys_gui PRIVATE glaze::glaze)
     add_executable(kys main.cpp)
     set_target_properties(kys PROPERTIES OUTPUT_NAME kys-dragon)
     target_link_libraries(kys PRIVATE kys_gui)
@@ -139,7 +143,6 @@ if(KYS_BUILD_GUI)
     endif()
 endif()
 if(KYS_BUILD_MCP)
-    find_package(glaze CONFIG REQUIRED)
     add_library(kys_commands STATIC kys_commands.cpp kys_replay.cpp)
     target_link_libraries(kys_commands PUBLIC kys_backend PRIVATE glaze::glaze)
     foreach(target IN ITEMS kys_mcp kys_cli)

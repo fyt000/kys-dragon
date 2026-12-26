@@ -1,5 +1,9 @@
 #include "kys_presenter.h"
+#include "kys_hd_pack.h"
 #include "kys_sprite.h"
+#include <SDL3_image/SDL_image.h>
+#include <filesystem>
+#include <fstream>
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -249,11 +253,121 @@ void pixelTests()
         "PNG placement is zero based and transparent pixels retain the background");
     check(pixel(rasterTarget, 3, 3) == 0xff0f1faf, "PNG alpha blends the original RGB values without palette conversion");
 }
+void replacementPixels()
+{
+    auto image = surface(4, 2);
+    SDL_FillSurfaceRect(image, nullptr, 0x000000ff);
+    SDL_Rect first{0, 0, 1, 1}, second{2, 0, 2, 2};
+    SDL_FillSurfaceRect(image, &first, 0xffff0000);
+    SDL_FillSurfaceRect(image, &second, 0xff00ff00);
+    auto reduced = halfSizeArgb(image);
+    check(reduced && pixel(reduced.get(), 0, 0) == 0x40ff0000, "A transparent blue gutter must not tint a red edge");
+    check(pixel(reduced.get(), 1, 0) == 0xff00ff00, "Half size preserves an opaque frame");
+    auto odd = surface(3, 2);
+    check(!halfSizeArgb(odd), "A mip cannot split the last column");
+
+    auto target = surface(8, 8);
+    SDL_FillSurfaceRect(target, nullptr, 0xff010203);
+    SpriteDraw draw;
+    draw.hd = {reduced, {}, {1,0,1,1}, 1, 1, 1};
+    draw.x = draw.y = 2;
+    draw.clip = {0,0,4,4};
+    draw.terrain = true;
+    draw.depth = 51;
+    std::array<int16_t,64> blocks{};
+    draw.blocks = blocks.data();
+    draw.blockHeight = draw.blockWidth = 8;
+    draw.blockScale = 2;
+    draw.hd.occlusion.reset(SDL_CreateSurface(1,1,SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+    SDL_FillSurfaceRect(draw.hd.occlusion.get(), nullptr, 0xff000000);
+    executeSprite(draw,target,2,2);
+    check(pixel(target, 2, 2) == 0xff00ff00 && pixel(target, 3, 3) == 0xff00ff00 &&
+          pixel(target, 4, 3) == 0xff010203, "Atlas selection and scaled pivot");
+    check(blocks[2*8+2] == 0, "A black mask must not write depth");
+    SDL_FillSurfaceRect(draw.hd.occlusion.get(), nullptr, 0xffffffff);
+    SDL_Rect clip{2,3,1,1};
+    SDL_SetSurfaceClipRect(target, &clip);
+    executeSprite(draw,target,2,2);
+    check(blocks[2*8+3] == 51 && std::count(blocks.begin(), blocks.end(), 51) == 1,
+          "HD occlusion must respect physical clip coordinates and column-major depth");
+}
+
+void packTests()
+{
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / ("kys-hd-" + std::to_string(SDL_GetPerformanceCounter()));
+    check(fs::create_directory(root), "Create isolated pack fixture");
+    struct Fixture { fs::path path; ~Fixture() { std::error_code ec; fs::remove_all(path,ec); } } fixture{root};
+    fs::create_directories(root / "art/test");
+    fs::create_directory(root / "scene");
+    const std::vector<uint8_t> bytes{1, 2, 3};
+    const std::vector<int> ends{1, 2, 3};
+    const auto crc = SDL_crc32(0, bytes.data() + 1, 1);
+    std::ofstream(root / "pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"scene":2}})";
+    std::ofstream(root / "scene/index.json") << R"({"version":1,"bank":"scene","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)"
+        << crc << R"(},{"id":2,"x":0,"y":0,"scale":2,"image":"art/test/other.png","source":0}]})";
+    auto base = surface(2, 2);
+    SDL_FillSurfaceRect(base, nullptr, 0xff804020);
+    check(IMG_SavePNG(base,(root / "art/test/base.png").string().c_str()), "Write the base fixture");
+    auto variant = surface(4,2);
+    SDL_FillSurfaceRect(variant, nullptr, 0xff555555);
+    SDL_Rect right{2,0,2,2};
+    SDL_FillSurfaceRect(variant, &right, 0xff20aa60);
+    check(IMG_SavePNG(variant,(root / "art/test/choice.png").string().c_str()), "Write the alternate fixture");
+
+    HdPack pack;
+    pack.open("",root.string());
+    SpriteGroup group(3);
+    pack.bind("scene",ends,bytes,group);
+    check(group[1].hd && !group[2].hd, "Check the original bank and record CRC before replacing");
+    HdTileset sheet;
+    sheet.id = 1;
+    sheet.layer = 1;
+    sheet.cols = 2;
+    sheet.rows = 1;
+    sheet.art = *group[1].hd;
+    sheet.art.image = "art/test/choice.png";
+    sheet.art.width = 4;
+    sheet.art.height = 2;
+    HdRule rule;
+    rule.match = {{1,1},{1,0,-1,0}};
+    rule.phaseX = true;
+    sheet.rules.push_back(rule);
+    int16_t tiles[6][64][64]{};
+    tiles[1][1][1] = tiles[0][0][1] = 2;
+    HdMapCache cache;
+    cache.configure(8,8,16);
+    pack.setDensity(cache.density);
+    auto ground = surface(cache.width*2,cache.height*2);
+    std::vector<int16_t> depth(ground->w*ground->h);
+    std::array<uint8_t,768> palette{};
+    auto run = [&](int layer) {
+        cache.begin(false);
+        cache.add({&group[1], 2, 18, 12, false, true, layer});
+        cache.selectTiles(std::span{&sheet,1},group,tiles,2,0,true);
+        cache.finish();
+        const auto src = cache.render(pack,ground,nullptr,depth.data(),palette.data(),{0,16,8,8},2,0);
+        return pixel(ground,src.x+4,src.y+4);
+    };
+    check(run(1) == 0xff20aa60, "Use the connected picture on the correct layer");
+    check(run(-1) == 0xff804020, "Dynamic events do not inherit a scenery replacement");
+    tiles[4][0][1] = 1;
+    check(run(1) == 0xff804020, "Ignore elevated neighbors");
+    tiles[4][0][1] = 0;
+    sheet.rules[0].row = 1;
+    check(run(1) == 0xff804020, "Invalid atlas region falls back to base");
+    sheet.rules[0].row = 0;
+    sheet.art.image = "art/test/missing.png";
+    check(run(1) == 0xff804020, "Missing optional page falls back to base");
+}
+
 int main()
 {
     try
     {
         pixelTests();
+        replacementPixels();
+        packTests();
         std::cout << "Rendering pixel and frame-command checks passed\n";
         return 0;
     } catch (const std::exception& e)

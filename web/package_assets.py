@@ -116,6 +116,10 @@ def package(source: Path, output: Path) -> None:
         if not path.is_file():
             continue
         relative = path.relative_to(source).as_posix()
+        # Desktop auto-discovery can install a large local art pack next
+        # to the original assets. Do not fold it into the web startup bundle.
+        if relative.partition("/")[0].lower() == "hd":
+            continue
         if re.fullmatch(r"save/[rsd]\d+\.grp", relative, re.IGNORECASE):
             continue
         data = path.read_bytes()

@@ -19,6 +19,7 @@ struct Presenter::Impl
         SDL_Rect source;
         SDL_BlendMode blend;
         SDL_Color modulation;
+        SDL_ScaleMode mode;
     };
     struct Glyph
     {
@@ -70,7 +71,7 @@ struct Presenter::Impl
                 SDL_SetSurfaceBlendMode(draw->image, draw->blend);
                 SDL_SetSurfaceColorMod(draw->image, draw->modulation.r, draw->modulation.g, draw->modulation.b);
                 SDL_SetSurfaceAlphaMod(draw->image, draw->modulation.a);
-                SDL_BlitSurfaceScaled(draw->image, &draw->source, target, &dst, scaleMode);
+                SDL_BlitSurfaceScaled(draw->image, &draw->source, target, &dst, draw->mode);
                 SDL_SetSurfaceBlendMode(draw->image, blend);
                 SDL_SetSurfaceColorMod(draw->image, modulation.r, modulation.g, modulation.b);
                 SDL_SetSurfaceAlphaMod(draw->image, modulation.a);
@@ -151,7 +152,8 @@ Presenter::Presenter() : impl_(std::make_unique<Impl>()) { }
 Presenter::~Presenter() = default;
 void Presenter::setScaleMode(SDL_ScaleMode mode) { impl_->scaleMode = mode; }
 void Presenter::bindTarget(const SurfaceHandle& screen) { impl_->screen = &screen; }
-bool Presenter::blitScaled(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_Surface* target, const SDL_Rect* targetRect)
+bool Presenter::blitScaled(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_Surface* target,
+                           const SDL_Rect* targetRect, bool filterArt)
 {
     if (!source || !target)
     {
@@ -159,7 +161,7 @@ bool Presenter::blitScaled(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_
     }
     if (!impl_->screen || target != impl_->screen->get())
     {
-        return SDL_BlitSurfaceScaled(source, sourceRect, target, targetRect, SDL_SCALEMODE_NEAREST);
+        return SDL_BlitSurfaceScaled(source, sourceRect, target, targetRect, filterArt ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
     }
     SDL_Rect src = sourceRect ? *sourceRect : SDL_Rect{ 0, 0, source->w, source->h };
     SDL_Rect dst = targetRect ? *targetRect : SDL_Rect{ 0, 0, src.w, src.h };
@@ -168,7 +170,7 @@ bool Presenter::blitScaled(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_
     SDL_GetSurfaceBlendMode(source, &blend);
     SDL_GetSurfaceColorMod(source, &mod.r, &mod.g, &mod.b);
     SDL_GetSurfaceAlphaMod(source, &mod.a);
-    impl_->commands.push_back({ dst, impl_->bounds(), Impl::Blit{ source, src, blend, mod } });
+    impl_->commands.push_back({ dst, impl_->bounds(), Impl::Blit{ source, src, blend, mod, filterArt ? SDL_SCALEMODE_LINEAR : impl_->scaleMode } });
     return true;
 }
 bool Presenter::blit(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_Surface* target, SDL_Rect* targetRect)

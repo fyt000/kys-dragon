@@ -1,0 +1,90 @@
+# Building and verifying Dragon artwork
+
+The engine accepts a cooked native pack. Other renderers can read
+[numbered PNGs](NUMBERED.md) with their pivots. These are separate exports
+of the same art. Neither requires a change to the original maps, scripts,
+events, collision data or saves. Run the commands below at the repository root.
+
+## Use an existing pack
+
+Install Python 3.11+ and the art dependencies for inspection and conversion.
+Substitute the directory containing `pack.json` for `build/original-ids`.
+Use new output directories. Supply `--game path/to/game` immediately before
+the subcommand if the game is outside `work/game`.
+
+```powershell
+python -m pip install -r tools/hd/requirements.txt
+python -B -m tools.hd check build/original-ids
+./build/Release/kys-dragon.exe --mod work/game --hd build/original-ids
+python -B -m tools.hd stage build/original-ids
+```
+
+Staging installs a copy in `work/game/hd` and refuses to overwrite an existing
+installation. Pass `--classic` to bypass it. HD binding checks the bank,
+picture ID and original record CRC32. Keep the pack's scale, pivot and
+depth information even if your engine uses different texture pages.
+
+## Export for other renderers
+
+```powershell
+python -B -m tools.hd numbered build/original-ids output/numbered --zip
+python -B -m tools.hd numbered build/original-ids output/world-ids --bank world --zip
+python -B -m tools.hd export build/original-ids output/native.zip
+```
+
+Numbered exports default to independently drawable base images. The native
+ZIP places the referenced files under `hd/`. Never include player slots,
+source archives, local scene layouts, authoring inputs or private inspection
+galleries in an art distribution. Check usage rights for every source.
+`--fill-local` is for private comparison and disables art-only ZIP creation.
+
+## Verify the baseline
+
+```powershell
+python -B -m tools.hd verify-scenes output/numbered output/scenes --density 2
+./build/Release/kys_cli.exe --mod work/game --hd build/original-ids --run examples/world.jsonl --capture tmp/world --size 3200x1800
+python -B -m tools.hd verify-world output/numbered output/world --native tmp/world
+python -B -m tools.hd world-atlas output/numbered output/world/atlas
+python -B -m unittest discover -s tests -v
+```
+
+* The scene gallery rebuilds all static layouts from PNGs. It lists the
+  original empty references separately and inventories event and literal
+  script IDs. Computed script values are resolved by the actual game.
+* The world check verifies the original geometry, opaque ground interiors,
+  overlays at empty cells and road/bridge contacts. It measures the change in
+  hidden player area against DOS on reachable overlapping cells for four
+  directions. Different painted silhouettes can change that area even when
+  the depth calculation agrees.
+* The optional native check compares every supplied world frame against
+  `world_map.py` pixel for pixel at 4×. Other output sizes can use different
+  resampling filters. Use the base pack with decorative effects disabled.
+  The route includes walking, sailing and close crossings. For a room and
+  pond route use `examples/village.jsonl`.
+* Open the generated `index.html` files locally. The atlas shows one actual
+  use per layer and picture ID. Hover to highlight the visible portion,
+  click the view to enlarge it, or open the isolated PNG. The visibility
+  percentage is for that example only.
+
+## Rebuild from local sources
+
+The repository contains tools and tests. The working masters, published
+Reimagined kit archives, game data and cooked outputs stay local. The full
+bake expects the matching set of paintings in `assets/masters`, the published
+runtime assets under the Reimagined checkout and a local Chinese brush font
+(`--font`). A source-only checkout can test the synthetic fixtures, consume an
+existing pack or create new bindings using `Writer` in `pack.py`.
+
+```powershell
+python -B -m tools.hd bake build/original-ids --kits path/to/kys-reimagined
+python -B -m tools.hd context scene 1235
+python -B -m tools.hd palette scene 2931 2943 --save output/robe.json
+python -B -m tools.hd review-fighters output/fighters-review.html --kits path/to/kys-reimagined
+```
+
+The baseline excludes painted lighting, connected overrides and extra
+occlusion images. The separate `bake --dragon` experiment includes painted
+village details. Review fighter matches by identity, direction, stance and
+timing before use. The baseline preserves the original combat frames and EFT
+animations. The event at SMP 2734–2748 uses a non-graphic kneeling bow for
+the original frame sequence.

@@ -31,6 +31,19 @@ Use `--touch` for the touch controls. Native player saves go in the chosen game'
 The runtime RNG is fresh on normal load. The browser backup transports the same
 packed bytes.
 
+## HD artwork
+
+The desktop game and native capture look for `hd/pack.json` in the local
+game directory. Extract an existing native pack beside `resource/`, or pass
+`--hd path/to/pack` to try one without installing it. Use `--classic` to
+force the original art. A missing or mismatched picture falls back to its
+original. The 800 × 450 logical view stays the same at higher resolutions.
+The web packager leaves desktop HD files and personal saves out of the bundle.
+
+[Building and checking artwork](tools/hd/README.md) covers private authoring
+inputs, original-ID exports and replay comparisons. For use in another mod,
+start with the [numbered PNG format](tools/hd/NUMBERED.md).
+
 ## Headless play
 
 ```powershell

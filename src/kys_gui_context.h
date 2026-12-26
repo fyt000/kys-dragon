@@ -8,6 +8,7 @@ class GuiSession
 {
 public:
     explicit GuiSession(Game& game);
+    void setArtwork(std::optional<std::string> path) { preferences.artwork = std::move(path); }
     ~GuiSession() { input.tasks().stop(); }
     void initialize(bool phoneMode = false);
     void start(bool phoneMode);

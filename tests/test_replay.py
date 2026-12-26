@@ -84,6 +84,23 @@ class ReplayTests(unittest.TestCase):
         self.assertLess(len(out[0]["result"]["content"][0]["text"]), 20000)
         self.verify(len(rpc))
 
+    def test_main_map_walk_and_sail(self):
+        out, _ = self.invoke("--record", self.record, "--run", ROOT / "examples/world.jsonl")
+        self.assertEqual(len(out), 80)
+        for step in out[6:]:
+            action = step["action_result"]
+            self.assertEqual(action["outcome"]["status"], "completed")
+            self.assertEqual(step["state"]["where"], 0)
+            self.assertFalse(step["state"]["debug_enabled"])
+            self.assertTrue(action.get("reached", action.get("moved") == 1))
+        for step, xy, ship in ((9, [215, 45], 0), (19, [337, 224], 0), (24, [228, 33], 0),
+                               (50, [244, 386], 0), (51, [244, 387], 1), (57, [278, 51], 0),
+                               (80, [333, 88], 0)):
+            state = out[step - 1]["state"]
+            self.assertEqual(state["world_xy"], xy)
+            self.assertEqual(state["in_ship"], ship)
+        self.verify(len(out))
+
     def test_native_capture_matches_replay(self):
         if not (BIN / ("kys-dragon" + EXE)).is_file():
             self.skipTest("The headless CLI has no renderer")
@@ -94,6 +111,9 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(result, [{"verified": True, "steps": len(self.actions)}])
         frames = [json.loads(line) for line in (first / "frames.jsonl").read_text().splitlines()]
         self.assertEqual([f["location"] for f in frames if "-" not in f["file"]], [1, 0, 2])
+        world = next(f for f in frames if f["location"] == 0)
+        self.assertEqual(world["world"], {"x": 235, "y": 358, "player": 2508})
+        self.assertTrue(all("world" not in f for f in frames if f["location"] != 0))
         self.assertTrue(any("-eft24-" in f["file"] for f in frames))
         self.assertTrue(any("-fight-" in f["file"] for f in frames))
         self.assertEqual({p.name for p in first.iterdir()}, {p.name for p in second.iterdir()})

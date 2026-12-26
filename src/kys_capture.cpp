@@ -36,7 +36,8 @@ public:
     fs::path output;
     std::set<int> steps;
     int width = 1600, height = 900;
-    bool motion = false;
+    bool motion = false, itemSheets = false;
+    std::optional<std::string> artwork;
 
     bool selected(int n) const { return steps.empty() || steps.contains(n); }
     bool wantsAnimation(int n) const override { return motion && selected(n); }
@@ -60,6 +61,9 @@ public:
         }
         auto gui = std::make_unique<GuiSession>(game);
         auto& renderer = gui->render;
+        gui->setArtwork(artwork);
+        gui->preferences.resolutionX = width;
+        gui->preferences.resolutionY = height;
         gui->menus.readFiles();
         gui->menus.setModVersion();
         gui->preferences.cloudAmount = 0;
@@ -75,8 +79,12 @@ public:
             if (!IMG_SavePNG(surface.get(), (output / name).string().c_str()))
                 throw std::runtime_error(std::format("Cannot save {}: {}", name, SDL_GetError()));
             report << std::format("{{\"file\":\"{}\",\"step\":{},\"tool\":\"{}\",\"location\":{},\"rng\":{},"
-                                  "\"width\":{},\"height\":{}}}\n", name, step, tool, state.control.location,
+                                  "\"width\":{},\"height\":{}", name, step, tool, state.control.location,
                                   state.random, width, height);
+            if (state.control.location == 0)
+                report << std::format(",\"world\":{{\"x\":{},\"y\":{},\"player\":{}}}",
+                                      state.exploration.worldX, state.exploration.worldY, renderer.worldActorPicture());
+            report << "}\n";
             if (!report) throw std::runtime_error("Cannot write capture index");
         };
         auto prepare = [&](const BattleSceneImage& scene)
@@ -125,6 +133,21 @@ public:
         }
         renderer.invalidateMap();
         capture("");
+        if (itemSheets && !last)
+        {
+            // Run the inventory's real lookup (including loose overrides) once
+            // per replay. Never give the player items or change the campaign.
+            constexpr int columns = 18, page = columns * 10, pitch = 42;
+            for (int first = 0; first < state.campaign.itemCount; first += page)
+            {
+                auto layer = renderer.background([&]
+                {
+                    for (int i = 0; i < page && first + i < state.campaign.itemCount; ++i)
+                        renderer.drawIPic(first + i, 21 + (i % columns) * pitch, 14 + (i / columns) * pitch);
+                });
+                capture(std::format("-items-{:03}", first));
+            }
+        }
         last = step;
     }
     void finish() override
@@ -151,6 +174,16 @@ int runDesktopCli(int argc, char** argv)
         {
             const std::string_view key(argv[i]);
             if (key == "--capture" && i + 1 < argc) observer.output = argv[++i];
+            else if (key == "--hd" && i + 1 < argc && !observer.artwork)
+            {
+                observer.artwork = argv[++i];
+                options = true;
+            }
+            else if (key == "--classic" && !observer.artwork)
+            {
+                observer.artwork = "";
+                options = true;
+            }
             else if (key == "--steps" && i + 1 < argc)
             {
                 options = true;
@@ -175,10 +208,11 @@ int runDesktopCli(int argc, char** argv)
                     throw std::runtime_error("Capture requires 16:9, up to 7680x4320");
             }
             else if (key == "--motion") observer.motion = options = true;
+            else if (key == "--item-sheets") observer.itemSheets = options = true;
             else
             {
                 if (key == "--help")
-                    std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion]\n";
+                    std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion] [--item-sheets] [--hd DIRECTORY | --classic]\n";
                 argv[kept++] = argv[i];
             }
         }

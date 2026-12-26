@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>蒼龍逐日 · Main map</title>
+<style>
+  *{box-sizing:border-box}
+  :root{color-scheme:dark;--text:#eff1df;--dim:#b6c1b9;--accent:#f6c77a;--line:#3c504d}
+  body{margin:auto;padding:18px;max-width:1440px;background:#10211f;color:var(--text);font:14px/1.4 system-ui,sans-serif}
+  header,nav,footer,section{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+  h1{font:500 24px Georgia,serif;margin:0}small{font-size:13px;color:var(--dim)}
+  header small{margin-left:auto}nav{padding:12px 0;gap:6px}
+  button{cursor:pointer;padding:6px 12px;border-radius:6px;border:1px solid var(--line);color:inherit;background:#19322f;font:inherit;white-space:nowrap}
+  button[aria-pressed=true]{background:#f6c77a;color:#14211d;border-color:transparent}
+  button:hover{border-color:var(--accent)}
+  button:disabled{opacity:.38;cursor:default}
+  main{background:black;position:relative;overflow:hidden;aspect-ratio:16/9;--pos:50%;border-radius:7px}
+  figure{margin:0}figure[hidden]{display:none}
+  img{position:absolute;inset:0;width:100%;height:100%}
+  img.dos{image-rendering:pixelated;clip-path:inset(0 calc(100% - var(--pos)) 0 0)}
+  main.focus img{width:250%;height:250%;left:-75%;top:-63%}
+  main.focus img.dos{clip-path:inset(0 calc(70% - var(--pos) * .4) 0 0)}
+  main.wipe:after{content:"";position:absolute;inset:0 auto 0 var(--pos);width:2px;background:#fbe5ad;pointer-events:none}
+  main.wipe{cursor:ew-resize;touch-action:pan-y}
+  section{padding-top:10px}
+  #where{margin-left:auto;color:var(--dim);font-variant-numeric:tabular-nums}
+  footer{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+  input{flex:1;min-width:80px;accent-color:var(--accent);cursor:pointer}
+  output{color:var(--accent);font-variant-numeric:tabular-nums}
+  @media(max-width:700px){body{padding:10px}header small,#where{margin-left:0}button{font-size:12px;padding:5px 8px}}
+</style>
+<header><h1>蒼龍逐日　Main map</h1><small>{{subtitle}}</small></header>
+<nav aria-label="Map locations"></nav>
+<main>{{frames}}</main>
+<section aria-label="Display">
+  <button data-view="dos">DOS</button><button data-view="wipe">Compare</button><button data-view="hd">HD</button>
+  <button id="zoom" aria-pressed="false">Zoom to player</button><span id="where"></span>
+</section>
+<footer>
+  <button id="prev" aria-label="Previous step">←</button>
+  <input type="range" id="scrub" min="0" value="0" aria-label="Replay frame">
+  <button id="next" aria-label="Next step">→</button><output aria-live="polite"></output>
+</footer>
+<p><small>Step through the route with the arrow keys. Drag across the map in Compare mode to reveal the original. Both views use the same camera and actor position.</small></p>
+<script>
+  const el=q=>document.querySelector(q),all=q=>Array.from(document.querySelectorAll(q));
+  const frames=all('figure'), nav=el('nav'), map=el('main'), scrub=el('#scrub');
+  let current=0,mode='hd';
+  const stops=new Map();
+  frames.forEach((f,i)=>{if(!stops.has(f.dataset.name))stops.set(f.dataset.name,i)});
+  for(const [name,i] of stops){
+    const b=document.createElement('button');
+    b.textContent=name;b.onclick=()=>show(i);nav.appendChild(b);
+  }
+  function view(name){
+    mode=name;
+    for(const b of all('[data-view]'))b.setAttribute('aria-pressed',String(b.dataset.view===mode));
+    map.classList.toggle('wipe',mode==='wipe');
+    map.style.setProperty('--pos',mode==='dos'?'100%':mode==='hd'?'0%':'50%');
+  }
+  function show(i){
+    i=Math.max(0,Math.min(frames.length-1,i));
+    frames[current].hidden=true;current=i;
+    const f=frames[i],d=f.dataset;f.hidden=false;
+    for(const img of f.querySelectorAll('img'))img.loading='eager';
+    for(const b of nav.children)b.setAttribute('aria-pressed',String(b.textContent===d.name));
+    el('#where').textContent='X '+d.x+'   ·   Y '+d.y+'   ·   MMAP '+d.id;
+    el('output').textContent='Step '+d.step;
+    scrub.value=i;el('#prev').disabled=!i;el('#next').disabled=i===frames.length-1;
+  }
+  function move(e){
+    if(mode!=='wipe')return;
+    const box=map.getBoundingClientRect();
+    map.style.setProperty('--pos',Math.max(0,Math.min(100,100*(e.clientX-box.left)/box.width))+'%');
+  }
+  map.onpointerdown=e=>{map.setPointerCapture(e.pointerId);move(e)};
+  map.onpointermove=e=>{if(map.hasPointerCapture(e.pointerId))move(e)};
+  for(const b of all('[data-view]'))b.onclick=()=>view(b.dataset.view);
+  el('#zoom').onclick=()=>el('#zoom').setAttribute('aria-pressed',String(map.classList.toggle('focus')));
+  el('#prev').onclick=()=>show(current-1);el('#next').onclick=()=>show(current+1);
+  scrub.max=frames.length-1;scrub.oninput=()=>show(Number(scrub.value));
+  document.addEventListener('keydown',e=>{
+    if(e.target===scrub)return;
+    if(e.key==='ArrowRight')show(current+1);
+    if(e.key==='ArrowLeft')show(current-1);
+  });
+  view('hd');show(stops.get('Cliff path')??0);
+</script></html>

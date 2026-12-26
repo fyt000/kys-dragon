@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Dragon · World atlas</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101919;color:#ece6d5;font:15px system-ui,sans-serif}
+header,main,nav{max-width:1660px;margin:auto;padding:18px 3vw}
+header{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+h1{font:32px Georgia,serif;margin:0 auto 0 0}section{position:sticky;top:0;background:#101919f5;z-index:2;border-bottom:1px solid #34423e}
+input,button,select{background:#20302e;color:inherit;border:1px solid #52645f;padding:9px 14px;font:inherit;border-radius:6px}
+button,select,label{cursor:pointer}button:hover,button:focus-visible,select:hover{border-color:#d9b67a}
+button:disabled{opacity:.4;cursor:default}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:20px;align-items:start}
+article{border-radius:10px;border:1px solid #3b4a44;overflow:hidden;background:#182522}
+article button{width:100%;border-radius:0;border:0;display:block;padding:0;position:relative}
+.context{width:100%;display:block;aspect-ratio:288/190}
+.mark{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#ffe39e;opacity:0;transition:opacity .15s;mask:var(--mark) center/100% 100% no-repeat}
+.highlight .mark,article button:hover .mark,article button:focus-visible .mark{opacity:.75}
+footer{display:flex;gap:16px;align-items:center;padding:12px 16px}
+footer img{width:98px;height:78px;object-fit:contain;background:#24332e;border-radius:6px}
+b{font-size:18px;font-weight:500;display:block;margin-bottom:6px;color:#ffe0a3}
+small{display:block;color:#afc5bc;font-size:13px;line-height:1.5}
+nav{display:flex;gap:16px;justify-content:center;align-items:center;flex-wrap:wrap}
+dialog{width:min(930px,95vw);padding:12px;border:1px solid #738675;background:#182522;color:inherit;border-radius:10px}
+dialog::backdrop{background:#060b0bd9}dialog form{text-align:right;margin-bottom:10px}
+dialog footer img{width:32%;height:114px}a{color:#f1ce83}
+@media(max-width:640px){h1{font-size:24px}header{gap:6px}input,button,select{padding:7px}header input[type=search]{width:116px}small{font-size:12px}}
+</style></head><body>
+<section><header><h1>蒼龍逐日 · World atlas</h1>
+<input type="search" id="find" placeholder="Picture ID" aria-label="Picture ID" inputmode="numeric" size="12">
+<select id="layer" aria-label="Layer"><option value="">All layers</option><option>Ground</option><option>Surface</option><option>Building</option></select>
+<select id="order" aria-label="Sort order"><option>Picture ID</option><option>Most used</option><option>Most hidden</option></select>
+<label><input type="checkbox" id="lit"> Highlight visible pixels</label></header></section>
+<nav><span id="total" aria-live="polite"></span><button id="prev">Previous</button><button id="next">Next</button></nav>
+<main></main><dialog><form method="dialog"><button>Close</button></form><div></div></dialog>
+<script>
+const rows={{rows}}, $=s=>document.querySelector(s), limit=24;
+let page=0;
+function card(r){
+ const el=document.createElement('article');
+ el.innerHTML='<button title="Inspect neighborhood"><img class="context" loading="lazy" src="'+r.file+'.webp" alt="MMAP '+r.id+' at '+r.at.join(', ')+'"><span class="mark" style="width:'+r.w/288*100+'%;height:'+r.h/190*100+'%;--mark:url('+r.file+'.png)"></span></button>'+
+ '<footer><a target="_blank" href="id-'+r.id+'.png"><img loading="lazy" alt="Isolated '+r.id+'" src="id-'+r.id+'.png"></a><div><b>'+r.layer+' · '+r.id+'</b>'+
+ '<small>At '+r.at.join(', ')+' · '+r.count.toLocaleString()+' placements</small><small>'+r.w+' × '+r.h+' · Pivot '+r.pivot.join(', ')+' · '+Math.round(r.visible*100)+'% visible</small></div></footer>';
+ el.querySelector('button').onclick=()=>{
+   const dialog=$('dialog');
+   if(dialog.open){dialog.close();return}
+   $('dialog div').replaceChildren(card(r));dialog.showModal()
+ };
+ return el;
+}
+function update(){
+ const q=$('#find').value.trim(), l=$('#layer').value;
+ const found=rows.filter(r=>(!l||r.layer===l)&&(!q||String(r.id).startsWith(q)));
+ found.sort([(a,b)=>a.id-b.id,(a,b)=>b.count-a.count,(a,b)=>a.visible-b.visible][$('#order').selectedIndex]);
+ const start=page*limit;
+ $('main').replaceChildren(...found.slice(start,start+limit).map(card));
+ $('#total').textContent=found.length?(start+1)+'–'+Math.min(found.length,start+limit)+' of '+found.length+' examples · Hover to locate the picture':'No picture matches';
+ $('#prev').disabled=page===0;$('#next').disabled=start+limit>=found.length;window.scrollTo(0,0);
+}
+for(const field of ['#find','#layer','#order'])$(field).oninput=()=>{page=0;update()};
+$('#lit').onchange=e=>document.body.classList.toggle('highlight',e.target.checked);
+$('#prev').onclick=()=>{page--;update()};$('#next').onclick=()=>{page++;update()};update();
+</script></body></html>

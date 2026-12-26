@@ -330,6 +330,9 @@ uint32_t GuiInput::checkBasicEvent()
         render.resizeWindow(event_.window.data1, event_.window.data2);
         render.requestFrame();
         break;
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        render.requestFrame();
+        break;
     case SDL_EVENT_DID_ENTER_FOREGROUND:
     case SDL_EVENT_DID_ENTER_BACKGROUND:
         handleLifecycleEvent(event_.type);

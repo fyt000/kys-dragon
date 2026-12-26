@@ -36,16 +36,20 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
 {
     return checked([&] {
         bool phoneMode = false;
+        std::optional<std::string> artwork;
         const char* data = nullptr;
         for (int i = 1; i < argc; ++i)
         {
             std::string_view option(argv[i]);
             if (option == "--mod" && i + 1 < argc) data = argv[++i];
+            else if (option == "--hd" && i + 1 < argc && !artwork) artwork = argv[++i];
+            else if (option == "--classic" && !artwork) artwork = "";
             else if (option == "--touch" || option == "phone") phoneMode = true;
-            else throw std::runtime_error("Usage: kys-dragon [--mod DIRECTORY] [--touch]");
+            else throw std::runtime_error("Usage: kys-dragon [--mod DIRECTORY] [--touch] [--hd DIRECTORY | --classic]");
         }
         auto* app = new Application{kysppc::createGame(phoneMode, data)};
         *appstate = app;
+        app->ui.setArtwork(artwork);
         app->ui.start(phoneMode);
         return SDL_APP_CONTINUE;
     });

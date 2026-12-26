@@ -137,6 +137,8 @@ public:
     int screenWidth();
     int screenHeight();
     void initializeWindow();
+    void initializeSurfaces();
+    void captureFrame(SDL_Surface* output);
     void loadVirtualKeys();
     void loadInterfaceAssets();
     void prepareBattleMap(const BattleSceneImage& scene);

@@ -649,9 +649,7 @@ void GuiRenderer::prepareBattleAssets(const BattleStartedEvent& started)
 
 void GuiRenderer::initializeWindow()
 {
-    gui->mutex = SDL_CreateMutex();
     gui->initializeVideo();
-    gui->initializeFonts();
 
     // 初始化视频
     srand((unsigned)time(nullptr));
@@ -699,6 +697,14 @@ void GuiRenderer::initializeWindow()
 #endif
     gui->renderer = SDL_CreateRenderer(gui->window, rendererName);
     if (!gui->renderer) throw std::runtime_error(SDL_GetError());
+    initializeSurfaces();
+}
+
+void GuiRenderer::initializeSurfaces()
+{
+    gui->initializeFonts();
+    gui->mutex = SDL_CreateMutex();
+    if (!gui->mutex) throw std::runtime_error(SDL_GetError());
     gui->surfaces().screen = SDL_CreateSurface(preferences.centerX * 2, preferences.centerY * 2,
         SDL_GetPixelFormatForMasks(32, rMask, gMask, bMask, aMask));
     if (!gui->surfaces().screen) throw std::runtime_error(SDL_GetError());
@@ -712,7 +718,13 @@ void GuiRenderer::initializeWindow()
         throw std::runtime_error(SDL_GetError());
     }
     gui->blockImg.resize(gui->imageWidth * gui->imageHeight, 0);
+}
 
+void GuiRenderer::captureFrame(SDL_Surface* output)
+{
+    SDL_FillSurfaceRect(output, nullptr, 0xff000000);
+    repaint();
+    gui->presenter.execute(output);
 }
 
 void GuiRenderer::loadVirtualKeys()

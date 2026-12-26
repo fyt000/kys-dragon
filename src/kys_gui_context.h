@@ -23,6 +23,7 @@ public:
     bool iterate() { return input.tasks().iterate(); }
     void enqueueEvent(const SDL_Event& event) { input.enqueueEvent(event); }
 private:
+    friend class NativeCapture;
     // Construction order keeps borrowed collaborators alive until their users die.
     GameView view;
     Game& owner;

@@ -5,6 +5,7 @@
 #include "kys_gui_resources.h"
 #include "kys_gui_utils.h"
 #include "kys_main.h"
+#include "kys_presentation.h"
 #include "kys_save.h"
 
 #include <algorithm>
@@ -482,21 +483,17 @@ UiTask<void> GuiSession::playBattleAction(const BattleActionAnimationEvent& acti
 }
 UiTask<void> GuiSession::playBattleEffect(const BattleEffectEvent& effect)
 {
-    int minimum = 1000, maximum = 0, begin = 0;
-    for (const auto& cell : effect.cells) { minimum = std::min(minimum, cell.delay); maximum = std::max(maximum, cell.delay); }
-    for (int index = 0; index < effect.effect; ++index) begin += view.content.effectList[index];
+    const auto [begin, count, minimum] = effectTimeline(view.content, effect);
     const auto aim = render.getPositionOnScreen(effect.scene.aimX, effect.scene.aimY, preferences.centerX, preferences.centerY);
     const auto camera = render.getPositionOnScreen(effect.scene.cameraX, effect.scene.cameraY, preferences.centerX, preferences.centerY);
     audio.playSound(effect.effect, 0, aim.x - camera.x, camera.y - aim.y,
         -((effect.scene.aimX + effect.scene.aimY) - (effect.scene.cameraX + effect.scene.cameraY)) * 9);
-    const int end = begin + view.content.effectList[effect.effect] - 1;
-    // The original loop draws once even when no effect cell is selected.
     int frame = begin;
     auto frameBackground = render.background([&]
         {
             drawBattleSnapshot(effect.scene, -1, -1, &effect, frame, minimum);
         });
-    for (; frame <= std::max(begin, end + maximum - minimum); ++frame)
+    for (; frame < begin + count; ++frame)
     {
         render.requestFrame();
         co_await delay(std::chrono::milliseconds(preferences.battleSpeed));

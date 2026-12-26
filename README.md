@@ -71,6 +71,24 @@ Journals include names and player decisions. Keep them private. The bundled
 example contains only commands. Set `KYS_BIN` and `KYS_GAME` for integration
 tests outside the default Release and work/game paths.
 
+### Capture native frames
+
+The desktop build of `kys_cli` can render a command file or a verified journal to a
+**new** directory. Use one-based command numbers. Blank lines do not count.
+
+```powershell
+./build/Release/kys_cli.exe --mod work/game --verify build/first.replay.jsonl --capture tmp/play --steps 3,6,7,11,12 --size 1280x720 --motion
+```
+
+The files include `0003.png` (小村), `0006.png` (world), `0011.png` (青城
+training) and an index in `frames.jsonl`. Omit `--steps` for every playable
+command. `--motion` also saves each attack pose and effect frame, including
+target delays. The renderer uses the same SDL draw paths as the desktop game
+and runs without a window or audio device. The default is 1600×900. Choose a
+16:9 size up to 7680×4320. These are gameplay snapshots with a fixed ambient
+clock and clouds disabled. Transient UI menus, fades, and intermediate walking
+steps are outside this capture. Ordinary CLI and MCP runs need no artwork.
+
 ## Web
 
 Install the Emscripten SDK, supply `EMSDK` and `VCPKG_ROOT`, and run

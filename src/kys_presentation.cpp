@@ -1,9 +1,24 @@
 #include "kys_view.h"
 #include "kys_presentation.h"
+#include "kys_content.h"
+#include <algorithm>
 #include <cstring>
+#include <numeric>
+#include <stdexcept>
 
 namespace kysppc
 {
+
+EffectTimeline effectTimeline(const GameContent& content, const BattleEffectEvent& effect)
+{
+    const auto& lengths = content.effectList;
+    if (effect.effect < 0 || effect.effect >= int(std::size(lengths))) throw std::runtime_error("Invalid effect ID");
+    const int first = std::accumulate(lengths, lengths + effect.effect, 0);
+    // The original loop draws once even when no effect cell is selected.
+    if (effect.cells.empty()) return {first, 1, 0};
+    const auto [low, high] = std::ranges::minmax_element(effect.cells, {}, &BattleEffectCell::delay);
+    return {first, std::max(1, lengths[effect.effect] + high->delay - low->delay), low->delay};
+}
 
 SceneImage captureSceneImage(SceneStateView state)
 {

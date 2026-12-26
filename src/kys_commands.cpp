@@ -93,6 +93,8 @@ class Session final
     std::vector<std::array<int, 3>> trace;
     std::vector<TextMessage> messages;
     std::vector<BattleEffect> actionEffects;
+    std::vector<PresentationEvent> animation;
+    bool collectAnimation = false;
 
     WireDecision decision(const PendingDecision& pending) const
     {
@@ -197,6 +199,10 @@ class Session final
                     text(std::format("role {} progress {} {} {}", event.roleId, static_cast<int>(event.kind), event.amount, event.item));
                 else if constexpr (std::is_same_v<T, GameOverEvent>) text("勝敗乃兵家常事，但是…… 地球上又多了一失蹤人口");
             }, value);
+        if (collectAnimation)
+            for (auto& value : events)
+                if (std::holds_alternative<BattleActionAnimationEvent>(value) || std::holds_alternative<BattleEffectEvent>(value))
+                    animation.push_back(std::move(value));
     }
     void drain(unsigned budget = 250000)
     {
@@ -273,6 +279,11 @@ class Session final
     }
 
   public:
+    void beginFrame(bool motion) { animation.clear(); collectAnimation = motion; }
+    void observeFrame(CommandObserver& observer, int step, std::string_view tool)
+    {
+        observer.afterStep(ownedGame, step, tool, animation);
+    }
     Session(const fs::path& modPath, bool allowDebug, const fs::path& savePath, Replay& journal)
         : ownedGame(modPath, {}, &journal), replay(journal),
           saves(journal.verifying() ? journal.scratch() : savePath), initialSaves(savePath), mod(modPath), debug(allowDebug)
@@ -635,10 +646,10 @@ static void serveMcp(Session& session)
     }
 }
 
-static bool runCli(Session& session, Replay& journal, std::istream& source)
+static bool runCli(Session& session, Replay& journal, std::istream& source, CommandObserver* observer)
 {
     std::string line;
-    int number = 0;
+    int number = 0, step = 0;
     bool success = true;
     for (;;)
     {
@@ -663,7 +674,11 @@ static bool runCli(Session& session, Replay& journal, std::istream& source)
             for (const auto& [key, value] : request.get_object())
                 require(key == "tool" || key == "arguments", "Unknown command field: " + key);
         }
-        auto response = session.invoke(string(request, "tool"), request.contains("arguments") ? request["arguments"] : obj({}));
+        const auto tool = string(request, "tool");
+        ++step;
+        if (observer) session.beginFrame(observer->wantsAnimation(step));
+        auto response = session.invoke(tool, request.contains("arguments") ? request["arguments"] : obj({}));
+        if (observer) session.observeFrame(*observer, step, tool);
         if (!journal.verifying())
         {
             std::cout << dump(response) << std::endl;
@@ -681,7 +696,7 @@ static bool runCli(Session& session, Replay& journal, std::istream& source)
     return success;
 }
 
-int runCommands(CommandProtocol protocol, int argc, char** argv)
+int runCommands(CommandProtocol protocol, int argc, char** argv, CommandObserver* observer)
 {
     configureNativeFailureReporting();
     try
@@ -717,9 +732,10 @@ int runCommands(CommandProtocol protocol, int argc, char** argv)
         Replay journal(record, verify);
         Session session(mod, debug, saves, journal);
         bool success = true;
-        if (cli) success = runCli(session, journal, script.empty() ? std::cin : file);
+        if (cli) success = runCli(session, journal, script.empty() ? std::cin : file, observer);
         else serveMcp(session);
         journal.finish();
+        if (observer) observer->finish();
         if (journal.verifying()) std::cout << dump(obj({{"verified", true}, {"steps", journal.count()}})) << '\n';
         return success ? 0 : 2;
     }

@@ -84,6 +84,30 @@ class ReplayTests(unittest.TestCase):
         self.assertLess(len(out[0]["result"]["content"][0]["text"]), 20000)
         self.verify(len(rpc))
 
+    def test_native_capture_matches_replay(self):
+        if not (BIN / ("kys-dragon" + EXE)).is_file():
+            self.skipTest("The headless CLI has no renderer")
+        first, second = self.root / "recorded", self.root / "verified"
+        opts = ["--steps", "3,6,11", "--size", "640x360", "--motion"]
+        self.invoke("--record", self.record, "--capture", first, *opts, commands=self.actions)
+        result, _ = self.invoke("--verify", self.record, "--capture", second, *opts)
+        self.assertEqual(result, [{"verified": True, "steps": len(self.actions)}])
+        frames = [json.loads(line) for line in (first / "frames.jsonl").read_text().splitlines()]
+        self.assertEqual([f["location"] for f in frames if "-" not in f["file"]], [1, 0, 2])
+        self.assertTrue(any("-eft24-" in f["file"] for f in frames))
+        self.assertTrue(any("-fight-" in f["file"] for f in frames))
+        self.assertEqual({p.name for p in first.iterdir()}, {p.name for p in second.iterdir()})
+        for file in first.iterdir():
+            raw = file.read_bytes()
+            self.assertEqual(raw, (second / file.name).read_bytes(), file.name)
+            if file.suffix == ".png":
+                self.assertEqual(raw[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(int.from_bytes(raw[16:20], "big"), 640)
+                self.assertEqual(int.from_bytes(raw[20:24], "big"), 360)
+        self.invoke("--capture", first, expected=1)
+        self.invoke("--capture", self.root / "bad", "--size", "0x720", expected=1)
+        self.invoke("--capture", self.root / "unreached", "--steps", "4", commands=self.actions[:3], expected=1)
+
     def test_checkpoint_rng_and_isolated_writes(self):
         commands = [*self.actions[:3],
                     {"tool": "checkpoint", "arguments": {"action": "save", "slot": 2}},

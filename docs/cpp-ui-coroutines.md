@@ -27,7 +27,7 @@ UiTask<int> shopFlow(GuiSession& ui)
 }
 ```
 
-The complete, buildable example is `bin-c/examples/ui_flow.cpp`. Enable
+The complete, buildable example is `src/examples/ui_flow.cpp`. Enable
 `KYS_BUILD_UI_DEMO=ON` in a native GUI CMake build, build `kys_ui_demo`, and run
 it with the path to a complete game-data directory as its first argument.
 It displays the real dialogue and menu widgets without starting a campaign or

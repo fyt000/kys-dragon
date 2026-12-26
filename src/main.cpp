@@ -1,0 +1,70 @@
+#include "kys_main.h"
+#include "kys_gui_context.h"
+#include <cstdio>
+#include <exception>
+#include <string_view>
+#include <stdexcept>
+
+#define SDL_MAIN_USE_CALLBACKS 1
+#include <SDL3/SDL_main.h>
+
+namespace
+{
+struct Application
+{
+    kysppc::Game game;
+    kysppc::GuiSession ui{game};
+};
+
+template<class Operation> SDL_AppResult checked(Operation operation)
+{
+    try { return operation(); }
+    catch (const kysppc::GuiExit&) { return SDL_APP_SUCCESS; }
+    catch (const std::exception& error)
+    {
+        std::fprintf(stderr, "Game startup or execution failed: %s\n", error.what());
+    }
+    catch (...)
+    {
+        std::fprintf(stderr, "Game startup or execution failed with an unknown exception\n");
+    }
+    return SDL_APP_FAILURE;
+}
+}
+
+SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
+{
+    return checked([&] {
+        bool phoneMode = false;
+        const char* data = nullptr;
+        for (int i = 1; i < argc; ++i)
+        {
+            std::string_view option(argv[i]);
+            if (option == "--mod" && i + 1 < argc) data = argv[++i];
+            else if (option == "--touch" || option == "phone") phoneMode = true;
+            else throw std::runtime_error("Usage: kys-dragon [--mod DIRECTORY] [--touch]");
+        }
+        auto* app = new Application{kysppc::createGame(phoneMode, data)};
+        *appstate = app;
+        app->ui.start(phoneMode);
+        return SDL_APP_CONTINUE;
+    });
+}
+
+SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
+{
+    static_cast<Application*>(appstate)->ui.enqueueEvent(*event);
+    return SDL_APP_CONTINUE;
+}
+
+SDL_AppResult SDL_AppIterate(void* appstate)
+{
+    return checked([&] {
+        return static_cast<Application*>(appstate)->ui.iterate() ? SDL_APP_CONTINUE : SDL_APP_SUCCESS;
+    });
+}
+
+void SDL_AppQuit(void* appstate, SDL_AppResult)
+{
+    delete static_cast<Application*>(appstate);
+}

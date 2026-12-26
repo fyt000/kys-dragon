@@ -56,7 +56,7 @@ $depsInstall = Join-Path $repo 'tmp/wasm/vcpkg_installed'
     "--x-packages-root=$(Join-Path $repo 'tmp/wasm/vcpkg-packages')"
 if ($LASTEXITCODE -ne 0) { throw 'WebAssembly dependency build failed' }
 $toolchain = Join-Path $EmsdkRoot 'upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake'
-cmake -S (Join-Path $repo 'bin-c') -B $build -G Ninja `
+cmake -S (Join-Path $repo 'src') -B $build -G Ninja `
     "-DCMAKE_TOOLCHAIN_FILE=$toolchain" "-DWASM_DEPS_DIR=$depsInstall/wasm32-emscripten" `
     "-DMLCC_DIR=$MlccDir" "-DWASM_ICONV_DIR=$depsInstall/wasm32-emscripten" `
     -DKYS_BUILD_MCP=OFF -DCMAKE_BUILD_TYPE=Release

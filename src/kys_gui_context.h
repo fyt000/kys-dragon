@@ -9,6 +9,7 @@ class GuiSession
 public:
     explicit GuiSession(Game& game);
     void setArtwork(std::optional<std::string> path) { preferences.artwork = std::move(path); }
+    void setEnvironment(EnvironmentOptions options) { preferences.environment = std::move(options); }
     ~GuiSession() { input.tasks().stop(); }
     void initialize(bool phoneMode = false);
     void start(bool phoneMode);
@@ -38,7 +39,7 @@ private:
     GuiMenus menus{owner, render, input, preferences, audio, callbacks};
     GuiExplorationInput exploration{owner, render, input, menus, preferences, animation, audio, callbacks};
     int previousBattleMusic = -1;
-    uint64_t nextPalette = 0, nextCloud = 0;
+    uint64_t nextPalette = 0, nextCloud = 0, nextWeather = 0;
     void frame();
     void resetPresentation()
     {

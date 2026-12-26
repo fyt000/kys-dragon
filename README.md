@@ -44,6 +44,30 @@ The web packager leaves desktop HD files and personal saves out of the bundle.
 inputs, original-ID exports and replay comparisons. For use in another mod,
 start with the [numbered PNG format](tools/hd/NUMBERED.md).
 
+### Optional light, weather and biome details
+
+Extract the [biome kit](tools/hd/BIOMES.md) under `output/biomes` and use
+the native HD pack above. The original-ID pack also works on its own.
+Both options use the same camera, scripts, collision data and save format.
+
+```powershell
+./build/Release/kys-dragon.exe --mod work/game --biomes output/biomes
+./build/Release/kys-dragon.exe --mod work/game --biomes output/biomes --light night --weather rain
+```
+
+| Key | With a kit loaded |
+| --- | --- |
+| F6 | Switch between the entire layer and the HD baseline |
+| F7 | Cycle local weather, clear, rain, snow, mist and dust |
+| F8 | Cycle golden hour, day, night and a 12-minute daylight loop |
+| F9 | Toggle reflections |
+| F10 | Toggle added plants, lanterns, pond edging and lotus variants |
+
+The desktop renderer lights the world and subscenes before drawing labels
+and menus. Battles and EFTs keep their ordinary rendering. The web build
+continues to package original artwork only. The presentation clock, weather
+and shortcut choices stay out of game state, saved games and replay input.
+
 ## Headless play
 
 ```powershell
@@ -101,6 +125,20 @@ and runs without a window or audio device. The default is 1600×900. Choose a
 16:9 size up to 7680×4320. These are gameplay snapshots with a fixed ambient
 clock and clouds disabled. Transient UI menus, fades, and intermediate walking
 steps are outside this capture. Ordinary CLI and MCP runs need no artwork.
+
+To capture lighting in motion, give the native command the same kit and
+settings as the desktop application. The first frame uses `--at-ms` or zero.
+Each subsequent frame advances only the presentation clock.
+
+```powershell
+./build/Release/kys_cli.exe --mod work/game --run examples/village.jsonl --capture tmp/night --steps 14 --biomes output/biomes --weather rain --light night --at-ms 2300 --ambient-frames 50 --interval-ms 40
+python -B -m tools.hd review-biomes output/biomes output/environment --movies
+```
+
+The review command requires new output and the local native HD pack.
+Open the resulting `index.html` directly. Omit `--movies` to skip FFmpeg.
+See [capture and verification](tools/hd/BIOMES.md) for the scene sweep,
+depth checks, fixed-time reproduction and CPU drawing benchmarks.
 
 ## Web
 

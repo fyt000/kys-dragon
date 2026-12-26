@@ -3,6 +3,7 @@
 #include <memory>
 namespace kysppc
 {
+class Environment;
 class Presenter
 {
 public:
@@ -17,6 +18,7 @@ public:
     bool fill(SDL_Surface* target, const SDL_Rect* rect, Uint32 color);
     void rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed);
     void sprite(SpriteDraw draw, SDL_Surface* target);
+    void environment(Environment& effect);
     void glyph(TTF_Font* font, const char* text, int x, int y, SDL_Color color);
     void clear(SDL_Surface* target);
     void shutdown();

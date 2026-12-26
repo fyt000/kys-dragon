@@ -330,6 +330,48 @@ void inputWaits()
     runUi(ui, discardPresentationInput(input));
 }
 
+UiTask<void> environmentKeys(InputFixture& fixture)
+{
+    auto& env=fixture.preferences.environment;
+    auto& input=fixture.input;
+    auto press=[&](SDL_Keycode key) {
+        SDL_Event e{};
+        e.type=SDL_EVENT_KEY_DOWN;
+        e.key.key=key;
+        input.enqueueEvent(e);
+        e.key.repeat=true;
+        input.enqueueEvent(e);
+        e.type=SDL_EVENT_KEY_UP;
+        e.key.repeat=false;
+        input.enqueueEvent(e);
+    };
+    env.directory="fixture";
+    {
+        std::jthread worker([&] {
+            for (auto k : {SDLK_F6,SDLK_F7,SDLK_F8,SDLK_F9,SDLK_F10}) press(k);
+        });
+    }
+    check(env.enabled && env.weather==Weather::Auto,"worker input must wait for the UI executor");
+    enqueue(input.tasks(),SDL_EVENT_KEY_UP,SDLK_RETURN);
+    check(co_await input.nextEvent(100ms),"expected a confirmation key");
+    check(input.releasedKey()==SDLK_RETURN,"environment shortcuts leaked to gameplay");
+    check(!env.enabled && env.weather==Weather::Clear && env.light==Sunlight::Day &&
+          !env.reflections && !env.details,"each render setting changes once per press");
+    check(fixture.display.environmentNotice.starts_with("F10") &&
+          fixture.display.environmentNotice.contains("F6") && fixture.display.environmentNoticeUntil>SDL_GetTicks(),
+          "a disabled layer must explain how to enable the new setting");
+    press(SDLK_F6);
+    press(SDLK_F7);
+    enqueue(input.tasks(),SDL_EVENT_KEY_UP,SDLK_RETURN);
+    check(co_await input.nextEvent(100ms),"expected a confirmation after re-enabling the kit");
+    check(env.enabled && env.weather==Weather::Rain && fixture.display.environmentNotice=="F7  天氣 雨",
+          "the next weather choice must replace the previous notice");
+    env.directory.clear();
+    enqueue(input.tasks(),SDL_EVENT_KEY_UP,SDLK_F6);
+    check(co_await input.nextEvent(100ms),"expected ordinary input without a kit");
+    check(input.releasedKey()==SDLK_F6,"ordinary function key swallowed without a kit");
+}
+
 UiTask<void> menuResult(UiTask<int> task, int& result)
 {
     result = co_await std::move(task);
@@ -482,6 +524,10 @@ int main()
         actionTranslation();
         callbackLifecycle();
         inputWaits();
+        {
+            InputFixture fixture;
+            runUi(fixture.input.tasks(),environmentKeys(fixture));
+        }
         menuInput();
         frameOwnership();
         inputLifecycle();

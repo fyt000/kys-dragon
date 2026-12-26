@@ -31,15 +31,15 @@ def diamonds(out, sid, cols, rows, k, sample, rules):
     out.tileset("scene",sid,cols,rows,Sprite(sheet,17,16,k),rules)
 
 
-def banks(out, surface):
-    """The 47 valid edge/corner combinations, including narrow channels.
+def shore_cases():
+    """The 46 nonempty edge/corner combinations, including narrow channels.
 
     A diagonal shore matters only when neither adjacent cardinal side is a
     shore. Interior corners extend the two half-blocks to their intersection.
     """
     from itertools import combinations
     sides = [(-1,0),(1,0),(0,-1),(0,1)]
-    masks, rules = [], []
+    masks = []
     for edges in range(16):
         free = [(a,b) for a in (0,1) for b in (2,3) if not edges & ((1<<a)|(1<<b))]
         for n in range(len(free)+1):
@@ -56,6 +56,12 @@ def banks(out, surface):
                     match.append(dict(id=179,dx=sides[a][0],dy=sides[a][1]))
                 masks.append((edges,diagonals,match))
     masks.sort(key=lambda k: (len(k[2]),k[0].bit_count()))
+    return masks
+
+
+def banks(out, surface):
+    masks = shore_cases()
+    rules = []
     for i,(_,_,match) in enumerate(masks):
         rules.append(dict(match=match,col=i%8,row=i//8))
 

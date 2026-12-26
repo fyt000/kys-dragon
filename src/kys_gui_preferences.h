@@ -1,5 +1,6 @@
 #pragma once
 #include "kys_records.h"
+#include "kys_environment.h"
 #include <string>
 #include <optional>
 namespace kysppc
@@ -8,6 +9,7 @@ struct GuiPreferences
 {
     // Unset discovers the local hd/ pack. An empty path forces classic art.
     std::optional<std::string> artwork;
+    EnvironmentOptions environment;
     std::string title = "All Heros in Kam Yung's Stories";
     std::string version = "";
     const char* chineseFontPath = "resource/chinese.ttf";

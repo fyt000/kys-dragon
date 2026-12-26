@@ -2,7 +2,9 @@
 #include "kys_gui_utils.h"
 #include "kys_main.h"
 
+#include <array>
 #include <cmath>
+#include <string>
 #include <numbers>
 
 namespace kysppc
@@ -246,6 +248,46 @@ bool GuiInput::handleLifecycleEvent(uint32_t type)
 
 uint32_t GuiInput::checkBasicEvent()
 {
+    // Handle presentation keys on the UI executor, including events posted
+    // by another thread. Never forward their releases to a waiting dialogue.
+    auto& env = preferences.environment;
+    if (!env.directory.empty() && (event_.type == SDL_EVENT_KEY_DOWN || event_.type == SDL_EVENT_KEY_UP)
+        && event_.key.key >= SDLK_F6 && event_.key.key <= SDLK_F10)
+    {
+        if (event_.type == SDL_EVENT_KEY_DOWN && !event_.key.repeat)
+        {
+            constexpr std::array weather{"自動", "晴", "雨", "雪", "霧", "風沙"};
+            constexpr std::array light{"夕照", "白晝", "月夜", "晝夜循環"};
+            std::string notice;
+            switch (event_.key.key)
+            {
+            case SDLK_F6:
+                env.enabled = !env.enabled;
+                notice = env.enabled ? "F6  環境效果 開" : "F6  環境效果 關";
+                break;
+            case SDLK_F7:
+                env.weather = Weather((size_t(env.weather)+1)%weather.size());
+                notice = std::string("F7  天氣 ") + weather[size_t(env.weather)];
+                break;
+            case SDLK_F8:
+                env.light = Sunlight((size_t(env.light)+1)%light.size());
+                notice = std::string("F8  光照 ") + light[size_t(env.light)];
+                break;
+            case SDLK_F9:
+                env.reflections = !env.reflections;
+                notice = env.reflections ? "F9  倒影 開" : "F9  倒影 關";
+                break;
+            case SDLK_F10:
+                env.details = !env.details;
+                notice = env.details ? "F10  場景點綴 開" : "F10  場景點綴 關";
+                break;
+            }
+            if (!env.enabled && event_.key.key != SDLK_F6) notice += "  (F6 開啟環境效果)";
+            render.updateEnvironment(std::move(notice));
+        }
+        event_ = {};
+        return 0;
+    }
 
     // 刷掉无用事件
     SDL_FlushEvent(SDL_EVENT_MOUSE_WHEEL);

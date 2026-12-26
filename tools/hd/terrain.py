@@ -61,6 +61,22 @@ def water_swatch(masters):
     return repeatable(water)*[.85,.82,.9]+[8,12,12]
 
 
+def ground_materials(r, g, b, solid, sid):
+    """Use one DOS palette classification for painting and environment masks."""
+    # The white glint at palette 225 is still part of the water.
+    water = ((b > r + 27) & (b > g + 10)) | ((r==228)&(g==240)&(b==248))
+    ice = (np.abs(r-g) <= 4) & (np.abs(g-b) < 8) & (r >= 140)
+    green = (g > r) & ~water
+    dark = ((r < 125) & ~green & ~water & ~ice) | ((sid >= 37) & (sid <= 71) & ~green)
+    # Small dark flecks in sand use palette 196, also found on soil.
+    # A few flecks should darken the sand grain, never switch materials.
+    sandy = np.all((r[solid]>=120)&(r[solid]<=196)&(r[solid]>g[solid])&(g[solid]>b[solid]))
+    if sandy and np.any(solid) and np.mean(dark[solid])<.05:
+        dark[:] = False
+    sand = ~(water | green | dark | ice)
+    return green, sand, dark, water, ice, sandy
+
+
 class Materials:
     def __init__(self, masters, kits):
         _, _, pond, _ = quadrants(masters / "village-materials.png")
@@ -116,17 +132,7 @@ class Materials:
                 tile = sample(self.floors[sid], (u + 4/18 + i)/repeat, (v + 4/18 + j)/repeat)
                 return rgba(tile * shade, mask * 255)
             return grid(draw, size, period)
-        # The white glint at palette 225 is still part of the water.
-        water = ((b > r + 27) & (b > g + 10)) | ((r==228)&(g==240)&(b==248))
-        ice = (np.abs(r-g) <= 4) & (np.abs(g-b) < 8) & (r >= 140)
-        green = (g > r) & ~water
-        dark = ((r < 125) & ~green & ~water & ~ice) | ((sid >= 37) & (sid <= 71) & ~green)
-        # Small dark flecks in sand use palette 196, also found on soil.
-        # A few flecks should darken the sand grain, never switch materials.
-        sandy = np.all((r[solid]>=120)&(r[solid]<=196)&(r[solid]>g[solid])&(g[solid]>b[solid]))
-        if sandy and np.mean(dark[solid])<.05:
-            dark[:] = False
-        sand = ~(water | green | dark | ice)
+        green, sand, dark, water, ice, sandy = ground_materials(r, g, b, solid, sid)
         weights = []
         for label in (green, sand, dark, water, ice):
             part = label & solid

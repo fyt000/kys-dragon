@@ -61,6 +61,8 @@ public:
     void drawMMap();
     void drawScene();
     void drawScene(const SceneImage& image);
+    void drawSceneView(const SceneImage& image);
+    uint32_t sceneDepthCrc() const;
     void drawSceneWithoutRole();
     void drawSceneWithoutRole(int cx, int cy);
     void drawRoleOnScene();
@@ -140,6 +142,8 @@ public:
     void initializeWindow();
     void initializeSurfaces();
     void captureFrame(SDL_Surface* output);
+    void updateEnvironment(std::string notice = {});
+    Weather currentWeather() const;
     void loadVirtualKeys();
     void loadInterfaceAssets();
     void prepareBattleMap(const BattleSceneImage& scene);
@@ -162,6 +166,8 @@ public:
     void startTextInput(const SDL_Rect& area);
     void stopTextInput();
 private:
+    void drawWorldTiles();
+    void drawWorldLabels();
     TPosition battleCamera{};
     void blitTerrain(int x, int y, bool battle, bool buildings = false);
     void ensureTerrainResolution();

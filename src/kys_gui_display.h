@@ -2,6 +2,7 @@
 #include "kys_presentation_events.h"
 #include <algorithm>
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace kysppc
@@ -19,6 +20,8 @@ struct GuiDisplayState
     std::function<void()> background;
     using ScriptOverlay = std::variant<ScriptTextEvent, ScriptRectangleEvent, ScriptPictureEvent>;
     std::vector<ScriptOverlay> script;
+    std::string environmentNotice;
+    uint64_t environmentNoticeUntil = 0;
     size_t nextId = 0;
     bool painting = false;
     bool frameRequested = true;

@@ -6,7 +6,11 @@
 #include "kys_failure_reporting.h"
 
 #include <SDL3_image/SDL_image.h>
+#include <algorithm>
+#include <array>
 #include <charconv>
+#include <chrono>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -28,6 +32,54 @@ static int positive(std::string_view value)
     return n;
 }
 
+// Pick a populated view without invoking any travel, entrance or event code.
+// The camera may be over an obstacle. There is deliberately no extra actor.
+static SceneImage sceneView(const CampaignData& campaign, int scene)
+{
+    SceneImage result;
+    result.scene = scene;
+    std::memcpy(result.tiles, campaign.sceneTiles[scene], sizeof(result.tiles));
+    std::memcpy(result.objects, campaign.sceneEvents[scene], sizeof(result.objects));
+    const auto& entry = campaign.scenes[scene];
+    std::array<int,16384> frequency{};
+    for (const auto& column : result.tiles[1])
+        for (const int word : column)
+            if (word>0) ++frequency[word/2];
+    int weights[64][64];
+    for (int x=0; x<64; ++x)
+        for (int y=0; y<64; ++y)
+        {
+            const int event=result.tiles[3][x][y];
+            const bool visible=event>=0 && event<200 && result.objects[event][5]>0;
+            const int object=result.tiles[1][x][y]/2;
+            // Hundreds of identical rock or tree cells often enclose the
+            // entire playable area. Prefer open paths and less common props.
+            int weight=result.tiles[0][x][y]>0 ? 2 : 0;
+            if (object>0) weight=frequency[object]>240 ? 0 : frequency[object]>70 ? 3 : 7;
+            weights[x][y]=weight+6*(result.tiles[2][x][y]>0)+64*visible;
+        }
+    int best = -1;
+    for (int x = 3; x < 64; x += 4)
+        for (int y = 3; y < 64; y += 4)
+        {
+            int score = std::max(0, 80-std::abs(x-entry.EntranceX)-std::abs(y-entry.EntranceY));
+            for (int i = 0; i < 64; ++i)
+                for (int j = 0; j < 64; ++j)
+                {
+                    const int u = std::abs((j-y)-(i-x)), v = std::abs((i-x)+(j-y)-3);
+                    if (u>20 || v>21) continue;
+                    score += weights[i][j] * (u<10 && v<10 ? 3 : 1);
+                }
+            if (score>best)
+            {
+                best=score;
+                result.cameraX=x;
+                result.cameraY=y;
+            }
+        }
+    return result;
+}
+
 // One scoped GUI session per requested command. Resources and the decorative
 // clock are independent of earlier shots, window state, audio and player saves.
 class NativeCapture final : public CommandObserver
@@ -36,8 +88,10 @@ public:
     fs::path output;
     std::set<int> steps;
     int width = 1600, height = 900;
-    bool motion = false, itemSheets = false;
+    bool motion = false, itemSheets = false, sceneViews = false;
     std::optional<std::string> artwork;
+    EnvironmentOptions environment;
+    int ambientFrames = 1, interval = 80, benchmarkFrames = 0;
 
     bool selected(int n) const { return steps.empty() || steps.contains(n); }
     bool wantsAnimation(int n) const override { return motion && selected(n); }
@@ -62,6 +116,9 @@ public:
         auto gui = std::make_unique<GuiSession>(game);
         auto& renderer = gui->render;
         gui->setArtwork(artwork);
+        auto sky = environment;
+        if (!sky.directory.empty()) sky.fixedTime = sky.fixedTime.value_or(0);
+        gui->setEnvironment(sky);
         gui->preferences.resolutionX = width;
         gui->preferences.resolutionY = height;
         gui->menus.readFiles();
@@ -72,7 +129,7 @@ public:
         SurfacePtr surface(SDL_CreateSurface(width, height, SDL_PIXELFORMAT_ARGB8888));
         if (!surface) throw std::runtime_error(SDL_GetError());
         std::srand(step); // Presentation-only flashes use visualRandom().
-        auto capture = [&](const std::string& suffix)
+        auto capture = [&](const std::string& suffix, const SceneImage* scene = nullptr)
         {
             const auto name = std::format("{:04}{}.png", step, suffix);
             renderer.captureFrame(surface.get());
@@ -81,9 +138,16 @@ public:
             report << std::format("{{\"file\":\"{}\",\"step\":{},\"tool\":\"{}\",\"location\":{},\"rng\":{},"
                                   "\"width\":{},\"height\":{}", name, step, tool, state.control.location,
                                   state.random, width, height);
-            if (state.control.location == 0)
+            if (scene)
+                report << std::format(",\"sceneView\":{{\"id\":{},\"x\":{},\"y\":{},\"depthCrc\":{}}}",
+                                      scene->scene,scene->cameraX,scene->cameraY,renderer.sceneDepthCrc());
+            else if (state.control.location == 0 && !suffix.starts_with("-items"))
                 report << std::format(",\"world\":{{\"x\":{},\"y\":{},\"player\":{}}}",
                                       state.exploration.worldX, state.exploration.worldY, renderer.worldActorPicture());
+            if (!sky.directory.empty() && (scene || ((state.control.location == 0 || state.control.location == 1)
+                && (suffix.empty() || suffix.starts_with("-ambient")))))
+                report << std::format(",\"environment\":{{\"timeMs\":{},\"weather\":\"{}\",\"light\":\"{}\",\"reflections\":{},\"details\":{}}}",
+                                      *sky.fixedTime,weatherName(renderer.currentWeather()),sunlightName(sky.light),sky.reflections,sky.details);
             report << "}\n";
             if (!report) throw std::runtime_error("Cannot write capture index");
         };
@@ -133,6 +197,51 @@ public:
         }
         renderer.invalidateMap();
         capture("");
+        if (state.control.location==0 || state.control.location==1)
+        {
+            if (benchmarkFrames)
+            {
+                // Measure drawing separately from file encoding and I/O.
+                std::ofstream timings(output / "timings.jsonl", std::ios::app);
+                for (const bool rebuild : {false,true})
+                {
+                    std::vector<double> samples;
+                    for (int n=0; n<benchmarkFrames; ++n)
+                    {
+                        if (rebuild) renderer.invalidateMap();
+                        const auto start = std::chrono::steady_clock::now();
+                        renderer.captureFrame(surface.get());
+                        const auto elapsed = std::chrono::steady_clock::now()-start;
+                        samples.push_back(std::chrono::duration<double,std::milli>(elapsed).count());
+                    }
+                    std::ranges::sort(samples);
+                    timings << std::format("{{\"step\":{},\"rebuild\":{},\"frames\":{},\"medianMs\":{:.3f},\"p95Ms\":{:.3f}}}\n",
+                                           step,rebuild,benchmarkFrames,samples[samples.size()/2],
+                                           samples[(samples.size()*95-1)/100]);
+                }
+                if (!timings) throw std::runtime_error("Cannot write capture timings");
+            }
+            for (int n=1; n<ambientFrames; ++n)
+            {
+                sky.fixedTime = (*sky.fixedTime + interval) % 86400000;
+                gui->setEnvironment(sky);
+                renderer.updateEnvironment();
+                capture(std::format("-ambient-{:04}",n));
+            }
+        }
+        if (sceneViews && state.control.campaignStarted)
+        {
+            sky.fixedTime = environment.fixedTime.value_or(0);
+            gui->setEnvironment(sky);
+            renderer.updateEnvironment();
+            for (int id=0; id<state.campaign.sceneAmount; ++id)
+            {
+                const auto image=sceneView(state.campaign,id);
+                auto layer=renderer.background([&] { renderer.drawSceneView(image); });
+                capture(std::format("-scene-{:03}",id),&image);
+            }
+            sceneViews=false;
+        }
         if (itemSheets && !last)
         {
             // Run the inventory's real lookup (including loose overrides) once
@@ -154,6 +263,7 @@ public:
     {
         if (!last || (!steps.empty() && last < *steps.rbegin()))
             throw std::runtime_error("Requested capture step was not reached");
+        if (sceneViews) throw std::runtime_error("--scene-views needs an active campaign");
         report.close();
         if (!report) throw std::runtime_error("Cannot finish capture index");
     }
@@ -208,15 +318,40 @@ int runDesktopCli(int argc, char** argv)
                     throw std::runtime_error("Capture requires 16:9, up to 7680x4320");
             }
             else if (key == "--motion") observer.motion = options = true;
+            else if (observer.environment.parse(i,argc,argv)) options = true;
+            else if (key == "--ambient-frames" && i + 1 < argc)
+            {
+                observer.ambientFrames = positive(argv[++i]);
+                options = true;
+            }
+            else if (key == "--interval-ms" && i + 1 < argc)
+            {
+                observer.interval = positive(argv[++i]);
+                options = true;
+            }
             else if (key == "--item-sheets") observer.itemSheets = options = true;
+            else if (key == "--scene-views") observer.sceneViews = options = true;
+            else if (key == "--benchmark-frames" && i + 1 < argc)
+            {
+                observer.benchmarkFrames = positive(argv[++i]);
+                if (observer.benchmarkFrames>600) throw std::runtime_error("Limit benchmarks to 600 frames");
+                options = true;
+            }
             else
             {
                 if (key == "--help")
-                    std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion] [--item-sheets] [--hd DIRECTORY | --classic]\n";
+                    std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion] [--item-sheets] [--hd DIRECTORY | --classic] "
+                              << EnvironmentOptions::usage << " [--ambient-frames N --interval-ms N] [--scene-views] [--benchmark-frames N]\n";
                 argv[kept++] = argv[i];
             }
         }
         if (options && observer.output.empty()) throw std::runtime_error("Capture options require --capture NEW_DIRECTORY");
+        observer.environment.validate();
+        if (observer.artwork && observer.artwork->empty() && !observer.environment.directory.empty())
+            throw std::runtime_error("--classic and --biomes cannot be combined");
+        if (observer.ambientFrames > 600 || observer.interval > 86400000 ||
+            (observer.ambientFrames > 1 && observer.environment.directory.empty()))
+            throw std::runtime_error("Use --biomes for 1 to 600 ambient frames, intervals up to 86400000 ms");
         if (!observer.output.empty() && fs::exists(observer.output))
             throw std::runtime_error("--capture needs a new output directory");
         return runCommands(CommandProtocol::Cli, kept, argv, observer.output.empty() ? nullptr : &observer);

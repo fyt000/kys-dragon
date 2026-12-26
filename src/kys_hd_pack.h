@@ -7,6 +7,7 @@
 
 namespace kysppc
 {
+class Environment;
 // Pivots and tile coordinates are logical, relative to the original map point.
 // A record is attached only after checking the original archive bytes.
 struct HdRecord
@@ -85,6 +86,7 @@ public:
         bool operator==(const Placement&) const = default;
     };
     int density = 1;
+    bool usesPalette = false;
     int width{}, height{};
     void configure(int w, int h, int outputWidth);
     void begin(bool animated);
@@ -93,9 +95,11 @@ public:
                   const int16_t (*tiles)[64][64], int originX, int originY, bool scene);
     void finish();
     SDL_Rect render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildings, int16_t* blocks,
-                    const uint8_t* palette, SDL_Rect view, int originX, int originY);
+                    const uint8_t* palette, SDL_Rect view, int originX, int originY,
+                    Environment* environment = nullptr);
 private:
     std::vector<Placement> placements, previous;
     SDL_Rect viewport{};
+    bool decorated = false;
 };
 } // namespace kysppc

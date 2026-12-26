@@ -50,6 +50,12 @@ void GuiSession::frame()
             nextPalette = now + 200;
             render.requestFrame();
         }
+        if (!preferences.environment.directory.empty() && preferences.environment.enabled &&
+            !preferences.environment.fixedTime && now >= nextWeather)
+        {
+            nextWeather = now + 33;
+            render.requestFrame();
+        }
         if (location == 0 && preferences.worldAnimationEnabled > 0 && now >= nextCloud)
         {
             render.advanceClouds();

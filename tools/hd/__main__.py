@@ -66,6 +66,16 @@ def parser():
     review = commands.add_parser("review-fighters",help="compare fighter collections without installing replacements")
     review.add_argument("destination",type=Path)
     review.add_argument("--kits",type=Path,required=True)
+    kit = commands.add_parser("biomes",help="export a standalone environment kit for an HD baseline")
+    kit.add_argument("pack",type=Path)
+    kit.add_argument("destination",type=Path)
+    kit.add_argument("--masters",type=Path,default=Path("assets/masters"))
+    kit.add_argument("--zip",action="store_true")
+    tour = commands.add_parser("review-biomes",help="compare native lighting, weather and scene depth offline")
+    tour.add_argument("kit", type=Path)
+    tour.add_argument("destination", type=Path)
+    tour.add_argument("--cli", type=Path, help="desktop kys_cli executable")
+    tour.add_argument("--movies", action="store_true", help="encode timed SDL sequences with FFmpeg")
     builder = commands.add_parser("bake", help="build from local art inputs")
     builder.add_argument("destination",type=Path)
     builder.add_argument("--kits",type=Path,required=True,help="path to a local Reimagined checkout")
@@ -130,6 +140,9 @@ def bake(data, opts):
 
 def run(opts):
     cmd = opts.command
+    if cmd == "review-biomes":
+        from .environment_review import review
+        return review(opts.game,opts.kit,opts.destination,opts.cli,opts.movies)
     if cmd == "world-atlas":
         from .world_atlas import atlas
         return atlas(opts.game/"resource",opts.numbered,opts.destination)
@@ -166,6 +179,9 @@ def run(opts):
     if cmd == "bake":
         return bake(GameData(opts.game),opts)
     pack = Pack(opts.pack)
+    if cmd == "biomes":
+        from .biome_kit import bake_kit
+        return bake_kit(GameData(opts.game),pack,opts.masters,opts.destination,opts.zip)
     if cmd == "compare-items":
         from .inventory import comparison
         return comparison(GameData(opts.game),pack,opts.destination,historical=opts.original_kys,

@@ -1,4 +1,5 @@
 #include "kys_presenter.h"
+#include "kys_environment.h"
 #include "kys_gui_resources.h"
 #include <algorithm>
 #include <cmath>
@@ -36,7 +37,7 @@ struct Presenter::Impl
     struct Command
     {
         SDL_Rect destination, clip;
-        std::variant<Blit, Glyph, Rectangle, Uint32, SpriteDraw> operation;
+        std::variant<Blit, Glyph, Rectangle, Uint32, SpriteDraw, Environment*> operation;
     };
     std::vector<Command> commands;
     std::map<std::pair<TTF_Font*, int>, FontHandle> fonts;
@@ -103,6 +104,10 @@ struct Presenter::Impl
             else if (const auto* draw = std::get_if<SpriteDraw>(&command.operation))
             {
                 executeSprite(*draw, target, sx, sy);
+            }
+            else if (auto* effect = std::get_if<Environment*>(&command.operation))
+            {
+                (*effect)->paint(target, sx, sy);
             }
             else if (const auto* color = std::get_if<Uint32>(&command.operation))
             {
@@ -194,6 +199,10 @@ bool Presenter::fill(SDL_Surface* target, const SDL_Rect* rect, Uint32 color)
 }
 void Presenter::rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed)
 { impl_->commands.push_back({ rect, impl_->bounds(), Impl::Rectangle{ inside, frame, alpha, framed } }); }
+void Presenter::environment(Environment& effect)
+{
+    if (effect.active()) impl_->commands.push_back({ {}, impl_->bounds(), &effect });
+}
 void Presenter::sprite(SpriteDraw draw, SDL_Surface* target)
 {
     if (!impl_->screen || target != impl_->screen->get())

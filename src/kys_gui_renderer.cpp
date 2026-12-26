@@ -270,6 +270,10 @@ void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
         const auto x = (2 * dy - dx) / 36 + (world ? view.state.exploration.worldX : battleCamera.x);
         const auto y = (2 * dy + dx) / 36 + (world ? view.state.exploration.worldY : battleCamera.y);
         draw.hd = gui->hd.sample(*draw.sprite, x, y, world || &pictures == &gui->wSprites);
+        if (world && gui->environment.collectingWorld())
+            gui->environment.place(draw);
+        if (&pictures == &gui->sSprites && draw.blocks && !draw.terrain && gui->environment.active())
+            gui->environment.player(draw);
     }
     std::memcpy(draw.palette.data(), palette, draw.palette.size());
     gui->presenter.sprite(std::move(draw), target);
@@ -580,11 +584,13 @@ void GuiRenderer::refreshPalette()
         return;
     }
     SDL_SetPaletteColors(gui->palette, colors, 0, 256);
-    gui->mapDirty = true;
+    if (!gui->hd.enabled() || gui->terrain.usesPalette) gui->mapDirty = true;
+    gui->environment.paletteChanged();
 }
 
 void GuiRenderer::invalidateMap()
 {
+    gui->environment.invalidate();
     gui->presenter.clear(gui->surfaces().screen);
     gui->mapDirty = true;
 }
@@ -774,7 +780,23 @@ void GuiRenderer::captureFrame(SDL_Surface* output)
     SDL_FillSurfaceRect(output, nullptr, 0xff000000);
     repaint();
     gui->presenter.execute(output);
+    gui->hd.trim();
 }
+
+void GuiRenderer::updateEnvironment(std::string notice)
+{
+    const bool active = gui->environment.active();
+    gui->environment.setOptions(preferences.environment);
+    if (active != gui->environment.active()) invalidateMap();
+    if (!notice.empty())
+    {
+        display.environmentNotice = std::move(notice);
+        display.environmentNoticeUntil = SDL_GetTicks() + 1600;
+    }
+    requestFrame();
+}
+
+Weather GuiRenderer::currentWeather() const { return gui->environment.weather(); }
 
 void GuiRenderer::loadVirtualKeys()
 {
@@ -789,6 +811,9 @@ void GuiRenderer::loadVirtualKeys()
 void GuiRenderer::loadInterfaceAssets()
 {
     gui->hd.open(view.content.appPath, preferences.artwork);
+    if (!preferences.environment.directory.empty() && !gui->hd.enabled())
+        throw std::runtime_error("A biome kit requires HD artwork");
+    gui->environment.open(preferences.environment);
     constexpr size_t paletteByteCount = 256 * 3;
     readFileInto(std::as_writable_bytes(std::span{gui->aCol}.first(paletteByteCount)), view.content.appPath + "resource/mmap.col");
     memcpy(gui->aCol1, gui->aCol, 768);
@@ -1298,6 +1323,17 @@ void GuiRenderer::repaint()
     else
     {
         redraw();
+        // Only keyboard changes set a notice. Keep it behind script text and
+        // menus, and out of native captures and scripted background frames.
+        const int location = view.state.control.location;
+        if ((location == 0 || location == 1) && SDL_GetTicks() < display.environmentNoticeUntil)
+        {
+            const auto& text = display.environmentNotice;
+            const int width = drawLength(text) * 10 + 20;
+            const int x = (screenWidth() - width) / 2;
+            drawRectangleWithoutFrame(gui->surfaces().screen, x, 12, width, 30, 0x101b21, 78);
+            drawShadowText(text, x+10, 16, 0xffe6b3, 0x0a1013);
+        }
     }
     paintScriptOverlays();
     for (const auto& layer : display.layers)
@@ -1366,8 +1402,30 @@ void GuiRenderer::drawMMap()
     {
         return;
     }
-    gui->presenter.fill(gui->surfaces().screen, nullptr, 0);
+    gui->environment.beginWorld(screenWidth(), screenHeight(), view.state.exploration.worldX,
+                                view.state.exploration.worldY, worldActorPicture());
+    int width=preferences.resolutionX, height=preferences.resolutionY;
+    if (gui->environment.active() && gui->renderer)
+        SDL_GetRenderOutputSize(gui->renderer,&width,&height);
+    if (auto* cached=gui->environment.worldBackdrop(width,height))
+    {
+        // The presenter scales logical destinations once, including a
+        // backdrop that is already at the exact physical output resolution.
+        const SDL_Rect viewport{0,0,screenWidth(),screenHeight()};
+        gui->presenter.blitScaled(cached,nullptr,gui->surfaces().screen,&viewport);
+    }
+    else
+        drawWorldTiles();
+    gui->environment.endWorld();
+    gui->presenter.environment(gui->environment);
+    drawWorldLabels();
+    if (!gui->environment.active()) drawClouds();
+    drawVirtualKey();
+}
 
+void GuiRenderer::drawWorldTiles()
+{
+    gui->presenter.fill(gui->surfaces().screen, nullptr, 0);
     const int maxBuild = 2001;
     TBuildInfo BuildArray[2001];
     int k = 0;
@@ -1439,7 +1497,10 @@ void GuiRenderer::drawMMap()
         TPosition pos = getPositionOnScreen(BuildArray[i].x, BuildArray[i].y, view.state.exploration.worldX, view.state.exploration.worldY);
         drawMPic(BuildArray[i].b, pos.x, pos.y);
     }
+}
 
+void GuiRenderer::drawWorldLabels()
+{
     if (preferences.showSubsceneName != 0)
     {
         for (int snum = 0; snum < view.state.campaign.sceneAmount; snum++)
@@ -1469,9 +1530,6 @@ void GuiRenderer::drawMMap()
             drawTextWithRectNoUpdate(name, nameX, nameY, nameWidth, colColor(5), colColor(7));
         }
     }
-
-    drawClouds();
-    drawVirtualKey();
 }
 
 // ---- 场景绘制 ----
@@ -1497,6 +1555,20 @@ TPosition GuiRenderer::calLtPosOnImageByCenter(int cx, int cy)
 void GuiRenderer::drawScene()
 {
     drawScene(sceneImage());
+}
+
+void GuiRenderer::drawSceneView(const SceneImage& image)
+{
+    // A capture viewpoint has no player. Keep the real events and terrain,
+    // including the same ordering and clipping used by scripted cameras.
+    initialScene(image, 0);
+    drawSceneWithoutRole(image.cameraX, image.cameraY);
+    gui->presenter.environment(gui->environment);
+}
+
+uint32_t GuiRenderer::sceneDepthCrc() const
+{
+    return SDL_crc32(0, gui->blockImg.data(), gui->blockImg.size()*sizeof(gui->blockImg[0]));
 }
 
 void GuiRenderer::drawScene(const SceneImage& image)
@@ -1530,6 +1602,7 @@ void GuiRenderer::drawScene(const SceneImage& image)
             drawRoleOnScene(image, image.cameraX, image.cameraY);
         }
     }
+    gui->presenter.environment(gui->environment);
     drawVirtualKey();
 }
 
@@ -1681,6 +1754,7 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
     {
         gui->terrain.selectTiles(gui->hd.tilesets("scene"), gui->sSprites, image.tiles,
                                  gui->imageWidth / 2, preferences.centerY + 9, true);
+        gui->environment.layout(image.tiles, gui->sSprites);
         gui->terrain.finish();
     }
     else SDL_SetSurfaceClipRect(gui->surfaces().mapGround, nullptr);
@@ -1726,7 +1800,7 @@ void GuiRenderer::initialSceneOnePosition(const SceneImage& image, int x, int y,
     }
 
     // 事件图 (偏移 SData[4])
-    if (image.tiles[3][x][y] >= 0)
+    if (image.tiles[3][x][y] >= 0 && image.tiles[3][x][y] < 200)
     {
         int eventIdx = image.tiles[3][x][y];
         int num = image.objects[eventIdx][5] / 2;
@@ -1851,7 +1925,8 @@ void GuiRenderer::blitTerrain(int x, int y, bool battle, bool buildings)
     if (gui->hd.enabled())
     {
         src = gui->terrain.render(gui->hd, surfaces.mapGround, battle ? surfaces.mapBuildings.get() : nullptr,
-            gui->blockImg.data(), gui->aCol, src, gui->imageWidth / 2, preferences.centerY + 9);
+            gui->blockImg.data(), gui->aCol, src, gui->imageWidth / 2, preferences.centerY + 9,
+            !battle && gui->environment.active() ? &gui->environment : nullptr);
         density = gui->terrain.density;
     }
     gui->blockScreen.x = src.x / density;

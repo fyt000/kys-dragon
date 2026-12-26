@@ -172,6 +172,30 @@ void executeHd(const SpriteDraw& d, SDL_Surface* target, float sx, float sy)
     const auto row = [](SDL_Surface* s, int y) {
         return reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(s->pixels) + y * s->pitch);
     };
+    // A camera move usually redraws thousands of aligned tiles. A source
+    // texel is already one output pixel here, including on a 2x mip page.
+    // Avoid the fractional sampling math without changing alpha or sorting.
+    if (!filter && !d.totalPixels && (d.terrain || (!d.blocks && !d.alpha && !d.shadow && !d.mixAlpha)))
+    {
+        for (int y=y0; y<y1; ++y)
+        {
+            const int v=y-top*h.scale;
+            const auto* src=row(h.image.get(),h.source.y+v)+h.source.x;
+            const auto* mask=h.occlusion ? row(h.occlusion.get(),v) : nullptr;
+            auto* dst=row(target,y);
+            for (int x=x0; x<x1; ++x)
+            {
+                const int u=x-left*h.scale;
+                const uint32_t color=src[u];
+                const int opacity=color>>24;
+                if (!opacity) continue;
+                if (d.blocks && x<d.blockWidth && y<d.blockHeight && (mask ? int(mask[u]&255) : opacity)>=128)
+                    const_cast<int16_t*>(d.blocks)[x*d.blockHeight+y]=int16_t(d.depth);
+                if (!d.depthOnly) dst[x]=opacity==255 ? color : over(color,dst[x],opacity);
+            }
+        }
+        return;
+    }
     int total = 0;
     for (int y = y0; y < y1; ++y)
     {
@@ -198,6 +222,7 @@ void executeHd(const SpriteDraw& d, SDL_Surface* target, float sx, float sy)
                 const int mu = std::min(int(uExact + .5f), h.source.w - 1);
                 if (block && (mask ? int(mask[mu] & 255) : opacity) >= 128)
                     *const_cast<int16_t*>(block) = int16_t(d.depth);
+                if (d.depthOnly) continue;
             }
             else
             {

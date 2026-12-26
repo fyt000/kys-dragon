@@ -1,4 +1,5 @@
 #include "kys_hd_pack.h"
+#include "kys_environment.h"
 #include "kys_assets.h"
 #include <glaze/glaze.hpp>
 #include <algorithm>
@@ -302,12 +303,18 @@ void HdMapCache::finish()
 }
 
 SDL_Rect HdMapCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildings, int16_t* blocks,
-    const uint8_t* palette, SDL_Rect view, int originX, int originY)
+    const uint8_t* palette, SDL_Rect view, int originX, int originY, Environment* environment)
 {
+    // A cached color layer may include the optional aquatic variants even
+    // when the original placements and the camera have not changed.
+    if (decorated != bool(environment) || (environment && !environment->hasScene())) viewport = {};
     if (!viewport.w || view.x < viewport.x || view.y < viewport.y
         || view.x + view.w > viewport.x + width || view.y + view.h > viewport.y + height)
     {
         viewport = {view.x - (width - view.w) / 2, view.y - (height - view.h) / 2, width, height};
+        decorated = environment != nullptr;
+        if (environment) environment->beginScene(width,height,viewport.x-originX,viewport.y-originY);
+        usesPalette = false;
         SDL_FillSurfaceRect(ground, nullptr, 0xff000000);
         if (buildings) SDL_FillSurfaceRect(buildings, nullptr, 0);
         std::fill_n(blocks, size_t(ground->w) * ground->h, buildings ? -1 : 0);
@@ -330,7 +337,10 @@ SDL_Rect HdMapCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildi
             // Include both bounding boxes. A missing replacement still has
             // to show the correctly positioned legacy image at the viewport edge.
             const int adjust = base && base->format == SDL_PIXELFORMAT_INDEX8 ? 1 : 0;
-            if (!(base && visible(p.sprite->anchorX - adjust, p.sprite->anchorY - adjust, base->w, base->h))
+            const bool caster = environment && record && record->height &&
+                visible(record->x + record->height / record->scale,record->y,
+                        (record->width+2*record->height)/record->scale,3*record->height/record->scale);
+            if (!caster && !(base && visible(p.sprite->anchorX - adjust, p.sprite->anchorY - adjust, base->w, base->h))
                 && !(record && (!record->width || visible(record->x, record->y,
                     record->width / record->scale, record->height / record->scale)))
                 && !(p.sheet && visible(p.sheet->art.x, p.sheet->art.y,
@@ -349,12 +359,28 @@ SDL_Rect HdMapCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildi
                 src.y = p.row * src.h;
             }
             if (!draw.hd.image && record) draw.hd = hd.sample(*record, x, y, true);
+            if (!draw.hd.image && adjust && (base->w>1 || base->h>1)) usesPalette = true;
             draw.sprite = p.sprite;
             draw.blocks = p.blocks ? blocks : nullptr;
             draw.depth = p.depth;
+            if (environment)
+            {
+                if (auto replacement = environment->place(draw,x,y,p.layer); replacement.image)
+                {
+                    if (draw.blocks)
+                    {
+                        draw.depthOnly = true;
+                        executeSprite(draw, ground, float(density), float(density));
+                        draw.depthOnly = false;
+                        draw.blocks = nullptr;
+                    }
+                    draw.hd = std::move(replacement);
+                }
+            }
             executeSprite(draw, p.building ? buildings : ground, float(density), float(density));
         }
     }
+    if (environment) environment->beginView(view.x-viewport.x,view.y-viewport.y);
     return {(view.x - viewport.x) * density, (view.y - viewport.y) * density, view.w * density, view.h * density};
 }
 } // namespace kysppc

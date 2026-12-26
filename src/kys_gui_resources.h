@@ -97,6 +97,7 @@ public:
 
     ResourceHandle<SDL_Palette, SDL_DestroyPalette> palette;
     HdPack hd;
+    Environment environment;
     HdMapCache terrain;
     SpriteGroup mSprites, sSprites, wSprites, eSprites, hSprites, cSprites, titleSprites;
     SpriteGroup fSprites[1000];

@@ -35,7 +35,7 @@ struct SpriteDraw
     const int16_t* blocks = nullptr;
     int blockX = 0, blockY = 0, blockWidth = 0, blockHeight = 0;
     int blockScale = 1;
-    bool terrain = false;
+    bool terrain = false, depthOnly = false;
     std::array<uint8_t, 768> palette{ };
 };
 void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float scaleX = 1, float scaleY = 1);

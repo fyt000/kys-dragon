@@ -24,6 +24,40 @@ installation. Pass `--classic` to bypass it. HD binding checks the bank,
 picture ID and original record CRC32. Keep the pack's scale, pivot and
 depth information even if your engine uses different texture pages.
 
+## Optional biome kit
+
+The original-ID baseline is the reusable static layer. Dragon can load a
+second [biome and lighting kit](BIOMES.md) at runtime. The kit supplies
+per-picture materials, light points and masks, repeating surface textures
+and optional detail sprites. It contains no campaign layout or scene rules.
+Use the native pack and the kit together without changing any map IDs.
+
+```powershell
+./build/Release/kys-dragon.exe --mod work/game --hd build/original-ids --biomes output/biomes --light cycle
+./build/Release/kys_cli.exe --mod work/game --run examples/village.jsonl --capture tmp/pond --steps 14 --biomes output/biomes --weather rain --light night --at-ms 2300
+python -B -m tools.hd review-biomes output/biomes output/environment --movies
+```
+
+The CLI and gallery commands above use the installed `work/game/hd`. Use
+`--cli path/to/kys_cli` on `review-biomes` for another desktop build. Its
+gallery compares 15 fixed views under nine settings, then checks every
+subscene against its baseline depth digest and RNG. The optional movie
+encoder needs FFmpeg with libx264. Allow several GB of temporary space.
+The gallery, captures and clips are private inspection material.
+
+The authoring export below needs the local ImageGen studies, transparent
+accent atlas and material originals in `assets/masters`. It reads the cooked
+baseline and original DOS records to register each binding. The ZIP uses a
+fixed file list and excludes authoring inputs and unrelated working files.
+
+```powershell
+python -B -m tools.hd biomes build/original-ids output/biomes --zip
+```
+
+For integration tests with a different kit directory, set `KYS_BIOMES`.
+For other engines the format guide in the ZIP covers all texture channels,
+light coordinates, picture registration and bank-specific lookups.
+
 ## Export for other renderers
 
 ```powershell

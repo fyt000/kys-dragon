@@ -11,6 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.getenv("KYS_BIN", ROOT / "build/Release")).resolve()
 GAME = Path(os.getenv("KYS_GAME", ROOT / "work/game")).resolve()
+BIOMES = Path(os.getenv("KYS_BIOMES", ROOT / "output/biomes")).resolve()
 EXE = ".exe" if os.name == "nt" else ""
 
 
@@ -127,6 +128,53 @@ class ReplayTests(unittest.TestCase):
         self.invoke("--capture", first, expected=1)
         self.invoke("--capture", self.root / "bad", "--size", "0x720", expected=1)
         self.invoke("--capture", self.root / "unreached", "--steps", "4", commands=self.actions[:3], expected=1)
+
+    @unittest.skipUnless((GAME/"hd/pack.json").is_file() and (BIOMES/"biome.json").is_file()
+                         and (BIN/("kys-dragon"+EXE)).is_file(), "Install local HD art and the optional biome kit")
+    def test_environment_is_replayable_and_visual_only(self):
+        route = ROOT/"examples/village.jsonl"
+        folder = self.root/"native"
+        verify = self.root/"verified"
+        common = ["--steps", "14", "--size", "1280x720", "--biomes", BIOMES,
+                  "--weather", "rain", "--light", "night", "--at-ms", "1200",
+                  "--ambient-frames", "3", "--interval-ms", "80"]
+        plain, _ = self.invoke("--run", route)
+        native, _ = self.invoke("--run", route, "--record", self.record, "--capture", folder, *common)
+        self.assertEqual(plain, native)
+        result, _ = self.invoke("--verify", self.record, "--capture", verify, *common)
+        self.assertEqual(result, [{"verified": True, "steps": len(plain)}])
+        for path in folder.iterdir():
+            self.assertEqual(path.read_bytes(), (verify / path.name).read_bytes())
+        frames = list(map(json.loads, (folder/"frames.jsonl").read_text().splitlines()))
+        self.assertEqual([f["environment"]["timeMs"] for f in frames], [1200, 1280, 1360])
+        self.assertEqual({f["rng"] for f in frames}, {plain[13]["state"]["rng_state"]})
+        self.assertEqual(len({(folder/f["file"]).read_bytes() for f in frames}), 3)
+        self.assertTrue(all(f["environment"]["weather"] == "rain" for f in frames))
+        for flag in ("--no-reflections", "--no-details"):
+            altered = self.root/flag[2:]
+            self.invoke("--verify", self.record, "--capture", altered, *common, flag)
+            self.assertNotEqual((folder/"0014.png").read_bytes(), (altered/"0014.png").read_bytes())
+
+    @unittest.skipUnless((GAME/"hd/pack.json").is_file() and (BIOMES/"biome.json").is_file()
+                         and (BIN/("kys-dragon"+EXE)).is_file(), "Install local HD art and the optional biome kit")
+    def test_world_backdrop_and_battle_isolation(self):
+        with_kit, plain = self.root/"weather", self.root/"plain"
+        opts = ["--steps", "6,11", "--size", "1600x900"]
+        baseline, _ = self.invoke("--capture", plain, *opts, commands=self.actions)
+        weather, _ = self.invoke("--capture", with_kit, *opts, "--biomes", BIOMES,
+                                 "--ambient-frames", "2", "--interval-ms", "86400000",
+                                 "--at-ms", "333", "--light", "cycle", commands=self.actions)
+        self.assertEqual(baseline, weather)
+        self.assertNotEqual((plain/"0006.png").read_bytes(), (with_kit/"0006.png").read_bytes())
+        self.assertEqual((with_kit/"0006.png").read_bytes(), (with_kit/"0006-ambient-0001.png").read_bytes())
+        self.assertEqual((plain/"0011.png").read_bytes(), (with_kit/"0011.png").read_bytes())
+        frames = list(map(json.loads, (with_kit/"frames.jsonl").read_text().splitlines()))
+        self.assertEqual(len(frames), 3)
+        self.assertNotIn("environment", frames[-1])
+        for args in (["--classic", "--biomes", BIOMES], ["--light", "night"],
+                     ["--weather", "sun"], ["--ambient-frames", "3"],
+                     ["--biomes", BIOMES, "--at-ms", "-1"]):
+            self.invoke("--capture", self.root/"bad-options", *args, expected=1)
 
     def test_checkpoint_rng_and_isolated_writes(self):
         commands = [*self.actions[:3],

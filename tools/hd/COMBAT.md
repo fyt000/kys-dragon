@@ -73,11 +73,14 @@ Build the native tools with `./build.ps1` and install the dependencies in
 `tools/hd/requirements.txt`. The importer reads the catalog, published
 fighter ZIPs and calibration JSON in the local Reimagined checkout. Add
 `--pixel-kits` when the original pre-HD `fightNNN.zip` files are available.
-Omit it to restrict reuse to evidence within Dragon's own banks.
+Omit it to restrict reuse to evidence within Dragon's own banks. The
+[private Dragon sheets](DRAGON-ART.md) are a separate input. Omit
+`--redraws` to inspect the name-matched and historically verified imports
+alone.
 
 ```powershell
 python -B -m tools.hd review-fighters output/fighters-review --kits path/to/kys-reimagined
-python -B -m tools.hd fighters output/fighters --kits path/to/kys-reimagined --pixel-kits path/to/pixel-art --zip
+python -B -m tools.hd fighters output/fighters --kits path/to/kys-reimagined --pixel-kits path/to/pixel-art --redraws assets/masters/dragon-fighters --zip
 python -B -m tools.hd check output/fighters
 python -B -m tools.hd numbered output/fighters output/fighters-ids --dragon --zip
 ```
@@ -115,7 +118,16 @@ or effect accents.
 * A renamed attack requires a unique match. With `--pixel-kits`, compare
   every RGBA pixel and the one-based `index.ka` pivot of every pre-HD pose
   in all four facings. The normal owner and costume checks still apply.
-  Utility moves are excluded from this search.
+  A utility strip is eligible as an attack only for 王語嫣's single
+  mislabelled action, after matching all forty pictures and pivots.
+* Four 桃 brothers use the same throw as 206. Check every original frame
+  against 206, all four stances against the brother's own archive, and
+  the six stages of each colored trail with a fixed one-pixel correction.
+  小昭 needs a consistent palette substitution over the whole 076 strip
+  and a match for her own stances and the visible slash outside the
+  dagger. Both checks keep the named costume. 毒蛇 and 大蟒蛇 use one
+  physical strip with a fixed five-pixel offset in the historical archive.
+  See `fighter_evidence.py` for the exact eligibility and pixel checks.
 * Where skill labels differ between owners, register a shared strip only
   when every owner's boundaries fit the same physical sequence and the
   pre-HD check proves a single source. Keep this case in the review queue.
@@ -124,6 +136,11 @@ or effect accents.
 * Export both ranges of IDs for proven duplicate strips. The report counts
   these slots separately as `duplicateFrames`. Repeated records stay in
   the archive inventory. They do not grant extra moves.
+* The private redraw pass replaces only registered ranges. It checks the
+  game records, owners and layout before baking. In `matches.json`,
+  `catalogStatus` describes the published candidate and `status` describes
+  the installed coverage. A shared physical strip counts toward coverage
+  once, even when multiple role layouts refer to it.
 
 ## Review and keep notes
 
@@ -133,6 +150,10 @@ python -B -m tools.hd review-combat output/fighters output/combat --kits path/to
 
 Open `output/combat/index.html` locally. Leave the fighter and effect folders
 beside it. The atlas references their cooked images by relative path. Choose
+**Dragon redraws** in the fighter filter to compare new art with the
+original. The timeline identifies body cells, trail IDs, layer order,
+flashes and charge outlines. Each redrawn action has a finding under
+**Check art** with its sources and any costume or weapon caveats. Choose
 **Review queue**, then **Gaps in play** for the most important items. Search
 by name, ID or issue key. Each issue link selects the relevant standing
 pose, move or raw frame range. **Inspect published source poses** is available

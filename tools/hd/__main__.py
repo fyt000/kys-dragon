@@ -70,6 +70,7 @@ def parser():
     fighters.add_argument("destination",type=Path)
     fighters.add_argument("--kits",type=Path,required=True,help="local Reimagined checkout")
     fighters.add_argument("--pixel-kits",type=Path,help="optional pre-HD ZIPs to verify renamed attack strips")
+    fighters.add_argument("--redraws",type=Path,help="local registered PNG sheets and their NNN.json timelines")
     fighters.add_argument("--baker",type=Path,default=Path("build/Release/kys_fighter_baker.exe"))
     fighters.add_argument("--zip",action="store_true")
     effects = commands.add_parser("effects",help="render Dragon EFT frames and optional impact metadata")
@@ -194,7 +195,7 @@ def run(opts):
         return review(GameData(opts.game),opts.kits,opts.destination)
     if cmd == "fighters":
         from .fighter_import import bake_fighters
-        return bake_fighters(GameData(opts.game),opts.kits,opts.destination,opts.baker,opts.zip,opts.pixel_kits)
+        return bake_fighters(GameData(opts.game),opts.kits,opts.destination,opts.baker,opts.zip,opts.pixel_kits,opts.redraws)
     if cmd == "effects":
         from .effects import bake_effects
         return bake_effects(GameData(opts.game),opts.destination,opts.masters,opts.baker,opts.zip)

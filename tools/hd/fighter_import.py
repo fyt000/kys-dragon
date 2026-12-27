@@ -1,17 +1,15 @@
 """Register published fighter poses on Dragon's original WMP and fight IDs."""
 from __future__ import annotations
 
-from io import BytesIO
 from pathlib import Path
-from struct import unpack_from
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 import json
 import math
 import subprocess
 
-from PIL import Image
-
+from .fighter_evidence import EXACT, source_match
+from .fighter_redraw import read_sheets, register_sheet, source_key
 from .fighter_review import STYLE, compare_fighters
 from .fighters import PAINTED_FOR, Role, pivots, role_name, strips
 from .legacy import drawable
@@ -62,38 +60,6 @@ def repeated_strip(raw, counts):
         if proof and all(map(drawable, raw)):
             return proof
     return None
-
-
-def source_match(data, row, actions, start, count, directory):
-    """Check every pre-HD pixel and 1-based pivot in all four directions."""
-    path = directory / f"fight{row['appearance']:03}.zip"
-    if not path.is_file():
-        return {}
-    n = count*4
-    # Some original sect archives were written one slot late. Only try
-    # that alignment after checking the whole duplicated bank, pivots too.
-    if row.get("repeat") == "doubled opening and repeated sequence":
-        start += 1
-    bank = f"fight/{row['head']}"
-    with ZipFile(path) as archive:
-        names = set(archive.namelist())
-        size = 4*sum(length for _,length in actions.values())
-        if ("index.ka" not in names or archive.getinfo("index.ka").file_size != 4*size
-                or len(names) != len(archive.namelist())
-                or {p for p in names if p.endswith(".png")} != {f"{i}.png" for i in range(size)}):
-            return {}
-        anchors = archive.read("index.ka")
-
-        def matches(i, j):
-            source = data.sprite(bank, i)
-            if not source or unpack_from("<hh", anchors, j*4) != (source.x+1, source.y+1):
-                return False
-            with Image.open(BytesIO(archive.read(f"{j}.png"))) as im:
-                return (im.format == "PNG" and im.n_frames == 1 and im.size == source.image.size
-                        and im.convert("RGBA").tobytes() == source.image.tobytes())
-
-        return {key: "all pre-HD pictures and pivots match" for key,(offset,length) in actions.items()
-                if key != 0 and length == count and all(matches(start+i,offset+i) for i in range(n))}
 
 
 def physical_strip(data, row, layouts, actions, contacts, originals):
@@ -242,7 +208,7 @@ def source_pose(actions, mirror, style, face, frame):
     return offset + (face-2 if flip else face)*count + frame, flip
 
 
-def register(data, writer, repo, row, baker, terrain, originals=None):
+def register(data, writer, repo, row, baker, terrain, originals=None, sheet=None):
     head = row["appearance"]
     with ZipFile(repo / "assets/resource/fight" / f"fight{head:03}.zip") as z, TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -252,7 +218,17 @@ def register(data, writer, repo, row, baker, terrain, originals=None):
         mirror = "mirror-x" in z.namelist()
         jobs = {}
         outputs = []
+        # Don't leave superseded donor art in the unpacked distribution.
+        skip = set()
+        if sheet and row["roles"]:
+            counts = row["roles"][0]["frames"]
+            for style,count in enumerate(counts):
+                if str(style) in sheet["moves"]:
+                    start = 4*sum(counts[:style])
+                    skip.update(range(start,start+(8 if row.get("repeat") else 4)*count))
         for bank,sid,style,face,k in prepare(data,row,actions,contact_frames(z,actions),terrain,originals):
+            if (bank=="battle" and sheet and "stance" in sheet) or (bank!="battle" and sid in skip):
+                continue
             pose,flip = source_pose(actions, mirror, style, face, k)
             dx,dy = anchors[pose]
             x,y,feet = poses[pose]
@@ -263,6 +239,9 @@ def register(data, writer, repo, row, baker, terrain, originals=None):
             soles = [[round((fx-x)*scale*(-.5 if flip else .5),3),round((fy-y)*scale*.5,3)]
                      for fx,fy in feet]
             outputs.append((bank,sid,index,soles))
+        if not jobs:
+            row.update(imported=0,scale=scale)
+            return
         for pose in {key[0] for key in jobs}:
             name = f"{pose}.webp"
             (folder/name).write_bytes(z.read(name))
@@ -274,7 +253,7 @@ def register(data, writer, repo, row, baker, terrain, originals=None):
         for bank,sid,index,soles in outputs:
             writer.add_png(bank,sid,(folder/f"{index}.png").read_bytes(),*registered[index],4,"fighters")
             writer.entries[bank][sid]["feet"] = soles
-    row["imported"] = len(outputs)-4
+    row["imported"] = sum(bank!="battle" for bank,_,_,_ in outputs)
     row["scale"] = scale
 
 
@@ -292,36 +271,48 @@ def describe(row):
     return "no published name match"
 
 
-def bake_fighters(data, repo, destination, baker, archive=False, originals=None):
+def bake_fighters(data, repo, destination, baker, archive=False, originals=None, redraws=None):
     if originals is not None and not any(originals.glob("fight???.zip")):
         raise ValueError("Expected pre-HD fighter ZIPs for --pixel-kits")
     writer = Writer(data,destination)
     rows = compare_fighters(data,repo)["rows"]
     terrain = {int(n)//2 for n in data.battles.ravel() if n >= 0}
+    sheets = read_sheets(redraws,rows) if redraws is not None else {}
     for row in rows:
         reason = describe(row)
+        sheet = sheets.get(row["head"])
+        row["catalogStatus"] = row["status"]
+        if row["bank"]:
+            row["sourceKey"] = source_key(data,row)
         layouts = {tuple(r["frames"]) for r in row["roles"]}
         if row["bank"] and len(layouts)==1:
             row["repeat"] = repeated_strip(data.fight(row["head"]),layouts.pop())
         if row["appearance"] is None:
             row.update(reason=reason, imported=0, moves=[])
         else:
-            register(data,writer,repo,row,baker.resolve(),terrain,originals)
-    writer.finish("KYS Dragon · Name-matched fighters")
+            register(data,writer,repo,row,baker.resolve(),terrain,originals,sheet)
+        if sheet:
+            register_sheet(data,writer,row,baker.resolve(),terrain,redraws,sheet)
+        row["status"] = ("original" if "stance" not in row else "stance" if not row["imported"]
+                         else "complete" if row["imported"]==row["slots"] else "partial")
+    writer.finish("KYS Dragon · Fighters with redraws" if redraws is not None else "KYS Dragon · Name-matched fighters")
     pack = Pack(destination)
     checked = pack.check(data)
     if checked["mismatches"]:
         raise ValueError("Source fighter banks changed while packaging")
-    moves = [m for row in rows for m in row["moves"] if "donor" in m]
+    moves = [m for row in rows for m in row["moves"] if "donor" in m or m.get("redraw")]
     matched = [r for r in rows if r["appearance"] is not None]
     summary = dict(sourceBanks=sum(r["bank"] for r in rows), originalFrames=sum(r["slots"] for r in rows),
                    matched=len(matched), differentHead=sum(r["head"]!=r["appearance"] for r in matched),
-                   stances=len(matched)*4, actions=len(moves),
+                   stances=sum(4 for r in rows if "stance" in r), actions=len(moves),
+                   redraws=[r["head"] for r in rows if "redraw" in r],
+                   redrawnActions=sum(bool(m.get("redraw")) for m in moves),
                    retimed=sum(m["count"]!=m["available"] for m in moves),
-                   shared=sum(m["donor"]!=m["style"] for m in moves),
-                    historical=sum(m.get("reuse")=="all pre-HD pictures and pivots match" for m in moves),
-                    sharedLayouts=sum("physical" in r for r in rows),
-                    duplicateFrames=sum(r["imported"]//2 for r in rows if r.get("repeat")),
+                   shared=sum(m.get("donor",m["style"])!=m["style"] for m in moves),
+                   historical=sum(m.get("reuse")==EXACT for m in moves),
+                   costumeVariants=sum("costume stances" in m.get("reuse","") for m in moves),
+                   sharedLayouts=sum("physical" in r for r in rows),
+                   duplicateFrames=sum(r["imported"]//2 for r in rows if r.get("repeat")),
                    animated=sum(bool(r["imported"]) for r in rows),
                    complete=sum(bool(r["imported"]) and r["slots"]==r["imported"] for r in rows),
                    frames=sum(r["imported"] for r in rows),

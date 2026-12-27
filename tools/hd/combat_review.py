@@ -63,7 +63,8 @@ def roster(data, pack, destination, findings, flags, repo, sources):
         n = entry["head"]
         stance = data.battle_start+n*4
         idle = [pair(data,pack,destination,"battle",stance+i) for i in range(4)]
-        moves = [dict(name="站姿",kind="WMP",key="idle",count=1,frames=idle)]
+        redraw = entry.get("redraw")
+        moves = [dict(name="站姿",kind="WMP",key="idle",count=1,frames=idle,redraw=bool(redraw and redraw["stance"]))]
         layouts = {tuple(r["frames"]) for r in entry["roles"]}
         skills = fighter_issues.starting_skills(data,entry["roles"])
         by_style = {m["style"]:m for m in entry["moves"]}
@@ -86,15 +87,22 @@ def roster(data, pack, destination, findings, flags, repo, sources):
                 if reason=="no matching action":
                     m["startingSkills"] = skills.get(style,"")
                     reason = fighter_issues.original_action(m)
-                if "donor" in m:
+                if m.get("redraw"):
+                    reason = f'Dragon redraw · {count} poses per facing'
+                elif "donor" in m:
                     reason = f'{m["available"]} → {count} poses per facing'
                     if m.get("reuse"):
                         reason += " · " + m["reuse"]
                     if "contact" in m:
                         reason += f' · marked pose {m["contact"]}'
                 moves.append(dict(name=report["styles"][style],key=str(style),kind=f"fight{n:03}",
-                                  count=count,frames=frames,native=m.get("donor")==style,
+                                  count=count,frames=frames,native=m.get("donor")==style or bool(m.get("redraw")),
+                                  redraw=bool(m.get("redraw")),
                                   note=reason,poses=m.get("frames",[])))
+                if m.get("redraw"):
+                    moves[-1].update(cells=m["cells"],trails=m.get("trails",{}),
+                                     flash=m.get("flash",{}),behind=m.get("behind",[]),
+                                     outline=m.get("outline",{}))
         if "physical" in entry:
             strip = entry["physical"]
             count = strip["count"]
@@ -105,14 +113,15 @@ def roster(data, pack, destination, findings, flags, repo, sources):
         if any(q["move"]=="raw" for q in row_issues):
             count = max(entry["slots"],max((4*sum(c) for c in layouts),default=0))
             moves.append(dict(name="Raw IDs",kind=f"fight{n:03}",key="raw",count=count,
-                              frames=[action(i) for i in range(count)],single=True,
+                              frames=[action(i) for i in range(count)],single=True,redraw=bool(redraw),
                               note="Original bank order. Empty slots have no drawing in the archive."))
-        status = ("original" if entry["appearance"] is None else "stance" if not entry["imported"]
+        status = ("original" if "stance" not in entry else "stance" if not entry["imported"]
                   else "complete" if entry["imported"]==entry["slots"] else "partial")
         names = list(dict.fromkeys([*entry["names"],*(r["name"] for r in entry["roles"] if r["id"])]))
         fighter = dict(id=n,names=names,source=entry["appearance"],category=status,moves=moves,
-                       raw=entry["slots"],used=entry["imported"],reason=entry.get("reason",""),
-                       roles=[r["id"] for r in entry["roles"]],mirrored=(entry["donor"] or {}).get("mirrored"))
+                        raw=entry["slots"],used=entry["imported"],reason=entry.get("reason",""),
+                        roles=[r["id"] for r in entry["roles"]],redraw=redraw,
+                        mirrored=redraw["mirror"] if redraw else (entry["donor"] or {}).get("mirrored"))
         source_ids = []
         if repo and row_issues:
             if fighter["source"] is not None:

@@ -58,7 +58,13 @@ def issues(row, styles, flags=()):
                           roles=[o["id"] for o in roles],names=row["names"],
                           candidates=row["otherNames"],link="index.html#review/"+key))
 
-    if donor is None:
+    if row.get("redraw"):
+        sheet = row["redraw"]
+        for style in sheet["styles"]:
+            add("redraw","check",f"{styles[style]} · Dragon redraw",
+                (sheet.get("basis","")+" Check ground contacts and trails in all four facings.").strip(),
+                str(style))
+    elif donor is None:
         reason = row["reason"]
         if not roles:
             add("unassigned","inventory","Archive without an R owner",
@@ -84,9 +90,11 @@ def issues(row, styles, flags=()):
     elif len(expected)>1:
         layouts = " / ".join(layout(c,styles) for c in expected)
         if "physical" in row:
-            n = row["physical"]["count"]
+            strip = row["physical"]
+            n = strip["count"]
+            proof = strip["proof"]
             add("layout","check","Shared poses under different R skills",
-                f"{layouts}. Every facing uses {n} poses. All pre-HD pictures and pivots match. Check each owner.",
+                f"{layouts}. Every facing uses {n} poses. {proof[:1].upper()+proof[1:]}. Check each owner.",
                 "raw",0,count-1)
         else:
             add("layout","gap","Conflicting R layouts",
@@ -114,6 +122,8 @@ def issues(row, styles, flags=()):
         start, length = m["start"],m["count"]
         where = (str(m["style"]),start,start+4*length-1)
         style = styles[m["style"]]
+        if m.get("redraw"):
+            continue
         if "donor" not in m:
             if m["fallback"]=="no matching action":
                 add("style","gap",f"{style} · original frames only",
@@ -180,5 +190,8 @@ def register(issue, fighter):
     if issue["first"] is None:
         issue.update(first=move["frames"][0][0],last=move["frames"][-1][0])
     # Original records have a CRC attached. A replacement path is content addressed.
-    body = json.dumps([issue,move["frames"]],sort_keys=True,separators=(",",":"))
+    evidence = [issue,move["frames"]]
+    if issue["kind"]=="redraw":
+        evidence += [fighter["moves"][0]["frames"],fighter["redraw"]["sha256"]]
+    body = json.dumps(evidence,sort_keys=True,separators=(",",":"))
     issue["revision"] = sha256(body.encode()).hexdigest()[:16]

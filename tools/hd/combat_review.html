@@ -47,7 +47,7 @@ summary{cursor:pointer}#published{margin:7px 0;padding:7px 0;border-block:1px so
 <header><div><em>蒼龍逐日</em><h1>Combat atlas</h1></div>
 <nav><button id="fighters">Fighters</button><button id="review">Review queue</button><button id="effects">EFT clips</button><button id="battle">Qingcheng replay</button><a href="../battles/index.html">Battle maps ↗</a></nav></header>
 <main><aside><input id="query" type="search" placeholder="Name or head ID" aria-label="Search">
-<select id="filter" aria-label="Filter by coverage"><option value="">All appearances</option><option value="complete">Full archive</option><option value="partial">Partial archive</option><option value="stance">Standing poses only</option><option value="original">Original only</option><option value="changed">Different head number</option></select>
+<select id="filter" aria-label="Filter by coverage"><option value="">All appearances</option><option value="redraw">Dragon redraws</option><option value="complete">Full archive</option><option value="partial">Partial archive</option><option value="stance">Standing poses only</option><option value="original">Original only</option><option value="changed">Different head number</option></select>
 <select id="queueFilter" aria-label="Review category" hidden><option value="open">Open findings</option><option value="gap">Gaps in play</option><option value="check">Check art</option><option value="timing">Check timing</option><option value="inventory">Archive inventory</option><option value="fix">Marked for repair</option><option value="closed">Reviewed</option><option value="all">All findings</option></select>
 <div id="reviewTools" hidden><a href="fighter-issues.csv" download>Issue CSV</a><button id="saveNotes">Export notes</button><button id="loadNotes">Load notes</button><input id="file" type="file" accept=".json" hidden><small id="reviewInfo"></small></div>
 <small id="total"></small><div id="list"></div></aside>
@@ -306,9 +306,14 @@ function seek(i){
   const [id,raw,hd]=sequence[frame]
   display('classic',raw);display('updated',hd||raw)
   setText('left',move.kind+' / '+id)
-  setText('rightTitle',hd?(tab=='effects'?'Dragon HD':'Reimagined'):raw?'Original in play':tab=='effects'?'Hold':'No source frame')
+  setText('rightTitle',hd?(move.redraw?'Dragon redraw':tab=='effects'?'Dragon HD':'Reimagined'):raw?'Original in play':tab=='effects'?'Hold':'No source frame')
   setText('right',hd?('×'+hd[3]+' · '+hd[1]+', '+hd[2]):'')
   if(move.poses?.length)setText('notes',move.note+' · source pose '+move.poses[frame])
+  if(move.cells){
+    const i=(face*move.count+frame)%move.cells.length
+    const trail=move.trails[i]===undefined?'':' · layer '+move.trails[i]+(move.behind.includes(i)?' behind body':'')
+    setText('notes',move.note+' · body cell '+move.cells[i]+trail+(move.flash[i]?' · flash':'')+(move.outline?.[i]?' · outline':''))
+  }
   if(move.single)setText('notes',move.note+' ID '+id+(raw?'':' · missing original'))
 }
 async function loadStrip(m,animate=false,first=0){
@@ -365,8 +370,10 @@ function choose(item,preferred){
     setText('meta','Raw EFT IDs '+clip.frames[0][0]+'–'+clip.frames.at(-1)[0]+' · baseline art without optional particles')
     facts([['Timeline',clip.count+' frames'],['Peak frame',row.peak+1],['Names',row.names.length]])
   }else{
-    setText('meta',row.source===null?row.reason:'Reimagined '+pad(row.source)+' · '+(row.mirrored?'Mirrored left facings':'Four independent facings'))
-    facts([['WMP poses',row.source===null?'0 / 4':'4 / 4'],['Fight frames',row.used+' / '+row.raw],['Default delay',data.speed+' ms']])
+    const kit=row.source===null?'':'Reimagined '+pad(row.source)
+    const credit=row.redraw?('Dragon · '+row.redraw.cells+' drawings'+(row.redraw.stance?'':' · stance from '+kit)):kit
+    setText('meta',credit?credit+' · '+(row.mirrored?'Mirrored left facings':'Four independent facings'):row.reason)
+    facts([['WMP poses',row.moves[0].frames.filter(s=>s[2]).length+' / 4'],['Fight frames',row.used+' / '+row.raw],['Default delay',data.speed+' ms']])
     for(const m of row.moves)$('moves').append(button(m.name,()=>loadStrip(m,true)))
     const select=document.createElement('select')
     select.id='direction';select.ariaLabel='Facing'
@@ -376,14 +383,14 @@ function choose(item,preferred){
     $('moves').append(select)
   }
   history.replaceState(null,'','#'+tab+'/'+(reviewing?finding.key:row.id))
-  const m=row.moves.find(m=>m.key===preferred&&preferred!==undefined)||row.moves.find(m=>m.native)||
+  const m=row.moves.find(m=>m.key===preferred&&preferred!==undefined)||row.moves.find(m=>m.redraw&&m.cells)||row.moves.find(m=>m.native)||
     row.moves.find(m=>!m.single&&m.count>1&&m.frames[0][2])||row.moves[0]
   loadStrip(m,m.count>1,m.single&&reviewing?finding.first:0)
 }
 function populate(preferred){
   if(tab==='review'){queue(preferred);return}
   const q=$('query').value.trim().toLowerCase(),f=tab=='effects'?'':$('filter').value
-  const result=data[tab].filter(r=>(!f||(f=='changed'?r.source!==null&&r.source!==r.id:r.category==f))&&
+  const result=data[tab].filter(r=>(!f||(f=='redraw'?r.redraw:f=='changed'?r.source!==null&&r.source!==r.id:r.category==f))&&
     (pad(r.id)+' '+r.names.join(' ')+' '+(r.source!=null?pad(r.source):'')).toLowerCase().includes(q))
   $('list').replaceChildren()
   for(const r of result){

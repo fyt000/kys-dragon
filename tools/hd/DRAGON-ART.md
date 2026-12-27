@@ -1,0 +1,149 @@
+# Local Dragon artwork
+
+The working copy at `assets/masters` belongs to the **Dragon** directory
+of the local KYS-Art Subversion repository. Git ignores this directory.
+The native pack, numbered export, review notes, original game data and
+Reimagined checkout each have a separate location. Keep them out of Git.
+
+## Recover a checkout
+
+Run from the Dragon repository root in PowerShell. Use the paths in the
+local KYS-Art installation if it lives on a different drive. Start with
+`info` and `status` for an existing working copy.
+
+```powershell
+$svn = 'D:/KYS-Art/Subversion/bin/svn.exe'
+$url = 'file:///D:/KYS-Art/Repository/Dragon'
+& $svn info assets/masters
+& $svn status assets/masters
+```
+
+When `assets/masters` is missing, check out the current tree. If the
+directory already contains loose artwork, use a different destination and
+compare the two trees before adopting it.
+
+```powershell
+& $svn checkout $url assets/masters
+```
+
+To reproduce the first complete set of registered sheets, use a fresh
+directory and revision 393. Supply the same installed R data, published
+game kits and pre-HD ZIPs used for the original import. The checkout
+contains the Dragon originals and registrations. Those external inputs
+stay in their own collections.
+
+```powershell
+& $svn checkout -r 393 "$url@393" tmp/dragon-art-393
+python -B -m tools.hd fighters tmp/fighters-393 --kits D:/projects/kys-reimagined --pixel-kits D:/projects/kys-cpp/asset-sources/fight-originals/pixel-art --redraws tmp/dragon-art-393/dragon-fighters --zip
+python -B -m tools.hd check tmp/fighters-393
+python -B -m tools.hd numbered tmp/fighters-393 tmp/numbered-393 --dragon --zip
+```
+
+See [combat setup](COMBAT.md) for build requirements, R repair and playback.
+Use a fresh output directory so stale images never appear beside a new
+release. The game reads the native pack. A mod can load the independently
+registered, [numbered PNGs](NUMBERED.md) directly.
+
+## Edit Dragon drawings
+
+Check the working copy for changes and update it before starting an edit.
+Existing paintings and registrations use `svn:needs-lock`. Lock every file
+you will change. For example, an edit of a body sheet also changes the
+corresponding JSON because it records the sheet digest.
+
+```powershell
+& $svn status -u assets/masters
+& $svn update assets/masters
+& $svn lock assets/masters/dragon-fighters/020.png assets/masters/dragon-fighters/020.json -m "Adjust the front-facing grip"
+```
+
+For a new sheet, add only the new PNG, registration and referenced layer
+files. Check the rendered animation in the combat gallery, including all
+four facings and contacts during fast motions. Commit the reviewed paths
+explicitly. A normal commit releases their locks. Use `svn unlock` to
+release an unchanged file. Keep local changes until they have been reviewed.
+
+Reimagined's originals have a separate owner and checkout workflow. Read
+the local KYS-Art `AGENTS.md`. Run the following commands from the
+**Reimagined** worktree for read-only inspection. Use its
+`python -m tools art checkout` workflow before any edit to those originals.
+
+```powershell
+python -m tools art inspect fighter 135 --frame 2
+python -m tools art reference fighter 135 --layers
+```
+
+Read the reference snapshot's `Game/sources.json`. A single sequence can
+switch between base and refined drawings. Follow the per-frame `body`,
+`fx`, `stored`, `storedPivot` and mirror data. Published game WebPs may
+already contain their effects. Adding the same trail to one of those images
+would draw it twice. A replacement sheet contains only the bodies. Keep
+an independently registered copy of each applicable transparent effect.
+Use SVN copy history when bringing over a layer. For example, with a new
+destination directory already under version control, use the exact
+source path and revision listed for the frame.
+
+```powershell
+& $svn copy -r 387 'file:///D:/KYS-Art/Repository/Fighters/135/base/layers/fx/2.png@387' assets/masters/dragon-fighters/NNN/2.png
+```
+
+A white silhouette or rim can encode the donor's hair, hat or weapon.
+Use a body flash or outline for that tick when the costume changes.
+The reusable fighter layers do not change the separate Dragon EFT bank.
+
+## Register a sheet
+
+In `dragon-fighters`, `NNN.png` holds transparent body cells,
+`NNN.json` describes the sheet, and `NNN/ID.png` holds an optional
+transparent trail. Both numbers use the Dragon registration. An effect
+ID is local to its head. These files stay in SVN. The baker outputs
+straight-alpha PNGs with four physical pixels per Dragon logical unit.
+
+* Use version 1, a numeric `head` and the exact canonical `name`. Copy
+  the row's `sourceKey` from the current import's `matches.json` into
+  `source`. It binds the owners, R frame counts, WMP range and checksums
+  of every original picture including its pivot. Investigate changed
+  evidence before recalibrating. Put the SHA-256 of the sheet bytes in
+  `sha256`, in lowercase hexadecimal.
+* Each `cells` entry has a `rect` of left, top, width, height and a
+  `root` of x, y. Give `feet` as a list of zero to two x, y pairs.
+  All coordinates are absolute sheet pixels measured from the top left.
+  An airborne pose has no planted feet and can have a root below its
+  cell. Leave transparent padding around every pose. Alpha values at or
+  below the optional `cutoff` are ignored. Set the sheet's `scale` to
+  output pixels per input pixel. A cell can override it.
+* `moves` uses string keys 0 through 4 in R order. Each move's `cells`
+  lists zero-based body indices, facing by facing. Repeat indices for
+  holds. With `mirror` true, store two facing sequences of the R length.
+  The baker reflects both completed pictures and contacts to make the
+  other two. With `mirror` false, supply all four sequences. The optional
+  `stance` array contains one body index per supplied facing. Omit it to
+  keep the existing named WMP poses. Keep existing imported moves by
+  omitting their keys. Cover every remaining action for this head.
+* Use zero-based tick numbers within the move, across the stored facings.
+  Each `fx` value gives the layer ID, root x, root y and scale for that
+  overlay. Its root is measured in the layer image's own pixels. The body
+  and overlay share the same world origin. List ticks in `behind` to draw
+  the layer beneath the figure. Other layers draw in front. `flash` maps
+  ticks to white intensity from 0 to 255. `outline` maps ticks to four
+  RGBA bytes for a luminous rim around the body. All are optional.
+* Record a human-readable `provenance.basis` for review. Include the
+  motion evidence and any intentional difference between a weapon and
+  its R style. Keep production prompts, source revisions and artwork
+  references private with the recipe.
+
+## Future cross-project review
+
+The private `handoff-r392.json` in SVN r393 indexes the r392 artwork.
+It records the pinned Reimagined Git commit, hashes of published inputs
+and pre-HD archives, owner and move mappings, sheet and registration
+hashes, every FX copy origin, the original-action audit and outstanding
+review notes. It is a historical snapshot. New edits belong in the
+working files and subsequent revisions.
+
+Match names, roles and specific pose ranges before comparing a Dragon
+head with another project. For example, Dragon 020 uses 135 as a motion
+reference. Dragon 141 and Reimagined 141 depict different people. A
+shared gesture does not make the costumes interchangeable. Keep the
+Dragon timeline and coordinate conversion available when reviewing
+layers for reuse. The two projects retain their own export workflows.

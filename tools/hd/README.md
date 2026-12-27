@@ -63,10 +63,13 @@ light coordinates, picture registration and bank-specific lookups.
 [Combat art and review](COMBAT.md) covers the name-matched fighter import,
 the separate Dragon EFT bake, the private issue queue and the native replay
 comparison. Add `--battle-biomes` with a biome kit to light WMP terrain.
+The full fighter bake below uses pre-HD evidence and the [local SVN
+drawings](DRAGON-ART.md). For a published-kits-only comparison, omit
+`--pixel-kits` and `--redraws` and use a separate output directory.
 
 ```powershell
 python -B -m tools.hd review-battles work/game/hd output/biomes output/battles
-python -B -m tools.hd fighters output/fighters --kits path/to/kys-reimagined --zip
+python -B -m tools.hd fighters output/fighters --kits path/to/kys-reimagined --pixel-kits path/to/pixel-art --redraws assets/masters/dragon-fighters --zip
 python -B -m tools.hd effects output/vfx --zip
 python -B -m tools.hd review-combat output/fighters output/combat --vfx output/vfx --kits path/to/kys-reimagined
 ```
@@ -114,6 +117,10 @@ python -B -m unittest discover -s tests -v
   percentage is for that example only.
 
 ## Rebuild from local sources
+
+See [Dragon art checkout and recovery](DRAGON-ART.md) for the local SVN
+working copy and [combat pack instructions](COMBAT.md) for registering
+new fighter poses on the existing IDs.
 
 The repository contains tools and tests. The working masters, published
 Reimagined kit archives, game data and cooked outputs stay local. The full

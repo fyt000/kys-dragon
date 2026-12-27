@@ -11,6 +11,7 @@
 #include "filefunc.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -19,6 +20,7 @@
 #include <format>
 #include <numbers>
 #include <stdexcept>
+#include <type_traits>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -230,7 +232,7 @@ void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
     {
         return;
     }
-    if (gui->hd.enabled() && (target == gui->surfaces().mapGround || target == gui->surfaces().mapBuildings))
+    if (gui->hd.hasBase() && (target == gui->surfaces().mapGround || target == gui->surfaces().mapBuildings))
     {
         const bool building = target == gui->surfaces().mapBuildings;
         gui->terrain.add({&pictures[num], px, py, depth, building, blocks != nullptr, building ? 1 : 0});
@@ -257,9 +259,9 @@ void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
     draw.terrain = target != gui->surfaces().screen;
     draw.blockWidth = draw.terrain ? target->w : widthW;
     draw.blockHeight = draw.terrain ? target->h : heightW;
-    if (gui->hd.enabled())
+    if (gui->hd.hasBase() || draw.sprite->hd)
     {
-        if (blocks && !draw.terrain)
+        if (blocks && !draw.terrain && gui->hd.hasBase())
         {
             draw.blockScale = gui->terrain.density;
             draw.blockWidth = gui->surfaces().mapGround->w;
@@ -274,6 +276,14 @@ void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
             gui->environment.place(draw);
         if (&pictures == &gui->sSprites && draw.blocks && !draw.terrain && gui->environment.active())
             gui->environment.player(draw);
+        if (draw.blocks && !draw.terrain && draw.hd.image && draw.sprite->hd)
+        {
+            const auto& art = *draw.sprite->hd;
+            if (preferences.environment.battles && art.feet)
+                gui->environment.fighter(draw);
+            if (&pictures == &gui->eSprites && preferences.combat.extras && art.accent)
+                draw.accent = &*art.accent;
+        }
     }
     if (!draw.hd.image)
     {
@@ -589,7 +599,7 @@ void GuiRenderer::refreshPalette()
         return;
     }
     SDL_SetPaletteColors(gui->palette, colors, 0, 256);
-    if (!gui->hd.enabled() || gui->terrain.usesPalette) gui->mapDirty = true;
+    if (!gui->hd.hasBase() || gui->terrain.usesPalette) gui->mapDirty = true;
     gui->environment.paletteChanged();
 }
 
@@ -656,16 +666,16 @@ void GuiRenderer::advanceSceneAnimation()
 void GuiRenderer::prepareBattleAssets(const BattleStartedEvent& started)
 {
     gui->presenter.clear(gui->surfaces().screen);
-    for (auto& sprites : gui->fSprites)
-    {
-        sprites.clear();
-    }
+    // Captures prepare successive action and effect snapshots. Keep only
+    // banks shared by the current roster instead of decoding them per event.
+    std::array<bool, std::extent_v<decltype(gui->fSprites)>> used{};
     gui->bHead.assign(started.progress ? started.scene.actors.size() : 0, nullptr);
     gui->progressHeads.assign(gui->bHead.size(), -1);
     for (size_t actor = 0; actor < started.scene.actors.size(); ++actor)
     {
         const int head = started.scene.actors[actor].role.HeadNum;
         if (head < 0 || head >= int(std::size(gui->fSprites))) continue;
+        used[head] = true;
         if (started.progress)
         {
             gui->progressHeads[actor] = head;
@@ -680,12 +690,14 @@ void GuiRenderer::prepareBattleAssets(const BattleStartedEvent& started)
                 drawHeadPic(head, 0, 0, gui->bHead[actor]);
             }
         }
-        const auto path = std::format("{}fight/fight{:03d}", view.content.appPath, head);
         if (gui->fSprites[head].empty())
         {
+            const auto path = std::format("{}fight/fight{:03d}", view.content.appPath, head);
             gui->fSprites[head] = loadSprites(path + ".idx", path + ".grp", gui->palette, &gui->hd, "fight/" + std::to_string(head));
         }
     }
+    for (size_t i=0; i<used.size(); ++i)
+        if (!used[i]) gui->fSprites[i].clear();
 }
 
 void GuiRenderer::initializeWindow()
@@ -764,13 +776,18 @@ void GuiRenderer::ensureTerrainResolution()
         if (gui->renderer) SDL_GetRenderOutputSize(gui->renderer, &outputWidth, &outputHeight);
         outputWidth = std::max(outputWidth, outputHeight * screenWidth() / screenHeight());
         const auto next = std::clamp((outputWidth + screenWidth()-1)/screenWidth(), 2, 4);
-        if (gui->surfaces().mapGround && next == gui->terrain.density) return;
-        invalidateMap();
-        gui->surfaces().mapBuildings.reset();
-        gui->terrain.configure(screenWidth(), screenHeight(), outputWidth);
-        gui->hd.setDensity(gui->terrain.density);
-        w = gui->terrain.width * gui->terrain.density;
-        h = gui->terrain.height * gui->terrain.density;
+        gui->hd.setDensity(next);
+        // A standalone combat pack still filters its sprites for the display.
+        // Keep the classic map dimensions and 1:1 depth coordinates in that case.
+        if (gui->surfaces().mapGround && (!gui->hd.hasBase() || next == gui->terrain.density)) return;
+        if (gui->hd.hasBase())
+        {
+            invalidateMap();
+            gui->surfaces().mapBuildings.reset();
+            gui->terrain.configure(screenWidth(), screenHeight(), outputWidth);
+            w = gui->terrain.width * gui->terrain.density;
+            h = gui->terrain.height * gui->terrain.density;
+        }
     }
     gui->surfaces().mapGround = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
     if (!gui->surfaces().mapGround)
@@ -815,8 +832,9 @@ void GuiRenderer::loadVirtualKeys()
 
 void GuiRenderer::loadInterfaceAssets()
 {
-    gui->hd.open(view.content.appPath, preferences.artwork);
-    if (!preferences.environment.directory.empty() && !gui->hd.enabled())
+    gui->hd.open(view.content.appPath, preferences.artwork, preferences.combat,
+                 view.content.beginBattleRolePic, view.content.itemBeginPic);
+    if (!preferences.environment.directory.empty() && !gui->hd.hasBase())
         throw std::runtime_error("A biome kit requires HD artwork");
     gui->environment.open(preferences.environment);
     constexpr size_t paletteByteCount = 256 * 3;
@@ -996,7 +1014,7 @@ void GuiRenderer::initialSPic(int num, int px, int py, int areaX, int areaY, int
         num = 0;
         py -= 50;
     }
-    if (gui->hd.enabled())
+    if (gui->hd.hasBase())
     {
         gui->terrain.add({&gui->sSprites[num], px, py, depth, false, needBlock != 0, layer});
         return;
@@ -1024,7 +1042,7 @@ void GuiRenderer::drawHeadPic(int num, int px, int py)
 bool GuiRenderer::drawHdPortrait(int num, int x, int y, SDL_Surface* target, int shadow,
     int alpha, uint32_t mixColor, int mixAlpha)
 {
-    if (!gui->hd.enabled() || num < 0 || !target) return false;
+    if (!gui->hd.hasBase() || num < 0 || !target) return false;
     ensurePortraits();
     if (num >= gui->hPicAmount || !gui->hSprites[num].hd || !gui->hd.sample(gui->hSprites[num]).image) return false;
     drawSprite((const char*)gui->aCol1, num, x, y, gui->hSprites, nullptr, target, shadow, alpha,
@@ -1331,7 +1349,8 @@ void GuiRenderer::repaint()
         // Only keyboard changes set a notice. Keep it behind script text and
         // menus, and out of native captures and scripted background frames.
         const int location = view.state.control.location;
-        if ((location == 0 || location == 1) && SDL_GetTicks() < display.environmentNoticeUntil)
+        if ((location == 0 || location == 1 || (location==2 && preferences.environment.battles)) &&
+            SDL_GetTicks() < display.environmentNoticeUntil)
         {
             const auto& text = display.environmentNotice;
             const int width = drawLength(text) * 10 + 20;
@@ -1650,7 +1669,7 @@ void GuiRenderer::drawRoleOnScene(const SceneImage& image, int cx, int cy)
     const int foot = pos.y - image.tiles[4][image.x][image.y];
     const int depth = calBlock(image.x, image.y);
     int alpha = 100;
-    if (gui->hd.enabled() && image.event < 0 && size_t(pic) < gui->sSprites.size() && gui->sSprites[pic].hd)
+    if (gui->hd.hasBase() && image.event < 0 && size_t(pic) < gui->sSprites.size() && gui->sSprites[pic].hd)
     {
         // A foreground sill can cover the feet. If the torso also disappears
         // behind a wall, reveal just the obstructed part of the moving actor.
@@ -1715,7 +1734,7 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
     // depth. Repainting over the previous object leaves ghosts when it moves.
     SDL_Rect bounds{ 0, 0, gui->imageWidth, gui->imageHeight }, region{ x1, y1, w, h };
     SDL_GetRectIntersection(&bounds, &region, &region);
-    if (gui->hd.enabled()) gui->terrain.begin(onlyvisible != 0);
+    if (gui->hd.hasBase()) gui->terrain.begin(onlyvisible != 0);
     else
     {
         SDL_SetSurfaceClipRect(gui->surfaces().mapGround, &region);
@@ -1727,7 +1746,7 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
 
     // HD expansion already collected the non-raised ground once. Keep the
     // original second pass in classic mode, including its exact depth writes.
-    const bool needGround = !gui->hd.enabled() || preferences.expandGround == 0;
+    const bool needGround = !gui->hd.hasBase() || preferences.expandGround == 0;
     for (int i1 = 0; needGround && i1 < 64; i1++)
     {
         for (int i2 = 0; i2 < 64; i2++)
@@ -1755,7 +1774,7 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
         }
     }
 
-    if (gui->hd.enabled())
+    if (gui->hd.hasBase())
     {
         gui->terrain.selectTiles(gui->hd.tilesets("scene"), gui->sSprites, image.tiles,
                                  gui->imageWidth / 2, preferences.centerY + 9, true);
@@ -1892,7 +1911,7 @@ void GuiRenderer::expandGroundOnImg(SDL_Surface* img, const int16_t (&ground)[64
 
     // Clamp only the material lookup. The visual apron has no actors, events,
     // collision cells or depth writes outside the original 64x64 map.
-    const int pad = gui->hd.enabled() ? gui->terrain.width / 72 + gui->terrain.height / 36 + 2 : 0;
+    const int pad = gui->hd.hasBase() ? gui->terrain.width / 72 + gui->terrain.height / 36 + 2 : 0;
     for (int x = -pad; x <= 63 + pad; x++)
     {
         for (int y = -pad; y <= 63 + pad; y++)
@@ -1927,16 +1946,16 @@ void GuiRenderer::blitTerrain(int x, int y, bool battle, bool buildings)
     SDL_Rect dst = { 0, 0, src.w, src.h };
     auto& surfaces = gui->surfaces();
     int density = 1;
-    if (gui->hd.enabled())
+    if (gui->hd.hasBase())
     {
         src = gui->terrain.render(gui->hd, surfaces.mapGround, battle ? surfaces.mapBuildings.get() : nullptr,
             gui->blockImg.data(), gui->aCol, src, gui->imageWidth / 2, preferences.centerY + 9,
-            !battle && gui->environment.active() ? &gui->environment : nullptr);
+            (!battle || preferences.environment.battles) && gui->environment.active() ? &gui->environment : nullptr);
         density = gui->terrain.density;
     }
     gui->blockScreen.x = src.x / density;
     gui->blockScreen.y = src.y / density;
-    gui->presenter.blitScaled(buildings ? surfaces.mapBuildings.get() : surfaces.mapGround.get(), &src, surfaces.screen, &dst, gui->hd.enabled());
+    gui->presenter.blitScaled(buildings ? surfaces.mapBuildings.get() : surfaces.mapGround.get(), &src, surfaces.screen, &dst, gui->hd.hasBase());
 }
 
 // ---- 战场绘制 ----
@@ -2070,7 +2089,7 @@ void GuiRenderer::initialBFieldImage(const BattleMapImage& map)
     gui->activeScene = -1;
     gui->mapDirty = false;
     gui->battleSnapshotPrepared = false;
-    if (gui->hd.enabled()) gui->terrain.begin(false);
+    if (gui->hd.hasBase()) gui->terrain.begin(false);
     else
     {
         gui->presenter.fill(gui->surfaces().mapGround, nullptr, 0);
@@ -2092,10 +2111,11 @@ void GuiRenderer::initialBFieldImage(const BattleMapImage& map)
             }
         }
     }
-    if (gui->hd.enabled())
+    if (gui->hd.hasBase())
     {
         gui->terrain.selectTiles(gui->hd.tilesets("battle"), gui->wSprites, map.tiles,
                               gui->imageWidth / 2, preferences.centerY + 9, false);
+        if (preferences.environment.battles) gui->environment.layout(map.tiles,gui->wSprites,true);
         gui->terrain.finish();
     }
 }
@@ -2135,6 +2155,9 @@ void GuiRenderer::loadBfieldPart(int cx, int cy, int noBuild)
     if (noBuild == 0)
     {
         loadBFieldPart2(lt.x, lt.y, 0);
+        // Both terrain planes are complete. Keep sprites, HP, targeting,
+        // delayed effect cells and progress bars outside the weather pass.
+        if (preferences.environment.battles) gui->presenter.environment(gui->environment);
     }
 }
 

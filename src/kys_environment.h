@@ -15,12 +15,12 @@ struct EnvironmentOptions
     std::string directory;
     Weather weather = Weather::Auto;
     Sunlight light = Sunlight::Golden;
-    bool enabled = true, reflections = true, details = true;
+    bool enabled = true, reflections = true, details = true, battles = false;
     std::optional<uint64_t> fixedTime;
     bool parse(int& index, int argc, char** argv);
     void validate() const;
     static constexpr const char* usage = "[--biomes DIRECTORY [--weather auto|clear|rain|snow|mist|dust] "
-        "[--light golden|day|night|cycle] [--no-reflections] [--no-details] [--at-ms N]]";
+        "[--light golden|day|night|cycle] [--no-reflections] [--no-details] [--battle-biomes] [--at-ms N]]";
 };
 
 std::string_view weatherName(Weather weather);
@@ -43,13 +43,14 @@ public:
     SDL_Surface* worldBackdrop(int width, int height) const;
     void endWorld();
     bool collectingWorld() const;
-    void layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites);
+    void layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle=false);
     void beginScene(int width, int height, int originX, int originY);
     bool hasScene() const;
     void beginView(int x, int y);
     // A returned replacement affects color only. The original draw still owns depth.
     HdSample place(const SpriteDraw& draw, int tileX = -1, int tileY = -1, int layer = -1);
     void player(const SpriteDraw& draw);
+    void fighter(SpriteDraw& draw);
     void paint(SDL_Surface* target, float sx, float sy);
     Weather weather() const;
 private:

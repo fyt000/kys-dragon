@@ -80,6 +80,41 @@ static SceneImage sceneView(const CampaignData& campaign, int scene)
     return result;
 }
 
+// Use the original deployment coordinates to frame each layout. The four
+// unused Dragon layouts still get a camera over the open part of the map.
+static BattleSceneImage battleView(const GameContent& content, int id)
+{
+    const int start=id ? content.battleFieldOffsets.at(id-1) : 0;
+    const int end=content.battleFieldOffsets.at(id);
+    if (start<0 || end<start || (start|end)&1 || size_t(end-start)<sizeof(BattleMapImage) ||
+        size_t(end/2)>content.battleFields.size())
+        throw std::runtime_error(std::format("Invalid WMP layout {}",id));
+    const auto* ground=content.battleFields.data()+start/2;
+    const auto* buildings=ground+4096;
+    int64_t sx=0,sy=0,n=0;
+    auto add=[&](int x,int y) {
+        if (unsigned(x)>=64 || unsigned(y)>=64 || (!x && !y)) return;
+        sx+=x;
+        sy+=y;
+        ++n;
+    };
+    for (const auto& war : content.battles)
+        if (war.BFieldNum==id)
+        {
+            for (int i=0;i<6;++i) add(war.TeamX[i],war.TeamY[i]);
+            for (int i=0;i<20;++i)
+                if (war.Enemy[i]>=0) add(war.EnemyX[i],war.EnemyY[i]);
+        }
+    if (!n)
+        for (int i=0;i<4096;++i)
+            if (ground[i]>0 && buildings[i]<=0) add(i/64,i%64);
+    BattleSceneImage scene;
+    scene.map=id;
+    scene.cameraX=n ? int((sx+n/2)/n) : 32;
+    scene.cameraY=n ? int((sy+n/2)/n) : 32;
+    return scene;
+}
+
 // Ordinary captures run in isolation. A route explicitly keeps the same
 // renderer across commands so movement, cold decodes and cache hits are visible.
 class NativeCapture final : public CommandObserver
@@ -88,8 +123,9 @@ public:
     fs::path output;
     std::set<int> steps;
     int width = 1600, height = 900;
-    bool motion = false, itemSheets = false, sceneViews = false, route = false;
+    bool motion = false, itemSheets = false, sceneViews = false, battleViews = false, route = false;
     std::optional<std::string> artwork;
+    CombatArtwork combat;
     EnvironmentOptions environment;
     int ambientFrames = 1, interval = 80, benchmarkFrames = 0;
 
@@ -118,7 +154,7 @@ public:
         if (!gui)
         {
             gui = std::make_unique<GuiSession>(game);
-            gui->setArtwork(artwork);
+            gui->setArtwork(artwork, combat);
             gui->setEnvironment(sky);
             gui->preferences.resolutionX = width;
             gui->preferences.resolutionY = height;
@@ -132,7 +168,8 @@ public:
         }
         auto& renderer = gui->render;
         std::srand(step); // Presentation-only flashes use visualRandom().
-        auto capture = [&](const std::string& suffix, const SceneImage* scene = nullptr)
+        auto capture = [&](const std::string& suffix, const SceneImage* scene = nullptr,
+                           const BattleSceneImage* battle = nullptr)
         {
             const auto name = std::format("{:04}{}.png", step, suffix);
             const auto start = std::chrono::steady_clock::now();
@@ -148,11 +185,17 @@ public:
             if (scene)
                 report << std::format(",\"sceneView\":{{\"id\":{},\"x\":{},\"y\":{},\"depthCrc\":{}}}",
                                       scene->scene,scene->cameraX,scene->cameraY,renderer.sceneDepthCrc());
-            else if (state.control.location == 0 && !suffix.starts_with("-items"))
+            else if (battle)
+                report << std::format(",\"battleView\":{{\"id\":{},\"x\":{},\"y\":{},\"depthCrc\":{}}}",
+                                      battle->map,battle->cameraX,battle->cameraY,renderer.sceneDepthCrc());
+            else if (state.control.location == 0 && (suffix.empty() || suffix.starts_with("-ambient")))
                 report << std::format(",\"world\":{{\"x\":{},\"y\":{},\"player\":{}}}",
                                       state.exploration.worldX, state.exploration.worldY, renderer.worldActorPicture());
-            if (!sky.directory.empty() && (scene || ((state.control.location == 0 || state.control.location == 1)
-                && (suffix.empty() || suffix.starts_with("-ambient")))))
+            const bool gameplay=suffix.empty() || suffix.starts_with("-ambient");
+            const bool combat=battle || (gameplay && state.control.location==2) ||
+                              suffix.contains("-fight-") || suffix.contains("-eft");
+            if (!sky.directory.empty() && (scene || (combat && sky.battles) ||
+                (gameplay && (state.control.location==0 || state.control.location==1))))
                 report << std::format(",\"environment\":{{\"timeMs\":{},\"weather\":\"{}\",\"light\":\"{}\",\"reflections\":{},\"details\":{}}}",
                                       *sky.fixedTime,weatherName(renderer.currentWeather()),sunlightName(sky.light),sky.reflections,sky.details);
             report << "}\n";
@@ -240,7 +283,7 @@ public:
                 }
                 if (!timings) throw std::runtime_error("Cannot write capture timings");
             }
-            for (int n=1; state.control.location!=2 && n<ambientFrames; ++n)
+            for (int n=1; (state.control.location!=2 || sky.battles) && n<ambientFrames; ++n)
             {
                 sky.fixedTime = (*sky.fixedTime + interval) % 86400000;
                 gui->setEnvironment(sky);
@@ -260,6 +303,25 @@ public:
                 capture(std::format("-scene-{:03}",id),&image);
             }
             sceneViews=false;
+        }
+        if (battleViews && state.control.campaignStarted)
+        {
+            sky.fixedTime=environment.fixedTime.value_or(0);
+            gui->setEnvironment(sky);
+            renderer.updateEnvironment();
+            if (view.content.battleFieldOffsets.empty())
+                throw std::runtime_error("No battle layouts to capture");
+            renderer.invalidateMap();
+            for (int id=0; id<int(view.content.battleFieldOffsets.size()); ++id)
+            {
+                const auto image=battleView(view.content,id);
+                auto layer=renderer.background([&] {
+                    renderer.prepareBattleMap(image);
+                    renderer.loadBfieldPart(image.cameraX,image.cameraY);
+                });
+                capture(std::format("-battle-{:03}",id),nullptr,&image);
+            }
+            battleViews=false;
         }
         if (itemSheets && !last)
         {
@@ -285,6 +347,7 @@ public:
         if (!last || (!steps.empty() && last < *steps.rbegin()))
             throw std::runtime_error("Requested capture step was not reached");
         if (sceneViews) throw std::runtime_error("--scene-views needs an active campaign");
+        if (battleViews) throw std::runtime_error("--battle-views needs an active campaign");
         report.close();
         if (!report) throw std::runtime_error("Cannot finish capture index");
     }
@@ -343,6 +406,7 @@ int runDesktopCli(int argc, char** argv)
                     throw std::runtime_error("Capture requires 16:9, up to 7680x4320");
             }
             else if (key == "--motion") observer.motion = options = true;
+            else if (observer.combat.parse(i,argc,argv)) options = true;
             else if (observer.environment.parse(i,argc,argv)) options = true;
             else if (key == "--ambient-frames" && i + 1 < argc)
             {
@@ -356,6 +420,7 @@ int runDesktopCli(int argc, char** argv)
             }
             else if (key == "--item-sheets") observer.itemSheets = options = true;
             else if (key == "--scene-views") observer.sceneViews = options = true;
+            else if (key == "--battle-views") observer.battleViews = options = true;
             else if (key == "--benchmark-route") observer.route = options = true;
             else if (key == "--benchmark-frames" && i + 1 < argc)
             {
@@ -367,13 +432,15 @@ int runDesktopCli(int argc, char** argv)
             {
                 if (key == "--help")
                     std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion] [--item-sheets] [--hd DIRECTORY | --classic] "
-                              << EnvironmentOptions::usage << " [--ambient-frames N --interval-ms N] [--scene-views] [--benchmark-frames N | --benchmark-route]\n";
+                              << CombatArtwork::usage << " " << EnvironmentOptions::usage
+                              << " [--ambient-frames N --interval-ms N] [--scene-views] [--battle-views] [--benchmark-frames N | --benchmark-route]\n";
                 argv[kept++] = argv[i];
             }
         }
         if (options && observer.output.empty()) throw std::runtime_error("Capture options require --capture NEW_DIRECTORY");
         observer.environment.validate();
-        if (observer.route && (observer.motion || observer.itemSheets || observer.sceneViews ||
+        observer.combat.validate(observer.artwork);
+        if (observer.route && (observer.motion || observer.itemSheets || observer.sceneViews || observer.battleViews ||
             observer.benchmarkFrames || observer.ambientFrames!=1))
             throw std::runtime_error("Use --benchmark-route with one gameplay frame per selected step");
         if (observer.artwork && observer.artwork->empty() && !observer.environment.directory.empty())

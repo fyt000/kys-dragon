@@ -7,6 +7,13 @@
 namespace kysppc
 {
 struct HdRecord;
+// Optional, per-picture presentation metadata. Positions are relative to
+// the original cell anchor in logical pixels, time is the local clip frame.
+struct EffectAccent
+{
+    int x{}, y{}, radius{}, strength{}, motes{}, age{}, duration{};
+    uint32_t color{}, seed{};
+};
 struct HdSample
 {
     std::shared_ptr<SDL_Surface> image, occlusion;
@@ -40,6 +47,7 @@ struct HdDraw
 struct SpriteDraw : HdDraw
 {
     std::array<uint8_t, 768> palette{ };
+    const EffectAccent* accent = nullptr;
 };
 
 // Rasterize consecutive HD draws in their original order. Independent bands

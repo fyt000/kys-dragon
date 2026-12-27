@@ -43,6 +43,7 @@ bool EnvironmentOptions::parse(int& i, int argc, char** argv)
     else if (arg == "--light") light = option<Sunlight>(next(), lights);
     else if (arg == "--no-reflections") reflections = false;
     else if (arg == "--no-details") details = false;
+    else if (arg == "--battle-biomes") battles = true;
     else if (arg == "--at-ms")
     {
         const auto value = next();
@@ -58,7 +59,7 @@ bool EnvironmentOptions::parse(int& i, int argc, char** argv)
 
 void EnvironmentOptions::validate() const
 {
-    if (directory.empty() && (weather != Weather::Auto || light != Sunlight::Golden || !reflections || !details || fixedTime))
+    if (directory.empty() && (weather != Weather::Auto || light != Sunlight::Golden || !reflections || !details || battles || fixedTime))
         throw std::runtime_error("Select a biome kit using --biomes DIRECTORY");
 }
 
@@ -114,7 +115,7 @@ struct KitIndex
     std::array<int,2> tile{}, lotusPivot{};
     std::vector<std::string> materials;
     std::vector<int> rims;
-    std::vector<Binding> world, scene;
+    std::vector<Binding> world, scene, battle;
 };
 
 } // namespace biome
@@ -169,10 +170,12 @@ struct Kit
     Image rims, masks, relief, lotus, accents;
     std::array<int,256> slots{};
     std::array<int,2> pivot{};
-    std::vector<Binding> world, scene;
-    const Binding* get(const HdRecord* record, bool worldMap) const
+    std::vector<Binding> world, scene, battle;
+    const Binding* get(const HdRecord* record, bool worldMap, bool combat=false) const
     {
-        const auto& bank = worldMap ? world : scene;
+        // Dragon's scenery WMP records share SMP bytes and IDs. A mod may
+        // supply its own WMP table. Both paths check the actual source CRC.
+        const auto& bank = worldMap ? world : combat && !battle.empty() ? battle : scene;
         if (!record || size_t(record->id) >= bank.size()) return nullptr;
         const auto& b = bank[record->id];
         if (b.id < 0 || b.source != record->source) return nullptr;
@@ -256,6 +259,7 @@ struct Kit
         accents = readImage(root+"accents.png",512,512);
         bind(index.world,world,true);
         bind(index.scene,scene,false);
+        bind(index.battle,battle,false);
         fields.load(root+"meadow.png",fields.meadow);
         fields.load(root+"dunes.png",fields.dunes);
         fields.load(root+"powder.png",fields.powder);
@@ -362,7 +366,7 @@ struct Grid
                 const uint32_t seed=visualHash(uint32_t(x)*35969u+uint32_t(y)*571u);
                 const int cx=x+int((seed&255)*spacing/256)-originX;
                 const int cy=y+int(((seed>>8)&255)*spacing/256)-originY;
-                if (cx < -size || cx >= width+size || cy < -size || cy >= height+size) continue;
+                if (cx < -size || cx >= width+size || cy < first-size || cy >= last+size) continue;
                 const int choice=int(seed>>24);
                 if (choice<171)
                     accent(kit,8+int((seed>>18)%6),cx,cy,size+int((seed>>17)%13),Grass);
@@ -862,6 +866,9 @@ struct Region : Grid
                     if (item.rim) strip.rim(kit,item.rim,item.x,item.y);
                 }
             }
+            // The last decoration only reads and writes this band's receivers.
+            // The centers still come from the same absolute grid on both sides.
+            if (details) strip.scatter(kit);
         });
         items.clear();
     }
@@ -869,7 +876,6 @@ struct Region : Grid
     void finish(const Kit& kit)
     {
         rasterize(kit);
-        if (details) scatter(kit);
         // The shoreline metric is |dx|+2|dy|, capped at 255. Compute the
         // same distance in two separable sweeps on bytes, alongside the
         // horizontal and vertical box filters for the shadow penumbra.
@@ -1021,11 +1027,18 @@ struct Environment::Impl
     EnvironmentOptions options;
     Region map;
     PlayerPatch player;
+    struct Fighter
+    {
+        HdSample image;
+        int x{}, y{}, count{};
+        std::array<std::array<float,2>,2> feet{};
+    };
+    std::vector<Fighter> fighters;
     Image backdrop;
     bool captured{}, usesPalette{};
     int viewX{}, viewY{};
     int lastActor = -1;
-    bool ready{}, collecting{};
+    bool ready{}, collecting{}, combat{};
     std::array<const Binding*,64*64> groundIds{};
     explicit Impl(const EnvironmentOptions& settings) : kit(settings.directory), options(settings) {}
 
@@ -1049,6 +1062,7 @@ struct Environment::Impl
     }
 
     Weather climate() const;
+    void contacts(SDL_Surface* target,float sx,float sy,const Daylight& light,const SDL_Rect& clip);
     void render(SDL_Surface* target, float sx, float sy, Weather weather);
     void particles(SDL_Surface* target, float sx, float sy, Weather weather, const Daylight& light);
 };
@@ -1066,7 +1080,8 @@ void Environment::invalidate() { if (impl) impl->ready=false; }
 void Environment::setOptions(const EnvironmentOptions& options)
 {
     if (!impl) return;
-    if (options.enabled != impl->options.enabled || options.details != impl->options.details) invalidate();
+    if (options.enabled != impl->options.enabled || options.details != impl->options.details ||
+        options.battles != impl->options.battles) invalidate();
     impl->options = options;
 }
 
@@ -1079,6 +1094,8 @@ void Environment::beginWorld(int width, int height, int cx, int cy, int actor)
         m.bearing!=shadowBearing(impl->options,true) ||
         m.width!=width*K || m.height!=height*K || m.originX!=ox*K || m.originY!=oy*K;
     impl->lastActor = actor;
+    impl->combat=false;
+    impl->fighters.clear();
     impl->viewX=impl->viewY=0;
     impl->player.draw={};
     if (impl->collecting)
@@ -1106,15 +1123,17 @@ void Environment::endWorld()
 }
 bool Environment::collectingWorld() const { return active() && impl->collecting; }
 
-void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites)
+void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle)
 {
     if (!active()) return;
+    impl->combat=battle;
     for (int i=0; i<64; ++i)
         for (int j=0; j<64; ++j)
         {
             const int word=tiles[0][i][j];
-            impl->groundIds[i*64+j] = word<0 || tiles[4][i][j] || size_t(word/2)>=sprites.size()
-                ? nullptr : impl->kit.get(sprites[word/2].hd,false);
+            // WMP has only the two terrain layers, no SMP elevation field.
+            impl->groundIds[i*64+j] = word<0 || (!battle && tiles[4][i][j]) || size_t(word/2)>=sprites.size()
+                ? nullptr : impl->kit.get(sprites[word/2].hd,false,battle);
         }
 }
 void Environment::beginScene(int width, int height, int originX, int originY)
@@ -1139,6 +1158,7 @@ void Environment::beginView(int x, int y)
     impl->viewX=x*K;
     impl->viewY=y*K;
     impl->player.draw={};
+    impl->fighters.clear();
 }
 
 HdSample Environment::place(const SpriteDraw& draw, int x, int y, int layer)
@@ -1154,7 +1174,7 @@ HdSample Environment::place(const SpriteDraw& draw, int x, int y, int layer)
         return {};
     }
     const auto& kit = impl->kit;
-    const Binding* b = kit.get(draw.sprite->hd,region.world);
+    const Binding* b = kit.get(draw.sprite->hd,region.world,impl->combat);
     const Binding* earth = region.world ? nullptr : impl->cell(x,y);
     if (region.details && b && b->aquatic && earth && earth->pond && layer==1)
     {
@@ -1171,6 +1191,104 @@ void Environment::player(const SpriteDraw& draw)
 {
     if (active() && impl->ready && !impl->map.world) impl->player.draw=draw;
 }
+void Environment::fighter(SpriteDraw& draw)
+{
+    if (!active() || !impl->ready || !impl->combat || impl->map.world || !draw.hd.image ||
+        !draw.sprite || !draw.sprite->hd || !draw.sprite->hd->feet) return;
+    const auto& feet = *draw.sprite->hd->feet;
+    if (feet.size()>2 || !std::ranges::all_of(feet, [](auto foot) {
+        return std::abs(foot[0])<=64 && std::abs(foot[1])<=64;
+    })) return;
+    auto& actor = impl->fighters.emplace_back();
+    actor.image = draw.hd;
+    actor.x = draw.x;
+    actor.y = draw.y;
+    actor.count = int(feet.size());
+    std::copy(feet.begin(),feet.end(),actor.feet.begin());
+    // Preserve the original hit flash and selection highlights.
+    const int night = Daylight(impl->options,Weather::Clear).night;
+    if (night && !draw.mixAlpha)
+    {
+        draw.mixColor = 0xff122559;
+        draw.mixAlpha = night * 23 / 256;
+    }
+}
+
+// The presenter has queued the actors but has not composited them yet.
+// Project onto visible receiving materials only. No depth writes and no
+// mutations of the cached terrain, even for an airborne or overlapping pose.
+void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const Daylight& light,
+                                 const SDL_Rect& clip)
+{
+    for (const auto& actor : fighters)
+    {
+        const auto& im = actor.image;
+        const int w = im.source.w / im.scale, h = im.source.h / im.scale;
+        const auto sample = [&](float x,float y) {
+            int u=int(std::floor((x+im.x)*im.scale)), v=int(std::floor((y+im.y)*im.scale));
+            return unsigned(u)<unsigned(im.source.w) && unsigned(v)<unsigned(im.source.h)
+                ? row(im.image.get(),im.source.y+v)[im.source.x+u] : 0u;
+        };
+        const float bx = map.bearing/8.f, by = (4+std::abs(map.bearing))/32.f;
+        const int reach = std::min(112,std::max(h,im.y));
+        const int l = std::max(clip.x,int((actor.x-std::max(28,im.x)+std::min(0.f,bx)*reach-6)*sx));
+        const int r = std::min(clip.x+clip.w,int((actor.x+std::max(28,w-im.x)+std::max(0.f,bx)*reach+6)*sx));
+        const int t = std::max(clip.y,int((actor.y-28)*sy));
+        const int b = std::min(clip.y+clip.h,int((actor.y+reach+15)*sy));
+        if (t>=b || l>=r) continue;
+        const auto& a = actor.feet[0];
+        const auto& z = actor.feet[1];
+        const float centerX = actor.count==2 ? (a[0]+z[0])*.5f : a[0];
+        const float centerY = actor.count==2 ? (a[1]+z[1])*.5f : a[1];
+        const float slope = actor.count==2 && std::abs(a[0]-z[0])>3 ?
+            std::clamp((a[1]-z[1])/(a[0]-z[0]),-.52f,.52f) : 0.f;
+        for (int y=t; y<b; ++y)
+        {
+            auto* dst = row(target,y);
+            const float dy = (y+.5f)/sy - actor.y;
+            const int iy = viewY+int((y+.5f)*K/sy);
+            for (int x=l; x<r; ++x)
+            {
+                const int ix = viewX+int((x+.5f)*K/sx);
+                if (!map.inside(ix,iy)) continue;
+                const auto& p = map.pixel(ix,iy);
+                if (!ground(p.kind) && p.kind!=Cave) continue;
+                const float dx = (x+.5f)/sx - actor.x;
+                const float foot = centerY + slope*std::clamp(dx-centerX,-14.f,14.f);
+                const float drop = dy-foot;
+                const bool wet = p.kind==Water;
+                if (options.reflections && drop>0 && (wet || p.kind==Floor || (light.rain && p.kind==Paving)))
+                {
+                    const float wobble = wet ? 1.25f*std::sin(dy*.44f+float(light.tick%8000)*.00236f) : 0;
+                    const auto mirror = sample(dx+wobble,foot-drop);
+                    const int power = std::max(0,(wet ? 100 : 49)-int(drop*(wet ? 1.5f : 2.f)));
+                    if (power) dst[x]=blend(dst[x],mirror,(int(mirror>>24)*power)>>8);
+                }
+                // A diffuse patch under the body, with small, sharper occlusion
+                // under each planted sole. In a leap only the diffuse part stays.
+                auto ellipse = [](float u,float v) {
+                    float f=std::max(0.f,1.f-u*u-v*v);
+                    return f*f;
+                };
+                float shade = (actor.count ? 55.f : 34.f)*ellipse((dx-centerX)/21.f,drop/7.f);
+                for (int i=0; i<actor.count; ++i)
+                    shade += 115*ellipse((dx-actor.feet[i][0])/7.f,(dy-actor.feet[i][1])/2.8f);
+                if (!p.shelter && !indoor(p.kind) && light.sun && dy>centerY && dy-centerY<by*reach)
+                {
+                    const float height = (dy-centerY)/by;
+                    const float u=dx-bx*height, v=centerY-height;
+                    const float blur=.65f+height*.028f;
+                    int coverage=2*int(sample(u,v)>>24);
+                    for (int s : {-1,1})
+                        coverage += int(sample(u+s*blur,v)>>24)+int(sample(u,v+s*blur)>>24);
+                    shade += coverage*(light.sun/255.f)*(1-p.shadow/320.f)*.054f;
+                }
+                if (shade>=1) dst[x]=blend(dst[x],0xff0f1520u,std::min(166,int(shade*(wet ? .42f : 1.f))));
+            }
+        }
+    }
+}
+
 void Environment::paint(SDL_Surface* target,float sx,float sy)
 {
     if (!active() || !impl->ready || !target || target->format!=SDL_PIXELFORMAT_ARGB8888) return;
@@ -1634,6 +1752,10 @@ void Environment::Impl::render(SDL_Surface* target, float sx, float sy, Weather 
     };
     rasterBands(bottom-top,8,[&](int first,int last) {
         for (int y=top+first; y<top+last; ++y) scan(y);
+        // Each band owns its lit rows. Preserve actor order for overlapping
+        // projections without a serial pass over every combatant.
+        if (combat && !fighters.empty())
+            contacts(target,sx,sy,light,SDL_Rect{left,top+first,right-left,last-first});
     });
     particles(target,sx,sy,weather,light);
 }

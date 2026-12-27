@@ -352,6 +352,39 @@ void tileBatchTests()
     }
 }
 
+void accentTests()
+{
+    auto target = surface(64,64);
+    SpriteDraw draw;
+    draw.hd.image.reset(SDL_CreateSurface(2,2,SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+    SDL_FillSurfaceRect(draw.hd.image.get(),nullptr,0);
+    draw.hd.source={0,0,2,2};
+    draw.clip={0,0,32,32};
+    draw.x=draw.y=16;
+    draw.blockWidth=draw.blockHeight=64;
+    draw.blockScale=2;
+    std::array<int16_t,4096> blocks{};
+    std::fill_n(blocks.begin(),32*64,2);
+    draw.blocks=blocks.data();
+    draw.depth=1;
+    const auto before=blocks;
+    EffectAccent light{0,0,10,200,12,3,9,0xffcc44,9};
+    draw.accent=&light;
+    auto paint=[&] {
+        SDL_FillSurfaceRect(target,nullptr,0xff000000);
+        executeSprite(draw,target,2,2);
+        return pixel(target,32,32);
+    };
+    auto shown=paint();
+    check(shown!=0xff000000 && shown==paint(),"Random-access effect light is repeatable");
+    check(pixel(target,31,32)==0xff000000 && blocks==before,"Light stops at foreground depth and never owns it");
+    light.motes=99;
+    check(paint()==0xff000000,"Invalid optional particle count falls back to the unlit sprite");
+    light.motes=12;
+    draw.clip.w=16;
+    check(paint()==0xff000000,"Light respects the sprite clip");
+}
+
 void packTests()
 {
     namespace fs = std::filesystem;
@@ -419,6 +452,49 @@ void packTests()
     sheet.rules[0].row = 0;
     sheet.art.image = "art/test/missing.png";
     check(run(1) == 0xff804020, "Missing optional page falls back to base");
+
+    // Two roots may store a different PNG at the same relative path.
+    const auto overlay=root/"combat";
+    fs::create_directories(overlay/"fight/8");
+    fs::create_directories(overlay/"art/test");
+    fs::create_directories(overlay/"battle");
+    fs::create_directories(overlay/"eft");
+    std::ofstream(overlay/"pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"fight/8":1,"battle":1,"eft":1}})";
+    for (std::string bank : {"fight/8","battle","eft"})
+        std::ofstream(overlay/bank/"index.json") << R"({"version":1,"bank":")" << bank <<
+            R"(","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","packIndex":55,"source":)" << crc << "}]}";
+    SDL_FillSurfaceRect(base,nullptr,0xff123456);
+    check(IMG_SavePNG(base,(overlay/"art/test/base.png").string().c_str()),"Write overlay page");
+    HdPack layers;
+    layers.open("",root.string(),{overlay.string(),overlay.string(),true},2,3);
+    SpriteGroup scene(3),fight(3),battle(3),vfx(3);
+    layers.bind("scene",ends,bytes,scene);
+    layers.bind("fight/8",ends,bytes,fight);
+    layers.bind("battle",ends,bytes,battle);
+    layers.bind("eft",ends,bytes,vfx);
+    check(!battle[1].hd,"Fighter WMP pack cannot overwrite scenery below the stance range");
+    auto plain=layers.sample(scene[1]), actor=layers.sample(fight[1]), flash=layers.sample(vfx[1]);
+    check(plain.image && actor.image && flash.image && pixel(plain.image.get(),0,0)==0xff804020 &&
+          pixel(actor.image.get(),0,0)==0xff123456 && pixel(flash.image.get(),0,0)==0xff123456,
+          "The loader owns the art root and isolates overlay and base cache paths");
+    SpriteGroup changed(3);
+    layers.bind("fight/8",ends,{1,9,3},changed);
+    check(!changed[1].hd,"Stale fighter CRC preserves a mod's original action");
+
+    std::ofstream(overlay/"pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"battle":1}})";
+    HdPack standing;
+    standing.open((root/"no-base").string()+"/",std::nullopt,{overlay.string()},1,2);
+    SpriteGroup idle(3);
+    standing.bind("battle",ends,bytes,idle);
+    check(standing.enabled() && !standing.hasBase() && idle[1].hd,"WMP stances can be mounted independently");
+    bool rejected=false;
+    try
+    {
+        HdPack invalid;
+        invalid.open("",root.string(),{overlay.string()},2,3);
+    }
+    catch (const std::runtime_error&) { rejected=true; }
+    check(rejected,"An unrelated WMP tile does not constitute a fighter pack");
 }
 
 int main()
@@ -427,6 +503,7 @@ int main()
     {
         pixelTests();
         replacementPixels();
+        accentTests();
         tileBatchTests();
         packTests();
         std::cout << "Rendering pixel and frame-command checks passed\n";

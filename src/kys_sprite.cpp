@@ -443,13 +443,82 @@ std::shared_ptr<SDL_Surface> halfSizeArgb(SDL_Surface* image)
     return out;
 }
 
+// Optional light and ballistic sparks. Evaluate the requested frame directly
+// so a single-frame capture and a continuous replay give the same pixels.
+static void paintAccent(const SpriteDraw& d, SDL_Surface* target, SDL_Rect clip, float sx, float sy, bool sparks)
+{
+    const auto& a = *d.accent;
+    if (a.radius < 1 || a.radius > 96 || a.strength < 1 || a.strength > 255 ||
+        a.motes < 0 || a.motes > 32 || a.age < 0 || a.age >= a.duration || a.duration > 512 ||
+        a.x < -512 || a.x > 512 || a.y < -512 || a.y > 512 || a.color > 0xffffffu || !d.blocks) return;
+    const int x0 = std::max(clip.x,int(std::round(d.clip.x*sx)));
+    const int y0 = std::max(clip.y,int(std::round(d.clip.y*sy)));
+    const int x1 = std::min(clip.x+clip.w,int(std::round((d.clip.x+d.clip.w)*sx)));
+    const int y1 = std::min(clip.y+clip.h,int(std::round((d.clip.y+d.clip.h)*sy)));
+    const float bx = d.blockScale / sx, by = d.blockScale / sy;
+    auto spot = [&](float cx,float cy,float radius,float power,uint32_t color) {
+        const int l=std::max(x0,int(std::floor((cx-radius)*sx)));
+        const int r=std::min(x1,int(std::ceil((cx+radius)*sx)));
+        const int t=std::max(y0,int(std::floor((cy-radius)*sy)));
+        const int b=std::min(y1,int(std::ceil((cy+radius)*sy)));
+        const float inv=1.f/(radius*radius);
+        for (int y=t; y<b; ++y)
+        {
+            int v=int((y+.5f)*by)+d.blockY*d.blockScale;
+            if (unsigned(v)>=unsigned(d.blockHeight)) continue;
+            auto* row=reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(target->pixels)+target->pitch*y);
+            float dv=(y+.5f)/sy-cy;
+            for (int x=l; x<r; ++x)
+            {
+                const float du=(x+.5f)/sx-cx;
+                const float falloff=1.f-(du*du+dv*dv)*inv;
+                if (falloff<=0) continue;
+                int u=int((x+.5f)*bx)+d.blockX*d.blockScale;
+                if (unsigned(u)>=unsigned(d.blockWidth) || d.blocks[u*d.blockHeight+v]>d.depth) continue;
+                const int strength=int(power*falloff*falloff*falloff);
+                auto pixel=row[x];
+                for (int shift : {0,8,16})
+                {
+                    const int base=(pixel>>shift)&255;
+                    const int tint=(color>>shift)&255;
+                    pixel+=uint32_t((255-base)*tint*strength>>16)<<shift;
+                }
+                row[x]=pixel;
+            }
+        }
+    };
+    const float cx=float(d.x+a.x),cy=float(d.y+a.y);
+    if (!sparks)
+    {
+        spot(cx,cy,float(a.radius),float(a.strength),a.color);
+        return;
+    }
+    const float life=(a.age+.5f)/a.duration;
+    const auto pale=0x7f7f7fu+((a.color&0xfefefeu)>>1);
+    // Phyllotactic spacing gives reproducible spread without RNG state.
+    for (int i=0; i<a.motes; ++i)
+    {
+        const float phase=(a.seed%251)*.613f+i*2.39996f;
+        const float velocity=(.58f+.17f*(i%5))*a.radius;
+        const float dx=std::cos(phase)*velocity,dy=(std::sin(phase)*.74f-.43f)*velocity;
+        const float x=cx+dx*life,y=cy+dy*life+life*life*velocity*.51f;
+        const float brightness=std::min(242.f,a.strength*3.f)*(1-life*life);
+        const float size=.85f+.24f*(i%4);
+        spot(x,y,size*2.85f,brightness*.31f,a.color);
+        spot(x-dx*.042f,y-dy*.042f,size,brightness*.64f,a.color);
+        spot(x,y,size,brightness,pale);
+    }
+}
+
 void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float sy)
 {
     if (target && draw.hd.image)
     {
         SDL_Rect clip;
         SDL_GetSurfaceClipRect(target,&clip);
+        if (draw.accent) paintAccent(draw,target,clip,sx,sy,false);
         executeHd(draw, target, sx, sy, hdBounds(draw,clip,sx,sy));
+        if (draw.accent) paintAccent(draw,target,clip,sx,sy,true);
         return;
     }
     if (!draw.sprite || !draw.sprite->surface || !target)

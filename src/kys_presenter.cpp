@@ -63,7 +63,7 @@ struct Presenter::Impl
         {
             SDL_Rect clip = scaled(command.clip, sx, sy);
             if (const auto* draw=std::get_if<SpriteDraw>(&command.operation);
-                draw && draw->hd.image && !draw->totalPixels)
+                draw && draw->hd.image && !draw->totalPixels && !draw->accent)
             {
                 tiles.add(*draw,target,clip,sx,sy);
                 continue;

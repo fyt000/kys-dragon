@@ -37,6 +37,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
     return checked([&] {
         bool phoneMode = false;
         std::optional<std::string> artwork;
+        kysppc::CombatArtwork combat;
         kysppc::EnvironmentOptions environment;
         const char* data = nullptr;
         for (int i = 1; i < argc; ++i)
@@ -45,16 +46,19 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
             if (option == "--mod" && i + 1 < argc) data = argv[++i];
             else if (option == "--hd" && i + 1 < argc && !artwork) artwork = argv[++i];
             else if (option == "--classic" && !artwork) artwork = "";
+            else if (combat.parse(i, argc, argv)) continue;
             else if (environment.parse(i, argc, argv)) continue;
             else if (option == "--touch" || option == "phone") phoneMode = true;
-            else throw std::runtime_error(std::string("Usage: kys-dragon [--mod DIRECTORY] [--touch] [--hd DIRECTORY | --classic] ") + environment.usage);
+            else throw std::runtime_error(std::string("Usage: kys-dragon [--mod DIRECTORY] [--touch] [--hd DIRECTORY | --classic] ")
+                                          + combat.usage + " " + environment.usage);
         }
         environment.validate();
+        combat.validate(artwork);
         if (artwork && artwork->empty() && !environment.directory.empty())
             throw std::runtime_error("--classic and --biomes cannot be combined");
         auto* app = new Application{kysppc::createGame(phoneMode, data)};
         *appstate = app;
-        app->ui.setArtwork(artwork);
+        app->ui.setArtwork(artwork, combat);
         app->ui.setEnvironment(environment);
         app->ui.start(phoneMode);
         return SDL_APP_CONTINUE;

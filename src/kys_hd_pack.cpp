@@ -61,50 +61,108 @@ bool validArt(const HdRecord& r)
 }
 }
 
-void HdPack::open(const std::string& mod, const std::optional<std::string>& path)
+bool CombatArtwork::parse(int& i, int argc, char** argv)
 {
+    const std::string_view option(argv[i]);
+    if (option == "--vfx-extras" && !extras) { extras = true; return true; }
+    if (option != "--fighters" && option != "--vfx") return false;
+    auto& dir = option == "--fighters" ? fighters : vfx;
+    if (!dir.empty() || i+1 >= argc || !*argv[i+1] || std::string_view(argv[i+1]).starts_with("--"))
+        throw std::runtime_error(std::string(option) + " requires one pack directory");
+    dir = argv[++i];
+    return true;
+}
+
+void CombatArtwork::validate(const std::optional<std::string>& base) const
+{
+    if (base && base->empty() && (!fighters.empty() || !vfx.empty() || extras))
+        throw std::runtime_error("--classic cannot be combined with combat artwork");
+}
+
+void HdPack::open(const std::string& mod, const std::optional<std::string>& path,
+                  const CombatArtwork& combat, int begin, int end)
+{
+    combat.validate(path);
     if (enabled() || (path && path->empty())) return;
-    auto dir = path.value_or(mod + "hd");
-    if (!dir.ends_with('/') && !dir.ends_with('\\')) dir += '/';
-    HdManifest manifest;
-    if (!readIndex(dir + "pack.json", manifest) || manifest.version != 1
-        || manifest.logicalTile != std::array{36, 18} || manifest.banks.empty())
-    {
-        if (path) throw std::runtime_error("Missing or unsupported HD pack: " + dir);
-        return;
-    }
-    root = std::move(dir);
-    counts = std::move(manifest.banks);
+    firstStance = begin;
+    stanceEnd = end;
+    auto mount = [&](Slot slot, std::string dir, bool required) {
+        if (!dir.ends_with('/') && !dir.ends_with('\\')) dir += '/';
+        HdManifest manifest;
+        if (!readIndex(dir + "pack.json", manifest) || manifest.version != 1
+            || manifest.logicalTile != std::array{36, 18} || manifest.banks.empty())
+        {
+            if (required) throw std::runtime_error("Missing or unsupported HD pack: " + dir);
+            return;
+        }
+        if (slot == Fighters && std::ranges::none_of(manifest.banks, [](const auto& entry) {
+                return entry.first.starts_with("fight/") && entry.second > 0; }))
+        {
+            // A mod can use a standing pose pack before any attack is ready.
+            // Reject a terrain-only WMP pack passed to the wrong switch.
+            HdBank wmp;
+            if (!manifest.banks.contains("battle") || !readIndex(dir + "battle/index.json", wmp)
+                || wmp.version!=1 || wmp.bank!="battle" || int(wmp.sprites.size())!=manifest.banks.at("battle")
+                || std::ranges::none_of(wmp.sprites,[&](const auto& r) {
+                    return r.id>=firstStance && r.id<stanceEnd && validArt(r); }))
+                throw std::runtime_error("No fighter poses in " + dir);
+        }
+        if (slot == Vfx && !manifest.banks.contains("eft"))
+            throw std::runtime_error("No EFT bank in " + dir);
+        packs[slot].root = std::move(dir);
+        packs[slot].counts = std::move(manifest.banks);
+    };
+    mount(Base, path.value_or(mod + "hd"), path.has_value());
+    if (!combat.fighters.empty()) mount(Fighters, combat.fighters, true);
+    if (!combat.vfx.empty()) mount(Vfx, combat.vfx, true);
+    if (combat.extras && !packs[Vfx].counts.contains("eft") && !packs[Base].counts.contains("eft"))
+        throw std::runtime_error("--vfx-extras requires an EFT pack");
 }
 
 void HdPack::bind(const std::string& name, const std::vector<int>& ends, const std::vector<uint8_t>& bytes, SpriteGroup& group)
 {
-    if (!counts.contains(name) || ends.size() != group.size()) return;
-    auto [it, fresh] = indexes.try_emplace(name);
-    if (fresh)
-    {
-        HdBank index;
-        if (!readIndex(root + name + "/index.json", index) || index.version != 1
-            || index.bank != name || int(index.sprites.size()) != counts.at(name)) return;
-        std::ranges::sort(index.sprites, {}, &HdRecord::id);
-        if (std::ranges::adjacent_find(index.sprites, {}, &HdRecord::id) != index.sprites.end()) return;
-        it->second = std::move(index.sprites);
-        sheets[name] = std::move(index.tilesets);
-    }
-    for (const auto& record : it->second)
-    {
-        if (record.id < 0 || record.source > UINT32_MAX || !validArt(record) || size_t(record.id) >= ends.size()) continue;
-        const auto begin = record.id ? ends[record.id - 1] : 0;
-        const auto end = ends[record.id];
-        if (begin >= 0 && end > begin && size_t(end) <= bytes.size()
-            && SDL_crc32(0, bytes.data() + begin, end - begin) == record.source)
-            group[record.id].hd = &record;
-    }
+    if (ends.size() != group.size()) return;
+    auto attach = [&](Slot slot) {
+        auto& pack = packs[slot];
+        if (!pack.counts.contains(name)) return;
+        auto [it, fresh] = pack.indexes.try_emplace(name);
+        if (fresh)
+        {
+            HdBank index;
+            if (!readIndex(pack.root + name + "/index.json", index) || index.version != 1
+                || index.bank != name || int(index.sprites.size()) != pack.counts.at(name)) return;
+            std::ranges::sort(index.sprites, {}, &HdRecord::id);
+            if (std::ranges::adjacent_find(index.sprites, {}, &HdRecord::id) != index.sprites.end()) return;
+            for (auto& record : index.sprites) record.packIndex = slot;
+            it->second = std::move(index.sprites);
+            if (slot == Base)
+            {
+                for (auto& sheet : index.tilesets) sheet.art.packIndex = Base;
+                sheets[name] = std::move(index.tilesets);
+            }
+        }
+        for (const auto& record : it->second)
+        {
+            if (slot == Fighters && name == "battle" && (record.id < firstStance || record.id >= stanceEnd)) continue;
+            if (record.id < 0 || record.source > UINT32_MAX || !validArt(record) || size_t(record.id) >= ends.size()) continue;
+            const auto start = record.id ? ends[record.id - 1] : 0;
+            const auto finish = ends[record.id];
+            if (start >= 0 && finish > start && size_t(finish) <= bytes.size()
+                && SDL_crc32(0, bytes.data() + start, finish - start) == record.source)
+                group[record.id].hd = &record;
+        }
+    };
+    attach(Base);
+    if (name == "battle" || name.starts_with("fight/")) attach(Fighters);
+    if (name == "eft") attach(Vfx);
 }
 
-std::shared_ptr<SDL_Surface> HdPack::load(const std::string& relative, int divisor)
+std::shared_ptr<SDL_Surface> HdPack::load(unsigned slot, const std::string& relative, int divisor)
 {
-    auto [it, fresh] = pages.try_emplace(relative);
+    if (slot >= packs.size()) return {};
+    // A mod may use the same relative filename in independent packs.
+    auto [it, fresh] = slot == Base ? pages.try_emplace(relative)
+                                    : pages.try_emplace(std::to_string(slot) + "/" + relative);
     auto& page = it->second;
     page.access = ++tick;
     if (fresh || page.divisor != divisor)
@@ -113,7 +171,7 @@ std::shared_ptr<SDL_Surface> HdPack::load(const std::string& relative, int divis
         page.image.reset();
         page.divisor = divisor;
         SurfaceHandle input;
-        input = loadSurfaceFromFile(root + relative);
+        input = loadSurfaceFromFile(packs[slot].root + relative);
         if (input && input->w <= 8192 && input->h <= 8192)
         {
             page.image.reset(SDL_ConvertSurface(input, SDL_PIXELFORMAT_ARGB8888), SDL_DestroySurface);
@@ -145,13 +203,13 @@ HdSample HdPack::sample(const HdRecord& r, int mapX, int mapY, bool variants)
     int divisor = 1;
     while (r.scale / (2 * divisor) >= outputDensity) divisor *= 2;
     const int scale = r.scale / divisor;
-    auto image = load(r.image, divisor);
+    auto image = load(r.packIndex, r.image, divisor);
     if (!image || image->w % scale || image->h % scale ||
         (r.width && (image->w * divisor != r.width || image->h * divisor != r.height))) return {};
     SDL_Rect rect{0, 0, image->w, image->h};
     if (variants && !r.grid.empty())
     {
-        auto grid = load(r.grid, divisor);
+        auto grid = load(r.packIndex, r.grid, divisor);
         if (grid && grid->w == rect.w * r.period && grid->h == rect.h * r.period)
         {
             rect.x = (mapX & (r.period - 1)) * rect.w;
@@ -159,7 +217,7 @@ HdSample HdPack::sample(const HdRecord& r, int mapX, int mapY, bool variants)
             image = std::move(grid);
         }
     }
-    auto mask = r.occlusion.empty() ? nullptr : load(r.occlusion, divisor);
+    auto mask = r.occlusion.empty() ? nullptr : load(r.packIndex, r.occlusion, divisor);
     if (mask && (mask->w != rect.w || mask->h != rect.h)) mask.reset();
     return {std::move(image), std::move(mask), rect, r.x, r.y, scale};
 }

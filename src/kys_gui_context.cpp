@@ -41,9 +41,9 @@ void GuiSession::frame()
     const int location = view.state.control.location;
     // Decorative time keeps moving while gameplay waits in a modal. Scripted
     // backgrounds own their snapshots and must retain control of their frames.
-    if ((location == 0 || location == 1) && !display.background)
+    if ((location == 0 || location == 1 || (location==2 && preferences.environment.battles)) && !display.background)
     {
-        if (now >= nextPalette)
+        if (location!=2 && now >= nextPalette)
         {
             if (location == 1 && preferences.sceneAnimationMode > 0) render.advanceSceneAnimation();
             else render.changeCol();

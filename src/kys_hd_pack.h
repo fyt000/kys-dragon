@@ -1,5 +1,6 @@
 #pragma once
 #include "kys_sprite.h"
+#include <array>
 #include <map>
 #include <optional>
 #include <string>
@@ -8,6 +9,14 @@
 namespace kysppc
 {
 class Environment;
+struct CombatArtwork
+{
+    std::string fighters, vfx;
+    bool extras = false;
+    bool parse(int& index, int argc, char** argv);
+    void validate(const std::optional<std::string>& base) const;
+    static constexpr const char* usage = "[--fighters DIRECTORY] [--vfx DIRECTORY] [--vfx-extras]";
+};
 // Pivots and tile coordinates are logical, relative to the original map point.
 // A record is attached only after checking the original archive bytes.
 struct HdRecord
@@ -18,6 +27,9 @@ struct HdRecord
     std::string image, grid, occlusion;
     int period = 1;
     int width = 0, height = 0; // optional physical size, for culling before decoding
+    unsigned packIndex = 0; // assigned by the loader, never taken from disk
+    std::optional<std::vector<std::array<float,2>>> feet;
+    std::optional<EffectAccent> accent;
 };
 
 // Regions describe neighborhoods of original map IDs. A rule changes only
@@ -44,8 +56,10 @@ struct HdTileset
 class HdPack
 {
 public:
-    void open(const std::string& mod, const std::optional<std::string>& path);
-    bool enabled() const { return !root.empty(); }
+    void open(const std::string& mod, const std::optional<std::string>& path,
+              const CombatArtwork& combat = {}, int firstStance = 2553, int stanceEnd = 3501);
+    bool enabled() const { return hasBase() || !packs[Fighters].root.empty() || !packs[Vfx].root.empty(); }
+    bool hasBase() const { return !packs[Base].root.empty(); }
     void setDensity(int density) { outputDensity = density > 0 ? density : 1; }
     void bind(const std::string& bank, const std::vector<int>& ends, const std::vector<uint8_t>& bytes, SpriteGroup& group);
     HdSample sample(const CachedSprite& sprite, int mapX = 0, int mapY = 0, bool variants = false);
@@ -59,15 +73,21 @@ private:
         uint64_t access = 0;
         int divisor = 1;
     };
-    std::string root;
-    std::map<std::string, int> counts;
-    std::map<std::string, std::vector<HdRecord>> indexes;
+    enum Slot { Base, Fighters, Vfx };
+    struct Source
+    {
+        std::string root;
+        std::map<std::string, int> counts;
+        std::map<std::string, std::vector<HdRecord>> indexes;
+    };
+    std::array<Source, 3> packs;
+    int firstStance{}, stanceEnd{};
     std::map<std::string, std::vector<HdTileset>> sheets;
     std::unordered_map<std::string, Page> pages;
     size_t resident = 0;
     int outputDensity = 4;
     uint64_t tick = 0;
-    std::shared_ptr<SDL_Surface> load(const std::string& relative, int divisor);
+    std::shared_ptr<SDL_Surface> load(unsigned slot, const std::string& relative, int divisor);
 };
 
 // The map is authored in a much larger logical space than the display. Keep

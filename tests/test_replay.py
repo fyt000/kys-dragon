@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.getenv("KYS_BIN", ROOT / "build/Release")).resolve()
 GAME = Path(os.getenv("KYS_GAME", ROOT / "work/game")).resolve()
 BIOMES = Path(os.getenv("KYS_BIOMES", ROOT / "output/biomes")).resolve()
+FIGHTERS = Path(os.getenv("KYS_FIGHTERS", ROOT / "output/fighters")).resolve()
+VFX = Path(os.getenv("KYS_VFX", ROOT / "output/vfx")).resolve()
 EXE = ".exe" if os.name == "nt" else ""
 
 
@@ -175,6 +178,86 @@ class ReplayTests(unittest.TestCase):
                      ["--weather", "sun"], ["--ambient-frames", "3"],
                      ["--biomes", BIOMES, "--at-ms", "-1"]):
             self.invoke("--capture", self.root/"bad-options", *args, expected=1)
+
+    @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file(), "Desktop rendering required")
+    def test_incompatible_capture_options(self):
+        for i,args in enumerate((["--classic","--fighters","missing"],["--vfx","--motion"],
+                                 ["--fighters","a","--fighters","b"],["--battle-biomes"],
+                                 ["--benchmark-route","--motion"],["--benchmark-route","--battle-views"],
+                                 ["--classic","--vfx-extras"])):
+            self.invoke("--capture",self.root/str(i),*args,commands=self.actions[:1],expected=1)
+
+    @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
+                         and (BIOMES/"biome.json").is_file() and (FIGHTERS/"pack.json").is_file()
+                         and (VFX/"pack.json").is_file(), "Local combat packs required")
+    def test_combat_layers_preserve_replay(self):
+        common = ["--steps","11","--size","640x360","--motion","--biomes",BIOMES,
+                  "--battle-biomes","--weather","clear","--at-ms","1250"]
+        baseline,_ = self.invoke("--record",self.record,commands=self.actions)
+        keys = ["stock","fighters","eft","extras","repeat"]
+        layers = [[],["--fighters",FIGHTERS],["--vfx",VFX],["--vfx-extras"],[]]
+        logs = []
+        for tag,layer in zip(keys,layers):
+            common.extend(layer)
+            out,_ = self.invoke("--verify",self.record,"--capture",self.root/tag,*common)
+            self.assertEqual(out,[dict(verified=True,steps=len(baseline))])
+            logs.append((self.root/tag/"frames.jsonl").read_bytes())
+        self.assertEqual(len(set(logs)),1)
+        frames = list(map(json.loads,logs[0].splitlines()))
+        self.assertTrue(any("-eft24-" in r["file"] for r in frames))
+        self.assertTrue(any("-fight-" in r["file"] for r in frames))
+        for r in frames:
+            self.assertEqual(r["rng"],baseline[10]["state"]["rng_state"])
+            self.assertEqual(r["environment"]["timeMs"],1250)
+            stock,actors,eft,extras,repeat = [(self.root/k/r["file"]).read_bytes() for k in keys]
+            self.assertNotEqual(stock,actors)
+            self.assertEqual(extras,repeat)
+            self.assertEqual(actors!=eft,"-eft" in r["file"])
+            self.assertEqual(eft!=extras,"-eft" in r["file"])
+
+    @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
+                         and (BIOMES/"biome.json").is_file(), "Local battle maps and biome kit required")
+    def test_map_cameras_and_benchmark_route(self):
+        route = self.root/"route"
+        self.invoke("--steps","8,9,10","--benchmark-route","--size","640x360","--capture",route,
+                    "--run",ROOT/"examples/world.jsonl")
+        timed = list(map(json.loads,(route/"frames.jsonl").read_text().splitlines()))
+        self.assertEqual([r["step"] for r in timed],[8,9,10])
+        self.assertTrue(all(r["drawMs"]>=0 for r in timed))
+        sweeps = []
+        for name,opts in (("base",[]),("biomes",["--biomes",BIOMES,"--battle-biomes","--light","night"])):
+            root = self.root/name
+            self.invoke("--steps","11","--size","640x360","--capture",root,"--battle-views",*opts,commands=self.actions)
+            rows = list(map(json.loads,(root/"frames.jsonl").read_text().splitlines()))
+            self.assertEqual(len(rows),34)
+            self.assertTrue(all(("environment" in r)==bool(opts) for r in rows))
+            views = [r["battleView"] for r in rows[1:]]
+            self.assertEqual([v["id"] for v in views],list(range(33)))
+            sweeps.append(views)
+        self.assertEqual(*sweeps)
+
+    @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (FIGHTERS/"matches.json").is_file()
+                         and (VFX/"pack.json").is_file(), "Local combat overlays required")
+    def test_standalone_combat_packs_leave_classic_maps_intact(self):
+        # No default terrain pack. A fighter-only install must retain the
+        # original map projection, palette and block-coordinate system.
+        mod = self.root/"classic"
+        shutil.copytree(GAME,mod,ignore=shutil.ignore_patterns("hd","*.kys-save"))
+        captures = []
+        for tag,flags in (("original",[]),("cast",["--fighters",FIGHTERS]),("fx",["--vfx",VFX])):
+            dest = self.root/tag
+            run = subprocess.run([BIN/("kys_cli"+EXE),"--mod",mod,"--save-dir",self.root/"slots",
+                                  "--steps","3,6,11","--motion","--capture",dest,"--size","640x360",
+                                  "--run",ROOT/"examples/qingcheng.jsonl",*flags],
+                                 capture_output=True,timeout=45)
+            self.assertEqual(run.returncode,0,run.stderr)
+            captures.append((dest/"frames.jsonl").read_bytes())
+        self.assertEqual(len(set(captures)),1)
+        for row in map(json.loads,captures[0].splitlines()):
+            name = row["file"]
+            orig,cast,fx = [(self.root/tag/name).read_bytes() for tag in ("original","cast","fx")]
+            self.assertEqual(orig!=cast,row["step"]==11,name)
+            self.assertEqual(orig!=fx,"-eft" in name,name)
 
     def test_checkpoint_rng_and_isolated_writes(self):
         commands = [*self.actions[:3],

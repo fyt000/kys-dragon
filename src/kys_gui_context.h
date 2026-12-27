@@ -8,7 +8,11 @@ class GuiSession
 {
 public:
     explicit GuiSession(Game& game);
-    void setArtwork(std::optional<std::string> path) { preferences.artwork = std::move(path); }
+    void setArtwork(std::optional<std::string> path, CombatArtwork combat = {})
+    {
+        preferences.artwork = std::move(path);
+        preferences.combat = std::move(combat);
+    }
     void setEnvironment(EnvironmentOptions options) { preferences.environment = std::move(options); }
     ~GuiSession() { input.tasks().stop(); }
     void initialize(bool phoneMode = false);

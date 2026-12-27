@@ -5,7 +5,9 @@
 #include "rules/growth_state.h"
 #include "rules/rules_internal.h"
 #include <algorithm>
+#include <charconv>
 #include <random>
+#include <stdexcept>
 
 namespace kysppc
 {
@@ -96,6 +98,37 @@ std::vector<RoleNameOverride> dragonRoleNameOverrides()
         {515, "??\xAC\xC3\0\0\0\0\0\0"s, "円珍"},
         {519, "??\xA5\xBB\xC0\x73\xB0\xA8\0\0"s, "坂本龍馬"},
     };
+}
+void setDragonPortraitDefaults(GameContent& content)
+{
+    // A range is valid only when every role has the same packed signature.
+    // Include the padding and damaged glyphs, independent of display names.
+    struct Guard
+    {
+        int first, last, head;
+        std::string_view hex, variant;
+    };
+    static constexpr Guard guards[] = {
+#include "dragon_portraits.inc"
+    };
+    content.rolePortraitOverrides.clear();
+    for (const auto& [first, last, head, hex, variant] : guards)
+    {
+        std::string bytes(sizeof(TRole::Name), '\0');
+        if (first < 0 || first > last || hex.size() != bytes.size()*2)
+            throw std::logic_error("Invalid Dragon portrait guard");
+        for (size_t i = 0; i < bytes.size(); ++i)
+        {
+            unsigned char value{};
+            const char* pair = hex.data() + 2*i;
+            const auto [end, error] = std::from_chars(pair, pair + 2, value, 16);
+            if (error != std::errc{} || end != pair + 2) throw std::logic_error("Invalid Dragon portrait signature");
+            bytes[i] = static_cast<char>(value);
+        }
+        for (int id = first; id <= last; ++id)
+            if (!content.rolePortraitOverrides.try_emplace(id, head, bytes, std::string(variant)).second)
+                throw std::logic_error("Duplicate Dragon portrait guard");
+    }
 }
 }    //namespace mods
 

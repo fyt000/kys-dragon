@@ -499,6 +499,61 @@ void packTests()
     }
     catch (const std::runtime_error&) { rejected=true; }
     check(rejected,"An unrelated WMP tile does not constitute a fighter pack");
+
+    const auto portraits = root/"portraits";
+    fs::create_directories(portraits/"head");
+    fs::create_directories(portraits/"art/test");
+    std::ofstream(portraits/"pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"head":1}})";
+    std::ofstream(portraits/"head/index.json") <<
+        R"({"version":1,"bank":"head","sprites":[{"id":1,"x":0,"y":1,"scale":2,"width":2,"height":2,)"
+        R"("image":"art/test/base.png","portraits":{"ninja":"art/test/face.png","large":"art/test/large.png",)"
+        R"("missing":"art/test/missing.png","escape":"art/test/../../../art/test/base.png"},"source":)"
+        << crc << "}]}";
+    check(IMG_SavePNG(base, (portraits/"art/test/base.png").string().c_str()), "Write portrait");
+    check(IMG_SavePNG(variant, (portraits/"art/test/large.png").string().c_str()), "Write oversized portrait");
+    SDL_FillSurfaceRect(base, nullptr, 0xff765432);
+    check(IMG_SavePNG(base, (portraits/"art/test/face.png").string().c_str()), "Write named portrait");
+    auto verifyFaces = [&](HdPack& hd) {
+        hd.setDensity(2);
+        SpriteGroup heads(3);
+        hd.bind("head", ends, bytes, heads);
+        check(heads[1].hd && !heads[0].hd, "Attach a head bank by its original index");
+        auto original = hd.sample(heads[1]);
+        auto face = hd.sample(*heads[1].hd, 0, 0, false, "ninja");
+        check(original.image && face.image && pixel(original.image.get(),0,0)==0xff123456
+              && pixel(face.image.get(),0,0)==0xff765432 && face.scale==2 && face.y==1,
+              "A role variant shares the numbered geometry but has its own artwork");
+        for (auto key : {"unknown", "missing", "escape", "large"})
+            check(!hd.sample(*heads[1].hd, 0, 0, false, key).image,
+                  "Refuse an invalid portrait and leave fallback to the caller");
+        SpriteGroup stale(3);
+        hd.bind("head", ends, {1,9,3}, stale);
+        check(!stale[1].hd, "A changed hdgrp record disables its numbered and alternate faces together");
+    };
+    const auto mod = root.string()+"/";
+    HdPack automatic;
+    automatic.open(mod, std::nullopt);
+    check(automatic.enabled() && !automatic.hasBase(), "Auto-mount a standalone portrait directory");
+    verifyFaces(automatic);
+    HdPack explicitBase;
+    explicitBase.open(mod, root.string());
+    SpriteGroup noHeads(3);
+    explicitBase.bind("head", ends, bytes, noHeads);
+    check(!noHeads[1].hd, "Explicit HD selection suppresses automatic portrait discovery");
+    CombatArtwork selection;
+    selection.portraits = portraits.string();
+    HdPack explicitFaces;
+    explicitFaces.open(mod, root.string(), selection);
+    verifyFaces(explicitFaces);
+    rejected = false;
+    try { selection.validate(std::string{}); }
+    catch (const std::runtime_error&) { rejected=true; }
+    check(rejected, "Classic mode must reject explicit portrait art");
+    rejected = false;
+    selection.portraits = root.string();
+    try { HdPack wrongBank; wrongBank.open(mod, std::nullopt, selection); }
+    catch (const std::runtime_error&) { rejected=true; }
+    check(rejected, "An explicit portrait pack needs a head bank");
 }
 
 void dragonHiddenWeapon()

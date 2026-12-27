@@ -42,7 +42,8 @@ public:
 struct SurfaceResources
 {
     SurfaceHandle titleLabels, screen, mapGround, mapBuildings, overview, virtualKeyU, virtualKeyD, virtualKeyL, virtualKeyR, virtualKeyA, virtualKeyB;
-    SpriteCache headSurface, itemSurface;
+    SpriteCache itemSurface;
+    std::map<int, SurfaceHandle> headSurface;
     std::map<std::string, SurfaceHandle> images;
 };
 
@@ -93,7 +94,7 @@ public:
     TPosition blockScreen;
 
     int mPicAmount = 0, sPicAmount = 0, bPicAmount = 0;
-    int ePicAmount = 0, cPicAmount = 0, hPicAmount = 0;
+    int ePicAmount = 0, cPicAmount = 0;
 
     ResourceHandle<SDL_Palette, SDL_DestroyPalette> palette;
     HdPack hd;
@@ -102,8 +103,8 @@ public:
     SpriteGroup mSprites, sSprites, wSprites, eSprites, hSprites, cSprites, titleSprites;
     SpriteGroup fSprites[1000];
 
-    std::vector<SDL_Surface*> bHead; // Borrows from surfaces().headSurface.
-    std::vector<int> progressHeads;
+    bool packedNinja = false, looseYouJu = false, packedInnkeeper = false;
+    std::vector<std::pair<int, std::string>> progressHeads;
 
     std::vector<TCloud> cloud;
 

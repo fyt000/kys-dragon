@@ -63,7 +63,12 @@ struct RoleProgressEvent
     bool acknowledge = true;
 };
 struct PartySkillEffectEvent { PartySkill skill; int recipient; TRole role; int amount, injury; };
-struct DialogueEvent { std::string text; int head = -1, mode = 0; };
+struct DialogueEvent
+{
+    std::string text;
+    int head = -1, mode = 0;
+    int script = -1, talk = -1; // Only literal opcode 1 has source coordinates.
+};
 struct ScriptInstructionEvent { int script, pc, opcode; };
 struct SceneRefreshEvent {};
 struct SceneEnteredEvent { int scene; };

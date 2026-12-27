@@ -19,8 +19,9 @@ python -B -m tools.hd check build/original-ids
 python -B -m tools.hd stage build/original-ids
 ```
 
-Staging installs a copy in `work/game/hd` and refuses to overwrite an existing
-installation. Pass `--classic` to bypass it. HD binding checks the bank,
+Staging installs a head-only [portrait pack](../../docs/dragon-r-portraits.md)
+in `work/game/portraits` and other packs in `work/game/hd`. It refuses to
+overwrite an existing installation. Pass `--classic` to bypass HD art. Binding checks the bank,
 picture ID and original record CRC32. Keep the pack's scale, pivot and
 depth information even if your engine uses different texture pages.
 

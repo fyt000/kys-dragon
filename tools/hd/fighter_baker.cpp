@@ -133,9 +133,14 @@ struct Job
         return mask;
     }
 
-    void render(int id, const SDL_Surface* sheet)
+    void render(int id, const SDL_Surface* sheet, bool portrait)
     {
         SurfaceHandle raw, effect, target;
+        if (portrait)
+        {
+            raw = load("input" + std::to_string(pose), 8192);
+            sheet = raw;
+        }
         if (sheet)
         {
             body.image = sheet;
@@ -150,7 +155,9 @@ struct Job
             body.image = raw;
             body.rect = {0,0,raw->w,raw->h};
         }
-        SDL_Rect bounds = body.bounds(sheet!=nullptr);
+        // Portraits share one 60-unit square. Their registration point is
+        // the center of the bottom edge, including any intentional padding.
+        SDL_Rect bounds = portrait ? SDL_Rect{-30,-60,60,60} : body.bounds(sheet!=nullptr);
         if (outline[3])
         {
             bounds.x-=3;
@@ -221,19 +228,25 @@ struct Job
 int main(int argc, char** argv)
 {
     SurfaceHandle sheet;
+    const bool portraits = argc==2 && std::string(argv[1])=="--portraits";
     if (argc==2 && std::string(argv[1])=="--sheet")
     {
         try { sheet=load("sheet.png",8192); }
         catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
     }
-    else if (argc!=1) return 1;
+    else if (argc!=1 && !portraits) return 1;
     std::vector<Job> jobs;
     Job job;
     while (std::cin >> job.pose)
     {
         auto& b=job.body;
         if (!(std::cin >> b.x >> b.y >> b.scale >> job.mirror) || job.pose<0 || !b.valid()) return 1;
-        if (sheet)
+        if (portraits)
+        {
+            if (!(std::cin >> b.rect.x >> b.rect.y >> b.rect.w >> b.rect.h >> b.cutoff)
+                || b.cutoff<0 || b.cutoff>254) return 1;
+        }
+        else if (sheet)
         {
             auto& t=job.trail;
             for (auto& c : job.outline)
@@ -249,7 +262,7 @@ int main(int argc, char** argv)
     rasterBands(int(jobs.size()), 4, [&](int begin, int end) {
         for (int i = begin; i < end; ++i)
         {
-            try { jobs[i].render(i,sheet); }
+            try { jobs[i].render(i,sheet,portraits); }
             catch (const std::exception& e) { jobs[i].error = e.what(); }
         }
     });

@@ -4,6 +4,7 @@
 #include "kys_gui_context.h"
 #include "kys_presentation.h"
 #include "kys_failure_reporting.h"
+#include "mods/dragon_portraits.h"
 
 #include <SDL3_image/SDL_image.h>
 #include <algorithm>
@@ -124,7 +125,7 @@ public:
     std::set<int> steps;
     int width = 1600, height = 900;
     bool motion = false, playback = false, bmp = false;
-    bool itemSheets = false, sceneViews = false, battleViews = false, route = false;
+    bool itemSheets = false, portraitSheets = false, sceneViews = false, battleViews = false, route = false;
     std::optional<std::string> artwork;
     CombatArtwork combat;
     EnvironmentOptions environment;
@@ -250,7 +251,7 @@ public:
                     if (info.actor >= 0)
                     {
                         const auto& actor = info.scene->actors.at(info.actor);
-                        timing += std::format(",\"actor\":{},\"head\":{}", info.actor, actor.role.HeadNum);
+                        timing += std::format(",\"actor\":{},\"head\":{},\"role\":{}", info.actor, actor.role.HeadNum, actor.actor.rnum);
                         if (!std::holds_alternative<BattleMovementEvent>(event))
                             timing += std::format(",\"facing\":{}", actor.actor.Face);
                     }
@@ -388,6 +389,40 @@ public:
             }
             battleViews=false;
         }
+        if (portraitSheets && state.control.campaignStarted)
+        {
+            // Exercise direct numbers, live roles and the reviewed script cues.
+            constexpr int columns = 10, page = 5*columns;
+            auto sheets = [&](std::string_view bank, int count, auto draw) {
+                for (int first = 0; first < count; first += page)
+                {
+                    auto layer = renderer.background([&] {
+                        for (int i = 0; i < page && first+i < count; ++i)
+                        {
+                            const int id = first+i, x = 10+80*(i%columns), y = 62+90*(i/columns);
+                            auto label = draw(id, x, y);
+                            renderer.drawEngText(label, x+5, y+2, 0xffdddddd);
+                        }
+                    });
+                    capture(std::format("-{}-{:03}", bank, first));
+                }
+            };
+            sheets("heads", renderer.ensurePortraits(), [&](int id, int x, int y) {
+                renderer.drawHeadPic(id, x, y);
+                return std::format("H{:03}", id);
+            });
+            sheets("roles", state.campaign.roleCount, [&](int id, int x, int y) {
+                renderer.drawRolePortrait(id, state.campaign.roles[id], x, y);
+                return std::format("R{:03}", id);
+            });
+            const auto cues = mods::dragonPortraitCues();
+            sheets("speakers", int(cues.size()), [&](int id, int x, int y) {
+                const auto& cue = cues[id];
+                renderer.drawHeadPic(cue.head, x, y, mods::dragonSpeakerPortrait(view, cue));
+                return std::format("T{:04}", cue.talk);
+            });
+            portraitSheets = false;
+        }
         if (itemSheets && !last)
         {
             // Run the inventory's real lookup (including loose overrides) once
@@ -414,6 +449,7 @@ public:
             throw std::runtime_error("Requested capture step was not reached");
         if (sceneViews) throw std::runtime_error("--scene-views needs an active campaign");
         if (battleViews) throw std::runtime_error("--battle-views needs an active campaign");
+        if (portraitSheets) throw std::runtime_error("--portrait-sheets needs an active campaign");
         report.close();
         if (!report) throw std::runtime_error("Cannot finish capture index");
     }
@@ -506,6 +542,7 @@ int runDesktopCli(int argc, char** argv)
                 options = true;
             }
             else if (key == "--item-sheets") observer.itemSheets = options = true;
+            else if (key == "--portrait-sheets") observer.portraitSheets = options = true;
             else if (key == "--scene-views") observer.sceneViews = options = true;
             else if (key == "--battle-views") observer.battleViews = options = true;
             else if (key == "--benchmark-route") observer.route = options = true;
@@ -518,7 +555,7 @@ int runDesktopCli(int argc, char** argv)
             else
             {
                 if (key == "--help")
-                    std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion | --battle-playback [--bmp]] [--item-sheets] [--hd DIRECTORY | --classic] "
+                    std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion | --battle-playback [--bmp]] [--item-sheets] [--portrait-sheets] [--hd DIRECTORY | --classic] "
                               << CombatArtwork::usage << " " << EnvironmentOptions::usage
                               << " [--ambient-frames N --interval-ms N] [--scene-views] [--battle-views] [--benchmark-frames N | --benchmark-route]\n";
                 argv[kept++] = argv[i];
@@ -529,10 +566,10 @@ int runDesktopCli(int argc, char** argv)
         observer.combat.validate(observer.artwork);
         if (observer.bmp && !observer.playback)
             throw std::runtime_error("--bmp requires --battle-playback");
-        if (observer.playback && (observer.motion || observer.itemSheets || observer.sceneViews || observer.battleViews ||
+        if (observer.playback && (observer.motion || observer.itemSheets || observer.portraitSheets || observer.sceneViews || observer.battleViews ||
             observer.route || observer.benchmarkFrames || observer.ambientFrames != 1))
             throw std::runtime_error("--battle-playback records only timed battle events. Omit other capture modes.");
-        if (observer.route && (observer.motion || observer.itemSheets || observer.sceneViews || observer.battleViews ||
+        if (observer.route && (observer.motion || observer.itemSheets || observer.portraitSheets || observer.sceneViews || observer.battleViews ||
             observer.benchmarkFrames || observer.ambientFrames!=1))
             throw std::runtime_error("Use --benchmark-route with one gameplay frame per selected step");
         if (observer.artwork && observer.artwork->empty() && !observer.environment.directory.empty())

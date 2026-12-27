@@ -1571,7 +1571,7 @@ void GuiMenus::showStatus(int rnum, const TRole& role, int x, int y)
 
     render.drawRectangle(render.surfaces().screen, x, y, 545, 315, 0, render.colColor(255), 50);
 
-    render.drawHeadPic(role.HeadNum, x + 60, y + 80);
+    render.drawRolePortrait(rnum, role, x + 60, y + 80);
     std::string recordName = roleDisplayName(view, rnum, role);
     render.drawShadowText(recordName, x + 88 - drawLength(recordName) * 5, y + 85, render.colColor(0x66), render.colColor(0x63));
 
@@ -1827,7 +1827,7 @@ void GuiMenus::showSimpleStatus(int rnum, const TRole& role, int x, int y)
     std::string strs[4] = { "等級", "生命", "內力", "體力" };
 
     render.drawRectangle(render.surfaces().screen, x, y, 145, 173, 0, render.colColor(255), 50);
-    render.drawHeadPic(role.HeadNum, x + 50, y + 63);
+    render.drawRolePortrait(rnum, role, x + 50, y + 63);
     std::string recordName = roleDisplayName(view, rnum, role);
     render.drawShadowText(recordName, x + 80 - drawLength(recordName) * 5, y + 65, render.colColor(0x64), render.colColor(0x66));
     for (int i = 0; i <= 3; i++)

@@ -73,6 +73,17 @@ def parser():
     fighters.add_argument("--redraws",type=Path,help="local registered PNG sheets and their NNN.json timelines")
     fighters.add_argument("--baker",type=Path,default=Path("build/Release/kys_fighter_baker.exe"))
     fighters.add_argument("--zip",action="store_true")
+    portraits = commands.add_parser("portraits", help="bake named and guarded Dragon portraits")
+    portraits.add_argument("destination", type=Path)
+    portraits.add_argument("--kits", type=Path, required=True, help="local Reimagined checkout")
+    portraits.add_argument("--masters", type=Path, default=Path("assets/masters/dragon-portraits"))
+    portraits.add_argument("--baker", type=Path, default=Path("build/Release/kys_fighter_baker.exe"))
+    portraits.add_argument("--zip", action="store_true")
+    faces = commands.add_parser("review-portraits", help="audit and compare numbered, role and dialogue portraits")
+    faces.add_argument("pack", type=Path)
+    faces.add_argument("destination", type=Path)
+    faces.add_argument("--fighters", type=Path, help="include the checked WMP stance for each head")
+    faces.add_argument("--native", type=Path, help="verify desktop --portrait-sheets at 3200x1800")
     effects = commands.add_parser("effects",help="render Dragon EFT frames and optional impact metadata")
     effects.add_argument("destination",type=Path)
     effects.add_argument("--masters",type=Path,default=Path("assets/masters"))
@@ -196,6 +207,9 @@ def run(opts):
     if cmd == "fighters":
         from .fighter_import import bake_fighters
         return bake_fighters(GameData(opts.game),opts.kits,opts.destination,opts.baker,opts.zip,opts.pixel_kits,opts.redraws)
+    if cmd == "portraits":
+        from .portraits import bake_portraits
+        return bake_portraits(GameData(opts.game),opts.kits,opts.destination,opts.masters,opts.baker,opts.zip)
     if cmd == "effects":
         from .effects import bake_effects
         return bake_effects(GameData(opts.game),opts.destination,opts.masters,opts.baker,opts.zip)
@@ -214,6 +228,10 @@ def run(opts):
     if cmd == "bake":
         return bake(GameData(opts.game),opts)
     pack = Pack(opts.pack)
+    if cmd == "review-portraits":
+        from .portrait_review import review
+        return review(GameData(opts.game), pack, opts.destination,
+                      fighters=Pack(opts.fighters) if opts.fighters else None, native=opts.native)
     if cmd == "review-battles":
         from .battle_review import review
         return review(GameData(opts.game),opts.kit,pack,opts.destination,opts.cli,opts.existing)
@@ -238,9 +256,9 @@ def run(opts):
     if report["mismatches"]:
         raise ValueError(f"Changed source pictures: {report['mismatches'][:10]}")
     if cmd == "stage":
-        output = opts.game / "hd"
+        output = opts.game / ("portraits" if set(pack.manifest["banks"]) == {"head"} else "hd")
         if output.exists():
-            raise ValueError("Existing game/hd directory. Use --hd PATH to try a different pack.")
+            raise ValueError(f"Existing directory {output}. Select another pack at launch.")
         merge([pack],output,pack.manifest.get("label","KYS Dragon"))
     if cmd == "export":
         pack.export(opts.destination)

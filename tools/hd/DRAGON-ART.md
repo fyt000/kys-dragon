@@ -43,6 +43,21 @@ See [combat setup](COMBAT.md) for build requirements, R repair and playback.
 The game reads the native pack. A mod can load the independently
 registered, [numbered PNGs](NUMBERED.md) directly.
 
+## Portrait originals
+
+The private `dragon-portraits/` directory at revision 396 stores 22 transparent 2 × 2
+atlases. `recipes.json` records each generation prompt and the exact input
+references in order. Resolve `hdgrp/N` against the supplied packed bank.
+`registration.json` pins all used cells by rectangle and source digest,
+plus the approved published WebPs, R identity signature and head archives.
+The unused cell in `creatures.png` stays out of every pack.
+
+Lock the affected PNG and both metadata files before revising an existing
+drawing. Keep the independent Reimagined inputs read-only. Run the
+[portrait bake and native review](../../docs/dragon-r-portraits.md#rebuild-and-verify-privately)
+before committing the reviewed originals and registration back to local
+SVN. The game uses only the cooked images and their index.
+
 ## Edit Dragon drawings
 
 Check the working copy for changes and update it before starting an edit.

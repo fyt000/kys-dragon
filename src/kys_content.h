@@ -2,7 +2,9 @@
 
 #include "kys_records.h"
 #include "rules/rules_internal.h"
+#include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace kysppc
@@ -16,12 +18,21 @@ struct RoleNameOverride
     std::string packed, display;
 };
 
+struct RolePortraitOverride
+{
+    int head;
+    std::string packed, variant;
+};
+
 // Baseline maps, script bytecode and resolved content configuration.
 // Scripts mutate records owned by Campaign.
 struct GameContent
 {
     std::string appPath, appPathCommon{};
     std::vector<RoleNameOverride> roleNameOverrides;
+    std::map<int, RolePortraitOverride> rolePortraitOverrides;
+    bool dialoguePortraits = true;
+    std::string_view portraitVariant(int id, const TRole& role) const;
     int modVersion = 12;
     int itemBeginPic = 3501;
     int beginEvent = 691;

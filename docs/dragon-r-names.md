@@ -89,7 +89,7 @@ The normal simplified-Chinese display preference still applies.
 - The 227 installed `war.sta` enemy lists never select these four IDs.
   A mod or edited save can still use them. R516–536 share the title 日本忍者
   despite battle 129 being 日本劍客. That title, shortened names, the
-  日本戰犯 roster, shared portraits and [fighter mappings](../tools/hd/COMBAT.md)
+  日本戰犯 roster, [shared portraits](dragon-r-portraits.md) and [fighter mappings](../tools/hd/COMBAT.md)
   are outside this repair.
 
 ## Verify

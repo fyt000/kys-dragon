@@ -55,7 +55,6 @@ SceneImage GuiRenderer::sceneImage() const
 void GuiRenderer::clearBattlePortraits()
 {
     gui->presenter.clear(gui->surfaces().screen);
-    gui->bHead.clear();
     gui->progressHeads.clear();
     for (auto& group : gui->fSprites)
     {
@@ -477,13 +476,35 @@ void GuiRenderer::ensureMapTiles(MapTiles tiles)
         break;
     }
 }
-void GuiRenderer::ensurePortraits()
+int GuiRenderer::ensurePortraits()
 {
     if (gui->hSprites.empty())
     {
-        gui->hSprites = loadSprites(view.content.appPath + "resource/hdgrp.idx", view.content.appPath + "resource/hdgrp.grp", gui->palette, &gui->hd, "head");
+        const auto path = view.content.appPath + "resource/hdgrp";
+        std::vector<int> ends;
+        std::vector<uint8_t> bytes;
+        loadIdxGrp(path + ".idx", path + ".grp", ends, bytes);
+        gui->hSprites = decodeSprites(ends, bytes, gui->palette, loadSurfaceFromMem);
+        gui->hd.bind("head", ends, bytes, gui->hSprites);
+        // Only use Dragon's special classic fallbacks for the corresponding
+        // original records. Custom portraits in another hdgrp take precedence.
+        auto matches = [&](size_t id, uint32_t crc) {
+            if (id >= ends.size()) return false;
+            const int start = id ? ends[id-1] : 0, end = ends[id];
+            return start >= 0 && end > start && size_t(end) <= bytes.size()
+                && SDL_crc32(0, bytes.data()+start, end-start) == crc;
+        };
+        auto looseMatches = [&](int id, uint32_t crc) {
+            const auto image = readBinaryVector<uint8_t>(std::format("{}head/{}.png", view.content.appPath, id));
+            return !image.empty() && SDL_crc32(0, image.data(), image.size()) == crc;
+        };
+        // Never borrow or suppress a modder's replacement loose PNG.
+        gui->packedNinja = matches(93, 2954808100u) && looseMatches(93, 0xe47a7040u);
+        const bool youJu = looseMatches(111, 0xdefc5e0bu);
+        gui->looseYouJu = youJu && matches(140, 2424905194u) && looseMatches(140, 0x448d5c87u);
+        gui->packedInnkeeper = youJu && matches(111, 4014190679u);
     }
-    gui->hPicAmount = int(gui->hSprites.size());
+    return int(gui->hSprites.size());
 }
 void GuiRenderer::ensureEffects()
 {
@@ -673,27 +694,17 @@ void GuiRenderer::prepareBattleAssets(const BattleStartedEvent& started)
     // Captures prepare successive action and effect snapshots. Keep only
     // banks shared by the current roster instead of decoding them per event.
     std::array<bool, std::extent_v<decltype(gui->fSprites)>> used{};
-    gui->bHead.assign(started.progress ? started.scene.actors.size() : 0, nullptr);
-    gui->progressHeads.assign(gui->bHead.size(), -1);
+    gui->progressHeads.clear();
+    if (started.progress) gui->progressHeads.reserve(started.scene.actors.size());
     for (size_t actor = 0; actor < started.scene.actors.size(); ++actor)
     {
-        const int head = started.scene.actors[actor].role.HeadNum;
+        const auto& image = started.scene.actors[actor];
+        const int head = image.role.HeadNum;
+        if (started.progress)
+            gui->progressHeads.emplace_back(head, view.content.portraitVariant(image.actor.rnum, image.role));
+        // Only the original HeadNum selects a fight archive.
         if (head < 0 || head >= int(std::size(gui->fSprites))) continue;
         used[head] = true;
-        if (started.progress)
-        {
-            gui->progressHeads[actor] = head;
-            if (head >= int(gui->surfaces().headSurface.size())) gui->surfaces().headSurface.resize(head + 1);
-            if (!gui->surfaces().headSurface[head]) gui->surfaces().headSurface[head] = loadSurfaceFromFile(std::format("{}head/{}.png", view.content.appPath, head));
-            gui->bHead[actor] = gui->surfaces().headSurface[head];
-            if (!gui->bHead[actor])
-            {
-                gui->surfaces().headSurface[head] = gui->bHead[actor] = SDL_CreateSurface(56, 71, SDL_GetPixelFormatForMasks(32, rMask, gMask, bMask, aMask));
-                SDL_FillSurfaceRect(gui->bHead[actor], nullptr, 1);
-                SDL_SetSurfaceColorKey(gui->bHead[actor], true, 1);
-                drawHeadPic(head, 0, 0, gui->bHead[actor]);
-            }
-        }
         if (gui->fSprites[head].empty())
         {
             const auto path = std::format("{}fight/fight{:03d}", view.content.appPath, head);
@@ -846,7 +857,6 @@ void GuiRenderer::loadInterfaceAssets()
     memcpy(gui->aCol1, gui->aCol, 768);
     memcpy(gui->aCol2, gui->aCol, 768);
 
-    gui->surfaces().headSurface.resize(999);
     gui->surfaces().itemSurface.resize(999);
 
     readTiles();
@@ -1037,101 +1047,68 @@ void GuiRenderer::initialSPic(int num, int px, int py, int areaX, int areaY, int
     }
 }
 
-void GuiRenderer::drawHeadPic(int num, int px, int py)
+SDL_Surface* GuiRenderer::loosePortrait(int num)
 {
-
-    drawHeadPic(num, px, py, 0, 0, 0, 0, 0);
+    auto [it, fresh] = gui->surfaces().headSurface.try_emplace(num);
+    if (fresh)
+    {
+        const auto path = std::format("{}head/{}.png", view.content.appPath, num);
+        if (filefunc::fileExist(path)) it->second = loadSurfaceFromFile(path);
+    }
+    return it->second.get();
 }
 
-bool GuiRenderer::drawHdPortrait(int num, int x, int y, SDL_Surface* target, int shadow,
-    int alpha, uint32_t mixColor, int mixAlpha)
+void GuiRenderer::drawRolePortrait(int id, const TRole& role, int px, int py)
 {
-    if (!gui->hd.hasBase() || num < 0 || !target) return false;
-    ensurePortraits();
-    if (num >= gui->hPicAmount || !gui->hSprites[num].hd || !gui->hd.sample(gui->hSprites[num]).image) return false;
-    drawSprite((const char*)gui->aCol1, num, x, y, gui->hSprites, nullptr, target, shadow, alpha,
-        nullptr, nullptr, 0, 0, 0, mixColor, mixAlpha);
-    return true;
+    drawHeadPic(role.HeadNum, px, py, view.content.portraitVariant(id, role));
 }
 
-void GuiRenderer::drawHeadPic(int num, int px, int py, SDL_Surface* scr)
+void GuiRenderer::drawHeadPic(int num, int px, int py, std::string_view variant)
 {
+    SDL_Surface* target = gui->surfaces().screen;
+    if (num < 0 || !target) return;
+    const auto* sprite = num < ensurePortraits() ? &gui->hSprites[num] : nullptr;
+    auto draw = [&](HdSample hd) {
+        SpriteDraw command;
+        command.sprite = sprite;
+        command.hd = std::move(hd);
+        command.x = px;
+        command.y = py;
+        command.clip = {0, 0, target->w, target->h};
+        if (!command.hd.image) std::memcpy(command.palette.data(), gui->aCol1, command.palette.size());
+        gui->presenter.sprite(std::move(command), target);
+    };
+    auto blitLoose = [&](int id) {
+        SDL_Surface* image = loosePortrait(id);
+        if (!image) return false;
+        SDL_Rect dest = {px, py - 60, image->w, image->h};
+        return blit(image, nullptr, target, &dest);
+    };
 
-    if (num < 0 || !scr)
+    if (!variant.empty())
     {
-        return;
+        if (sprite && sprite->hd)
+        {
+            auto hd = gui->hd.sample(*sprite->hd, 0, 0, false, variant);
+            if (hd.image) return draw(std::move(hd));
+        }
+        // DOS 93 is a ninja. The loose 93.png depicts 李沅芷. Conversely
+        // only the loose 111.png depicts 游駒, the packed 111 is an innkeeper.
+        if (variant == "ninja" && num == 93 && gui->packedNinja && sprite && sprite->surface)
+            return draw({});
+        if (variant == "you-ju" && num == 140 && gui->looseYouJu && blitLoose(111)) return;
     }
-    if (drawHdPortrait(num, px, py + 60, scr)) return;
-    std::string str = view.content.appPath + "head/" + std::to_string(num) + ".png";
-    if (filefunc::fileExist(str))
+    // Literal script requests and unmatched roles retain numbered lookup.
+    if (sprite && sprite->hd)
     {
-        auto& cache = gui->surfaces().headSurface;
-        if (size_t(num) >= cache.size())
-        {
-            cache.resize(size_t(num) + 1);
-        }
-        if (!cache[num])
-        {
-            cache[num] = loadSurfaceFromFile(str);
-        }
-        SDL_Surface* image = cache[num];
-        if (image)
-        {
-            SDL_Rect dest = { px, py, image->w, image->h };
-            blit(image, nullptr, scr, &dest);
-        }
+        auto hd = gui->hd.sample(*sprite);
+        if (hd.image) return draw(std::move(hd));
     }
-    else
-    {
-        ensurePortraits();
-        if (num >= 0 && num < gui->hPicAmount && !gui->hSprites.empty())
-        {
-            int ys = gui->hSprites[num].anchorY;
-            SDL_Rect area = { 0, 0, scr->w, scr->h };
-            drawSprite((const char*)gui->aCol1, num, px, py + ys, gui->hSprites,
-                (const char*)&area, scr, 0, 0,
-                nullptr, nullptr, 0, 0, 0, 0, 0);
-        }
-    }
-}
-
-void GuiRenderer::drawHeadPic(int num, int px, int py, int shadow, int alpha, int depth, uint32_t mixColor, int mixAlpha)
-{
-
-    if (num < 0)
-    {
-        return;
-    }
-    if (drawHdPortrait(num, px, py, gui->surfaces().screen, shadow, alpha, mixColor, mixAlpha)) return;
-    std::string str = view.content.appPath + "head/" + std::to_string(num) + ".png";
-    if (filefunc::fileExist(str))
-    {
-        auto& cache = gui->surfaces().headSurface;
-        if (size_t(num) >= cache.size())
-        {
-            cache.resize(size_t(num) + 1);
-        }
-        if (!cache[num])
-        {
-            cache[num] = loadSurfaceFromFile(str);
-        }
-        SDL_Surface* image = cache[num];
-        if (image)
-        {
-            SDL_Rect dest = { px, py - 60, image->w, image->h };
-            blit(image, nullptr, gui->surfaces().screen, &dest);
-        }
-    }
-    else
-    {
-        ensurePortraits();
-        if (num >= 0 && num < gui->hPicAmount && !gui->hSprites.empty())
-        {
-            drawSprite((const char*)gui->aCol1, num, px, py, gui->hSprites,
-                nullptr, nullptr, shadow, alpha,
-                nullptr, nullptr, 0, 0, depth, mixColor, mixAlpha);
-        }
-    }
+    // H111 is an innkeeper in hdgrp and in script 1002. The shipped loose
+    // file belongs to R111, whose physical fight archive is actually H140.
+    if (num == 111 && gui->packedInnkeeper && view.content.dialoguePortraits && sprite && sprite->surface)
+        return draw({});
+    if (!blitLoose(num) && sprite && sprite->surface) draw({});
 }
 
 void GuiRenderer::drawIPic(int num, int px, int py)
@@ -2271,7 +2248,7 @@ void GuiRenderer::drawProgress(std::span<const TBattleRole> actors, bool progres
     int x = 50;
     int y = preferences.centerY * 2 - 80;
     drawRectangleWithoutFrame(gui->surfaces().screen, 0, preferences.centerY * 2 - 50, preferences.centerX * 2, 50, 0, 50);
-    if ((int)gui->bHead.size() == static_cast<int>(actors.size()) && static_cast<int>(actors.size()) > 0)
+    if (gui->progressHeads.size() == actors.size() && !actors.empty())
     {
         std::vector<int> range(static_cast<int>(actors.size())), p(static_cast<int>(actors.size()));
         for (int i = 0; i < static_cast<int>(actors.size()); i++)
@@ -2295,13 +2272,11 @@ void GuiRenderer::drawProgress(std::span<const TBattleRole> actors, bool progres
         {
             if (actors[range[i]].Dead == 0)
             {
-                SDL_Rect dest = { p[i] + x, y, 0, 0 };
-                int bhead = actors[range[i]].BHead;
-                if (bhead >= 0 && bhead < int(gui->progressHeads.size())
-                    && drawHdPortrait(gui->progressHeads[bhead], dest.x, dest.y+60, gui->surfaces().screen)) continue;
-                if (bhead >= 0 && bhead < (int)gui->bHead.size() && gui->bHead[bhead])
+                const int bhead = actors[range[i]].BHead;
+                if (bhead >= 0 && bhead < int(gui->progressHeads.size()))
                 {
-                    blit(gui->bHead[bhead], nullptr, gui->surfaces().screen, &dest);
+                    const auto& [head, variant] = gui->progressHeads[bhead];
+                    drawHeadPic(head, p[i] + x, y + 60, variant);
                 }
             }
         }

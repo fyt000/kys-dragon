@@ -35,9 +35,8 @@ public:
     void drawSPic(int num, int px, int py, int shadow, int alpha, int depth, uint32_t mixColor, int mixAlpha);
     void initialSPic(int num, int px, int py, SDL_Surface* img, char* blockW, int depth, uint32_t mixColor = 0, int mixAlpha = 0);
     void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int needBlock = 0, int depth = 0, int layer = 0);
-    void drawHeadPic(int num, int px, int py);
-    void drawHeadPic(int num, int px, int py, SDL_Surface* scr);
-    void drawHeadPic(int num, int px, int py, int shadow, int alpha, int depth, uint32_t mixColor, int mixAlpha);
+    void drawHeadPic(int num, int px, int py, std::string_view variant = {});
+    void drawRolePortrait(int id, const TRole& role, int px, int py);
     void drawIPic(int num, int px, int py);
     void drawIPic(int num, int px, int py, int shadow, int alpha, uint32_t mixColor, int mixAlpha);
     void drawBPic(int num, int px, int py, int shadow);
@@ -96,7 +95,7 @@ public:
     void initialSceneOnePosition(const SceneImage& image, int x, int y, int x1, int y1, int w, int h, int depth);
     void readTiles();
     void ensureMapTiles(MapTiles tiles);
-    void ensurePortraits();
+    int ensurePortraits();
     void ensureEffects();
     void initialFonts();
     void displayImage(const char* fileName, int x, int y);
@@ -171,8 +170,7 @@ private:
     TPosition battleCamera{};
     void blitTerrain(int x, int y, bool battle, bool buildings = false);
     void ensureTerrainResolution();
-    bool drawHdPortrait(int num, int x, int y, SDL_Surface* target, int shadow = 0,
-                        int alpha = 0, uint32_t mixColor = 0, int mixAlpha = 0);
+    SDL_Surface* loosePortrait(int num);
     GuiDisplayState& display;
     GuiPreferences& preferences;
     AudioPlayer& audio;

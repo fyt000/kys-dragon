@@ -47,6 +47,21 @@ void loadDefinition(GameContent& content, const std::string& iniPath)
             throw std::runtime_error("Invalid [dragon_role_names] " + key + " (use a UTF-8 name or original)");
         content.roleNameOverrides.push_back(std::move(entry));
     }
+    setDragonPortraitDefaults(content);
+    const auto dialogue = ini.getString("dragon_role_portraits", "dialogue", "auto");
+    if (dialogue != "auto" && dialogue != "original")
+        throw std::runtime_error("Invalid [dragon_role_portraits] dialogue (use auto or original)");
+    content.dialoguePortraits = dialogue == "auto";
+    for (auto& [role, entry] : content.rolePortraitOverrides)
+    {
+        const auto key = "R" + std::to_string(role);
+        auto& variant = entry.variant;
+        variant = ini.getString("dragon_role_portraits", key, variant);
+        if (variant.empty() || variant.size() > 48 ||
+            variant.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
+            throw std::runtime_error("Invalid [dragon_role_portraits] " + key + " (use a portrait key or original)");
+        if (variant == "original") variant.clear();
+    }
     for (const char* key : {"profile", "progression", "combat"})
         if (ini.hasKey("rules", key) && ini.getString("rules", key) != dragon().ruleProfile())
             throw std::runtime_error(std::string("Dragon uses DOS 1.2 rules only. Remove [rules] ") + key);

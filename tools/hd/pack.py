@@ -18,6 +18,7 @@ from .legacy import GameData, Sprite
 VERSION = 1
 SAFE_IMAGE = re.compile(r"art/[a-z0-9_-]+/[a-zA-Z0-9_.-]+[.](webp|png)")
 SAFE_BANK = re.compile(r"(world|scene|battle|head|eft|cloud|fight/[0-9]{1,4})")
+PORTRAIT_KEY = re.compile(r"[a-z0-9_-]{1,48}")
 
 
 def no_duplicates(pairs):
@@ -164,6 +165,14 @@ class Writer:
         write_changed(checked_path(self.output, name), encoded)
         self.entries[bank][sid] = record
 
+    def portrait(self, head, key, image):
+        """Register another face at the same legacy ID, size and anchor."""
+        entry = self.entries.get("head", {}).get(head)
+        if (not entry or not PORTRAIT_KEY.fullmatch(key) or key == "original"
+                or key in entry.get("portraits", {}) or image.size != (entry["width"], entry["height"])):
+            raise ValueError(f"Invalid or duplicate portrait {head}/{key}")
+        entry.setdefault("portraits", {})[key] = self.put("portraits", image)
+
     def tileset(self, bank, sid, cols, rows, sprite, rules, *, layer=0, folder="landscape", lossless=True):
         if bank not in ("scene","battle"):
             raise ValueError("Connected tiles require a map bank")
@@ -243,6 +252,14 @@ class Pack:
                     raise ValueError(f"Invalid source for {key}")
                 validate_combat(entry,bank)
                 self._read_art(entry, key)
+                if "portraits" in entry:
+                    variants = entry["portraits"]
+                    if bank != "head" or not isinstance(variants, dict) or not variants:
+                        raise ValueError(f"Invalid portrait variants for {key}")
+                    for label, path in variants.items():
+                        if not PORTRAIT_KEY.fullmatch(label) or label == "original":
+                            raise ValueError(f"Invalid portrait key {label}")
+                        self._read_art(dict(entry, image=path), key)
                 self.entries[key] = entry
             if "tilesets" in index:
                 if bank not in ("scene", "battle"):
@@ -305,6 +322,9 @@ class Pack:
                 raise ValueError(f"Fractional logical size for {bank}/{sid}")
             if "occlusion" in entry and self.image(entry["occlusion"]).size != size:
                 raise ValueError(f"Wrong occlusion size for {bank}/{sid}")
+            for key, name in entry.get("portraits", {}).items():
+                if self.image(name).size != size:
+                    raise ValueError(f"Wrong portrait size for {sid}/{key}")
             if "grid" in entry and self.image(entry["grid"]).size != tuple(d * entry["period"] for d in size):
                 raise ValueError(f"Wrong grid size for {bank}/{sid}")
         seen = set()

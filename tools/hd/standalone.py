@@ -1,5 +1,6 @@
 """Minimal numbered KYS sprite reader. Requires Pillow, no engine or original data."""
 import json
+import zlib
 from functools import lru_cache
 from pathlib import Path
 
@@ -11,11 +12,48 @@ class Tiles:
         self.root = Path(root) / bank
         self.index = json.loads((self.root / "index.json").read_text("utf-8"))
         self.entries = {e["id"]: e for e in self.index["sprites"]}
+        self.roles = {row["id"]: row for row in self.index.get("roles", [])}
+        self.speakers = {(s["script"], s["talk"], s["head"]): s for s in self.index.get("speakers", [])}
 
     @lru_cache(maxsize=96)
     def image(self, name):
         with Image.open(self.root / name) as image:
             return image.convert("RGBA")
+
+    def _variant(self, head, role, packed):
+        row = self.roles.get(role)
+        if row and row["head"] == head and bytes.fromhex(row["packed"]) == packed:
+            return row["portrait"]
+
+    def _face(self, head, key):
+        entry = self.entries[head]
+        path = entry.get("portraits", {}).get(key)
+        if path:
+            try:
+                return self.image(path)
+            except FileNotFoundError:
+                pass
+        return self.image(entry["image"])
+
+    def portrait(self, head, role=None, packed=None):
+        """Pass the zero-based R index and all ten name bytes when known."""
+        return self._face(head, self._variant(head, role, packed))
+
+    def speaker(self, head, script, talk, raw, roles=None):
+        """Use the packed talk record and a map of R index to (head, ten name bytes)."""
+        row = self.speakers.get((script, talk, head))
+        if not row or raw is None or zlib.crc32(raw) != row["crc32"]:
+            return self.portrait(head)
+        if row["first"] < 0:
+            return self._face(head, row["portrait"])
+        key = None
+        for i in range(row["first"], row["last"]+1):
+            current, packed = roles.get(i, (None, None)) if roles else (None, None)
+            choice = self._variant(current, i, packed)
+            if current != head or not choice or (key and key != choice):
+                return self.portrait(head)
+            key = choice
+        return self._face(head, key)
 
     def paint(self, canvas, sid, x, y, *, scale=4, origin=(0,0), variants=False):
         """x and y are original cell coordinates. origin is a physical pixel point."""

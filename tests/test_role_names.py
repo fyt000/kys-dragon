@@ -114,3 +114,15 @@ class RoleNameTests(unittest.TestCase):
     def test_reject_malformed_utf8(self):
         self.ini.write_bytes(b"[dragon_role_names]\nR502=a\xffb\n")
         self.assertIn("[dragon_role_names] R502", self.run_game([LOAD], expected=1))
+
+    def test_portrait_config_is_presentation_only(self):
+        self.ini.write_text("[dragon_role_portraits]\nR502=custom-face\nR515=original\nR93=ninja\n", encoding="utf-8")
+        commands = [LOAD, search(id=502), dict(tool="checkpoint", arguments=dict(action="save", slot=2))]
+        result = self.run_game(commands)
+        row, = result[1]["results"]
+        self.assertEqual((row["data"][1], row["name"], row["stored_name"]), (93, "加藤段蔵", "加藤段??"))
+        save = self.root/"save"
+        self.assertEqual((save/"r1.grp").read_bytes()[836:], (save/"r2.grp").read_bytes()[836:])
+        for option in ("R502=../custom", "dialogue=maybe"):
+            self.ini.write_text("[dragon_role_portraits]\n" + option + "\n", encoding="utf-8")
+            self.assertIn("[dragon_role_portraits]", self.run_game([LOAD], expected=1))

@@ -8,6 +8,7 @@
 #include "kys_presentation.h"
 #include "kys_save.h"
 #include "kys_text.h"
+#include "mods/dragon_portraits.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -705,7 +706,8 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
                 ~PresentationScope() { render.endBattlePresentation(); }
             } presentation(render);
             using T = std::decay_t<decltype(cue)>;
-            if constexpr (std::is_same_v<T, DialogueEvent>) co_await dialogue(cue.text, cue.head, cue.mode);
+            if constexpr (std::is_same_v<T, DialogueEvent>)
+                co_await dialogue(cue.text, cue.head, cue.mode, mods::dragonSpeakerPortrait(view, cue));
             else if constexpr (std::is_same_v<T, PartySkillEffectEvent>)
             {
                 {
@@ -1056,7 +1058,7 @@ UiTask<int> GuiSession::waitDialogueAdvance()
     }
 }
 
-UiTask<void> GuiSession::dialogue(std::string talkstr, int headnum, int dismode)
+UiTask<void> GuiSession::dialogue(std::string talkstr, int headnum, int dismode, std::string variant)
 {
     int headx, heady, diagx, diagy;
     switch (dismode)
@@ -1144,7 +1146,7 @@ UiTask<void> GuiSession::dialogue(std::string talkstr, int headnum, int dismode)
             render.drawRectangleWithoutFrame(render.surfaces().screen, 0, diagy - 10, preferences.centerX * 2, 120, 0, 60);
             if (headx > 0)
             {
-                render.drawHeadPic(headnum, headx, heady);
+                render.drawHeadPic(headnum, headx, heady, variant);
             }
             for (size_t row = 0; row < visibleLines; ++row)
             {

@@ -27,7 +27,6 @@ void GuiRenderer::Data::initializeFonts()
 void GuiRenderer::Data::releaseSurfaces()
 {
     presenter.shutdown();
-    bHead.clear(); // Portraits borrow surfaces in the cache.
     surfaces_ = std::make_unique<SurfaceResources>();
     presenter.bindTarget(surfaces_->screen);
 }

@@ -65,6 +65,7 @@ public:
 
 const Definition& dragon();
 std::vector<RoleNameOverride> dragonRoleNameOverrides();
+void setDragonPortraitDefaults(GameContent& content);
 const Definition& active(RuleView game);
 const Definition& find(int version);
 void loadDefinition(GameContent& content, const std::string& iniPath);

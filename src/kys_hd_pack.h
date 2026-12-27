@@ -4,6 +4,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace kysppc
@@ -13,9 +14,10 @@ struct CombatArtwork
 {
     std::string fighters, vfx;
     bool extras = false;
+    std::string portraits;
     bool parse(int& index, int argc, char** argv);
     void validate(const std::optional<std::string>& base) const;
-    static constexpr const char* usage = "[--fighters DIRECTORY] [--vfx DIRECTORY] [--vfx-extras]";
+    static constexpr const char* usage = "[--fighters DIRECTORY] [--vfx DIRECTORY] [--vfx-extras] [--portraits DIRECTORY]";
 };
 // Pivots and tile coordinates are logical, relative to the original map point.
 // A record is attached only after checking the original archive bytes.
@@ -30,6 +32,9 @@ struct HdRecord
     unsigned packIndex = 0; // assigned by the loader, never taken from disk
     std::optional<std::vector<std::array<float,2>>> feet;
     std::optional<EffectAccent> accent;
+    // Only shared head IDs have alternate images. All inherit the base
+    // registration, archive signature and pack root.
+    std::shared_ptr<std::map<std::string, std::string, std::less<>>> portraits;
 };
 
 // Regions describe neighborhoods of original map IDs. A rule changes only
@@ -58,12 +63,13 @@ class HdPack
 public:
     void open(const std::string& mod, const std::optional<std::string>& path,
               const CombatArtwork& combat = {}, int firstStance = 2553, int stanceEnd = 3501);
-    bool enabled() const { return hasBase() || !packs[Fighters].root.empty() || !packs[Vfx].root.empty(); }
+    bool enabled() const { return hasBase() || !packs[Fighters].root.empty() || !packs[Vfx].root.empty() || !packs[Portraits].root.empty(); }
     bool hasBase() const { return !packs[Base].root.empty(); }
     void setDensity(int density) { outputDensity = density > 0 ? density : 1; }
     void bind(const std::string& bank, const std::vector<int>& ends, const std::vector<uint8_t>& bytes, SpriteGroup& group);
     HdSample sample(const CachedSprite& sprite, int mapX = 0, int mapY = 0, bool variants = false);
-    HdSample sample(const HdRecord& record, int mapX = 0, int mapY = 0, bool variants = false);
+    HdSample sample(const HdRecord& record, int mapX = 0, int mapY = 0, bool variants = false,
+                    std::string_view portrait = {});
     std::span<const HdTileset> tilesets(const std::string& bank) const;
     void trim();
 private:
@@ -73,14 +79,14 @@ private:
         uint64_t access = 0;
         int divisor = 1;
     };
-    enum Slot { Base, Fighters, Vfx };
+    enum Slot { Base, Fighters, Vfx, Portraits, SlotCount };
     struct Source
     {
         std::string root;
         std::map<std::string, int> counts;
         std::map<std::string, std::vector<HdRecord>> indexes;
     };
-    std::array<Source, 3> packs;
+    std::array<Source, SlotCount> packs;
     int firstStance{}, stanceEnd{};
     std::map<std::string, std::vector<HdTileset>> sheets;
     std::unordered_map<std::string, Page> pages;

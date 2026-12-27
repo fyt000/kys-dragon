@@ -14,7 +14,7 @@ from .characters import EVENT_PARTS
 from .bamboo import BRANCHES
 from .legacy import GameData, drawable
 from .world_map import depth_offset
-from .pack import Pack, checked_path, read_index, write_changed, write_json
+from .pack import PORTRAIT_KEY, Pack, checked_path, read_index, write_changed, write_json
 
 FOLDERS = {"scene": "smp", "battle": "wmp", "world": "mmap",
            "head": "hdgrp", "eft": "eft", "cloud": "cloud"}
@@ -82,6 +82,13 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
         pivots = []
         def extract(art, name):
             record = dict(art)
+            portraits = record.pop("portraits", {})
+            if dragon and portraits:
+                record["portraits"] = {}
+                for key, source in portraits.items():
+                    filename = f"portraits/{name}-{key}.png"
+                    write_changed(directory / filename, png(pack.image(source)))
+                    record["portraits"][key] = filename
             if not dragon:
                 for key in ("grid", "period", "occlusion", "feet", "accent"):
                     record.pop(key,None)
@@ -138,6 +145,21 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
                 index["assemblyHeights"] = heights
         if bank == "eft":
             index["clips"] = [c for c in pack.clips if all(i in entries for i in range(c["start"],c["start"]+c["count"]))]
+        if bank == "head" and dragon:
+            from .portraits import guards, speakers
+            # A partial export must never point at an omitted face or actor.
+            index["roles"] = [row for row in guards()
+                              if row["portrait"] in entries.get(row["head"], {}).get("portraits", {})]
+            owners = {row["id"]: row["head"] for row in index["roles"]}
+            index["speakers"] = []
+            for row in speakers():
+                head = row["head"]
+                if row["first"] < 0:
+                    if row["portrait"] not in entries.get(head, {}).get("portraits", {}):
+                        continue
+                elif any(owners.get(i) != head for i in range(row["first"], row["last"]+1)):
+                    continue
+                index["speakers"].append(row)
         for i, sheet in enumerate(pack.tilesets.get(bank, []) if dragon else []):
             wanted = {sheet["id"]} | {c["id"] for rule in sheet["rules"] for c in rule["match"]}
             if all(entries.get(n,{}).get("kind") == "hd" for n in wanted):
@@ -172,6 +194,11 @@ def archive_numbered(root, destination):
         if any(r["kind"] != "hd" for r in index["sprites"]):
             raise ValueError("Unexpected classic fill")
         for entry in index["sprites"] + [o["art"] for o in index.get("tilesets", [])]:
+            for key, path in entry.get("portraits", {}).items():
+                if (bank != "head" or not PORTRAIT_KEY.fullmatch(key) or type(entry["id"]) is not int
+                        or path != f"portraits/{entry['id']}-{key}.png"):
+                    raise ValueError("Invalid numbered portrait path")
+                files.add(prefix + path)
             for key in ("image", "grid", "occlusion"):
                 if key in entry:
                     name = prefix + entry[key]

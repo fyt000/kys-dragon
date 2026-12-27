@@ -65,8 +65,8 @@ bool CombatArtwork::parse(int& i, int argc, char** argv)
 {
     const std::string_view option(argv[i]);
     if (option == "--vfx-extras" && !extras) { extras = true; return true; }
-    if (option != "--fighters" && option != "--vfx") return false;
-    auto& dir = option == "--fighters" ? fighters : vfx;
+    if (option != "--fighters" && option != "--vfx" && option != "--portraits") return false;
+    auto& dir = option == "--fighters" ? fighters : option == "--portraits" ? portraits : vfx;
     if (!dir.empty() || i+1 >= argc || !*argv[i+1] || std::string_view(argv[i+1]).starts_with("--"))
         throw std::runtime_error(std::string(option) + " requires one pack directory");
     dir = argv[++i];
@@ -75,7 +75,7 @@ bool CombatArtwork::parse(int& i, int argc, char** argv)
 
 void CombatArtwork::validate(const std::optional<std::string>& base) const
 {
-    if (base && base->empty() && (!fighters.empty() || !vfx.empty() || extras))
+    if (base && base->empty() && (!fighters.empty() || !vfx.empty() || !portraits.empty() || extras))
         throw std::runtime_error("--classic cannot be combined with combat artwork");
 }
 
@@ -109,12 +109,19 @@ void HdPack::open(const std::string& mod, const std::optional<std::string>& path
         }
         if (slot == Vfx && !manifest.banks.contains("eft"))
             throw std::runtime_error("No EFT bank in " + dir);
+        if (slot == Portraits && (!manifest.banks.contains("head") || manifest.banks.at("head") <= 0))
+        {
+            if (required) throw std::runtime_error("No portrait bank in " + dir);
+            return;
+        }
         packs[slot].root = std::move(dir);
         packs[slot].counts = std::move(manifest.banks);
     };
     mount(Base, path.value_or(mod + "hd"), path.has_value());
     if (!combat.fighters.empty()) mount(Fighters, combat.fighters, true);
     if (!combat.vfx.empty()) mount(Vfx, combat.vfx, true);
+    if (!combat.portraits.empty()) mount(Portraits, combat.portraits, true);
+    else if (!path && !packs[Base].counts.contains("head")) mount(Portraits, mod + "portraits", false);
     if (combat.extras && !packs[Vfx].counts.contains("eft") && !packs[Base].counts.contains("eft"))
         throw std::runtime_error("--vfx-extras requires an EFT pack");
 }
@@ -155,6 +162,7 @@ void HdPack::bind(const std::string& name, const std::vector<int>& ends, const s
     attach(Base);
     if (name == "battle" || name.starts_with("fight/")) attach(Fighters);
     if (name == "eft") attach(Vfx);
+    if (name == "head") attach(Portraits);
 }
 
 std::shared_ptr<SDL_Surface> HdPack::load(unsigned slot, const std::string& relative, int divisor)
@@ -198,12 +206,20 @@ std::span<const HdTileset> HdPack::tilesets(const std::string& bank) const
     return it->second;
 }
 
-HdSample HdPack::sample(const HdRecord& r, int mapX, int mapY, bool variants)
+HdSample HdPack::sample(const HdRecord& r, int mapX, int mapY, bool variants, std::string_view portrait)
 {
+    const std::string* path = &r.image;
+    if (!portrait.empty())
+    {
+        if (!r.portraits) return {};
+        const auto it = r.portraits->find(portrait);
+        if (it == r.portraits->end() || !imagePath(it->second)) return {};
+        path = &it->second;
+    }
     int divisor = 1;
     while (r.scale / (2 * divisor) >= outputDensity) divisor *= 2;
     const int scale = r.scale / divisor;
-    auto image = load(r.packIndex, r.image, divisor);
+    auto image = load(r.packIndex, *path, divisor);
     if (!image || image->w % scale || image->h % scale ||
         (r.width && (image->w * divisor != r.width || image->h * divisor != r.height))) return {};
     SDL_Rect rect{0, 0, image->w, image->h};

@@ -49,6 +49,16 @@ The web packager leaves desktop HD files and personal saves out of the bundle.
 inputs, original-ID exports and replay comparisons. For use in another mod,
 start with the [numbered PNG format](tools/hd/NUMBERED.md).
 
+### Portraits
+
+The [Dragon portrait pack](docs/dragon-r-portraits.md) covers H0–266.
+Stage it in `work/game/portraits` or use `--portraits output/portraits`.
+The optional `[dragon_role_portraits]` section in `kysmod.ini` lets one
+role use a different face while keeping the same combat bank. For example,
+R497–515 can show a ninja while R93 keeps the 李沅芷 portrait.
+Use `--portrait-sheets` with native capture to inspect H, R and dialogue
+lookups without changing maps, scripts or player saves.
+
 ### Optional light, weather and biome details
 
 Extract the [biome kit](tools/hd/BIOMES.md) under `output/biomes` and use

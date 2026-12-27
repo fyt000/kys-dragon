@@ -21,7 +21,7 @@ public:
     void start(bool phoneMode);
     // Owning arguments remain valid across suspension, including string literals
     // and temporary option lists. Only SDL's application boundary starts a flow.
-    UiTask<void> dialogue(std::string text, int portrait = -1, int mode = 2);
+    UiTask<void> dialogue(std::string text, int portrait = -1, int mode = 2, std::string variant = {});
     UiTask<int> menu(std::vector<std::string> options, int selected = 0);
     UiTask<void> fade(bool out);
     UiTask<void> animate(SceneAnimationEvent animation);

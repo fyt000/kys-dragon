@@ -387,7 +387,7 @@ ScriptAdvanceResult ScriptMachine::advance()
         i += 1;
         break;
     case 1:
-        events_->emplace_back(DialogueEvent{readTalk(inputs(), e[i + 1]), e[i + 2], e[i + 3]});
+        events_->emplace_back(DialogueEvent{readTalk(inputs(), e[i + 1]), e[i + 2], e[i + 3], num, e[i + 1]});
         i += 4;
         break;
     case 2:

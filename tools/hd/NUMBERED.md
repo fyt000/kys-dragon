@@ -45,6 +45,38 @@ has already been applied. Preserve the original placement and z-order even
 when a painted image has a different bounding box. A 4× image uses 144 by 72
 physical pixels per logical tile. Use premultiplied-alpha filtering for scaling.
 
+## Portraits
+
+Use the original head number directly. In the Dragon pack,
+`hdgrp/93.png` is a 240 × 240 transparent picture for a 60 × 60 logical
+portrait. Its pivot is at the lower left, `(0, 60)`. This baseline works
+with the ordinary numbered lookup. The R head number also selects a
+fighter bank, so keep it unchanged.
+
+The optional Dragon export adds `hdgrp/portraits/<head>-<key>.png` and
+`roles` and `speakers` in `hdgrp/index.json`. Alternate files inherit
+their numbered entry's geometry and source CRC. Match the zero-based R
+array index, numeric head and all ten unmodified name bytes. For example,
+the following uses an original 182-byte record from R497.
+
+```python
+from read_tiles import Tiles
+
+faces = Tiles(".", "hdgrp")
+numbered_face = faces.portrait(93)
+head = int.from_bytes(record[2:4], "little", signed=True)
+role_face = faces.portrait(head, 497, record[8:18])
+```
+
+For a literal script dialogue, use
+`faces.speaker(head, script, talk, raw, roles)`. Pass the full packed
+talk record before decoding and a dictionary mapping each available R
+index to `(head, record[8:18])`. The script, talk, original head and
+CRC32 must match. When `first` and `last` are both `-1`, use the
+script-only key. Otherwise all inclusive role rows must agree on one
+alternate. Missing or mismatched evidence keeps the numbered face.
+The baseline omits this extra artwork and metadata entirely.
+
 ## Fight and effect packs
 
 For an idle actor look up `wmp/(BEGIN_BATTLE_ROLE_PIC + head * 4 + face).png`.

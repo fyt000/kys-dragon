@@ -12,6 +12,15 @@
 
 namespace kysppc
 {
+std::string_view GameContent::portraitVariant(int id, const TRole& role) const
+{
+    // Read the supplied snapshot. The live campaign may have moved on.
+    const auto it = rolePortraitOverrides.find(id);
+    if (it == rolePortraitOverrides.end() || it->second.head != role.HeadNum ||
+        it->second.packed != std::string_view(role.Name, sizeof(role.Name))) return {};
+    return it->second.variant;
+}
+
 namespace fs = std::filesystem;
 
 void readFileInto(std::span<std::byte> buffer, const std::string& filename)

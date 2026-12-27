@@ -118,7 +118,7 @@ def package(source: Path, output: Path) -> None:
         relative = path.relative_to(source).as_posix()
         # Desktop auto-discovery can install a large local art pack next
         # to the original assets. Do not fold it into the web startup bundle.
-        if relative.partition("/")[0].lower() in ("hd", "biomes"):
+        if relative.partition("/")[0].lower() in ("hd", "biomes", "portraits"):
             continue
         if re.fullmatch(r"save/[rsd]\d+\.grp", relative, re.IGNORECASE):
             continue
@@ -131,7 +131,9 @@ def package(source: Path, output: Path) -> None:
             data = selected
         if relative == "music/mid.sf2":
             data = convert_sf2(data)
-        if path.suffix.lower() == ".png":
+        # The classic Dragon portrait fallback checks these three loose
+        # files byte for byte before borrowing or suppressing a picture.
+        if path.suffix.lower() == ".png" and relative.lower() not in {"head/93.png", "head/111.png", "head/140.png"}:
             stream = io.BytesIO()
             with Image.open(path) as image:
                 image.save(stream, "WEBP", quality=80, method=6)

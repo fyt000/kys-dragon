@@ -15,6 +15,7 @@ original GRP and IDX files in place.
 | Switch | Scope |
 | --- | --- |
 | `--fighters PATH` | Per-head action slots, WMP stances in the configured range, or both. Original game terrain works too. |
+| `--portraits PATH` | Numbered heads and optional [role and dialogue portraits](../../docs/dragon-r-portraits.md). |
 | `--vfx PATH` | Absolute Dragon EFT picture IDs. Can be mounted alone. |
 | `--vfx-extras` | Light and particles on frames that include accent metadata. Requires an EFT bank. |
 | `--biomes PATH --battle-biomes` | Extend the [biome kit](BIOMES.md) to WMP. Needs an HD base. Includes contact shadows and reflections for registered fighters. |
@@ -97,10 +98,11 @@ names when matching. Use the head and the physical archive to select art.
 Dragon's [UTF-8 display overrides](../../docs/dragon-r-names.md) are
 reconstructions. Keep them out of name-based fighter registration.
 
-**Portrait follow-up.** In a forced deployment, the status panels for R502,
-R506 and R515 show the same head 093 portrait as 李沅芷. R519 shows the
-small fighter image from head 217. A change to 093 would also affect
-李沅芷. Review portrait selection separately from fight poses and names.
+The [portrait guards](dragon_portraits.csv) distinguish R497–515 from
+R93 even though they share head 093. H217, H219 and H218 directly select
+the swordsman, twin-sabre and marksman faces. All 81 named island enemies
+use these four class portraits. R507 and the four rows with damaged names
+are absent from the original enemy rosters.
 
 The ninjas use 黑血神針 (item 35). With their original skill and frame
 layout, the utility slot is empty. Dragon plays the existing ten pictures

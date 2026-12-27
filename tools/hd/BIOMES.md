@@ -13,6 +13,7 @@ With the native pack in `work/game/hd`, run from the Dragon repository root.
 ```powershell
 ./build/Release/kys-dragon.exe --mod work/game --biomes output/biomes
 ./build/Release/kys-dragon.exe --mod work/game --biomes output/biomes --light night --weather rain
+./build/Release/kys-dragon.exe --mod work/game --biomes output/biomes --battle-biomes --fighters output/fighters
 ```
 
 Use `--hd PATH` if the native pack is elsewhere. Omitting `--biomes` leaves
@@ -45,7 +46,9 @@ pivots and visible surfaces. Sky color, foam, small glints and precipitation
 remain when reflected objects are switched off. Shelter follows material
 and placement information. It cannot infer every roof or enclosed space in
 a custom map. The layer applies to world and subscene views, before labels
-and UI. Battles, fighting frames, EFTs and the browser art pack are separate.
+and UI. With `--battle-biomes` the battle draw order is scenery, environment,
+then actors, effects and interface. Calibrated fighters can add floor contacts,
+cast shadows and reflections. The fighter and EFT pictures remain separate.
 
 ## Use the data in another renderer
 
@@ -57,7 +60,10 @@ and UI. Battles, fighting frames, EFTs and the browser art pack are separate.
    independently by `id`, the unscaled picture number. Check `source`
    against the unsigned CRC32 of the original archive record bytes. Skip
    absent, unknown, stale or mismatched bindings. Shield visible fallback
-   pixels from any underlying surface effect.
+   pixels from any underlying surface effect. In battle, use the optional
+   `battle` table. If absent or empty, reuse `scene` entries only when the
+   original WMP record matches the registered source. WMP has no SMP height
+   layer. Never assume that another mod shares Dragon's WMP and SMP IDs.
 3. Read the `kind` index in `materials`. For a mixed picture, read its
    `mask` rectangle in `masks.png` instead. Rectangles are always
    [left, top, width, height] in atlas pixels. Width and height of a
@@ -173,6 +179,14 @@ presentation clock defaults to zero, independent of the machine clock.
   no player or teleport. Compare the same dimensions, camera coordinates
   and `sceneView.depthCrc` between runs. This checks the rendered block
   map at that viewpoint, not every possible player path or script state.
+* `--battle-views` captures a read-only camera per WMP layout and records
+  `battleView.depthCrc`. Compare HD with and without battle lighting at
+  the same resolution. The source guide `tools/hd/COMBAT.md` covers the gallery.
+* `--benchmark-route` keeps a renderer alive while walking a route and writes
+  `drawMs` in each `frames.jsonl` row. Use this mode alone, without camera
+  sweeps, motion or the repeated-frame benchmark. For example, use
+  `--run examples/world.jsonl --capture tmp/walk --benchmark-route` with
+  the native CLI and the same lighting settings for both runs.
 * `--benchmark-frames N` records median and p95 CPU draw times for 1–600
   cached and invalidated frames in `timings.jsonl`. The measurement excludes
   PNG encoding and display presentation. It is not a display frame rate.

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dragon · Battle fields</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101714;color:#f2efdf;font:15px/1.5 system-ui,"Microsoft JhengHei",sans-serif}
+main{max-width:1760px;margin:auto;padding:clamp(12px,2.6vw,42px)}
+header,nav,footer,.modes{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:20px}
+h1{font:500 clamp(22px,3vw,35px) Georgia,serif;margin:0}
+small,#info,footer{color:#b5c2b6}
+button,select,input,a{font:inherit;color:inherit;background:#1d2823;padding:7px 13px;border:1px solid #41544a;border-radius:6px;text-decoration:none}
+button,a{cursor:pointer}
+button:hover,a:hover{background:#344439}
+button[aria-pressed=true]{background:#f2d291;color:#19221d;border-color:#f2d291}
+nav{margin:0 0 12px}
+select{max-width:100%;flex:1 1 225px}
+input{width:180px}
+.stage{background:black;position:relative;aspect-ratio:16/9;border-radius:6px;overflow:hidden}
+.stage img{display:block;width:100%;height:auto}
+#overlay{position:absolute;inset:0;pointer-events:none;display:none}
+.stage.split #overlay{display:block;clip-path:inset(0 calc(100% - var(--split,50%)) 0 0)}
+.stage.split:after{content:"";position:absolute;top:0;bottom:0;left:var(--split,50%);width:2px;background:#f5e6bf}
+footer{margin:14px 0;justify-content:space-between}
+footer a{font-size:13px}
+#info{max-width:75em;margin-top:6px}
+#thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(146px,1fr));gap:10px;margin-top:26px}
+#thumbs button{font-size:13px;text-align:left;padding:4px;overflow:hidden}
+#thumbs img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:3px}
+#thumbs span{display:block;padding:3px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+</style>
+<main>
+ <header><div><h1>Battle fields</h1><small id="summary"></small></div>
+ <div class="modes" id="modes"></div></header>
+ <nav><button id="prev" aria-label="Previous layout">←</button><select id="which" aria-label="Battle layout"></select>
+ <button id="next" aria-label="Next layout">→</button><input id="search" placeholder="Find encounter or ID" aria-label="Filter layouts">
+ <button id="compare" aria-pressed="false">Compare to HD</button></nav>
+ <div class="stage" id="stage"><img id="image" alt="Battle terrain"><img id="overlay" alt="HD terrain"></div>
+ <footer><span id="caption"></span><a id="file" target="_blank" rel="noopener">Open full resolution ↗</a></footer>
+ <div id="info"></div><a style="display:inline-block;margin-top:12px" href="../combat/index.html#battle">Review fighters and VFX in Qingcheng ↗</a><div id="thumbs"></div>
+</main>
+<script>
+const {views,summary}=/*DATA*/;
+const get=id=>document.getElementById(id), modes={classic:"Classic",base:"HD tiles",golden:"Local weather",night:"Night rain"};
+let n=0, mode="golden", split=false;
+const title=v=>v.id<0?"Qingcheng · original fighters":String(v.id).padStart(2,"0")+"   "+(v.encounters[0]?.name || "Unreferenced layout");
+get("summary").textContent=summary.layouts+" layouts  ·  "+summary.ids+" WMP IDs  ·  "+summary.encounters+" encounters";
+for(const [key,label] of Object.entries(modes)){
+ const b=document.createElement("button");b.textContent=label;b.dataset.mode=key;
+ b.onclick=()=>{mode=key;show(n)};get("modes").append(b);
+}
+views.forEach((v,i)=>{
+ get("which").add(new Option(title(v),i));
+ const b=document.createElement("button"), pic=new Image(), caption=document.createElement("span");
+ pic.loading="lazy";pic.src=v.images.golden.path;pic.alt="";caption.textContent=title(v);b.append(pic,caption);
+ b.onclick=()=>{show(i);window.scrollTo(0,0)};get("thumbs").append(b);
+});
+function show(i){
+ n=(Number(i)+views.length)%views.length;const v=views[n], entry=v.images[mode];
+ get("which").value=n;get("image").src=get("file").href=entry.path;
+ get("image").alt=title(v)+" · "+modes[mode];get("overlay").src=v.images.base.path;
+ get("caption").textContent=[title(v),entry.weather,v.id<0?"Qingcheng replay, step 11":v.ids.length+" IDs  ·  camera "+v.camera.join(", ")+"  ·  HD depth verified"].filter(Boolean).join("   /   ");
+ get("info").textContent=v.encounters.map(e=>e.slot+"  "+e.name).join("    ·    ");
+ Array.from(get("modes").children).forEach(b=>b.setAttribute("aria-pressed",b.dataset.mode===mode));
+ Array.from(get("thumbs").children).forEach((b,k)=>b.setAttribute("aria-pressed",n===k));
+ get("stage").classList.toggle("split",split&&mode!=="base");get("compare").setAttribute("aria-pressed",split&&mode!=="base");
+}
+get("search").oninput=e=>{
+ const text=e.target.value.trim().toLowerCase();
+ Array.from(get("thumbs").children).forEach((b,k)=>{
+  const v=views[k];b.hidden=!(title(v)+" "+v.encounters.map(r=>r.slot+" "+r.name).join(" ")).toLowerCase().includes(text);
+ });
+ const hit=Array.from(get("thumbs").children).findIndex(b=>!b.hidden);
+ if(text&&hit>=0)show(hit);
+};
+get("prev").onclick=()=>show(n-1);get("next").onclick=()=>show(n+1);get("which").onchange=e=>show(e.target.value);
+get("compare").onclick=()=>{if(mode==="base"){mode="golden";split=true}else split=!split;show(n)};
+get("stage").onpointermove=e=>{const box=e.currentTarget.getBoundingClientRect();e.currentTarget.style.setProperty("--split",100*(e.clientX-box.left)/box.width+"%")};
+document.onkeydown=e=>{
+ if(e.target.matches("input,select"))return;
+ if(e.key==="ArrowLeft")show(n-1);if(e.key==="ArrowRight")show(n+1);
+ if(/^[1-4]$/.test(e.key)){mode=Object.keys(modes)[Number(e.key)-1];show(n)}
+};
+show(n);
+</script></html>

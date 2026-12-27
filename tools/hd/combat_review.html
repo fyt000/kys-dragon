@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>戰圖錄 · Dragon combat atlas</title>
+<style>
+:root{color-scheme:dark;--ink:#111718;--panel:#1b2324;--edge:#34403f;--paper:#f2e8d3;--gold:#e7be7f;--dim:#a6b2ac;--jade:#98ccbb}
+*{box-sizing:border-box}body{margin:0;background:var(--ink);color:var(--paper);font:15px/1.5 system-ui,"Microsoft JhengHei",sans-serif}
+body>header,main{margin:auto;max-width:1440px;padding:24px 34px}header,.line,nav,.buttons,.time,.facts{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header,.line{justify-content:space-between}
+body>header{border-bottom:1px solid var(--edge)}h1,h2,p{margin:0}h1,h2{font-family:Georgia,"Microsoft JhengHei",serif}h1{font-size:24px;line-height:1.3}h2{font-size:30px}
+em{font:normal 600 12px/1.4 system-ui;letter-spacing:.12em;text-transform:uppercase;color:var(--gold)}
+button,input,select,a{color:inherit;font:inherit}button,input:not([type=range]),select{border:1px solid var(--edge);background:var(--panel);border-radius:7px;padding:7px 12px;font-size:14px}
+button,select{cursor:pointer}button:hover,button.on{border-color:var(--gold);color:var(--gold);background:#302b23}
+input:focus-visible,button:focus-visible{outline:2px solid var(--jade)}a{text-underline-offset:4px;color:var(--jade)}
+small,.sub,#meta{color:var(--dim);font-size:13px}main{display:grid;grid-template-columns:262px minmax(0,1fr);gap:28px}aside{min-width:0}
+aside input,aside select{width:100%;margin-bottom:8px}#list{overflow:auto;height:610px;margin-top:9px}
+#list button{border:0;border-radius:0;width:100%;display:flex;align-items:center;gap:9px;text-align:left;padding:10px 8px;background:transparent;border-bottom:1px solid #2c3736}
+#list button.on{background:#2d3833;border-left:2px solid var(--jade);color:var(--jade)}#list button:hover{background:#232f30}#list button b{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:auto;font-weight:500}
+code{font:13px ui-monospace,Consolas,monospace;color:var(--dim)}.dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--jade)}.partial{background:#d1c37b}.original{background:#795b55}.stance{background:#8fa5c7}
+section{min-width:0}#meta{margin:5px 0 18px;overflow-wrap:anywhere}.buttons{margin-bottom:16px}.buttons #direction{margin-left:auto}
+.panes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+figure{border:1px solid var(--edge);margin:0;overflow:hidden;border-radius:10px;background:var(--panel)}figcaption{display:flex;justify-content:space-between;align-items:center;padding:11px 14px;border-bottom:1px solid var(--edge)}
+canvas{width:100%;aspect-ratio:1.12;display:block;background:radial-gradient(ellipse at 47% 72%,#3b4744,#222a29 85%)}
+body.light canvas{background:#e4d8bf}body.black canvas{background:#0a0b0e}
+#player{margin:14px 0;background:var(--panel);padding:13px;border-radius:8px}.time input{flex:auto;width:120px;accent-color:var(--gold)}
+.time output{font:13px Consolas,monospace;text-align:center;min-width:62px}.controls{margin-top:14px}label{color:var(--dim);font-size:13px}
+.facts{align-items:flex-start;border-top:1px solid var(--edge);padding:16px 0;column-gap:24px}.facts b{display:block;color:var(--jade);font:500 18px/1.4 ui-monospace,Consolas,monospace}
+#notes{margin-top:14px;min-height:24px}#roles{margin-top:10px;overflow-wrap:anywhere}#status{font-size:13px;padding:5px 10px;background:#28352e;color:var(--jade);border-radius:5px}
+[hidden]{display:none!important}#replay img{border-radius:8px;width:100%;display:block}
+@media(max-width:960px){main{grid-template-columns:200px minmax(0,1fr);gap:14px}body>header,main{padding:16px}.panes{gap:8px}figcaption{font-size:13px}h2{font-size:22px}}
+@media(max-width:720px){main{grid-template-columns:1fr}#list{height:113px;min-height:0}aside input,aside select{width:48%}#list button{padding:6px 10px}figcaption{padding:6px}figcaption code{display:none}.buttons #direction{margin-left:0}.time{gap:6px}.time button{padding:6px 9px}#player{padding:9px}.controls{gap:5px}h2{font-size:20px}#meta{margin-bottom:10px}}
+.gap{background:#df8566}.timing{background:#88b8d5}.inventory{background:#909590}.check{background:#d1b166}
+#list .issue{text-align:left;align-items:flex-start}#list .issue .dot{margin-top:7px}
+#list .issue .desc{display:block;min-width:0;flex:1}#list .issue small{display:block;overflow-wrap:anywhere}
+#reviewBox{margin:12px 0 18px;padding:14px 16px;border:1px solid #64513e;border-radius:9px;background:#292620}
+#reviewBox p{margin:4px 0}#findingMeta{font:13px/1.5 ui-monospace,Consolas,monospace;color:var(--gold)}
+#reviewBox textarea{background:#151c1b;color:var(--paper);border:1px solid var(--edge);border-radius:6px;resize:vertical;padding:9px;font:inherit;width:100%;margin:6px 0}
+#reviewBox button,#reviewBox select{padding:5px 9px;font-size:13px}
+#reviewTools{margin:8px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+#reviewTools>*{font-size:13px}#reviewTools button{padding:5px 7px}#reviewInfo{display:block}
+#dataError{color:#f2b494}#noResult{margin:35px 0;color:var(--dim)}
+summary{cursor:pointer}#published{margin:7px 0;padding:7px 0;border-block:1px solid #494136}
+#published .buttons{margin:9px 0}#published select{max-width:100%}
+#film{display:flex;overflow:auto;gap:5px;margin-top:7px}
+#film a{min-width:114px;flex:none;background:#1b2324;font-size:12px;border:1px solid var(--edge);border-radius:5px;text-align:center;text-decoration:none;padding:4px}
+#film a.contact{border-color:var(--gold);color:var(--gold)}#film img{display:block;object-fit:contain;object-position:center bottom;width:106px;height:108px}
+@media(max-width:720px){#reviewBox{padding:10px;font-size:13px}#reviewTools{margin:4px 0}#reviewBox .line{gap:6px}#list{height:128px}}
+</style>
+<header><div><em>蒼龍逐日</em><h1>Combat atlas</h1></div>
+<nav><button id="fighters">Fighters</button><button id="review">Review queue</button><button id="effects">EFT clips</button><button id="battle">Qingcheng replay</button><a href="../battles/index.html">Battle maps ↗</a></nav></header>
+<main><aside><input id="query" type="search" placeholder="Name or head ID" aria-label="Search">
+<select id="filter" aria-label="Filter by coverage"><option value="">All appearances</option><option value="complete">Full archive</option><option value="partial">Partial archive</option><option value="stance">Standing poses only</option><option value="original">Original only</option><option value="changed">Different head number</option></select>
+<select id="queueFilter" aria-label="Review category" hidden><option value="open">Open findings</option><option value="gap">Gaps in play</option><option value="check">Check art</option><option value="timing">Check timing</option><option value="inventory">Archive inventory</option><option value="fix">Marked for repair</option><option value="closed">Reviewed</option><option value="all">All findings</option></select>
+<div id="reviewTools" hidden><a href="fighter-issues.csv" download>Issue CSV</a><button id="saveNotes">Export notes</button><button id="loadNotes">Load notes</button><input id="file" type="file" accept=".json" hidden><small id="reviewInfo"></small></div>
+<small id="total"></small><div id="list"></div></aside>
+<p id="noResult" hidden>No results for this search and filter.</p>
+<section id="detail"><div class="line"><div><em id="eyebrow"></em><h2 id="title"></h2></div><div id="status"></div></div>
+<div id="reviewBox" hidden>
+<div class="line"><strong id="findingTitle"></strong><div><button id="priorIssue">← Previous</button> <button id="nextIssue">Next →</button></div></div>
+<p id="findingDetail"></p><div id="findingMeta"></div>
+<details id="published" hidden><summary>Inspect published source poses</summary>
+<div class="buttons"><select id="sourceMove" aria-label="Published source move"></select><select id="sourceFace" aria-label="Published facing"></select></div>
+<small id="sourceLabel"></small><div id="film"></div></details>
+<details id="annotations"><summary>Decision and notes</summary>
+<textarea id="memo" maxlength="8000" rows="2" placeholder="What needs to change? Include the pose or facing." aria-label="Private notes"></textarea>
+<div class="line"><select id="decision" aria-label="Review decision"><option value="open">Open</option><option value="fix">Needs repair</option><option value="accept">Keep as is</option><option value="done">Fixed</option></select><small id="storage"></small></div>
+</details></div>
+<button id="related" hidden></button><p id="dataError" role="alert"></p>
+<p id="meta"></p><div class="buttons" id="moves"></div>
+<div class="panes" id="panes"><figure><figcaption>Dragon original <code id="left"></code></figcaption><canvas width="840" height="750" id="classic"></canvas></figure>
+<figure><figcaption id="hdLabel"><span id="rightTitle"></span><code id="right"></code></figcaption><canvas width="840" height="750" id="updated"></canvas></figure></div>
+<div id="replay" hidden><img id="scene" alt="Native Dragon battle capture"></div>
+<div id="player"><div class="time"><button id="prev" aria-label="Previous frame">◀</button><button id="play">Play</button><button id="next" aria-label="Next frame">▶</button><input id="scrub" type="range" min="0" max="0" value="0" aria-label="Frame"><output id="progress"></output>
+<select id="speed" aria-label="Playback speed"><option value="1">1×</option><option value="2">½×</option><option value="5" selected>⅕×</option><option value="10">⅒×</option></select></div>
+<div class="line controls" id="controls"><label><input type="checkbox" id="pivot" checked> Pivot</label>
+<select id="surface" aria-label="Backdrop"><option value="">Slate</option><option value="light">Parchment</option><option value="black">Black</option></select>
+<label>Scale <select id="scale"><option value="0">Fit move</option><option value="2">2×</option><option value="4">4×</option><option value="6">6×</option></select></label></div></div>
+<div id="facts" class="facts"></div><p id="notes"></p><p id="roles" class="sub"></p></section></main>
+<script>
+const data=/*DATA*/, $=id=>document.getElementById(id),pad=n=>String(n).padStart(3,'0')
+const labels={original:'Original only',full:'Full archive',complete:'Full archive',partial:'Partial archive',stance:'Standing only',effect:'EFT'}
+const directions=['↗ 右上','↘ 右下','↖ 左上','↙ 左下']
+let tab='fighters',row,move,frame=0,face=1,playing=false,last=0,run=0,cached=new Map(),fit=4,epoch=0,sequence
+$('effects').hidden=!data.effects.length
+$('battle').hidden=!data.replay.length
+$('review').hidden=!data.issues.length
+const groupName={gap:'Gap in play',check:'Check art',timing:'Check timing',inventory:'Inventory'}
+const decisions={open:'Open',fix:'Needs repair',accept:'Keep',done:'Fixed'}
+const storageKey='dragon-fighter-review-v1:'+location.pathname
+const roster=new Map(data.fighters.map(r=>[r.id,r]))
+let annotations={},finding,visible=[],privateStorage=true
+try{annotations=JSON.parse(localStorage.getItem(storageKey)||'{}')||{}}catch{privateStorage=false}
+function remember(){
+  try{localStorage.setItem(storageKey,JSON.stringify(annotations));privateStorage=true}
+  catch{privateStorage=false}
+  storageMessage()
+}
+function storageMessage(){
+  setText('storage',privateStorage?'Stored in this browser. Export notes for a backup.':'Memory only. Export notes before closing.')
+}
+function decision(q){
+  const saved=annotations[q.key]
+  return saved&&saved.revision===q.revision?saved.state:'open'
+}
+function isOpen(q){return ['open','fix'].includes(decision(q))}
+function statusLabel(q){
+  const saved=annotations[q.key]
+  return saved&&saved.revision!==q.revision?'Art or inputs changed':decisions[decision(q)]
+}
+function summary(){
+  const gaps=data.issues.filter(q=>q.group==='gap'&&isOpen(q))
+  setText('reviewInfo',gaps.length+' open gaps across '+new Set(gaps.map(q=>q.head)).size+' heads')
+}
+function edit(){
+  if(!finding)return
+  annotations[finding.key]={revision:finding.revision,state:$('decision').value,note:$('memo').value}
+  remember()
+  summary()
+  const item=$('list').querySelector('.on small')
+  if(item)item.textContent=finding.title+' · '+statusLabel(finding)
+}
+$('decision').onchange=edit
+$('memo').oninput=edit
+$('saveNotes').onclick=()=>{
+  const file=new Blob([JSON.stringify({version:1,notes:annotations},null,2)],{type:'application/json'})
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(file);a.download='dragon-fighter-notes.json';a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+$('loadNotes').onclick=()=>$('file').click()
+$('file').onchange=async e=>{
+  const file=e.target.files[0]
+  if(!file)return
+  try{
+    if(file.size>10000000)throw Error()
+    const doc=JSON.parse(await file.text())
+    if(doc.version!==1||!doc.notes||Array.isArray(doc.notes)||typeof doc.notes!=='object')throw Error()
+    for(const [k,v] of Object.entries(doc.notes)){
+      if(!/^[0-9]+-[a-z]+-[a-z0-9]+$/.test(k)||!v||!Object.hasOwn(decisions,v.state)||
+         typeof v.note!=='string'||v.note.length>8000||!/^[0-9a-f]{16}$/.test(v.revision))throw Error()
+    }
+    const conflicts=Object.keys(doc.notes).filter(k=>annotations[k]&&
+      ['revision','note','state'].some(f=>doc.notes[k][f]!==annotations[k][f]))
+    if(conflicts.length&&!confirm('Replace '+conflicts.length+' conflicting review notes with the imported versions?'))return
+    Object.assign(annotations,doc.notes)
+    remember();queue(finding?.key)
+  }catch{setText('reviewInfo','Cannot read this notes file. Choose an exported JSON backup.')}
+  finally{e.target.value=''}
+}
+function inspect(q){
+  finding=q
+  const saved=annotations[q.key]
+  setText('findingTitle',groupName[q.group]+' · '+q.title)
+  setText('findingDetail',q.detail)
+  const ids=q.first===null?'':' '+q.first+'–'+q.last
+  const source=q.source===null?(q.candidates.length?' · rejected '+q.candidates.map(pad).join(', '):''):' · source '+pad(q.source)+' '+q.offered
+  setText('findingMeta',q.bank+ids+source)
+  $('sourceMove').replaceChildren()
+  for(const h of Object.keys(q.references)){
+    data.sources[h].moves.forEach((m,i)=>{
+      const title=(Number(h)===q.source?'':'Rejected · ')+pad(h)+' · '+m.name+' × '+m.count
+      $('sourceMove').add(new Option(title,h+'/'+i))
+    })
+  }
+  $('published').hidden=!$('sourceMove').length
+  strip()
+  $('memo').value=saved?.note||''
+  $('decision').value=decision(q)
+  $('annotations').open=!!saved
+  storageMessage()
+  if(saved&&saved.revision!==q.revision)setText('storage','Evidence changed. Previous note retained for review.')
+  choose(roster.get(q.head),q.move)
+}
+directions.forEach((d,i)=>$('sourceFace').add(new Option(d,i)))
+$('sourceFace').value='1'
+function strip(){
+  $('film').replaceChildren()
+  if(!$('published').open||!$('sourceMove').value)return
+  const [h,i]=$('sourceMove').value.split('/')
+  const source=data.sources[h], m=source.moves[i], facing=Number($('sourceFace').value)
+  const mirror=source.mirror&&facing>=2
+  const offset=(mirror?facing-2:facing)*m.count
+  setText('sourceLabel','View only · '+(mirror?'mirrored · ':'')+'thumbnails fit separately. Select a pose to open the stored WebP.')
+  for(let k=0;k<m.count;k++){
+    const link=document.createElement('a'),pic=new Image()
+    link.href=pic.src=m.paths[offset+k];link.target='_blank';link.rel='noopener'
+    pic.alt='Pose '+k
+    if(mirror)pic.style.transform='scaleX(-1)'
+    link.classList.toggle('contact',m.contact===k)
+    link.append(pic,String(m.offset+offset+k)+(m.contact===k?' · contact':''))
+    $('film').append(link)
+  }
+}
+$('sourceMove').onchange=$('sourceFace').onchange=$('published').ontoggle=strip
+function showResults(n){
+  $('noResult').hidden=!!n
+  $('detail').hidden=!n
+  if(!n){epoch++;playingNow(false)}
+}
+function queue(preferred){
+  const query=$('query').value.toLowerCase().trim(),f=$('queueFilter').value
+  summary()
+  visible=data.issues.filter(q=>{
+    if(f==='open'?!isOpen(q):f==='closed'?isOpen(q):f==='fix'?decision(q)!=='fix':f!=='all'&&q.group!==f)return false
+    return [q.key,q.title,q.detail,q.bank,...q.names,...roster.get(q.head).names,q.source===null?'':pad(q.source),
+            annotations[q.key]?.note||''].join(' ').toLowerCase().includes(query)
+  })
+  $('list').replaceChildren()
+  for(const q of visible){
+    const b=button('',()=>inspect(q)),mark=document.createElement('span'),text=document.createElement('span')
+    const name=document.createElement('b'),desc=document.createElement('small')
+    mark.className='dot '+q.group
+    name.textContent=pad(q.head)+'  '+(q.names[0]||'Unassigned')
+    desc.textContent=q.title+' · '+statusLabel(q)
+    text.className='desc';text.append(name,desc)
+    b.classList.add('issue');b.dataset.key=q.key;b.append(mark,text);$('list').append(b)
+  }
+  setText('total',visible.length+' of '+data.issues.length+' findings')
+  showResults(visible.length)
+  if(visible.length)inspect(visible.find(q=>q.key===preferred)||visible[0])
+}
+function advanceIssue(delta){
+  const i=visible.indexOf(finding)
+  if(i<0)return
+  const next=visible[(i+delta+visible.length)%visible.length]
+  queue(next.key)
+  $('list').querySelector('.on')?.scrollIntoView({block:'nearest'})
+}
+$('priorIssue').onclick=()=>advanceIssue(-1)
+$('nextIssue').onclick=()=>advanceIssue(1)
+$('queueFilter').onchange=()=>queue()
+$('scene').onerror=()=>setText('dataError','Cannot open the selected native capture. Check the local replay folder.')
+function button(text,listener,on=false){
+  const b=document.createElement('button')
+  b.textContent=text
+  b.onclick=listener
+  b.classList.toggle('on',on)
+  return b
+}
+function setText(id,text){$(id).textContent=text}
+function facts(pairs){
+  $('facts').replaceChildren()
+  for(const [key,value] of pairs){
+    const box=document.createElement('div'), label=document.createElement('small'), v=document.createElement('b')
+    label.textContent=key
+    v.textContent=value
+    box.append(label,v)
+    $('facts').append(box)
+  }
+}
+function playingNow(value){
+  playing=value
+  last=performance.now()
+  setText('play',value?'Pause':'Play')
+}
+function step(delta){playingNow(false);seek(frame+delta)}
+$('prev').onclick=()=>step(-1)
+$('next').onclick=()=>step(1)
+$('play').onclick=()=>playingNow(!playing)
+$('scrub').oninput=()=>{playingNow(false);seek(+$('scrub').value)}
+$('pivot').onchange=$('scale').onchange=()=>seek(frame)
+$('surface').onchange=()=>document.body.className=$('surface').value
+function tick(t){
+  const delay=Math.max(1,data.speed)*+$('speed').value
+  if(playing && t-last>=delay){
+    const n=Math.floor((t-last)/delay)
+    last+=n*delay
+    seek(frame+n)
+  }
+  requestAnimationFrame(tick)
+}
+function reset(){
+  playingNow(false)
+  $('scrub').max=sequence.length-1
+  for(const b of ['play','prev','next','scrub'])$(b).disabled=sequence.length<=1
+}
+function display(id,record){
+  const ctx=$(id).getContext('2d'),w=ctx.canvas.width,h=ctx.canvas.height
+  const zoom=+$('scale').value*2||fit,cx=w/2,cy=tab=='effects'?h*.65:h*.74
+  ctx.clearRect(0,0,w,h)
+  if($('pivot').checked){
+    ctx.strokeStyle='#cea35c77'
+    ctx.lineWidth=1.5
+    ctx.beginPath()
+    ctx.moveTo(0,cy);ctx.lineTo(w,cy)
+    ctx.moveTo(cx,0);ctx.lineTo(cx,h);ctx.stroke()
+    ctx.strokeStyle='#cfa761aa'
+    ctx.beginPath()
+    ctx.moveTo(cx-18*zoom,cy);ctx.lineTo(cx,cy-9*zoom)
+    ctx.lineTo(cx+18*zoom,cy);ctx.lineTo(cx,cy+9*zoom);ctx.closePath();ctx.stroke()
+  }
+  if(!record)return
+  const im=cached.get(record[0])
+  if(!im||!im.naturalWidth)return
+  ctx.imageSmoothingEnabled=record[3]>1
+  ctx.imageSmoothingQuality='high'
+  ctx.drawImage(im,cx-record[1]*zoom,cy-record[2]*zoom,im.width*zoom/record[3],im.height*zoom/record[3])
+}
+function seek(i){
+  frame=(i%sequence.length+sequence.length)%sequence.length
+  $('scrub').value=frame
+  setText('progress',(frame+1)+' / '+sequence.length)
+  if(tab=='battle'){
+    $('scene').src=data.replay[run].paths[frame]
+    setText('meta',data.replay[run].paths[frame].split('/').pop()+' · '+data.run.size.join(' × ')+' · native capture')
+    return
+  }
+  const [id,raw,hd]=sequence[frame]
+  display('classic',raw);display('updated',hd||raw)
+  setText('left',move.kind+' / '+id)
+  setText('rightTitle',hd?(tab=='effects'?'Dragon HD':'Reimagined'):raw?'Dragon fallback':tab=='effects'?'Hold':'No source frame')
+  setText('right',hd?('×'+hd[3]+' · '+hd[1]+', '+hd[2]):'')
+  if(move.poses?.length)setText('notes',move.note+' · source pose '+move.poses[frame])
+  if(move.single)setText('notes',move.note+' ID '+id+(raw?'':' · missing original'))
+}
+async function loadStrip(m,animate=false,first=0){
+  const ticket=++epoch
+  move=m
+  if($('direction'))$('direction').disabled=!!m.single
+  sequence=m.single?m.frames:m.frames.slice(face*m.count,(face+1)*m.count)
+  const staged=new Map()
+  const failed=[]
+  cached=staged
+  reset()
+  setText('dataError','')
+  seek(first)
+  setText('notes',m.note||row.reason||'')
+  for(const [i,b] of [...$('moves').querySelectorAll('button')].entries())b.classList.toggle('on',row.moves[i]==move)
+  const paths=[...new Set(sequence.flatMap(s=>s.slice(1).filter(Boolean).map(a=>a[0])))]
+  await Promise.all(paths.map(async src=>{
+    const im=new Image()
+    im.src=src
+    try{await im.decode();staged.set(src,im)}catch{failed.push(src)}
+  }))
+  if(ticket!==epoch)return
+  if(failed.length)setText('dataError','Missing '+failed.length+' image(s). Check '+failed[0])
+  fit=12
+  const pivot=tab=='effects'?487.5:555
+  for(const s of sequence)for(const a of s.slice(1))if(a){
+    const im=cached.get(a[0])
+    if(!im)continue
+    fit=Math.min(fit,390/Math.max(1,a[1],im.width/a[3]-a[1]),(pivot-22)/Math.max(1,a[2]),(725-pivot)/Math.max(1,im.height/a[3]-a[2]))
+  }
+  seek(tab=='effects'?row.peak:first)
+  playingNow(animate&&!m.single&&sequence.length>1)
+}
+function choose(item,preferred){
+  row=item
+  const fx=tab=='effects'
+  const reviewing=tab==='review'
+  for(const b of $('list').children)b.classList.toggle('on',reviewing?b.dataset.key===finding.key:+b.dataset.idx===row.id)
+  const related=tab==='fighters'?data.issues.filter(q=>q.head===row.id):[]
+  $('related').hidden=!related.length
+  if(related.length){
+    setText('related','Review '+related.length+' finding'+(related.length===1?'':'s'))
+    $('related').onclick=()=>switchTab('review',related[0].key)
+  }
+  setText('title',row.names.slice(0,3).join(' · ')||(fx?'Unassigned clip':'Unassigned head'))
+  setText('eyebrow',(fx?'Effect ':'Dragon ')+pad(row.id))
+  setText('status',labels[row.category])
+  $('moves').replaceChildren()
+  $('controls').hidden=false
+  setText('roles',fx?row.names.join(' · '):'R roles '+(row.roles.join(', ')||'—')+'  /  '+row.names.join(' · '))
+  if(fx){
+    face=0
+    const clip=row.moves[0]
+    setText('meta','Raw EFT IDs '+clip.frames[0][0]+'–'+clip.frames.at(-1)[0]+' · baseline art without optional particles')
+    facts([['Timeline',clip.count+' frames'],['Peak frame',row.peak+1],['Names',row.names.length]])
+  }else{
+    setText('meta',row.source===null?row.reason:'Reimagined '+pad(row.source)+' · '+(row.mirrored?'Mirrored left facings':'Four independent facings'))
+    facts([['WMP poses',row.source===null?'0 / 4':'4 / 4'],['Fight frames',row.used+' / '+row.raw],['Default delay',data.speed+' ms']])
+    for(const m of row.moves)$('moves').append(button(m.name,()=>loadStrip(m,true)))
+    const select=document.createElement('select')
+    select.id='direction';select.ariaLabel='Facing'
+    directions.forEach((d,i)=>select.add(new Option(d,i)))
+    select.value=face
+    select.onchange=()=>{face=+select.value;loadStrip(move,playing)}
+    $('moves').append(select)
+  }
+  history.replaceState(null,'','#'+tab+'/'+(reviewing?finding.key:row.id))
+  const m=row.moves.find(m=>m.key===preferred&&preferred!==undefined)||row.moves.find(m=>m.native)||
+    row.moves.find(m=>!m.single&&m.count>1&&m.frames[0][2])||row.moves[0]
+  loadStrip(m,m.count>1,m.single&&reviewing?finding.first:0)
+}
+function populate(preferred){
+  if(tab==='review'){queue(preferred);return}
+  const q=$('query').value.trim().toLowerCase(),f=tab=='effects'?'':$('filter').value
+  const result=data[tab].filter(r=>(!f||(f=='changed'?r.source!==null&&r.source!==r.id:r.category==f))&&
+    (pad(r.id)+' '+r.names.join(' ')+' '+(r.source!=null?pad(r.source):'')).toLowerCase().includes(q))
+  $('list').replaceChildren()
+  for(const r of result){
+    const b=button('',()=>choose(r)),mark=document.createElement('span'),num=document.createElement('code'),name=document.createElement('b')
+    mark.className='dot '+r.category;num.textContent=pad(r.id);name.textContent=r.names[0]||'—'
+    b.dataset.idx=r.id;b.title=labels[r.category]+' · '+r.names.join(', ')
+    b.append(mark,num,name);$('list').append(b)
+  }
+  setText('total',result.length+' of '+data[tab].length)
+  showResults(result.length)
+  if(result.length)choose(result.find(r=>r.id===preferred)||result[0])
+}
+function switchTab(id,preferred){
+  epoch++;tab=id;face=1;frame=0;finding=null
+  playingNow(false)
+  showResults(1)
+  setText('dataError','')
+  for(const key of ['fighters','review','effects','battle'])$(key).classList.toggle('on',id===key)
+  const show=id=='battle'
+  $('panes').hidden=show;$('replay').hidden=!show;$('controls').hidden=show
+  $('related').hidden=true
+  for(const key of ['reviewTools','reviewBox','queueFilter'])$(key).hidden=id!=='review'
+  $('queueFilter').value=id==='review'&&preferred?'all':'open'
+  $('filter').hidden=id!='fighters';$('query').hidden=show
+  $('query').value='';$('filter').value=''
+  $('query').placeholder=id=='effects'?'Skill, item or EFT ID':id==='review'?'Name, ID or issue':'Name or head ID'
+  if(!show){populate(preferred);$('list').querySelector('.on')?.scrollIntoView({block:'nearest'});return}
+  $('moves').replaceChildren();$('list').replaceChildren()
+  sequence=data.replay[0].paths
+  setText('eyebrow','青城派');setText('title','Qingcheng replay');setText('total','Synchronized layers')
+  setText('status',sequence.length+' frames');setText('notes','');setText('roles','')
+  history.replaceState(null,'','#battle')
+  data.replay.forEach((s,i)=>$('list').append(button(s.label,()=>{
+    run=i;seek(frame)
+    for(const [j,b] of [...$('list').children].entries())b.classList.toggle('on',j===run)
+  })))
+  facts([['Commands',data.run.steps.join(' · ')],['RNG','Identical'],['Effects',data.run.effects.join(' · ')||'—']])
+  reset();$('list').lastChild.click();playingNow(true)
+}
+for(const id of ['fighters','review','effects','battle'])$(id).onclick=()=>switchTab(id,id=='fighters'?36:id=='effects'?24:undefined)
+$('query').oninput=$('filter').onchange=()=>populate()
+document.addEventListener('keydown',e=>{
+  if(['INPUT','BUTTON','SELECT','TEXTAREA','SUMMARY','A'].includes(e.target.tagName)||!sequence||$('detail').hidden)return
+  if(e.key=='ArrowLeft'||e.key=='ArrowRight')step(e.key=='ArrowRight'?1:-1)
+  if(e.code=='Space'){e.preventDefault();playingNow(!playing)}
+})
+const [start,key]=location.hash.slice(1).split('/')
+if(start==='review'&&data.issues.length)switchTab(start,key)
+else switchTab(start=='effects'&&data.effects.length||start=='battle'&&data.replay.length?start:'fighters',key===undefined?36:Number(key))
+requestAnimationFrame(tick)
+</script></html>

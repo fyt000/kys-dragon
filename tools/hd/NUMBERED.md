@@ -45,6 +45,29 @@ has already been applied. Preserve the original placement and z-order even
 when a painted image has a different bounding box. A 4× image uses 144 by 72
 physical pixels per logical tile. Use premultiplied-alpha filtering for scaling.
 
+## Fight and effect packs
+
+For an idle actor look up `wmp/(BEGIN_BATTLE_ROLE_PIC + head * 4 + face).png`.
+Dragon's offset is 2553. The fight archive uses the actor's original
+`HeadNum` and five R motion counts. For action `s`, facing `f` and tick `i`,
+use `4 * sum(counts[:s]) + f * counts[s] + i`. Facings 0 through 3 point
+up-right, down-right, up-left and down-left. The PNGs already include
+their correct facing and calibration. Preserve the original sound, hit
+and damage timing. A missing action uses the local game's original strip.
+
+For EFT use `clips` in `eft/index.json` to look up the absolute `start`
+and `count`. Tick each targeted cell after its original delay. Draw
+`eft/(start + localTick).png`. Keep transparent holds in the timeline.
+An unassigned raw frame is available only by ID. The last frame must
+never be inferred from the length of the directory.
+
+With the optional Dragon metadata, `feet` contains up to two planted sole
+positions relative to the anchor in logical pixels. An empty list means
+the fighter is airborne. An optional `accent` describes effect light and
+sparks. Its x, y and radius use logical pixels, color is 0xRRGGBB, strength
+uses 0–255 and age is zero-based. These fields can be ignored. The PNGs
+contain no projected ground shadows or additional scene lights.
+
 ## Render a map in Python
 
 Install Pillow with `python -m pip install Pillow`. If your pack includes

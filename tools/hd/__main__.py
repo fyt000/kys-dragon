@@ -66,6 +66,23 @@ def parser():
     review = commands.add_parser("review-fighters",help="compare fighter collections without installing replacements")
     review.add_argument("destination",type=Path)
     review.add_argument("--kits",type=Path,required=True)
+    fighters = commands.add_parser("fighters",help="import published, name-matched Dragon battle poses")
+    fighters.add_argument("destination",type=Path)
+    fighters.add_argument("--kits",type=Path,required=True,help="local Reimagined checkout")
+    fighters.add_argument("--baker",type=Path,default=Path("build/Release/kys_fighter_baker.exe"))
+    fighters.add_argument("--zip",action="store_true")
+    effects = commands.add_parser("effects",help="render Dragon EFT frames and optional impact metadata")
+    effects.add_argument("destination",type=Path)
+    effects.add_argument("--masters",type=Path,default=Path("assets/masters"))
+    effects.add_argument("--baker",type=Path,default=Path("build/Release/kys_effect_baker.exe"))
+    effects.add_argument("--zip",action="store_true")
+    gallery = commands.add_parser("review-combat",help="inspect named poses, motion and optional native replays")
+    gallery.add_argument("fighters",type=Path)
+    gallery.add_argument("destination",type=Path)
+    gallery.add_argument("--vfx",type=Path)
+    gallery.add_argument("--captures",nargs=4,type=Path,metavar=("ORIGINAL","FIGHTERS","VFX","EXTRAS"))
+    gallery.add_argument("--flags",type=Path,help="private list of additional fighter art checks")
+    gallery.add_argument("--kits",type=Path,help="show published poses for review, including rejected matches")
     kit = commands.add_parser("biomes",help="export a standalone environment kit for an HD baseline")
     kit.add_argument("pack",type=Path)
     kit.add_argument("destination",type=Path)
@@ -76,6 +93,12 @@ def parser():
     tour.add_argument("destination", type=Path)
     tour.add_argument("--cli", type=Path, help="desktop kys_cli executable")
     tour.add_argument("--movies", action="store_true", help="encode timed SDL sequences with FFmpeg")
+    maps = commands.add_parser("review-battles",help="compare WMP layouts with the desktop renderer")
+    maps.add_argument("pack",type=Path)
+    maps.add_argument("kit",type=Path)
+    maps.add_argument("destination",type=Path)
+    maps.add_argument("--cli",type=Path,default=Path("build/Release/kys_cli.exe"))
+    maps.add_argument("--existing",type=Path,help="read a previously captured preset directory prefix")
     builder = commands.add_parser("bake", help="build from local art inputs")
     builder.add_argument("destination",type=Path)
     builder.add_argument("--kits",type=Path,required=True,help="path to a local Reimagined checkout")
@@ -168,6 +191,16 @@ def run(opts):
     if cmd == "review-fighters":
         from .fighter_review import review
         return review(GameData(opts.game),opts.kits,opts.destination)
+    if cmd == "fighters":
+        from .fighter_import import bake_fighters
+        return bake_fighters(GameData(opts.game),opts.kits,opts.destination,opts.baker,opts.zip)
+    if cmd == "effects":
+        from .effects import bake_effects
+        return bake_effects(GameData(opts.game),opts.destination,opts.masters,opts.baker,opts.zip)
+    if cmd == "review-combat":
+        from .combat_review import review
+        paths = dict(zip(("Original","Fighters","Fighters + VFX","All layers"),opts.captures)) if opts.captures else None
+        return review(GameData(opts.game),opts.fighters,opts.destination,opts.vfx,paths,opts.flags,opts.kits)
     if cmd == "audit":
         report = usage(GameData(opts.game),Pack(opts.pack) if opts.pack else None,opts.reference)
         write_json(opts.destination,report)
@@ -179,6 +212,9 @@ def run(opts):
     if cmd == "bake":
         return bake(GameData(opts.game),opts)
     pack = Pack(opts.pack)
+    if cmd == "review-battles":
+        from .battle_review import review
+        return review(GameData(opts.game),opts.kit,pack,opts.destination,opts.cli,opts.existing)
     if cmd == "biomes":
         from .biome_kit import bake_kit
         return bake_kit(GameData(opts.game),pack,opts.masters,opts.destination,opts.zip)

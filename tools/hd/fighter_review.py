@@ -10,29 +10,31 @@ from zipfile import ZipFile
 import yaml
 from PIL import Image
 
-from .fighters import ALIASES, identities, strips
+from .fighters import canonical, identities, pivots, role_name, strips
 from .legacy import drawable
 from .pack import write_changed, write_json
-from .village import index_text
 
 STYLE = ["醫療", "拳掌", "御劍", "耍刀", "奇門"]
 
 
 def check_strips(archive):
     """Validate sparse mirrored strips without inventing any fallback moves."""
+    names = archive.namelist()
+    if len(set(names)) != len(names):
+        raise ValueError(f"Duplicate file in {archive.filename}")
     actions = strips(archive)
-    mirrored = "mirror-x" in archive.namelist()
-    anchors = index_text(archive)
-    poses = {int(n[:-5]) for n in archive.namelist()
-             if n.endswith(".webp") and n[:-5].isdecimal()}
+    mirrored = "mirror-x" in names
+    anchors = pivots(archive)
+    poses = {n for n in names if n.endswith(".webp") and n[:-5].isdecimal()}
     required = {start+i for start, length in actions.values()
                 for i in range(length * (2 if mirrored else 4))}
-    if not required or required != poses or poses != anchors.keys():
+    if not required or {f"{n}.webp" for n in required} != poses or required != anchors.keys():
         raise ValueError(f"Unexpected numbered assets or pivots in {archive.filename}")
-    for n in poses:
+    for n in required:
         with Image.open(BytesIO(archive.read(f"{n}.webp"))) as im:
-            if not im.convert("RGBA").getchannel("A").getbbox():
-                raise ValueError(f"Empty pose {archive.filename}/{n}")
+            if (im.format != "WEBP" or im.n_frames != 1 or max(im.size) > 2048
+                    or not im.convert("RGBA").getchannel("A").getbbox()):
+                raise ValueError(f"Empty or invalid pose {archive.filename}/{n}")
     return dict(actions=[actions.get(i,(0,0))[1] for i in range(5)],
                 mirrored=mirrored, stored=len(poses), logical=sum(n*4 for _,n in actions.values()))
 
@@ -47,16 +49,15 @@ def compare_fighters(data, repo):
     root = repo / "assets/resource/fight"
     current = yaml.safe_load((repo / "config/chess_roles.yaml").read_text("utf-8-sig"))["角色列表"]
     names = defaultdict(set)
-    roles = {r["角色ID"]:r for r in current}
     for r in current:
-        names[r["名稱"]].add(r["頭像ID"])
+        names[canonical(r["名稱"])].add(r["頭像ID"])
     donors = {}
     for path in sorted(root.glob("fight*.zip")):
         head = int(path.stem.removeprefix("fight"))
         with ZipFile(path) as z:
             donors[head] = check_strips(z)
     source = {int(p.stem[5:]) for p in (data.root / "fight").glob("fight*.idx")}
-    owners = {h:(rows,match) for h,rows,match in identities(data,repo)}
+    owners = {h:(rows,match) for h,rows,match in identities(data,repo,current,donors)}
     rows = []
     for head in sorted(source | owners.keys()):
         group,candidate = owners.get(head,([],None))
@@ -64,21 +65,25 @@ def compare_fighters(data, repo):
         original = data.fight(head) if head in source else []
         painted = donors.get(candidate)
         candidates = set()
+        missing_zips = set()
+        missing_names = set()
         matched = []
         for o in group:
-            wanted = "小蝦米" if o.role == 0 else ALIASES.get(o.name,o.name)
-            variants = names.get(wanted,set()) & donors.keys()
+            wanted = role_name(o)
+            registered = names.get(wanted,set())
+            if not registered:
+                missing_names.add(wanted)
+            missing_zips.update(registered - donors.keys())
+            variants = registered & donors.keys()
             candidates.update(variants)
-            target = roles.get(o.role,{})
-            same = target.get("名稱") == wanted and target.get("頭像ID") == candidate
-            if same:
+            if candidate in variants:
                 matched.append(o.role)
         notes = []
         checks = []
         if not group:
             notes.append("No Dragon role owns this bank")
         elif len(group) != len(matched):
-            notes.append("Some role IDs or names differ")
+            notes.append("No unambiguous painted owner for all names")
         if len({r.name for r in group}) > 1:
             notes.append("Multiple names use this head")
         if len(counts) > 1:
@@ -91,6 +96,8 @@ def compare_fighters(data, repo):
             notes.append("Missing or empty Dragon frames")
         if not painted:
             notes.append("No corresponding published strip")
+            if missing_zips:
+                notes.append("Unpublished " + ", ".join(f"fight{n:03}.zip" for n in sorted(missing_zips)))
         else:
             checks = [compare_actions(c,painted["actions"]) for c in counts]
         problems = {item["result"] for check in checks for item in check}
@@ -108,6 +115,7 @@ def compare_fighters(data, repo):
             status = "aligned"
         rows.append(dict(head=head,roles=[dict(id=o.role,name=o.name,frames=o.frames) for o in group],
                          roleMatches=matched, otherNames=sorted(candidates-{candidate}),
+                         missingZips=sorted(missing_zips), missingNames=sorted(missing_names),
                          bank=head in source, slots=len(original), pictures=sum(map(drawable,original)),
                          appearance=candidate, donor=painted, actions=checks, notes=notes, status=status))
     summary = dict(dragonBanks=len(source),published=len(donors),roleHeads=len(owners),

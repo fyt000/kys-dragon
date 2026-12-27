@@ -6,6 +6,7 @@ from functools import lru_cache
 import hashlib
 from io import BytesIO
 import json
+import math
 from pathlib import Path
 import re
 from zipfile import ZipFile, ZipInfo
@@ -50,6 +51,26 @@ def validate_region(area):
                      "w": (1, 64), "h": (1, 64)}.get(k, (1, 0))
         if type(v) is not int or not low <= v <= high:
             raise ValueError(f"Invalid tile region {area}")
+
+
+def validate_combat(entry, bank):
+    if "feet" in entry:
+        feet = entry["feet"]
+        if (not (bank == "battle" or bank.startswith("fight/"))
+                or not isinstance(feet,list) or len(feet)>2
+                or any(not isinstance(p,list) or len(p)!=2 for p in feet)
+                or any(type(c) not in (int,float) or not math.isfinite(c) or abs(c)>64
+                       for p in feet for c in p)):
+            raise ValueError(f"Invalid sole contacts for {bank}/{entry['id']}")
+    if "accent" in entry:
+        effect = entry["accent"]
+        limits = {"x":(-512,512),"y":(-512,512),"radius":(1,96),"strength":(1,255),
+                  "motes":(0,32),"color":(0,0xffffff),"seed":(0,0xffffffff),
+                  "age":(0,511),"duration":(1,512)}
+        if (bank!="eft" or not isinstance(effect,dict)
+                or any(type(effect.get(k)) is not int or not low<=effect[k]<=high
+                       for k,(low,high) in limits.items()) or effect["age"]>=effect["duration"]):
+            raise ValueError(f"Invalid EFT accent for {bank}/{entry['id']}")
 
 
 def validate_tileset(sheet, ids=None):
@@ -128,6 +149,21 @@ class Writer:
                     width=sprite.image.width, height=sprite.image.height,
                     image=self.put(folder, sprite.image, lossless))
 
+    def add_png(self, bank, sid, encoded, x, y, scale, folder):
+        """Store a finished, registered PNG without another encoding pass."""
+        if not SAFE_BANK.fullmatch(bank) or sid in self.entries[bank] or not self.data.raw(bank, sid):
+            raise ValueError(f"Invalid or duplicate sprite {bank}/{sid}")
+        name = f"art/{folder}/{hashlib.sha256(encoded).hexdigest()[:20]}.png"
+        with Image.open(BytesIO(encoded)) as image:
+            if (not SAFE_IMAGE.fullmatch(name) or image.format != "PNG" or scale not in (1, 2, 4, 8)
+                    or any(not 0 < n <= 8192 or n % scale for n in image.size)
+                    or max(abs(x), abs(y)) > 8192):
+                raise ValueError(f"Invalid PNG sprite {bank}/{sid}")
+            record = dict(id=sid, source=self.data.crc(bank, sid), x=x, y=y, scale=scale,
+                          width=image.width, height=image.height, image=name)
+        write_changed(checked_path(self.output, name), encoded)
+        self.entries[bank][sid] = record
+
     def tileset(self, bank, sid, cols, rows, sprite, rules, *, layer=0, folder="landscape", lossless=True):
         if bank not in ("scene","battle"):
             raise ValueError("Connected tiles require a map bank")
@@ -205,6 +241,7 @@ class Pack:
                     raise ValueError(f"Duplicate or invalid record {key}")
                 if type(entry.get("source")) is not int or not 0 <= entry["source"] < 2**32:
                     raise ValueError(f"Invalid source for {key}")
+                validate_combat(entry,bank)
                 self._read_art(entry, key)
                 self.entries[key] = entry
             if "tilesets" in index:
@@ -278,6 +315,10 @@ class Pack:
                 raise ValueError(f"Unexpected EFT timeline {eid}")
             if any(("eft", sid) not in self.entries for sid in frames):
                 raise ValueError(f"Missing EFT frame in clip {eid}")
+            for age,sid in enumerate(frames):
+                accent = self.entries["eft",sid].get("accent")
+                if accent and (accent["age"]!=age or accent["duration"]!=len(frames)):
+                    raise ValueError(f"Wrong EFT accent timing for {sid}")
             seen.add(eid)
         return {"sprites": len(self.entries), "files": len(self.files), "effects": len(seen),
                 "bytes": sum((self.root / f).stat().st_size for f in self.files), "mismatches": mismatches}

@@ -58,6 +58,19 @@ For integration tests with a different kit directory, set `KYS_BIOMES`.
 For other engines the format guide in the ZIP covers all texture channels,
 light coordinates, picture registration and bank-specific lookups.
 
+## Battle maps, fighters and effects
+
+[Combat art and review](COMBAT.md) covers the name-matched fighter import,
+the separate Dragon EFT bake, the private issue queue and the native replay
+comparison. Add `--battle-biomes` with a biome kit to light WMP terrain.
+
+```powershell
+python -B -m tools.hd review-battles work/game/hd output/biomes output/battles
+python -B -m tools.hd fighters output/fighters --kits path/to/kys-reimagined --zip
+python -B -m tools.hd effects output/vfx --zip
+python -B -m tools.hd review-combat output/fighters output/combat --vfx output/vfx --kits path/to/kys-reimagined
+```
+
 ## Export for other renderers
 
 ```powershell
@@ -118,7 +131,6 @@ python -B -m tools.hd review-fighters output/fighters-review.html --kits path/to
 
 The baseline excludes painted lighting, connected overrides and extra
 occlusion images. The separate `bake --dragon` experiment includes painted
-village details. Review fighter matches by identity, direction, stance and
-timing before use. The baseline preserves the original combat frames and EFT
-animations. The event at SMP 2734–2748 uses a non-graphic kneeling bow for
-the original frame sequence.
+village details. The base terrain bake preserves the original fighter and
+EFT banks. The combat imports above work independently. The event at
+SMP 2734–2748 uses a non-graphic kneeling bow for the original frame sequence.

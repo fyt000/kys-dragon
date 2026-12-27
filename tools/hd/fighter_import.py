@@ -1,0 +1,240 @@
+"""Register published fighter poses on Dragon's original WMP and fight IDs."""
+from __future__ import annotations
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+import json
+import math
+import subprocess
+
+from .fighter_review import STYLE, compare_fighters
+from .fighters import PAINTED_FOR, Role, pivots, role_name, strips
+from .legacy import drawable
+from .pack import Pack, Writer, write_json
+
+
+def frame_map(count, available, contact=None):
+    """Resample the visual strip only. The R record still drives every tick."""
+    if min(count,available) < 1 or (contact is not None and not 0 <= contact < available):
+        raise ValueError("Invalid strip length or contact marker")
+    if count == 1:
+        return [0]
+    frames = [(i*(available-1)*2 + count-1)//(2*(count-1)) for i in range(count)]
+    # Keep endpoints and retain the artist's extended pose during a shorter move.
+    if contact is not None and count > 2 and contact not in frames:
+        closest = min(range(1,count-1), key=lambda i:abs(i*(available-1)-contact*(count-1)))
+        frames[closest] = contact
+    return frames
+
+
+def shared_move(raw, start, other, count):
+    """Recognize two exact reuse patterns in the original drawing records.
+
+    Dragon sometimes interchanges the first two poses (e.g. Hu Fei). This
+    establishes shared artwork only. Both moves keep their own R offsets.
+    """
+    n = 4*count
+    if min(start,other) < 0 or count < 1 or max(start,other) + n > len(raw):
+        return False
+    a, b = raw[start:start+n], raw[other:other+n]
+    if a == b:
+        return "same drawings per facing"
+    if count >= 2 and a[:2] == b[1::-1] and a[2:] == b[2:]:
+        return "same sequence with first two poses exchanged"
+    # A second DOS layout duplicates the very first record, then repeats
+    # the remaining 4n-1 records verbatim. Check *all* bytes including pivots.
+    if ({start,other} == {0,n} and len(raw)==2*n and count>=2 and raw[0]==raw[1]
+            and raw[2:n+1] == raw[n+1:]):
+        return "doubled opening and repeated sequence"
+    return False
+
+
+def plan_moves(raw, counts, actions, contacts):
+    plans = []
+    for style,count in enumerate(counts):
+        if not count:
+            continue
+        start = sum(counts[:style])*4
+        plan = dict(style=style, start=start, count=count)
+        plans.append(plan)
+        if start+count*4 > len(raw) or not all(map(drawable,raw[start:start+4*count])):
+            plan["fallback"] = "incomplete original strip"
+            continue
+        donor = style
+        if style not in actions:
+            same = {i:proof for i in actions if counts[i] == count and
+                    (proof:=shared_move(raw,start,sum(counts[:i])*4,count))}
+            if len(same) != 1:
+                plan["fallback"] = "no matching action"
+                continue
+            donor,plan["reuse"] = same.popitem()
+        offset, n = actions[donor]
+        frames = frame_map(count,n,contacts.get(donor))
+        plan.update(donor=donor, offset=offset, available=n, frames=frames)
+        if donor in contacts:
+            plan["contact"] = contacts[donor]
+    return plans
+
+
+def calibration(root, head, stored):
+    aliases = json.loads((root/"catalog.json").read_text("utf8"))["aliases"]
+    key = aliases.get(str(head),head)
+    doc = json.loads((root/f"fight{key:03}.json").read_text("utf8"))
+    scale = doc["scale"]
+    if not .5 <= scale <= 2:
+        raise ValueError(f"Invalid calibration scale for {head}")
+    poses = {}
+    for pose in doc["poses"]:
+        a,b = pose["frames"]
+        x,y = pose["root"]
+        if not (0 <= a <= b < 10240 and math.isfinite(x) and math.isfinite(y)):
+            raise ValueError(f"Invalid pose for {head}")
+        for i in range(a,b+1):
+            if i in poses:
+                raise ValueError(f"Duplicate calibration for {head}/{i}")
+            feet = pose["feet"]
+            if (len(feet)>2 or any(len(pair)!=2 for pair in feet)
+                    or any(not math.isfinite(c) or abs(c)>512 for pair in feet for c in pair)):
+                raise ValueError(f"Invalid sole coordinates for {head}/{i}")
+            poses[i] = (x,y,feet)
+    period = doc.get("repeatAfter")
+    if period is not None:
+        if type(period) is not int or period <= max(poses) or period % 4:
+            raise ValueError("Invalid repeated calibration")
+        poses.update({i+period:p for i,p in poses.items()})
+    if poses.keys() != stored:
+        raise ValueError(f"Pose calibration differs from fight{head:03}.zip")
+    return scale, poses
+
+
+def contact_frames(archive, actions):
+    result = {}
+    if "melee-contact.txt" in archive.namelist():
+        for line in archive.read("melee-contact.txt").decode("utf-8-sig").splitlines():
+            if line.strip():
+                key,frame = map(int,line.split(","))
+                if key not in actions or key in result or not 0 <= frame < actions[key][1]:
+                    raise ValueError(f"Invalid contact in {archive.filename}")
+                result[key] = frame
+    return result
+
+
+def prepare(data, row, actions, contacts, terrain):
+    head = row["head"]
+    counts = {tuple(o["frames"]) for o in row["roles"]}
+    first = min(actions)
+    row["moves"] = []
+    if not row["bank"]:
+        row["reason"] = "no Dragon fight archive"
+    elif len(counts) != 1:
+        row["reason"] = "shared head with different R layouts"
+    else:
+        row["moves"] = plan_moves(data.fight(head),counts.pop(),actions,contacts)
+    usable = [m for m in row["moves"] if "donor" in m]
+    if usable:
+        first = usable[0]["donor"]
+    elif "reason" not in row:
+        row["reason"] = "no complete matching action"
+    row.update(stance=first, wmp=data.battle_start + head*4)
+    # WMP stances use the configured head range, never a layout tile. Keep
+    # these separate from fight frames even on machines with WMP_4_PIC=0.
+    ids = range(row["wmp"],row["wmp"]+4)
+    if any(n in terrain or not drawable(data.raw("battle",n)) for n in ids):
+        raise ValueError(f"Unsafe standing range for Dragon head {head}")
+    for face in range(4):
+        yield "battle", row["wmp"]+face, first, face, 0
+        for move in usable:
+            start = move["start"] + face*move["count"]
+            for k,pose in enumerate(move["frames"]):
+                yield f"fight/{head}", start+k, move["donor"], face, pose
+
+
+def source_pose(actions, mirror, style, face, frame):
+    offset,count = actions[style]
+    if not (0 <= face < 4 and 0 <= frame < count):
+        raise ValueError("Pose outside strip")
+    flip = mirror and face >= 2
+    return offset + (face-2 if flip else face)*count + frame, flip
+
+
+def register(data, writer, repo, row, baker, terrain):
+    head = row["appearance"]
+    with ZipFile(repo / "assets/resource/fight" / f"fight{head:03}.zip") as z, TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        actions = strips(z)
+        anchors = pivots(z)
+        scale, poses = calibration(repo/"assets/fighter-calibration",head,anchors.keys())
+        mirror = "mirror-x" in z.namelist()
+        jobs = {}
+        outputs = []
+        for bank,sid,style,face,k in prepare(data,row,actions,contact_frames(z,actions),terrain):
+            pose,flip = source_pose(actions, mirror, style, face, k)
+            dx,dy = anchors[pose]
+            x,y,feet = poses[pose]
+            # Each Reimagined game unit spans two physical pixels. Two such
+            # units fit in a Dragon unit. Root marks are in the former space.
+            job = (pose,2*(dx+x),2*(dy+y),scale,int(flip))
+            index = jobs.setdefault(job,len(jobs))
+            soles = [[round((fx-x)*scale*(-.5 if flip else .5),3),round((fy-y)*scale*.5,3)]
+                     for fx,fy in feet]
+            outputs.append((bank,sid,index,soles))
+        for pose in {key[0] for key in jobs}:
+            name = f"{pose}.webp"
+            (folder/name).write_bytes(z.read(name))
+        lines = "".join(" ".join(map(str,item))+"\n" for item in jobs)
+        result = subprocess.run([baker],cwd=tmp,text=True,input=lines,check=True,stdout=subprocess.PIPE)
+        registered = [tuple(map(int,line.split())) for line in result.stdout.splitlines()]
+        if len(registered) != len(jobs) or any(len(p)!=2 for p in registered):
+            raise ValueError(f"Incomplete fighter render for {head}")
+        for bank,sid,index,soles in outputs:
+            writer.add_png(bank,sid,(folder/f"{index}.png").read_bytes(),*registered[index],4,"fighters")
+            writer.entries[bank][sid]["feet"] = soles
+    row["imported"] = len(outputs)-4
+    row["scale"] = scale
+
+
+def describe(row):
+    row["names"] = list(dict.fromkeys(role_name(Role(r["id"],r["name"],tuple(r["frames"]))) for r in row["roles"]))
+    if not row["names"]:
+        return "unassigned Dragon bank"
+    targets = [PAINTED_FOR[n] for n in row["otherNames"] if n in PAINTED_FOR]
+    if targets:
+        return "borrowed artwork painted for " + ", ".join(targets)
+    if row["otherNames"]:
+        return "ambiguous or shared Dragon bank"
+    if row["missingZips"]:
+        return "no published fighter archive for this catalog entry"
+    return "no published name match"
+
+
+def bake_fighters(data, repo, destination, baker, archive=False):
+    writer = Writer(data,destination)
+    rows = compare_fighters(data,repo)["rows"]
+    terrain = {int(n)//2 for n in data.battles.ravel() if n >= 0}
+    for row in rows:
+        reason = describe(row)
+        if row["appearance"] is None:
+            row.update(reason=reason, imported=0, moves=[])
+        else:
+            register(data,writer,repo,row,baker.resolve(),terrain)
+    writer.finish("KYS Dragon · Name-matched fighters")
+    pack = Pack(destination)
+    checked = pack.check(data)
+    if checked["mismatches"]:
+        raise ValueError("Source fighter banks changed while packaging")
+    moves = [m for row in rows for m in row["moves"] if "donor" in m]
+    matched = [r for r in rows if r["appearance"] is not None]
+    summary = dict(sourceBanks=sum(r["bank"] for r in rows), originalFrames=sum(r["slots"] for r in rows),
+                   matched=len(matched), differentHead=sum(r["head"]!=r["appearance"] for r in matched),
+                   stances=len(matched)*4, actions=len(moves),
+                   retimed=sum(m["count"]!=m["available"] for m in moves),
+                   shared=sum(m["donor"]!=m["style"] for m in moves),
+                   animated=sum(bool(r["imported"]) for r in rows),
+                   complete=sum(bool(r["imported"]) and r["slots"]==r["imported"] for r in rows),
+                   frames=sum(r["imported"] for r in rows),
+                   fallback=[r["head"] for r in rows if "stance" not in r], **checked)
+    write_json(destination/"matches.json",dict(summary=summary,styles=STYLE,rows=rows))
+    if archive:
+        pack.export(destination.with_name(destination.name+".zip"))
+    return summary

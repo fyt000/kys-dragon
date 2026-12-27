@@ -64,9 +64,26 @@ Both options use the same camera, scripts, collision data and save format.
 | F10 | Toggle added plants, lanterns, pond edging and lotus variants |
 
 The desktop renderer lights the world and subscenes before drawing labels
-and menus. Battles and EFTs keep their ordinary rendering. The web build
-continues to package original artwork only. The presentation clock, weather
-and shortcut choices stay out of game state, saved games and replay input.
+and menus. Add `--battle-biomes` to light battle maps too. The web build
+packages original artwork only. The presentation clock, weather and shortcut
+choices stay out of game state, saved games and replay input.
+
+### Optional combat art
+
+Use one or both of the [combat packs](tools/hd/COMBAT.md). Each path must
+contain its own `pack.json`. Fighters use Dragon's original standing IDs
+and per-head animation slots. The independent Dragon EFT pack provides
+numbered frames. Add `--vfx-extras` for dynamic light and sparks.
+
+```powershell
+./build/Release/kys-dragon.exe --mod work/game --fighters output/fighters
+./build/Release/kys-dragon.exe --mod work/game --fighters output/fighters --vfx output/vfx --vfx-extras --biomes output/biomes --battle-biomes --light golden
+```
+
+The first command also works without a terrain pack. The second needs the
+native terrain pack and biome kit. The local combat atlas includes an offline
+review queue for gaps, source poses, timing and art decisions. It leaves the
+original archives and existing installation alone.
 
 ## Headless play
 
@@ -137,8 +154,10 @@ python -B -m tools.hd review-biomes output/biomes output/environment --movies
 
 The review command requires new output and the local native HD pack.
 Open the resulting `index.html` directly. Omit `--movies` to skip FFmpeg.
-See [capture and verification](tools/hd/BIOMES.md) for the scene sweep,
-depth checks, fixed-time reproduction and CPU drawing benchmarks.
+See [capture and verification](tools/hd/BIOMES.md) for the scene and battle
+sweeps, depth checks, fixed-time reproduction and CPU drawing benchmarks.
+Use [the combat review commands](tools/hd/COMBAT.md) to compare the same
+recorded action under each combination of fighters and effects.
 
 ## Web
 

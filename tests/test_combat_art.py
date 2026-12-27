@@ -1,0 +1,316 @@
+"""Synthetic combat art and layout fixtures. No private art inputs required."""
+from __future__ import annotations
+
+import csv
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+from struct import pack_into
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from zipfile import ZipFile
+
+try:
+    import numpy as np
+    import yaml
+    from PIL import Image
+except ImportError as exc:
+    raise unittest.SkipTest("Install tools/hd/requirements.txt for art tests") from exc
+
+from tools.hd.battle_review import coverage, encounters
+from tools.hd.effects import annotate, references
+from tools.hd.fighter_issues import issues, publish, register
+from tools.hd.fighter_import import (calibration, contact_frames, frame_map, plan_moves,
+                                     shared_move, source_pose, register as bake_head)
+from tools.hd.fighter_review import STYLE, check_strips
+from tools.hd.fighters import Role, match_names, pivots
+from tools.hd.legacy import HEADER
+from tools.hd.numbered import numbered
+from tools.hd.pack import Pack, Writer, validate_combat
+
+BAKER = Path(os.getenv("KYS_BIN","build/Release")).resolve()/("kys_fighter_baker.exe" if os.name=="nt" else "kys_fighter_baker")
+
+
+def role(name, number=30):
+    return Role(number,name,(0,3,0,0,0))
+
+
+def catalog(name, head=8, number=30):
+    return {"角色ID":number,"名稱":name,"頭像ID":head}
+
+
+def picture(fmt="PNG"):
+    buf = BytesIO()
+    Image.new("RGBA",(12,8),(75,50,10,200)).save(buf,fmt)
+    return buf.getvalue()
+
+
+class FighterTests(unittest.TestCase):
+    def test_name_authority_aliases_and_shared_costumes(self):
+        # A numeric collision is not an identity. A different role AND head
+        # with an exact name should work.
+        roles = [catalog("胡斐",144,72),catalog("桃干仙",144,1),catalog("胡斐",1,74)]
+        self.assertEqual(match_names([role("胡斐",1)],roles,{144}),144)
+        self.assertIsNone(match_names([role("桃干仙",1)],roles,{144}))
+        self.assertIsNone(match_names([role("胡斐",1)],roles,{1,144}))
+        self.assertIsNone(match_names([role("胡斐"),role("桃干仙")],roles,{144}))
+        self.assertIsNone(match_names([role("??")],[catalog("??")],{8}))
+        self.assertEqual(match_names([role("張三豐")],[catalog("張三丰")],{8}),8)
+        self.assertEqual(match_names([role("資",0)],[catalog("小蝦米",0)],{0}),0)
+        self.assertIsNone(match_names([role("Other",0)],[catalog("小蝦米",0)],{0}))
+
+    def test_mirror_is_per_style_and_independent_facings_are_retained(self):
+        actions = {1:(0,3),2:(12,2)}
+        self.assertEqual([source_pose(actions,True,2,f,1) for f in range(4)],
+                         [(13,False),(15,False),(13,True),(15,True)])
+        self.assertEqual([source_pose(actions,False,2,f,1) for f in range(4)],
+                         [(13,False),(15,False),(17,False),(19,False)])
+        with self.assertRaises(ValueError):
+            source_pose(actions,True,1,0,3)
+        with ZipFile(BytesIO(),"w") as z:
+            z.writestr("sprites@2x","")
+            z.writestr("mirror-x","")
+            z.writestr("fightframe.txt","1,3\n2,2\n")
+            poses = [*range(6),12,13,14,15]
+            z.writestr("index.txt","".join(f"{n}: 2,3\n" for n in poses))
+            for n in poses:
+                z.writestr(f"{n}.webp",picture("WEBP"))
+            self.assertEqual(check_strips(z)["logical"],20)
+            z.writestr("melee-contact.txt","2,2\n")
+            with self.assertRaises(ValueError):
+                contact_frames(z,actions)
+            z.writestr("7.webp",picture("WEBP"))
+            with self.assertRaises(ValueError):
+                check_strips(z)
+
+    def test_bad_fighter_index_and_encoding(self):
+        for invalid in ("0:2,3\n0:2,3", "2:1,2,3", "3:no", "4:1,99999", "0 3,4"):
+            with self.subTest(invalid=invalid), ZipFile(BytesIO(),"w") as z:
+                z.writestr("index.txt",invalid)
+                with self.assertRaises(ValueError):
+                    pivots(z)
+        with ZipFile(BytesIO(),"w") as z:
+            z.writestr("sprites@2x","")
+            z.writestr("mirror-x","")
+            z.writestr("fightframe.txt","1,1")
+            z.writestr("index.txt","0:2,3\n1:2,3")
+            z.writestr("0.webp",picture("WEBP"))
+            z.writestr("1.webp",picture())
+            with self.assertRaises(ValueError):
+                check_strips(z)
+
+    def test_calibration_covers_real_poses_once(self):
+        with TemporaryDirectory() as root:
+            root = Path(root)
+            (root/"catalog.json").write_text('{"aliases":{"10":1}}')
+            doc = dict(scale=1.2,repeatAfter=8,poses=[dict(frames=[0,3],root=[1,-4],feet=[[8,-1]])])
+            path = root/"fight001.json"
+            path.write_text(json.dumps(doc))
+            stored = {0,1,2,3,8,9,10,11}
+            scale,poses = calibration(root,10,stored)
+            self.assertEqual(scale,1.2)
+            self.assertEqual(poses[11],(1,-4,[[8,-1]]))
+            with self.assertRaises(ValueError):
+                calibration(root,10,stored-{3})
+            doc["poses"] *= 2
+            path.write_text(json.dumps(doc))
+            with self.assertRaises(ValueError):
+                calibration(root,10,stored)
+
+    @unittest.skipUnless(BAKER.is_file(),"Native fighter baker required")
+    def test_bake_mapped_head_without_other_checkout(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sources = root/"assets/resource/fight"
+            sources.mkdir(parents=True)
+            meta = root/"assets/fighter-calibration"
+            meta.mkdir(parents=True)
+            (meta/"catalog.json").write_text('{"aliases":{}}')
+            pose = dict(frames=[0,1],root=[1,-1],feet=[[4,0]])
+            (meta/"fight144.json").write_text(json.dumps(dict(scale=1,poses=[pose])))
+            with ZipFile(sources/"fight144.zip","w") as z:
+                z.writestr("sprites@2x","")
+                z.writestr("mirror-x","")
+                z.writestr("fightframe.txt","3,1")
+                z.writestr("index.txt","0:3,4\n1:4,5")
+                for i in range(2):
+                    z.writestr(f"{i}.webp",picture("WEBP"))
+            raw = HEADER.pack(3,4,1,1)
+            data = SimpleNamespace(raw=lambda b,n:raw,crc=lambda b,n:n,battle_start=2500,fight=lambda h:[raw]*4)
+            dest = root/"combat"
+            writer = Writer(data,dest)
+            entry = dict(head=1,appearance=144,roles=[dict(frames=[0,0,0,1,0])],bank=True)
+            bake_head(data,writer,root,entry,BAKER,set())
+            writer.finish("test")
+            art = Pack(dest)
+            self.assertEqual(art.check(data)["sprites"],8)
+            left,right = (art.entries["fight/1",i] for i in [0,2])
+            self.assertEqual(left["feet"],[[1.5,.5]])
+            self.assertEqual(right["feet"],[[-1.5,.5]])
+            self.assertEqual(4*(left["x"]+right["x"]),left["width"])
+            self.assertEqual(left["image"],art.entries["battle",2504]["image"])
+            self.assertNotIn(("fight/144",0),art.entries)
+
+    def test_retime_preserves_slots_endpoints_and_contact(self):
+        self.assertEqual(frame_map(4,4),[0,1,2,3])
+        self.assertEqual(frame_map(1,12),[0])
+        for count in range(3,18):
+            for available in range(1,23):
+                for contact in range(available):
+                    v = frame_map(count,available,contact)
+                    self.assertEqual(len(v),count)
+                    self.assertEqual((v[0],v[-1]),(0,available-1))
+                    self.assertEqual(sorted(v),v)
+                    self.assertIn(contact,v)
+
+    def test_reused_motion_requires_exact_evidence(self):
+        raw = [HEADER.pack(2,3,n,4) for n in range(12)]
+        doubled = raw+raw
+        self.assertTrue(shared_move(doubled,0,12,3))
+        exchanged = [raw[1],raw[0],*raw[2:],*raw]
+        self.assertTrue(shared_move(exchanged,0,12,3))
+        exchanged[4],exchanged[5] = exchanged[5],exchanged[4]
+        self.assertFalse(shared_move(exchanged,0,12,3))
+        double_first = [raw[0],*raw,*raw[1:]]
+        self.assertTrue(shared_move(double_first,0,12,3))
+        double_first[-1] = HEADER.pack(2,3,99,4)
+        self.assertFalse(shared_move(double_first,0,12,3))
+        plans = plan_moves(doubled,(0,3,3,0,0),{2:(0,2)},{2:1})
+        self.assertEqual([p["donor"] for p in plans],[2,2])
+        self.assertEqual([p["start"] for p in plans],[0,12])
+        doubled[16] = HEADER.pack(2,3,9,3)
+        self.assertEqual(plan_moves(doubled,(0,3,3,0,0),{2:(0,3)},{})[0]["fallback"],"no matching action")
+        self.assertIn("fallback",plan_moves(raw[:-1],(0,3,0,0,0),{1:(0,3)},{})[0])
+
+    def test_transparent_portable_pack_and_optional_metadata(self):
+        data = SimpleNamespace(raw=lambda bank,n:b"x",crc=lambda bank,n:51)
+        with TemporaryDirectory() as temp:
+            dest = Path(temp)
+            writer = Writer(data,dest/"pack")
+            writer.add_png("fight/58",7,picture(),-4,12,4,"fighters")
+            writer.entries["fight/58"][7]["feet"] = [[1.5,0]]
+            writer.finish("test")
+            art = Pack(writer.output)
+            self.assertEqual(art.check(data)["mismatches"],[])
+            for option in (False,True):
+                out = dest/str(option)
+                numbered(art,out,dragon=option)
+                folder = out/"fight/fight058"
+                self.assertEqual((folder/"7.png").read_bytes(),picture())
+                self.assertEqual((folder/"index.txt").read_text(),"7:-4,12\n")
+                self.assertEqual("feet" in json.loads((folder/"index.json").read_text())["sprites"][0],option)
+            with self.assertRaises(ValueError):
+                writer.add_png("fight/58",7,picture(),1,2,4,"fighters")
+
+
+class ReviewTests(unittest.TestCase):
+    def test_issue_priority_ranges_stable_links_and_private_notes(self):
+        entry = dict(head=36,appearance=36,roles=[dict(id=41,frames=[0,2,2,0,0])],names=["林平之"],
+                     slots=20,pictures=20,bank=True,otherNames=[],donor=dict(actions=[0,0,3,0,0]),
+                     moves=[dict(style=1,count=2,start=0,fallback="no matching action"),
+                            dict(style=2,count=2,start=8,available=3,donor=2)])
+        flags = [dict(name="林平之",style=2,title="Color",note="Check contrast")]
+        rows = issues(entry,STYLE,flags)
+        fighter = dict(id=36,moves=[dict(kind="fight036",key=key,frames=[[8,None,["file.png"]],[15,None,None]])
+                                    for key in ("1","2","raw")])
+        for q in rows:
+            register(q,fighter)
+        with TemporaryDirectory() as temp:
+            dest = Path(temp)
+            notes = dest/"fighter-notes.json"
+            notes.write_text("user notes")
+            report = publish(dest,rows)
+            self.assertEqual(report["groups"],dict(gap=1,timing=1,inventory=1,check=1))
+            self.assertEqual(rows[0]["link"],"index.html#review/036-style-1")
+            self.assertEqual((rows[-1]["first"],rows[-1]["last"]),(16,19))
+            with (dest/"fighter-issues.csv").open(encoding="utf-8-sig") as file:
+                self.assertEqual(len(list(csv.DictReader(file))),4)
+            self.assertEqual(notes.read_text(),"user notes")
+            # A different PNG must reopen the previous decision, without
+            # moving the stable link or deleting the reviewer's annotation.
+            before = rows[0]
+            after = next(q for q in issues(entry,STYLE) if q["key"]==before["key"])
+            fighter["moves"][0]["frames"][0][2][0] = "revised.png"
+            register(after,fighter)
+            self.assertNotEqual(before["revision"],after["revision"])
+            self.assertEqual(before["link"],after["link"])
+            with self.assertRaises(ValueError):
+                issues(entry,STYLE,[dict(flags[0],name="someone else")])
+        entry.update(slots=12,pictures=12)
+        short = next(q for q in issues(entry,STYLE) if q["kind"]=="short")
+        self.assertEqual((short["first"],short["last"]),(12,15))
+
+
+class CombatDataTests(unittest.TestCase):
+    def test_invalid_combat_metadata(self):
+        for bad in ([[1,2,3]],[[1,float("nan")]],[[0,65]],[[False,0]],[[0,0]]*3):
+            with self.assertRaises(ValueError):
+                validate_combat(dict(id=0,feet=bad),"battle")
+        accent = dict(x=0,y=8,radius=45,strength=110,motes=8,color=0x12defe,seed=3,age=1,duration=2)
+        validate_combat(dict(id=0,accent=accent),"eft")
+        for change in (dict(age=2),dict(motes=33),dict(color=-1),dict(seed=True),dict(radius=0)):
+            with self.assertRaises(ValueError):
+                validate_combat(dict(id=0,accent=accent|change),"eft")
+        with self.assertRaises(ValueError):
+            validate_combat(dict(id=0,accent=accent),"battle")
+
+    def test_ami_num_and_throwable_offsets(self):
+        buffer = bytearray(190*2+136)
+        for pos,kind in ((0,4),(190,1)):
+            buffer[pos+2:pos+6] = b"Dart"
+            pack_into("<h",buffer,pos+74,30)
+            pack_into("<h",buffer,pos+82,kind)
+        buffer[382:387] = b"Sword"
+        pack_into("<h",buffer,380+26,24)
+        data = SimpleNamespace(offsets=[0,0,380,380,516,516],catalog=buffer,
+                               name=lambda p,n:bytes(buffer[p:p+n]).split(b"\0")[0].decode())
+        r = references(data)
+        self.assertEqual(r[24],[dict(kind="magic",id=0,name="Sword")])
+        self.assertEqual(r[30],[dict(kind="action",name="用毒"),dict(kind="item",id=0,name="Dart")])
+        self.assertEqual(r[36][0]["name"],"解毒")
+
+    def test_no_extra_frame_or_particles_on_hold(self):
+        stats = {50:(25,0,3,0xff9900),51:None,52:(81,4,3,0xffffff),53:(81,3,4,0xff0000)}
+        frames = {i:{} for i in stats}
+        clip = annotate(7,range(50,53),frames,stats,[dict(name="spark")])
+        self.assertEqual((clip["start"],clip["count"],clip["peak"]),(50,3,2))
+        self.assertEqual(frames[50]["accent"]["age"],0)
+        self.assertEqual(frames[52]["accent"]["age"],2)
+        self.assertEqual((frames[51],frames[53]),({},{}))
+        with self.assertRaises(ValueError):
+            annotate(7,range(51,52),frames,stats,[])
+
+    def test_layout_binding_requires_matching_wmp_bytes(self):
+        cells = np.array([[[[4,4]],[[0,-1]]]],dtype=np.int16)
+        raw = {"battle":HEADER.pack(2,2,1,1),"scene":HEADER.pack(2,2,1,1)}
+        data = SimpleNamespace(battles=cells,raw=lambda bank,n:raw[bank],crc=lambda bank,n:83)
+        art = SimpleNamespace(entries={("battle",2):{"source":83}})
+        table = {"scene":[{"id":2,"source":83}]}
+        self.assertEqual(coverage(data,art,table),([[2]],1))
+        raw["scene"] += b"x"
+        with self.assertRaises(ValueError):
+            coverage(data,art,table)
+        table["battle"] = [{"id":2,"source":83}]
+        self.assertEqual(coverage(data,art,table),([[2]],1))
+        table["battle"][0]["source"] = 82
+        with self.assertRaises(ValueError):
+            coverage(data,art,table)
+
+    def test_war_records_validate_indices(self):
+        with TemporaryDirectory() as temp:
+            data = SimpleNamespace(battles=[0,1],resource=Path(temp))
+            raw = bytearray(186)
+            raw[2:6] = b"Test"
+            pack_into("<h",raw,12,1)
+            path = data.resource/"war.sta"
+            path.write_bytes(raw)
+            self.assertEqual(encounters(data),[[],[dict(slot=0,name="Test")]])
+            pack_into("<h",raw,12,2)
+            path.write_bytes(raw)
+            with self.assertRaises(ValueError):
+                encounters(data)
+            path.write_bytes(raw[:-1])
+            with self.assertRaises(ValueError):
+                encounters(data)

@@ -83,16 +83,19 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
         def extract(art, name):
             record = dict(art)
             if not dragon:
-                for key in ("grid", "period", "occlusion"):
+                for key in ("grid", "period", "occlusion", "feet", "accent"):
                     record.pop(key,None)
             for key, subfolder in (("image",""), ("occlusion","masks/"), ("grid","variants/")):
                 if key not in record:
                     continue
-                image = pack.image(record[key])
-                if key == "occlusion":
-                    image = image.convert("L")
+                source = record[key]
                 record[key] = subfolder + name + ".png"
-                write_changed(directory / record[key], png(image))
+                if source.endswith(".png") and key != "occlusion":
+                    encoded = checked_path(pack.root,source).read_bytes()
+                else:
+                    image = pack.image(source)
+                    encoded = png(image.convert("L") if key=="occlusion" else image)
+                write_changed(directory / record[key], encoded)
             return record
         for sid in sorted(available):
             art = records.get(sid)

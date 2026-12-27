@@ -333,7 +333,7 @@ std::vector<PartyMemberChoice> partyMembers(const ExplorationView& game)
     {
         const int role = game.state.campaign.teamList[slot];
         if (role >= 0 && role < game.state.campaign.roleCount)
-            result.push_back({slot, role, cp950toutf8(game.state.campaign.roles[role].Name, sizeof(game.state.campaign.roles[role].Name))});
+            result.push_back({slot, role, roleDisplayName(game, role)});
     }
     return result;
 }

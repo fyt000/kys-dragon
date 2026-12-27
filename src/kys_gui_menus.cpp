@@ -8,6 +8,7 @@
 #include "kys_main.h"
 #include "kys_queries.h"
 #include "kys_rules.h"
+#include "kys_text.h"
 #include "mods/mod.h"
 #include "rules/growth_state.h"
 #include "INIReader.h"
@@ -339,19 +340,14 @@ UiTask<int> GuiMenus::selectOneTeamMember(int x, int y, const std::string& str, 
     {
         if (view.state.campaign.teamList[i] >= 0)
         {
-            menuString[i] = cp950toutf8(view.state.campaign.roles[view.state.campaign.teamList[i]].Name, sizeof(view.state.campaign.roles[view.state.campaign.teamList[i]].Name));
+            menuString[i] = roleDisplayName(view, view.state.campaign.teamList[i]);
             if (!str.empty())
             {
                 char buf[32];
                 snprintf(buf, sizeof(buf), str.c_str(), view.state.campaign.roles[view.state.campaign.teamList[i]].Data[list1], view.state.campaign.roles[view.state.campaign.teamList[i]].Data[list2], list3 >= 0 ? (int)view.state.campaign.roles[view.state.campaign.teamList[i]].Data[list3] : 0);
-                // Pascal 在 CP950 编码下做 format('%-8s%4s', [Name, engstr])，
-                // 中文字符在 CP950 中每个占 2 字节，此处需一致
-                char nameBuf[11];
-                memcpy(nameBuf, view.state.campaign.roles[view.state.campaign.teamList[i]].Name, 10);
-                nameBuf[10] = '\0';
-                char buf2[64];
-                snprintf(buf2, sizeof(buf2), "%-8s%4s", nameBuf, buf);
-                menuString[i] = cp950toutf8(buf2);
+                // Keep Pascal's eight-column name area in display cells.
+                menuString[i].append(std::max(0, 8 - drawLength(menuString[i])), ' ');
+                menuString[i] += std::format("{:>4}", buf);
             }
             amount++;
         }
@@ -655,7 +651,7 @@ UiTask<int> GuiMenus::selectGuiItem()
                     if (view.state.campaign.items[item2].User >= 0)
                     {
                         render.drawShadowText("使用人：", 207, 315, render.colColor(0x21), render.colColor(0x23));
-                        std::string userName = cp950toutf8(view.state.campaign.roles[view.state.campaign.items[item2].User].Name, sizeof(view.state.campaign.roles[view.state.campaign.items[item2].User].Name));
+                        std::string userName = roleDisplayName(view, view.state.campaign.items[item2].User);
                         render.drawShadowText(userName, 297, 315, render.colColor(0x64), render.colColor(0x66));
                     }
                     if (item2 == view.content.compassId)
@@ -791,7 +787,7 @@ UiTask<int> GuiMenus::selectGuiItem()
 
                     if (hasOnlyPracRole)
                     {
-                        std::string roleName = cp950toutf8(view.state.campaign.roles[view.state.campaign.items[item2].OnlyPracRole].Name, sizeof(view.state.campaign.roles[view.state.campaign.items[item2].OnlyPracRole].Name));
+                        std::string roleName = roleDisplayName(view, view.state.campaign.items[item2].OnlyPracRole);
                         int onlyRoleY = (rows22 + rows32) * 20 + 346;
                         render.drawShadowText("僅限修煉", 117, onlyRoleY, render.colColor(0x50), render.colColor(0x4E));
                         render.drawShadowText(roleName, 207, onlyRoleY, render.colColor(0x64), render.colColor(0x66));
@@ -1506,7 +1502,7 @@ UiTask<void> GuiMenus::menuStatus()
         {
             if (view.state.campaign.teamList[i] >= 0)
             {
-                menuStr[i] = cp950toutf8(view.state.campaign.roles[view.state.campaign.teamList[i]].Name, sizeof(view.state.campaign.roles[view.state.campaign.teamList[i]].Name));
+                menuStr[i] = roleDisplayName(view, view.state.campaign.teamList[i]);
                 amount++;
             }
         }
@@ -1576,7 +1572,7 @@ void GuiMenus::showStatus(int rnum, const TRole& role, int x, int y)
     render.drawRectangle(render.surfaces().screen, x, y, 545, 315, 0, render.colColor(255), 50);
 
     render.drawHeadPic(role.HeadNum, x + 60, y + 80);
-    std::string recordName = cp950toutf8(role.Name, sizeof(role.Name));
+    std::string recordName = roleDisplayName(view, rnum, role);
     render.drawShadowText(recordName, x + 88 - drawLength(recordName) * 5, y + 85, render.colColor(0x66), render.colColor(0x63));
 
     for (int i = 0; i <= 5; i++)
@@ -1821,10 +1817,10 @@ void GuiMenus::showStatus(int rnum, const TRole& role, int x, int y)
 
 void GuiMenus::showSimpleStatus(int rnum, int x, int y)
 {
-    showSimpleStatus(view.state.campaign.roles[rnum], x, y);
+    showSimpleStatus(rnum, view.state.campaign.roles[rnum], x, y);
 }
 
-void GuiMenus::showSimpleStatus(const TRole& role, int x, int y)
+void GuiMenus::showSimpleStatus(int rnum, const TRole& role, int x, int y)
 {
 
     // 匹配Pascal版简易状态显示
@@ -1832,7 +1828,7 @@ void GuiMenus::showSimpleStatus(const TRole& role, int x, int y)
 
     render.drawRectangle(render.surfaces().screen, x, y, 145, 173, 0, render.colColor(255), 50);
     render.drawHeadPic(role.HeadNum, x + 50, y + 63);
-    std::string recordName = cp950toutf8(role.Name, sizeof(role.Name));
+    std::string recordName = roleDisplayName(view, rnum, role);
     render.drawShadowText(recordName, x + 80 - drawLength(recordName) * 5, y + 65, render.colColor(0x64), render.colColor(0x66));
     for (int i = 0; i <= 3; i++)
     {
@@ -2683,8 +2679,7 @@ UiTask<bool> GuiMenus::teamModeMenu(std::vector<BattleAutoMode>& choices)
     std::vector<int> a;    // brole indices
     for (const auto& choice : battleAutoModeChoices(view.state))
     {
-        const auto& role = view.state.campaign.roles[view.state.battle.battleRoles[choice.actor].rnum];
-        namestr.push_back(std::string(" ") + cp950toutf8(role.Name, sizeof(role.Name)));
+        namestr.push_back(" " + roleDisplayName(view, view.state.battle.battleRoles[choice.actor].rnum));
         a.push_back(choice.actor);
         amount++;
     }

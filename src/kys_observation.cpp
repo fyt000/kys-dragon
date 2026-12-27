@@ -53,7 +53,7 @@ RoleObservation inspectRole(const GameView& game, int id, bool raw)
 RoleObservation inspectRole(const GameView& game, int id, const TRole& role, bool raw)
 {
     RoleObservation result{id,
-                           recordName(role.Name),
+                           roleDisplayName(game, id, role),
                            role.Level,
                            {role.CurrentHP, role.MaxHP},
                            {role.CurrentMP, role.MaxMP},
@@ -76,7 +76,12 @@ RoleObservation inspectRole(const GameView& game, int id, const TRole& role, boo
     for (int slot = 0; slot < 10; ++slot)
         if (role.Magic[slot] > 0 && role.Magic[slot] < game.state.campaign.magicCount) result.magic.push_back(
                 {slot, role.Magic[slot], recordName(game.state.campaign.magics[role.Magic[slot]].Name), role.MagLevel[slot] / 100 + 1, role.MagLevel[slot]});
-    if (raw) result.data = fields(role.Data);
+    if (raw)
+    {
+        result.data = fields(role.Data);
+        const auto stored = recordName(role.Name);
+        if (stored != result.name) result.stored_name = stored;
+    }
     return result;
 }
 
@@ -136,7 +141,7 @@ BattleObservation inspectBattleState(const GameView& game)
         const auto &role = game.state.campaign.roles[actor.rnum];
         result.actors.push_back({index,
                                  actor.rnum,
-                                 recordName(role.Name),
+                                 roleDisplayName(game, actor.rnum, role),
                                  actor.Team,
                                  {actor.X, actor.Y},
                                  actor.Face,
@@ -266,11 +271,13 @@ SearchObservation searchRecords(const GameView& game, const RecordQuery &query)
                                                  : game.state.campaign.magicCount;
     for (int id = 0; id < count; ++id)
     {
+        if (query.id >= 0 && id != query.id) continue;
         std::string name = query.kind == RecordKind::Scene  ? recordName(game.state.campaign.scenes[id].Name)
                            : query.kind == RecordKind::Item ? recordName(game.state.campaign.items[id].Name)
-                           : query.kind == RecordKind::Role ? recordName(game.state.campaign.roles[id].Name)
+                           : query.kind == RecordKind::Role ? roleDisplayName(game, id)
                                                             : recordName(game.state.campaign.magics[id].Name);
-        if ((query.id >= 0 && id != query.id) || (!query.query.empty() && name.find(query.query) == std::string::npos)) continue;
+        if (!query.query.empty() && !name.contains(query.query) &&
+            (query.kind != RecordKind::Role || !recordName(game.state.campaign.roles[id].Name).contains(query.query))) continue;
         if (result.total++ < query.offset || result.results.size() >= query.limit) continue;
         if (query.id < 0)
         {
@@ -388,7 +395,7 @@ BattleTurnDecision inspectBattleTurn(const GameView& game, int actor)
     BattleTurnDecision result{};
     result.actor = actor;
     result.title = "Battle " + std::to_string(game.state.battle.currentBattle) + " " + recordName(game.state.battle.battleRecord.Name) + " round " + std::to_string(game.state.battle.battleRound) +
-                   " actor " + recordName(game.state.campaign.roles[game.state.battle.battleRoles[actor].rnum].Name);
+                   " actor " + roleDisplayName(game, game.state.battle.battleRoles[actor].rnum);
     for (auto [name, kind] : std::initializer_list<std::pair<const char *, BattleAction>>{{"move", BattleAction::Move},
                                                                                           {"attack", BattleAction::Attack},
                                                                                           {"poison", BattleAction::Poison},
@@ -460,11 +467,15 @@ StateChanges inspectChanges(const GameView& game, const ChangeBaseline& before)
             result.items.push_back({id, recordName(game.state.campaign.items[id].Name), before.quantities[id], game.campaign.itemQuantity(id), game.campaign.itemQuantity(id) - before.quantities[id]});
     for (int id = 0; id < game.state.campaign.roleCount && id < static_cast<int>(before.roles.size()); ++id)
     {
-        RoleChange change{id, recordName(game.state.campaign.roles[id].Name)};
+        RoleChange change{id};
         for (int field = 0; field < static_cast<int>(std::size(game.state.campaign.roles[id].Data)); ++field)
             if (game.state.campaign.roles[id].Data[field] != before.roles[id][field])
                 change.fields.push_back({field, before.roles[id][field], game.state.campaign.roles[id].Data[field]});
-        if (!change.fields.empty()) result.roles.push_back(std::move(change));
+        if (!change.fields.empty())
+        {
+            change.name = roleDisplayName(game, id);
+            result.roles.push_back(std::move(change));
+        }
     }
     for (int scene = 0; scene < game.state.campaign.sceneAmount; ++scene)
         for (int slot = 0; slot < 200; ++slot)

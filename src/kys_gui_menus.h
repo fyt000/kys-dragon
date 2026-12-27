@@ -39,7 +39,7 @@ public:
     void showStatus(int rnum, int x, int y);
     void showStatus(int rnum, const TRole& role, int x, int y);
     void showSimpleStatus(int rnum, int x, int y);
-    void showSimpleStatus(const TRole& role, int x, int y);
+    void showSimpleStatus(int rnum, const TRole& role, int x, int y);
     UiTask<int> menuSystem();
     UiTask<void> showSaveFailure(const ActionResult& outcome);
     UiTask<void> menuLoad();

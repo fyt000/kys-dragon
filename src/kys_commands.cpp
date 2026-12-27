@@ -193,7 +193,7 @@ class Session final
                 else if constexpr (std::is_same_v<T, BattleCommandResolvedEvent>) actionEffects.push_back(inspectBattleEffect(game, event));
                 else if constexpr (std::is_same_v<T, ItemChangeEvent>) text(std::format("item {} {} {:+d}", event.item, event.name, event.amount));
                 else if constexpr (std::is_same_v<T, PartySkillEffectEvent>)
-                    text(std::format("{} {} {:+d}", cp950toutf8(event.role.Name, sizeof(event.role.Name)),
+                    text(std::format("{} {} {:+d}", roleDisplayName(game, event.recipient, event.role),
                         event.skill == PartySkill::Medicine ? "生命" : "解毒", event.amount));
                 else if constexpr (std::is_same_v<T, RoleProgressEvent>)
                     text(std::format("role {} progress {} {} {}", event.roleId, static_cast<int>(event.kind), event.amount, event.item));
@@ -457,8 +457,8 @@ JsonValue tools()
         "Read active progression/combat profiles, caps, XP thresholds and growth rules. Configuration is in mod kysmod.ini [rules].",
         schema({}));
     add("search",
-        "Find IDs by exact CP950 decoded name substring. kind=item/scene/role/magic. Specify id for raw fields, item effects and "
-        "requirements, equipment eligibility. Paginated.",
+        "Find IDs by display or stored name substring. kind=item/scene/role/magic. Specify id for raw fields, item effects, "
+        "requirements and equipment eligibility. Overridden roles also return stored_name on ID lookup. Paginated.",
         schema({{"kind", str}, {"query", str}, {"id", num}, {"offset", num}, {"limit", num}}));
     add("inspect_scene",
         "Sparse event slots, actual map tiles, script IDs, gates, entries/exits/jumps. Optional x,y adds one tile's six layers and "

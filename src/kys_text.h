@@ -6,6 +6,8 @@
 namespace kysppc
 {
 struct GameView;
+struct RuleView;
+struct TRole;
 struct ChineseConversion
 {
     SimpleCC sccS2T, sccT2S;
@@ -15,6 +17,8 @@ struct ChineseConversion
 };
 std::string cp950toutf8(const char* str, int len = -1);
 std::string utf8tocp950(const std::string& str);
+std::string roleDisplayName(RuleView game, int id, const TRole& role);
+std::string roleDisplayName(RuleView game, int id);
 std::string checkFileName(const GameView& game, const std::string& file);
 
 int utf8follow(char c);

@@ -82,6 +82,21 @@ const Definition& dragon()
     static DragonMod mod;
     return mod;
 }
+
+std::vector<RoleNameOverride> dragonRoleNameOverrides()
+{
+    // DOS 1.2 contains two literal '?' bytes in place of one missing glyph.
+    // The author has not confirmed these reconstructions. See docs/dragon-r-names.md.
+    // Key by R array index. ListNum (290) and portraits are shared.
+    using namespace std::string_literals;
+    static_assert(sizeof(TRole) == 182 && offsetof(TRole, Name) == 8 && sizeof(TRole::Name) == 10);
+    return {
+        {502, "\xA5\x5B\xC3\xC3\xAC\x71??\0\0"s, "加藤段蔵"},
+        {506, "\xCF\x43\xB4\xD3\xB2\x4D??\0\0"s, "柘植清広"},
+        {515, "??\xAC\xC3\0\0\0\0\0\0"s, "円珍"},
+        {519, "??\xA5\xBB\xC0\x73\xB0\xA8\0\0"s, "坂本龍馬"},
+    };
+}
 }    //namespace mods
 
 } // namespace kysppc

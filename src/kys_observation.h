@@ -41,6 +41,7 @@ struct RoleObservation
     std::vector<LearnedMagic> magic;
     std::optional<int> next_level_exp;
     std::optional<std::vector<int>> data;
+    std::optional<std::string> stored_name;
 };
 struct ActiveRulesObservation
 {

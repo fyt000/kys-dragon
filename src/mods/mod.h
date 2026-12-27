@@ -8,6 +8,7 @@ namespace kysppc
 {
 class Campaign;
 struct GameContent;
+struct RoleNameOverride;
 
 namespace rules { class ProgressionRules; }
 
@@ -63,6 +64,7 @@ public:
 };
 
 const Definition& dragon();
+std::vector<RoleNameOverride> dragonRoleNameOverrides();
 const Definition& active(RuleView game);
 const Definition& find(int version);
 void loadDefinition(GameContent& content, const std::string& iniPath);

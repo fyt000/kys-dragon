@@ -31,6 +31,11 @@ Use `--touch` for the touch controls. Native player saves go in the chosen game'
 The runtime RNG is fresh on normal load. The browser backup transports the same
 packed bytes.
 
+Four DOS role names contain literal `??` where a character was lost. Dragon
+shows [guarded UTF-8 spellings](docs/dragon-r-names.md) for those exact R
+records. Edit `[dragon_role_names]` in `kysmod.ini` to change a spelling or
+show its original bytes. No R or save conversion is needed.
+
 ## HD artwork
 
 The desktop game and native capture look for `hd/pack.json` in the local

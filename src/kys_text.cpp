@@ -4,6 +4,7 @@
 #include "PotConv.h"
 #include "filefunc.h"
 #include <cstring>
+#include <string_view>
 
 namespace kysppc
 {
@@ -28,6 +29,22 @@ std::string cp950toutf8(const char* str, int len)
         return "";
     }
     return PotConv::cp950toutf8(std::string(str, slen));
+}
+
+std::string roleDisplayName(RuleView game, int id, const TRole& role)
+{
+    // Compare the actual record each time. Scripts, saves and historical battle
+    // snapshots can all have different bytes at the same R index.
+    for (const auto& entry : game.content.roleNameOverrides)
+        if (entry.id == id && entry.packed == std::string_view(role.Name, sizeof(role.Name)))
+            return entry.display;
+    return cp950toutf8(role.Name, sizeof(role.Name));
+}
+
+std::string roleDisplayName(RuleView game, int id)
+{
+    if (id < 0 || id >= game.campaign.roleCount) return {};
+    return roleDisplayName(game, id, game.campaign.roles[id]);
 }
 
 std::string utf8tocp950(const std::string& str)

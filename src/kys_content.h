@@ -8,11 +8,20 @@
 namespace kysppc
 {
 
+// Presentation only. The signature covers the entire packed field, including
+// padding. Never write display text back into TRole or script memory.
+struct RoleNameOverride
+{
+    int id;
+    std::string packed, display;
+};
+
 // Baseline maps, script bytecode and resolved content configuration.
 // Scripts mutate records owned by Campaign.
 struct GameContent
 {
     std::string appPath, appPathCommon{};
+    std::vector<RoleNameOverride> roleNameOverrides;
     int modVersion = 12;
     int itemBeginPic = 3501;
     int beginEvent = 691;

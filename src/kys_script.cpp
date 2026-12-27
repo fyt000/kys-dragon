@@ -925,7 +925,7 @@ void ScriptMachine::instruct_33(int rnum, int magicnum, int dismode)
     campaign_->learnMagic(rnum, magicnum);
     if (dismode == 0)
         events_->emplace_back(ScriptNoticeEvent{
-            cp950toutf8(campaign_->view().roles[rnum].Name, sizeof(campaign_->view().roles[rnum].Name)), "學會",
+            roleDisplayName(inputs(), rnum), "學會",
             cp950toutf8(campaign_->view().magics[magicnum].Name, sizeof(campaign_->view().magics[magicnum].Name)), {}});
 }
 
@@ -934,7 +934,7 @@ void ScriptMachine::instruct_34(int rnum, int iq)
     iq = std::min(iq, 100 - campaign_->view().roles[rnum].Aptitude);
     campaign_->changeRoleStat(rnum, RoleStat::Aptitude, iq);
     if (iq > 0) events_->emplace_back(ScriptNoticeEvent{
-        cp950toutf8(campaign_->view().roles[rnum].Name, sizeof(campaign_->view().roles[rnum].Name)), "資質增加", {}, iq});
+        roleDisplayName(inputs(), rnum), "資質增加", {}, iq});
 }
 
 void ScriptMachine::instruct_35(int rnum, int magiclistnum, int magicnum, int exp)
@@ -1046,7 +1046,7 @@ void ScriptMachine::instruct_45(int rnum, int speed)
 {
     campaign_->changeRoleStat(rnum, RoleStat::Speed, speed);
     events_->emplace_back(ScriptNoticeEvent{
-        cp950toutf8(campaign_->view().roles[rnum].Name, sizeof(campaign_->view().roles[rnum].Name)), "輕功增加", {}, speed});
+        roleDisplayName(inputs(), rnum), "輕功增加", {}, speed});
 }
 
 void ScriptMachine::instruct_46(int rnum, int mp)
@@ -1054,14 +1054,14 @@ void ScriptMachine::instruct_46(int rnum, int mp)
     campaign_->changeRoleStat(rnum, RoleStat::MaxMP, mp);
     campaign_->setRoleStat(rnum, RoleStat::CurrentMP, campaign_->view().roles[rnum].MaxMP);
     events_->emplace_back(ScriptNoticeEvent{
-        cp950toutf8(campaign_->view().roles[rnum].Name, sizeof(campaign_->view().roles[rnum].Name)), "內力增加", {}, mp});
+        roleDisplayName(inputs(), rnum), "內力增加", {}, mp});
 }
 
 void ScriptMachine::instruct_47(int rnum, int attack)
 {
     campaign_->changeRoleStat(rnum, RoleStat::Attack, attack);
     events_->emplace_back(ScriptNoticeEvent{
-        cp950toutf8(campaign_->view().roles[rnum].Name, sizeof(campaign_->view().roles[rnum].Name)), "武力增加", {}, attack});
+        roleDisplayName(inputs(), rnum), "武力增加", {}, attack});
 }
 
 void ScriptMachine::instruct_48(int rnum, int hp)
@@ -1069,7 +1069,7 @@ void ScriptMachine::instruct_48(int rnum, int hp)
     campaign_->changeRoleStat(rnum, RoleStat::MaxHP, hp);
     campaign_->setRoleStat(rnum, RoleStat::CurrentHP, campaign_->view().roles[rnum].MaxHP);
     events_->emplace_back(ScriptNoticeEvent{
-        cp950toutf8(campaign_->view().roles[rnum].Name, sizeof(campaign_->view().roles[rnum].Name)), "生命增加", {}, hp});
+        roleDisplayName(inputs(), rnum), "生命增加", {}, hp});
 }
 
 void ScriptMachine::instruct_49(int rnum, int mpProportion)
@@ -1702,12 +1702,12 @@ void ScriptMachine::newTalk(int headnum, int talknum, int namenum, int place, in
             for (int role = 0; role < inputs().state.campaign.roleCount; ++role)
                 if (campaign_->view().roles[role].HeadNum == portrait || (role == 0 && portrait == 0))
                 {
-                    name = cp950toutf8(campaign_->view().roles[role].Name, sizeof(campaign_->view().roles[role].Name));
+                    name = roleDisplayName(inputs(), role);
                     break;
                 }
         }
     }
-    text = replaceStr(text, "&&", cp950toutf8(campaign_->view().roles[0].Name, sizeof(campaign_->view().roles[0].Name)));
+    text = replaceStr(text, "&&", roleDisplayName(inputs(), 0));
     text = replaceStr(replaceStr(text, "$$", ""), "%%", "");
     events_->emplace_back(ExtendedDialogueEvent{std::move(text), std::move(name), headnum, place, showhead, color, frame});
 }

@@ -94,6 +94,13 @@ literal `3F 3F` in both supplied releases. None of those four slots are
 deployed in these encounters. The swordsmen also have 日本忍者 in R's
 title field despite the separate 日本劍客 battle name. Preserve the stored
 names when matching. Use the head and the physical archive to select art.
+Dragon's [UTF-8 display overrides](../../docs/dragon-r-names.md) are
+reconstructions. Keep them out of name-based fighter registration.
+
+**Portrait follow-up.** In a forced deployment, the status panels for R502,
+R506 and R515 show the same head 093 portrait as 李沅芷. R519 shows the
+small fighter image from head 217. A change to 093 would also affect
+李沅芷. Review portrait selection separately from fight poses and names.
 
 The ninjas use 黑血神針 (item 35). With their original skill and frame
 layout, the utility slot is empty. Dragon plays the existing ten pictures

@@ -7,6 +7,7 @@
 #include "kys_main.h"
 #include "kys_presentation.h"
 #include "kys_save.h"
+#include "kys_text.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -392,14 +393,14 @@ UiTask<void> GuiSession::playRoleProgress(const RoleProgressEvent& progress)
         }
         else if (progress.kind == RoleProgressKind::Experience)
         {
-            menus.showSimpleStatus(progress.role, 100, 50);
+            menus.showSimpleStatus(progress.roleId, progress.role, 100, 50);
             render.drawRectangle(render.surfaces().screen, 100, 235, 145, 25, 0, render.colColor(255), 50);
             render.drawShadowText("得經驗", 103, 237, render.colColor(0x23), render.colColor(0x21));
             render.drawEngShadowText(std::format("{:5d}", progress.amount), 188, 237, render.colColor(0x66), render.colColor(0x64));
         }
         else
         {
-            menus.showSimpleStatus(progress.role, 440, 50);
+            menus.showSimpleStatus(progress.roleId, progress.role, 440, 50);
             const auto title = progress.kind == RoleProgressKind::Practice ? std::format("{} 練成{}次", progress.item, progress.amount) : progress.kind == RoleProgressKind::Consumed ? std::format("服用 {}", progress.item) :
                                                                                                                                                                                         std::format("製藥成功 {} 數量{}", progress.item, progress.amount);
             render.drawTextWithRectNoUpdate(title, 40, 70, std::max(320, drawLength(title) * 10 + 6), render.colColor(0x21), render.colColor(0x23));
@@ -712,7 +713,7 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
                     auto skillPaint = [&]
                     {
                         render.drawRectangle(render.surfaces().screen, 115, 98, 155, cue.skill == PartySkill::Medicine ? 76 : 51, 0, render.colColor(255), 30);
-                        render.drawBig5ShadowText(cue.role.Name, 120, 100, render.colColor(0x21), render.colColor(0x23));
+                        render.drawShadowText(roleDisplayName(view, cue.recipient, cue.role), 120, 100, render.colColor(0x21), render.colColor(0x23));
                         render.drawShadowText(cue.skill == PartySkill::Medicine ? "增加生命" : "減少中毒", 120, 125, render.colColor(5), render.colColor(7));
                         render.drawEngShadowText(std::format("{:4d}", cue.amount), 220, 125, render.colColor(0x64), render.colColor(0x66));
                         if (cue.skill == PartySkill::Medicine)
@@ -720,7 +721,7 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
                             render.drawShadowText("減少受傷", 120, 150, render.colColor(5), render.colColor(7));
                             render.drawEngShadowText(std::format("{:4d}", cue.injury), 220, 150, render.colColor(0x64), render.colColor(0x66));
                         }
-                        menus.showSimpleStatus(cue.role, 350, 50);
+                        menus.showSimpleStatus(cue.recipient, cue.role, 350, 50);
                     };
                     auto skillLayer = render.layer(skillPaint);
                     render.requestFrame();
@@ -807,7 +808,8 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
                         });
                     auto captionLayer = render.layer([&]
                         {
-                            menus.showSimpleStatus(cue.scene.actors[cue.actor].role, preferences.centerX + 100, 50);
+                            const auto& actor = cue.scene.actors[cue.actor];
+                            menus.showSimpleStatus(actor.actor.rnum, actor.role, preferences.centerX + 100, 50);
                         });
                     co_await battleFrame(450);
                 }

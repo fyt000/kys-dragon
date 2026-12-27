@@ -26,16 +26,58 @@ A missing original record has no picture to fall back to. The review queue
 flags that condition separately. The special effects, combat overlays,
 cameras and presentation clock do not change the turn simulation or save data.
 
+## Repair starting R moves
+
+In some Dragon distributions a fighter's R counts cut a drawing sequence
+short, run past the end of the archive or assign poses to the wrong skill
+type. For example, 段譽 has two 14-pose casts followed by a 17-pose 奇門
+strip. The missing fifth count made 北冥神功 skip that strip. The repair
+enables the 17 poses without changing the skills he knows.
+
+Close the game and use a separate local installation. The first command
+below checks the data and writes a report. Review it before running the
+second command. Create the output and backup directories first and use
+new filenames.
+
+```powershell
+python -B -m tools.dragon_moves work/game --report output/combat/r-moves.json
+python -B -m tools.dragon_moves work/game --apply work/reviews/ranger-before-moves.grp
+```
+
+The tool recognizes the reviewed DOS 1.2 and clzr distributions. It checks
+the R index, owners, skill types, animation fields and relevant fight IDX
+and GRP files. Unknown combinations stop the repair. Only the five counts,
+delays and sound cues at bytes 50–79 of selected role records can change.
+The report uses the role's array index. Keep the backup with its installation.
+Applying the repair twice leaves the second run with zero changes.
+
+Some archives contain two copies of a four-facing sequence. R should
+use one copy for each such attack. The two distributions also disagree
+on head 192. The DOS sword strip has 11 poses per facing. The clzr bank
+repeats eight poses from 番僧. Its original pictures remain in place and
+the name-matched HD sword is sampled into eight slots. Flag the source
+difference for visual review.
+
+Build the pack and record fresh journals after changing R. Existing saves
+retain their own role records. Old journals require their original game
+data. To undo the repair, the current starting R must exactly match the
+corrected version of the supplied backup.
+
+```powershell
+python -B -m tools.dragon_moves work/game --restore work/reviews/ranger-before-moves.grp
+```
+
 ## Import by name
 
 Build the native tools with `./build.ps1` and install the dependencies in
-`tools/hd/requirements.txt`. The two commands below read only the supplied
-catalog, published fighter ZIPs and calibration JSON under the local
-Reimagined checkout.
+`tools/hd/requirements.txt`. The importer reads the catalog, published
+fighter ZIPs and calibration JSON in the local Reimagined checkout. Add
+`--pixel-kits` when the original pre-HD `fightNNN.zip` files are available.
+Omit it to restrict reuse to evidence within Dragon's own banks.
 
 ```powershell
 python -B -m tools.hd review-fighters output/fighters-review --kits path/to/kys-reimagined
-python -B -m tools.hd fighters output/fighters --kits path/to/kys-reimagined --zip
+python -B -m tools.hd fighters output/fighters --kits path/to/kys-reimagined --pixel-kits path/to/pixel-art --zip
 python -B -m tools.hd check output/fighters
 python -B -m tools.hd numbered output/fighters output/fighters-ids --dragon --zip
 ```
@@ -63,17 +105,25 @@ or effect accents.
   With `WMP_4_PIC=0` the engine instead uses the first frame of the first
   nonempty R style for that facing. A WMP-only replacement is visible when
   the game uses WMP stances.
-* Preserve Dragon's five style counts, offsets, sound delay and hit logic.
-  The visual frame map samples the available strip across the original
-  slots. It retains endpoints and includes a marked contact when possible.
+* The importer leaves the installed R data alone. The visual frame map
+  samples the available strip across the installed slots. It retains
+  endpoints and includes a marked contact when possible.
   Cross-style reuse requires matching raw drawings with pivots in order,
   the same sequence with only the opening pair exchanged, or the documented
   doubled opening followed by the identical remaining sequence. An equal
   pose count alone provides no evidence of reuse.
-* If the R layouts disagree for the same head, leave the action bank alone.
-  A missing style or incomplete four-facing block also stays original.
-  The report counts imported slots and original archive records separately.
-  A partial archive may simply have unreferenced pictures after the R moves.
+* A renamed attack requires a unique match. With `--pixel-kits`, compare
+  every RGBA pixel and the one-based `index.ka` pivot of every pre-HD pose
+  in all four facings. The normal owner and costume checks still apply.
+  Utility moves are excluded from this search.
+* Where skill labels differ between owners, register a shared strip only
+  when every owner's boundaries fit the same physical sequence and the
+  pre-HD check proves a single source. Keep this case in the review queue.
+  Unresolved layouts, absent styles and incomplete four-facing blocks
+  keep the original actions.
+* Export both ranges of IDs for proven duplicate strips. The report counts
+  these slots separately as `duplicateFrames`. Repeated records stay in
+  the archive inventory. They do not grant extra moves.
 
 ## Review and keep notes
 
@@ -93,9 +143,9 @@ WebP. Rejected costumes and unmatched moves remain outside the game pack.
 | Category | Review task |
 | --- | --- |
 | Gaps in play | Check unassigned costumes, missing archives, short records, conflicting R layouts and absent styles. |
-| Check art | Inspect shared costumes, exact drawing reuse and user-supplied art flags. |
+| Check art | Inspect shared costumes, verified shared poses, exact drawing reuse and user-supplied art flags. |
 | Check timing | Compare visuals sampled into Dragon's original action length. |
-| Archive inventory | Identify unused trailing records or an archive without a role. |
+| Archive inventory | Identify repeated or unused records and archives without a role. |
 
 The generated `fighter-issues.csv` and `fighter-issues.json` list the issue
 key, head, R role numbers and names, source, affected range, reason and
@@ -169,3 +219,49 @@ For integration tests set `KYS_GAME`, `KYS_BIN`, `KYS_BIOMES`, `KYS_FIGHTERS`
 and `KYS_VFX` if the default local paths differ. Keep both galleries, review
 notes, game data, source assets and replays private. Check redistribution
 permissions before sharing cooked images.
+
+## Record a fight
+
+For a timed movie, record the training journal above, then run the
+desktop CLI and FFmpeg encoder below. Use fresh directories and MP4
+filenames. FFmpeg needs libx264. The encoder expects even dimensions.
+
+```powershell
+$art = @('--fighters','output/fighters','--vfx','output/vfx','--vfx-extras','--biomes','output/biomes','--battle-biomes','--weather','clear','--at-ms','1250')
+./build/Release/kys_cli.exe --mod work/game --verify tmp/training.replay.jsonl --capture tmp/native-film --steps 11,12,13,14,15,16 --battle-playback --size 1920x1080 --light golden @art
+python -B -m tools.battle_video tmp/native-film output/training.mp4
+python -B -m tools.battle_video tmp/native-film output/training-slow.mp4 --slow 4
+```
+
+The CLI runs the same timed presentation events as the desktop game,
+including movement, ready panels, captions, poses, effects, damage
+numbers, progress and fades. Interactive waits are skipped. Use
+`--battle-playback` alone as the capture mode. The `--motion` mode above
+remains useful for comparing individual attack and effect pictures.
+
+PNG is the default. For faster temporary captures, add `--bmp` to
+`--battle-playback`. This skips PNG compression and uses about 8.3 MB per
+1920×1080 frame. The encoder reads either format. A hold only needs one
+image on disk.
+
+`frames.jsonl` gives each image its start and hold in milliseconds, plus the
+step, event, battle map and available actor, picture, attack sound cue and
+effect IDs. The location and RNG belong to the completed command. The
+event keeps its own battle scene even when the command ends combat.
+The presentation clock starts at `--at-ms` and advances by each hold.
+The MP4 is silent. The encoder rounds cumulative times to the nearest
+frame at 50 fps by default. Use `--fps` to change it. Very short holds
+can share a frame at game speed.
+
+To exercise the corrected fifth count, run the following example after
+the R repair. It uses the recruitment script for 段譽, raises his initiative
+and starts an encounter through script 916. He knows 北冥神功 already.
+This example requires `--debug` for both recording and verification.
+Steps 8 and 9 include his movement, pictures 112–128, EFT 06 and the
+opponents' replies. Keep the same `$art` array as above.
+
+```powershell
+./build/Release/kys_cli.exe --mod work/game --debug --run examples/beiming.jsonl --record tmp/night-example.replay.jsonl
+./build/Release/kys_cli.exe --mod work/game --debug --verify tmp/night-example.replay.jsonl --capture tmp/night-film --steps 8,9 --battle-playback --bmp --size 1920x1080 --light night @art
+python -B -m tools.battle_video tmp/night-film output/night.mp4
+```

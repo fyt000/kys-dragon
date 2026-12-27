@@ -94,7 +94,7 @@ class Session final
     std::vector<TextMessage> messages;
     std::vector<BattleEffect> actionEffects;
     std::vector<PresentationEvent> animation;
-    bool collectAnimation = false;
+    const CommandObserver* animationObserver = nullptr;
 
     WireDecision decision(const PendingDecision& pending) const
     {
@@ -199,9 +199,9 @@ class Session final
                     text(std::format("role {} progress {} {} {}", event.roleId, static_cast<int>(event.kind), event.amount, event.item));
                 else if constexpr (std::is_same_v<T, GameOverEvent>) text("勝敗乃兵家常事，但是…… 地球上又多了一失蹤人口");
             }, value);
-        if (collectAnimation)
+        if (animationObserver)
             for (auto& value : events)
-                if (std::holds_alternative<BattleActionAnimationEvent>(value) || std::holds_alternative<BattleEffectEvent>(value))
+                if (animationObserver->captures(value))
                     animation.push_back(std::move(value));
     }
     void drain(unsigned budget = 250000)
@@ -279,7 +279,11 @@ class Session final
     }
 
   public:
-    void beginFrame(bool motion) { animation.clear(); collectAnimation = motion; }
+    void beginFrame(const CommandObserver& observer, int step)
+    {
+        animation.clear();
+        animationObserver = observer.wantsAnimation(step) ? &observer : nullptr;
+    }
     void observeFrame(CommandObserver& observer, int step, std::string_view tool)
     {
         observer.afterStep(ownedGame, step, tool, animation);
@@ -676,7 +680,7 @@ static bool runCli(Session& session, Replay& journal, std::istream& source, Comm
         }
         const auto tool = string(request, "tool");
         ++step;
-        if (observer) session.beginFrame(observer->wantsAnimation(step));
+        if (observer) session.beginFrame(*observer, step);
         auto response = session.invoke(tool, request.contains("arguments") ? request["arguments"] : obj({}));
         if (observer) session.observeFrame(*observer, step, tool);
         if (!journal.verifying())

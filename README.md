@@ -85,6 +85,12 @@ native terrain pack and biome kit. The local combat atlas includes an offline
 review queue for gaps, source poses, timing and art decisions. It leaves the
 original archives and existing installation alone.
 
+For the two reviewed DOS distributions, the optional [R move repair](tools/hd/COMBAT.md#repair-starting-r-moves)
+corrects animation lengths and cues in the starting `save/ranger.grp`.
+Apply it before building a fighter pack or recording new journals. Existing
+player slots keep their own role records. Keep the original data to verify
+older journals.
+
 ## Headless play
 
 ```powershell
@@ -142,6 +148,20 @@ and runs without a window or audio device. The default is 1600×900. Choose a
 16:9 size up to 7680×4320. These are gameplay snapshots with a fixed ambient
 clock and clouds disabled. Transient UI menus, fades, and intermediate walking
 steps are outside this capture. Ordinary CLI and MCP runs need no artwork.
+
+For a silent movie, use `--battle-playback` on the desktop CLI. It records
+timed battle events, including movement, skill captions, effects, damage
+numbers and fades. Interactive waits are skipped. Add `--bmp` for faster
+capture with larger temporary files. The encoder needs FFmpeg with libx264
+on PATH. Choose even dimensions and a new MP4 filename.
+
+```powershell
+./build/Release/kys_cli.exe --mod work/game --verify build/first.replay.jsonl --capture tmp/training-film --steps 11,12,13,14,15,16 --battle-playback --size 1920x1080
+python -B -m tools.battle_video tmp/training-film output/training.mp4
+```
+
+See [record a fight](tools/hd/COMBAT.md#record-a-fight) for the HD switches,
+slow playback and a reproducible 北冥神功 example.
 
 To capture lighting in motion, give the native command the same kit and
 settings as the desktop application. The first frame uses `--at-ms` or zero.

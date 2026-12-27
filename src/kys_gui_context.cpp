@@ -473,6 +473,18 @@ void GuiSession::drawBattleSnapshot(const BattleSceneImage& scene, int actionAct
     for (const auto& image : scene.actors) progress.push_back(image.actor);
     render.drawProgress(progress, scene.progress);
 }
+// An offline replay uses the same painting scopes and nominal delays as SDL.
+// Capture synchronously while the coroutine still owns the current frame.
+UiTask<void> GuiSession::battleFrame(int milliseconds)
+{
+    if (recordBattleFrame)
+    {
+        recordBattleFrame(milliseconds);
+        co_return;
+    }
+    render.requestFrame();
+    co_await delay(std::chrono::milliseconds(milliseconds));
+}
 UiTask<void> GuiSession::playBattleAction(const BattleActionAnimationEvent& action)
 {
     int frame = action.begin;
@@ -482,9 +494,8 @@ UiTask<void> GuiSession::playBattleAction(const BattleActionAnimationEvent& acti
         });
     for (; frame <= action.end; ++frame)
     {
-        if (frame == action.soundAt && action.sound >= 0) audio.playAttackSound(action.sound, 0);
-        render.requestFrame();
-        co_await delay(std::chrono::milliseconds(preferences.battleSpeed));
+        if (!recordBattleFrame && frame == action.soundAt && action.sound >= 0) audio.playAttackSound(action.sound, 0);
+        co_await battleFrame(preferences.battleSpeed);
     }
 }
 UiTask<void> GuiSession::playBattleEffect(const BattleEffectEvent& effect)
@@ -492,7 +503,7 @@ UiTask<void> GuiSession::playBattleEffect(const BattleEffectEvent& effect)
     const auto [begin, count, minimum] = effectTimeline(view.content, effect);
     const auto aim = render.getPositionOnScreen(effect.scene.aimX, effect.scene.aimY, preferences.centerX, preferences.centerY);
     const auto camera = render.getPositionOnScreen(effect.scene.cameraX, effect.scene.cameraY, preferences.centerX, preferences.centerY);
-    audio.playSound(effect.effect, 0, aim.x - camera.x, camera.y - aim.y,
+    if (!recordBattleFrame) audio.playSound(effect.effect, 0, aim.x - camera.x, camera.y - aim.y,
         -((effect.scene.aimX + effect.scene.aimY) - (effect.scene.cameraX + effect.scene.cameraY)) * 9);
     int frame = begin;
     auto frameBackground = render.background([&]
@@ -501,8 +512,7 @@ UiTask<void> GuiSession::playBattleEffect(const BattleEffectEvent& effect)
         });
     for (; frame < begin + count; ++frame)
     {
-        render.requestFrame();
-        co_await delay(std::chrono::milliseconds(preferences.battleSpeed));
+        co_await battleFrame(preferences.battleSpeed);
     }
 }
 UiTask<void> GuiSession::playBattleNumbers(const BattleNumbersEvent& numbers)
@@ -525,8 +535,7 @@ UiTask<void> GuiSession::playBattleNumbers(const BattleNumbersEvent& numbers)
         });
     for (; frame <= 10; ++frame)
     {
-        render.requestFrame();
-        co_await delay(std::chrono::milliseconds(preferences.battleSpeed));
+        co_await battleFrame(preferences.battleSpeed);
     }
 }
 void GuiSession::drawBattleImages(const BattleSceneImage& scene, int cameraX, int cameraY,
@@ -568,8 +577,7 @@ UiTask<void> GuiSession::playBattleMovement(const BattleMovementEvent& movement)
             {
                 drawBattleImages(movement.scene, p.x, p.y, movement.actor, face);
             });
-        render.requestFrame();
-        co_await delay(std::chrono::milliseconds(preferences.battleSpeed));
+        co_await battleFrame(preferences.battleSpeed);
         previous = p;
     }
 }
@@ -683,6 +691,11 @@ UiTask<void> GuiSession::playGuiGameEvents(std::vector<PresentationEvent> events
 
 UiTask<void> GuiSession::present(std::vector<PresentationEvent> events)
 {
+    co_await presentEvents(events);
+}
+
+UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events)
+{
     auto show = [this](const auto& cue) -> UiTask<void> {
             struct PresentationScope
             {
@@ -782,8 +795,7 @@ UiTask<void> GuiSession::present(std::vector<PresentationEvent> events)
                             render.drawTextWithRectNoUpdate(cue.text, preferences.centerX - length * 5, preferences.centerY - 150, length * 10 + 7,
                                 render.colColor(0x14), render.colColor(0x16));
                         });
-                    render.requestFrame();
-                    co_await delay(std::chrono::milliseconds(500));
+                    co_await battleFrame(500);
                 }
             }
             else if constexpr (std::is_same_v<T, BattleActorReadyEvent>)
@@ -797,8 +809,7 @@ UiTask<void> GuiSession::present(std::vector<PresentationEvent> events)
                         {
                             menus.showSimpleStatus(cue.scene.actors[cue.actor].role, preferences.centerX + 100, 50);
                         });
-                    render.requestFrame();
-                    co_await delay(std::chrono::milliseconds(450));
+                    co_await battleFrame(450);
                 }
             }
             else if constexpr (std::is_same_v<T, BattleStartedEvent>) co_await playBattleStarted(cue);
@@ -820,8 +831,7 @@ UiTask<void> GuiSession::present(std::vector<PresentationEvent> events)
                         {
                             drawBattleSnapshot(cue.scene);
                         });
-                    render.requestFrame();
-                    co_await delay(std::chrono::milliseconds(5));
+                    co_await battleFrame(5);
                 }
             }
             else if constexpr (std::is_same_v<T, BattleDeathsEvent>)
@@ -832,8 +842,7 @@ UiTask<void> GuiSession::present(std::vector<PresentationEvent> events)
                             {
                                 drawBattleImages(cue.scene, cue.scene.cameraX, cue.scene.cameraY, -1, 0, fade);
                             });
-                            render.requestFrame();
-                        co_await delay(std::chrono::milliseconds(preferences.battleSpeed / 2));
+                        co_await battleFrame(preferences.battleSpeed / 2);
                     }
             }
             else if constexpr (std::is_same_v<T, SceneRefreshEvent>)

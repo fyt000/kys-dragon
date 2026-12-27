@@ -123,21 +123,33 @@ public:
     fs::path output;
     std::set<int> steps;
     int width = 1600, height = 900;
-    bool motion = false, itemSheets = false, sceneViews = false, battleViews = false, route = false;
+    bool motion = false, playback = false, bmp = false;
+    bool itemSheets = false, sceneViews = false, battleViews = false, route = false;
     std::optional<std::string> artwork;
     CombatArtwork combat;
     EnvironmentOptions environment;
     int ambientFrames = 1, interval = 80, benchmarkFrames = 0;
 
     bool selected(int n) const { return steps.empty() || steps.contains(n); }
-    bool wantsAnimation(int n) const override { return motion && selected(n); }
+    bool wantsAnimation(int n) const override { return (motion || playback) && selected(n); }
+    bool captures(const PresentationEvent& event) const override
+    {
+        if (playback) return playbackEvent(event).scene != nullptr;
+        return std::holds_alternative<BattleActionAnimationEvent>(event) ||
+            std::holds_alternative<BattleEffectEvent>(event);
+    }
 
     void afterStep(Game& game, int step, std::string_view tool, std::span<const PresentationEvent> events) override
     {
         if (!selected(step)) return;
+        if (playback && events.empty())
+        {
+            last = step;
+            return;
+        }
         const auto view = game.view();
         const auto& state = view.state;
-        if (!state.control.campaignStarted && state.control.location != 3 && state.control.location != 4)
+        if (!playback && !state.control.campaignStarted && state.control.location != 3 && state.control.location != 4)
         {
             if (!steps.empty()) throw std::runtime_error(std::format("No playable map at step {}", step));
             return;
@@ -154,6 +166,7 @@ public:
         if (!gui)
         {
             gui = std::make_unique<GuiSession>(game);
+            if (playback) gui->input.tasks().setFrameHandler({});
             gui->setArtwork(artwork, combat);
             gui->setEnvironment(sky);
             gui->preferences.resolutionX = width;
@@ -168,18 +181,22 @@ public:
         }
         auto& renderer = gui->render;
         std::srand(step); // Presentation-only flashes use visualRandom().
+        std::string timing;
         auto capture = [&](const std::string& suffix, const SceneImage* scene = nullptr,
                            const BattleSceneImage* battle = nullptr)
         {
-            const auto name = std::format("{:04}{}.png", step, suffix);
+            const auto name = std::format("{:04}{}.{}", step, suffix, bmp ? "bmp" : "png");
             const auto start = std::chrono::steady_clock::now();
             renderer.captureFrame(surface.get());
             const auto elapsed = std::chrono::steady_clock::now()-start;
-            if (!IMG_SavePNG(surface.get(), (output / name).string().c_str()))
+            const auto file = (output / name).string();
+            const bool saved = bmp ? SDL_SaveBMP(surface.get(), file.c_str())
+                                   : IMG_SavePNG(surface.get(), file.c_str());
+            if (!saved)
                 throw std::runtime_error(std::format("Cannot save {}: {}", name, SDL_GetError()));
             report << std::format("{{\"file\":\"{}\",\"step\":{},\"tool\":\"{}\",\"location\":{},\"rng\":{},"
                                   "\"width\":{},\"height\":{}", name, step, tool, state.control.location,
-                                  state.random, width, height);
+                                  state.random, width, height) << timing;
             if (route)
                 report << std::format(",\"drawMs\":{:.3f}",std::chrono::duration<double,std::milli>(elapsed).count());
             if (scene)
@@ -192,7 +209,7 @@ public:
                 report << std::format(",\"world\":{{\"x\":{},\"y\":{},\"player\":{}}}",
                                       state.exploration.worldX, state.exploration.worldY, renderer.worldActorPicture());
             const bool gameplay=suffix.empty() || suffix.starts_with("-ambient");
-            const bool combat=battle || (gameplay && state.control.location==2) ||
+            const bool combat=playback || battle || (gameplay && state.control.location==2) ||
                               suffix.contains("-fight-") || suffix.contains("-eft");
             if (!sky.directory.empty() && (scene || (combat && sky.battles) ||
                 (gameplay && (state.control.location==0 || state.control.location==1))))
@@ -211,8 +228,51 @@ public:
         int sequence = 0;
         for (const auto& event : events)
         {
-            renderer.beginBattlePresentation();
             ++sequence;
+            if (playback)
+            {
+                // Only noninteractive battle events are queued for playback.
+                // Retain the event's own terrain and actors even when the
+                // command has already returned the player to the scene.
+                const auto info = playbackEvent(event);
+                prepare(*info.scene);
+                int frame = 0;
+                gui->recordBattleFrame = [&](int delay) {
+                    if (delay <= 0) delay = static_cast<int>(UiLoop::frameInterval.count());
+                    if (!sky.directory.empty() && sky.battles)
+                    {
+                        sky.fixedTime = (environment.fixedTime.value_or(0) + elapsedMs) % 86400000;
+                        gui->setEnvironment(sky);
+                        renderer.updateEnvironment();
+                    }
+                    timing = std::format(",\"timeMs\":{},\"durationMs\":{},\"kind\":\"{}\",\"event\":{},\"frame\":{},\"map\":{}",
+                        elapsedMs, delay, info.kind, sequence, frame, info.scene->map);
+                    if (info.actor >= 0)
+                    {
+                        const auto& actor = info.scene->actors.at(info.actor);
+                        timing += std::format(",\"actor\":{},\"head\":{}", info.actor, actor.role.HeadNum);
+                        if (!std::holds_alternative<BattleMovementEvent>(event))
+                            timing += std::format(",\"facing\":{}", actor.actor.Face);
+                    }
+                    if (const auto* action = std::get_if<BattleActionAnimationEvent>(&event))
+                    {
+                        const int picture = action->begin + frame;
+                        timing += std::format(",\"picture\":{}", picture);
+                        if (action->sound >= 0 && picture == action->soundAt)
+                            timing += std::format(",\"attackSound\":{}", action->sound);
+                    }
+                    if (const auto* effect = std::get_if<BattleEffectEvent>(&event))
+                        timing += std::format(",\"effect\":{}", effect->effect);
+                    capture(std::format("-{:03}-{}-{:03}", sequence, info.kind, frame));
+                    elapsedMs += delay;
+                    ++frame;
+                };
+                gui->startFlow(gui->presentEvents({&event, 1}));
+                if (gui->iterate()) throw std::runtime_error("Unexpected interactive wait during battle capture");
+                gui->recordBattleFrame = {};
+                continue;
+            }
+            renderer.beginBattlePresentation();
             if (const auto* action = std::get_if<BattleActionAnimationEvent>(&event))
             {
                 prepare(action->scene);
@@ -233,6 +293,11 @@ public:
                 }
             }
             renderer.endBattlePresentation();
+        }
+        if (playback)
+        {
+            last = step;
+            return;
         }
         if (state.control.location == 2)
         {
@@ -344,6 +409,7 @@ public:
     void finish() override
     {
         gui.reset();
+        if (playback && !elapsedMs) throw std::runtime_error("No battle animations at the selected steps");
         if (!last || (!steps.empty() && last < *steps.rbegin()))
             throw std::runtime_error("Requested capture step was not reached");
         if (sceneViews) throw std::runtime_error("--scene-views needs an active campaign");
@@ -352,6 +418,25 @@ public:
         if (!report) throw std::runtime_error("Cannot finish capture index");
     }
 private:
+    struct PlaybackEvent
+    {
+        const BattleSceneImage* scene;
+        std::string_view kind;
+        int actor = -1;
+    };
+    static PlaybackEvent playbackEvent(const PresentationEvent& event)
+    {
+        if (auto p = std::get_if<BattleMovementEvent>(&event)) return {&p->scene, "move", p->actor};
+        if (auto p = std::get_if<BattleActionAnimationEvent>(&event)) return {&p->scene, "fight", p->actor};
+        if (auto p = std::get_if<BattleEffectEvent>(&event)) return {&p->scene, "eft", p->actor};
+        if (auto p = std::get_if<BattleNumbersEvent>(&event)) return {&p->scene, "numbers"};
+        if (auto p = std::get_if<BattleCaptionEvent>(&event)) return {&p->scene, "caption"};
+        if (auto p = std::get_if<BattleActorReadyEvent>(&event)) return {&p->scene, "ready", p->actor};
+        if (auto p = std::get_if<BattleDeathsEvent>(&event)) return {&p->scene, "fade"};
+        if (auto p = std::get_if<BattleProgressEvent>(&event)) return {&p->scene, "progress"};
+        return {};
+    }
+    int64_t elapsedMs = 0;
     std::unique_ptr<GuiSession> gui;
     SurfacePtr surface;
     SceneImage lastScene{};
@@ -406,6 +491,8 @@ int runDesktopCli(int argc, char** argv)
                     throw std::runtime_error("Capture requires 16:9, up to 7680x4320");
             }
             else if (key == "--motion") observer.motion = options = true;
+            else if (key == "--battle-playback") observer.playback = options = true;
+            else if (key == "--bmp") observer.bmp = options = true;
             else if (observer.combat.parse(i,argc,argv)) options = true;
             else if (observer.environment.parse(i,argc,argv)) options = true;
             else if (key == "--ambient-frames" && i + 1 < argc)
@@ -431,7 +518,7 @@ int runDesktopCli(int argc, char** argv)
             else
             {
                 if (key == "--help")
-                    std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion] [--item-sheets] [--hd DIRECTORY | --classic] "
+                    std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion | --battle-playback [--bmp]] [--item-sheets] [--hd DIRECTORY | --classic] "
                               << CombatArtwork::usage << " " << EnvironmentOptions::usage
                               << " [--ambient-frames N --interval-ms N] [--scene-views] [--battle-views] [--benchmark-frames N | --benchmark-route]\n";
                 argv[kept++] = argv[i];
@@ -440,6 +527,11 @@ int runDesktopCli(int argc, char** argv)
         if (options && observer.output.empty()) throw std::runtime_error("Capture options require --capture NEW_DIRECTORY");
         observer.environment.validate();
         observer.combat.validate(observer.artwork);
+        if (observer.bmp && !observer.playback)
+            throw std::runtime_error("--bmp requires --battle-playback");
+        if (observer.playback && (observer.motion || observer.itemSheets || observer.sceneViews || observer.battleViews ||
+            observer.route || observer.benchmarkFrames || observer.ambientFrames != 1))
+            throw std::runtime_error("--battle-playback records only timed battle events. Omit other capture modes.");
         if (observer.route && (observer.motion || observer.itemSheets || observer.sceneViews || observer.battleViews ||
             observer.benchmarkFrames || observer.ambientFrames!=1))
             throw std::runtime_error("Use --benchmark-route with one gameplay frame per selected step");

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -104,6 +105,64 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(state["world_xy"], xy)
             self.assertEqual(state["in_ship"], ship)
         self.verify(len(out))
+
+    def test_timed_battle_presentation(self):
+        if not (BIN / ("kys-dragon" + EXE)).is_file():
+            self.skipTest("The headless CLI has no renderer")
+        folder = self.root / "playback"
+        opts = ["--steps","11,16","--size","320x180","--battle-playback"]
+        self.invoke("--record", self.record, commands=self.actions)
+        self.invoke("--verify", self.record, "--capture", folder, *opts)
+        frames = [json.loads(line) for line in (folder/"frames.jsonl").read_text().splitlines()]
+        self.assertEqual({f["step"] for f in frames},{11,16})
+        self.assertEqual({f["effect"] for f in frames if "effect" in f},{24,30})
+        self.assertTrue({"ready","caption","fight","eft","numbers","fade"} <= {f["kind"] for f in frames})
+        self.assertEqual(frames[-1]["kind"],"fade")
+        self.assertEqual(frames[-1]["location"],1)  # already left the battle in the simulation
+        self.assertEqual(len({f["file"] for f in frames}),len(frames))
+        t = 0
+        for frame in frames:
+            self.assertEqual(frame["timeMs"],t)
+            self.assertGreater(frame["durationMs"],0)
+            self.assertTrue((folder/frame["file"]).is_file())
+            t += frame["durationMs"]
+        attack = [f for f in frames if f["step"]==11 and f["kind"]=="fight"]
+        self.assertEqual([f["picture"] for f in attack],list(range(11,22)))
+        self.assertEqual([f["frame"] for f in attack if "attackSound" in f],[4])
+        self.invoke("--capture", self.root/"empty-playback","--battle-playback",
+                    "--steps","3",commands=self.actions[:3],expected=1)
+        self.invoke("--capture", self.root/"mixed-modes","--battle-playback","--motion",expected=1)
+        self.invoke("--capture", self.root/"not-playback","--bmp",expected=1)
+        fast = self.root/"bmp"
+        self.invoke("--verify", self.record, "--capture", fast, *opts, "--bmp")
+        for a, b in zip(frames, (fast/"frames.jsonl").read_text().splitlines(), strict=True):
+            bmp = json.loads(b)
+            self.assertEqual(bmp, dict(a, file=a["file"].replace(".png", ".bmp")))
+            with (fast/bmp["file"]).open("rb") as stream:
+                self.assertEqual(stream.read(2), b"BM")
+
+    def test_repaired_beiming_replay(self):
+        if not (BIN / ("kys-dragon" + EXE)).is_file():
+            self.skipTest("The headless CLI has no renderer")
+        base, = struct.unpack_from("<i", (GAME/"save/ranger.idx").read_bytes())
+        role = base+53*182
+        if struct.unpack_from("<5h", (GAME/"save/ranger.grp").read_bytes(),role+50) != (0,14,14,0,17):
+            self.skipTest("Install the Dragon move repair for this optional encounter")
+        result, _ = self.invoke("--debug", "--run", ROOT/"examples/beiming.jsonl", "--record", self.record)
+        affected = result[-1]["effects"][0]["affected"]
+        self.assertEqual(affected[0]["after"]["name"],"段譽")
+        self.assertGreater(affected[0]["after"]["mp"][0],affected[0]["before"]["mp"][0])
+        folder = self.root/"beiming"
+        seen,_ = self.invoke("--debug", "--verify", self.record, "--capture", folder,
+                             "--battle-playback", "--steps", "8,9", "--size", "320x180")
+        self.assertEqual(seen,[{"verified":True,"steps":9}])
+        frames = [json.loads(s) for s in (folder/"frames.jsonl").read_text().splitlines()]
+        mine = [f for f in frames if f.get("head")==53]
+        self.assertEqual(mine[0]["kind"],"move")
+        self.assertEqual([f["picture"] for f in mine if f["kind"]=="fight"],list(range(112,129)))
+        self.assertEqual([f["effect"] for f in mine if f["kind"]=="eft"],[6]*17)
+        self.assertEqual(mine[18]["kind"],"eft")
+        self.assertFalse(any("attackSound" in f for f in mine))
 
     def test_native_capture_matches_replay(self):
         if not (BIN / ("kys-dragon" + EXE)).is_file():

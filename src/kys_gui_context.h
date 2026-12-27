@@ -1,6 +1,8 @@
 #pragma once
 #include "kys_backend.h"
 #include "kys_gui_exploration.h"
+#include <functional>
+#include <span>
 namespace kysppc
 {
 struct GuiExit {};
@@ -62,6 +64,9 @@ private:
     void selectModeColor(int mode, uint32_t& color1, uint32_t& color2, std::string& str);
     UiTask<void> playItemChange(const ItemChangeEvent& change);
     UiTask<void> playBattleStarted(const BattleStartedEvent& started);
+    UiTask<void> presentEvents(std::span<const PresentationEvent> events);
+    UiTask<void> battleFrame(int milliseconds);
+    std::function<void(int)> recordBattleFrame;
     UiTask<void> playRoleProgress(const RoleProgressEvent& progress);
     void drawBattleSnapshot(const BattleSceneImage& scene, int actionActor = -1, int actionFrame = -1,
     const BattleEffectEvent* effect = nullptr, int effectFrame = 0, int minimumDelay = 0);

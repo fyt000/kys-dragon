@@ -1,0 +1,9 @@
+{"tool":"new_game","arguments":{"seed":9173}}
+{"tool":"choose","arguments":{"index":0}}
+{"tool":"choose","arguments":{"index":1}}
+{"tool":"debug","arguments":{"script":965}}
+{"tool":"choose","arguments":{"index":1}}
+{"tool":"debug","arguments":{"role":53,"field":44,"value":900,"script":916}}
+{"tool":"choose","arguments":{"index":2}}
+{"tool":"battle_action","arguments":{"action":"move","x":28,"y":18,"magic_slot":0}}
+{"tool":"battle_action","arguments":{"action":"attack","x":27,"y":18,"magic_slot":1}}

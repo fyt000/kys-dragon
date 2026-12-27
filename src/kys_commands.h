@@ -12,6 +12,7 @@ struct CommandObserver
 {
     virtual ~CommandObserver() = default;
     virtual bool wantsAnimation(int step) const = 0;
+    virtual bool captures(const PresentationEvent& event) const = 0;
     virtual void afterStep(Game&, int step, std::string_view tool, std::span<const PresentationEvent>) = 0;
     virtual void finish() = 0;
 };

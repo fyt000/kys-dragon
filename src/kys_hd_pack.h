@@ -99,6 +99,7 @@ public:
                     Environment* environment = nullptr);
 private:
     std::vector<Placement> placements, previous;
+    TileBatch batch;
     SDL_Rect viewport{};
     bool decorated = false;
 };

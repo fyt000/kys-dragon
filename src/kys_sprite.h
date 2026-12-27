@@ -25,7 +25,7 @@ struct CachedSprite
 using SpriteGroup = std::vector<CachedSprite>;
 SpriteGroup decodeSprites(std::span<const int> offsets, std::span<const uint8_t> bytes, SDL_Palette* palette, SDL_Surface* (*loadRaster)(const char*, int) = nullptr);
 
-struct SpriteDraw
+struct HdDraw
 {
     const CachedSprite* sprite = nullptr;
     HdSample hd;
@@ -36,7 +36,33 @@ struct SpriteDraw
     int blockX = 0, blockY = 0, blockWidth = 0, blockHeight = 0;
     int blockScale = 1;
     bool terrain = false, depthOnly = false;
+};
+struct SpriteDraw : HdDraw
+{
     std::array<uint8_t, 768> palette{ };
+};
+
+// Rasterize consecutive HD draws in their original order. Independent bands
+// write disjoint rows of both color and depth, without changing SDL clip state.
+struct FilteredTile;
+class TileBatch
+{
+public:
+    TileBatch();
+    ~TileBatch();
+    void add(const HdDraw& draw, SDL_Surface* target, SDL_Rect clip, float sx, float sy);
+    void flush(float sx, float sy);
+private:
+    struct Tile
+    {
+        HdDraw draw;
+        SDL_Surface* target;
+        SDL_Rect bounds;
+        const FilteredTile* filtered = nullptr;
+    };
+    struct Cache;
+    std::unique_ptr<Cache> cache;
+    std::vector<Tile> tiles;
 };
 void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float scaleX = 1, float scaleY = 1);
 std::shared_ptr<SDL_Surface> halfSizeArgb(SDL_Surface* image);

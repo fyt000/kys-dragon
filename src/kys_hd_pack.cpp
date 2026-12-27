@@ -325,6 +325,16 @@ SDL_Rect HdMapCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildi
         draw.blockHeight = ground->h;
         draw.clip = {0, 0, width, height};
         std::memcpy(draw.palette.data(), palette, draw.palette.size());
+        const float scale=float(density);
+        const auto paint = [&](SDL_Surface* target) {
+            if (draw.hd.image)
+                batch.add(draw,target,{0,0,target->w,target->h},scale,scale);
+            else
+            {
+                batch.flush(scale,scale);
+                executeSprite(draw,target,scale,scale);
+            }
+        };
         for (const auto& p : placements)
         {
             draw.x = p.x - viewport.x;
@@ -370,15 +380,17 @@ SDL_Rect HdMapCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildi
                     if (draw.blocks)
                     {
                         draw.depthOnly = true;
-                        executeSprite(draw, ground, float(density), float(density));
+                        paint(ground);
                         draw.depthOnly = false;
                         draw.blocks = nullptr;
                     }
                     draw.hd = std::move(replacement);
                 }
             }
-            executeSprite(draw, p.building ? buildings : ground, float(density), float(density));
+            if (draw.hd.image || (base && (!adjust || base->w>1 || base->h>1)))
+                paint(p.building ? buildings : ground);
         }
+        batch.flush(scale,scale);
     }
     if (environment) environment->beginView(view.x-viewport.x,view.y-viewport.y);
     return {(view.x - viewport.x) * density, (view.y - viewport.y) * density, view.w * density, view.h * density};

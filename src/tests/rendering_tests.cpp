@@ -292,6 +292,66 @@ void replacementPixels()
           "HD occlusion must respect physical clip coordinates and column-major depth");
 }
 
+void tileBatchTests()
+{
+    TileBatch batch;
+    for (float scale : {1.6f,2.f,2.4f,3.f,3.2f,4.f,1.71f})
+    {
+        const int density=scale<=2 ? 2 : 4;
+        const int w=int(800*scale), h=int(126*scale);
+        auto serial=surface(w,h), striped=surface(w,h);
+        const SDL_Rect clip{2,3,w-5,h-8};
+        std::vector<int16_t> a(w*h),b(w*h);
+        SpriteDraw d;
+        d.hd.scale=density;
+        d.hd.source={0,0,36*density,24*density};
+        auto page=[&](int width) {
+            std::shared_ptr<SDL_Surface> s(SDL_CreateSurface(width,24*density,SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+            check(bool(s),"Allocate test page");
+            for (int y=0;y<s->h;++y)
+            {
+                auto* row=reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(s->pixels)+s->pitch*y);
+                for (int x=0;x<s->w;++x)
+                    row[x]=(uint32_t(x+53*y)*0x739ac77bu) | ((x+y)%11<7 ? 0xff000000u : 0u);
+            }
+            return s;
+        };
+        d.hd.image=page(72*density);
+        auto mask=page(36*density);
+        d.terrain=true;
+        d.blockWidth=w;
+        d.blockHeight=h;
+        d.clip={1,0,796,126};
+        // Exercise the warmed cache, shifted phase, cropped edges, alternate
+        // atlas cells, soft alpha and independent column-major depth writes.
+        for (int pass=0;pass<3;++pass)
+        {
+            for (SDL_Surface* s : {serial.get(),striped.get()})
+            {
+                SDL_SetSurfaceClipRect(s,nullptr);
+                SDL_FillSurfaceRect(s,nullptr,0xff0a1a30);
+                SDL_SetSurfaceClipRect(s,&clip);
+            }
+            for (int i=0;i<355;++i)
+            {
+                d.hd.occlusion=(i%3) ? mask : nullptr;
+                d.hd.source.x=(i%2)*36*density;
+                d.x=(i*13+pass)%823-19;
+                d.y=(i*29+pass)%141-16;
+                d.depth=i+7;
+                d.depthOnly=i%19==0;
+                d.blocks=a.data();
+                executeSprite(d,serial,scale,scale);
+                d.blocks=b.data();
+                batch.add(d,striped,clip,scale,scale);
+            }
+            batch.flush(scale,scale);
+            check(!std::memcmp(serial->pixels,striped->pixels,h*serial->pitch),"Ordered bands changed HD colors");
+            check(a==b,"Ordered bands changed occlusion");
+        }
+    }
+}
+
 void packTests()
 {
     namespace fs = std::filesystem;
@@ -367,6 +427,7 @@ int main()
     {
         pixelTests();
         replacementPixels();
+        tileBatchTests();
         packTests();
         std::cout << "Rendering pixel and frame-command checks passed\n";
         return 0;

@@ -1,4 +1,5 @@
 #include "kys_environment.h"
+#include "kys_bands.h"
 #include "kys_assets.h"
 #include "kys_hd_pack.h"
 
@@ -8,10 +9,6 @@
 #include <charconv>
 #include <cmath>
 #include <fstream>
-#include <numeric>
-#ifdef _MSC_VER
-#include <execution>
-#endif
 #include <stdexcept>
 #include <vector>
 
@@ -300,29 +297,28 @@ struct Receiver
     uint8_t rimLight{}, apron{}, lake{}, sconce{}, deckShade{};
 };
 
-struct Region
+bool raised(int k) { return k==Wall || k==Tree || k==Object || k==Person; }
+
+struct Imprint
+{
+    HdSample image;
+    int x{}, y{}, kind{}, rim{};
+    const Binding* binding{};
+    const CachedSprite* legacy{};
+    SDL_Rect bounds{};
+    bool sheltered{}, fixture{};
+    std::vector<int> contact;
+};
+
+struct Grid
 {
     int width{}, height{}, originX{}, originY{};
+    int first{}, last{};
     int bearing{};
     bool world{}, details{};
-    std::vector<Receiver> pixels;
-    std::vector<uint8_t> blur;
-    std::vector<uint32_t> terrain;
-    std::vector<int> contactLine;
-
-    void reset(int w, int h, int x, int y, bool worldMap, const EnvironmentOptions& options)
-    {
-        width = w*K;
-        height = h*K;
-        originX = x*K;
-        originY = y*K;
-        world = worldMap;
-        details = options.details;
-        bearing = shadowBearing(options,worldMap);
-        pixels.assign(size_t(width)*height, {});
-        terrain.assign(worldMap ? pixels.size() : 0,0);
-    }
-    bool inside(int x, int y) const { return unsigned(x)<unsigned(width) && unsigned(y)<unsigned(height); }
+    std::span<Receiver> pixels;
+    std::span<uint32_t> terrain;
+    bool inside(int x, int y) const { return unsigned(x)<unsigned(width) && y>=first && y<last; }
     Receiver& pixel(int x, int y) { return pixels[y*width+x]; }
     const Receiver& pixel(int x, int y) const { return pixels[y*width+x]; }
 
@@ -333,6 +329,7 @@ struct Region
         for (int v=0; v<size; ++v)
         {
             const int y=cy-size/2+v;
+            if (y<first || y>=last) continue;
             const auto* src=row(kit.accents.get(),(index/4)*128+(2*v+1)*64/size)+(index%4)*128;
             for (int u=0; u<size; ++u)
             {
@@ -377,7 +374,7 @@ struct Region
 
     void emitter(int cx, int cy, int r, int foot, bool lantern, int power=255, bool sconce=false)
     {
-        for (int y=std::max(0,cy-r); y<std::min(height,cy+r); ++y)
+        for (int y=std::max(first,cy-r); y<std::min(last,cy+r); ++y)
             for (int x=std::max(0,cx-r); x<std::min(width,cx+r); ++x)
             {
                 const float dd = float((x-cx)*(x-cx)+(y-cy)*(y-cy))/(r*r);
@@ -394,7 +391,7 @@ struct Region
         // Isometric ground foreshortens the pool beneath the flame. Defer
         // the receiver test until all foreground objects have been placed.
         const int floor=foot-3*K;
-        for (int y=std::max(0,floor-r/2); y<std::min(height,floor+r/2); ++y)
+        for (int y=std::max(first,floor-r/2); y<std::min(last,floor+r/2); ++y)
             for (int x=std::max(0,cx-r); x<std::min(width,cx+r); ++x)
             {
                 const float d=float((x-cx)*(x-cx)+4*(y-floor)*(y-floor))/(r*r);
@@ -406,7 +403,7 @@ struct Region
         // A lamp's specular image is a broken vertical column on water and
         // polished floors. Strength falls off around the mirrored flame.
         const int reflected=foot+std::max(0,foot-cy);
-        for (int y=std::max(0,foot); y<std::min(height,reflected+r*2); ++y)
+        for (int y=std::max(first,foot); y<std::min(last,reflected+r*2); ++y)
             for (int x=std::max(0,cx-r/3); x<std::min(width,cx+r/3); ++x)
             {
                 const float u=float(x-cx)/r, v=float(y-reflected)/r;
@@ -473,7 +470,7 @@ struct Region
             {
                 const int dx=reach*bearing*step/96, dy=reach*step/36;
                 const int y=top+v+dy;
-                if (unsigned(y)>=unsigned(height)) continue;
+                if (y<this->first || y>=this->last) continue;
                 const int shade=strength*(207-step*step)>>8;
                 for (int x=std::max(0,left+first+dx); x<std::min(width,left+last+dx); ++x)
                 {
@@ -488,12 +485,15 @@ struct Region
     // Project each cutout from its own baseline. For isometric wall pieces,
     // the opaque bottom varies by column. Color and alpha stay in the mirror
     // buffer until the compositing pass selects an uncovered water pixel.
-    void project(const HdSample& image, int px, int py, int kind, const Binding* binding, SDL_Surface* relief)
+    void prepare(Imprint& item, const Kit& kit) const
     {
-        const int w = image.source.w*K/image.scale, h = image.source.h*K/image.scale;
-        const int left = (px-image.x)*K, top = (py-image.y)*K;
+        const auto& image=item.image;
+        const auto* binding=item.binding;
+        const int kind=item.kind;
+        if (!raised(kind) || (binding && (binding->dune || binding->flat))) return;
+        const auto [left,top,w,h]=item.bounds;
         if (w<1 || h<1 || left>=width+h || left+w+h<0 || top>height || top+3*h<0) return;
-        if (binding && binding->dune) return duneShadow(image,left,top,w,h);
+        const bool relief=world && binding && binding->relief[2]==w && binding->relief[3]==h;
         const bool wall = kind==Wall;
         // Legacy anchors may be well below the feet, particularly on the
         // main map. Measure solid contact and ignore painted soft shadows.
@@ -507,8 +507,8 @@ struct Region
             if (hits>=std::max(1,image.source.w/66)) break;
         }
         foot = std::max(0,foot-std::min(h/16,4*K));
-        const bool longShadow = kind==Person || kind==Tree || wall;
         const bool broad = kind==Object && (world || w>h);
+        std::vector<int> contactLine;
         if (broad && relief)
         {
             // Find the first raised texel above the painted grass, sand or
@@ -522,17 +522,17 @@ struct Region
                 {
                     const int sy=image.source.y+(2*v+1)*image.scale/(2*K);
                     if ((row(image.image.get(),sy)[sx]>>24)<127) continue;
-                    if (green(row(relief,binding->relief[1]+v)[binding->relief[0]+u])>=112) continue;
+                    if (green(row(kit.relief.get(),binding->relief[1]+v)[binding->relief[0]+u])>=112) continue;
                     contactLine[u]=v;
                     break;
                 }
             }
         }
+        item.contact.assign(w,-1);
         for (int u=0; u<w; ++u)
         {
             const int sx = image.source.x + (2*u+1)*image.scale/(2*K);
-            const int x = left+u;
-            int base = -1;
+            int& base = item.contact[u];
             if (broad && relief)
             {
                 if (contactLine[u]<0) continue;
@@ -544,15 +544,46 @@ struct Region
                         ++count;
                     }
                 base=std::min(foot,(sum+count/2)/count);
+                continue;
+            }
+            if (!wall && !broad)
+            {
+                base=foot;
+                continue;
             }
             for (int v=h-1; v>=0; --v)
             {
                 const int sy = image.source.y+(2*v+1)*image.scale/(2*K);
                 const uint32_t color = row(image.image.get(),sy)[sx];
                 if ((color>>24)<127) continue;
-                if (base<0) base = wall ? v : broad ? std::min(foot,v+3*K) : foot;
-                int elevation = base-v;
-                if (elevation<=0) continue;
+                base = wall ? v : std::min(foot,v+3*K);
+                break;
+            }
+        }
+    }
+
+    void project(const Imprint& item)
+    {
+        const auto& image=item.image;
+        const auto* binding=item.binding;
+        const auto [left,top,w,h]=item.bounds;
+        if (top>=last || top+3*h<first || left>=width+h || left+w+h<0) return;
+        if (binding && binding->dune) return duneShadow(image,left,top,w,h);
+        const int kind=item.kind;
+        const bool wall=kind==Wall, broad=kind==Object && (world || w>h);
+        const bool longShadow=kind==Person || kind==Tree || wall;
+        for (int u=0; u<int(item.contact.size()); ++u)
+        {
+            const int base=item.contact[u], x=left+u, level=top+base;
+            if (base<1 || level>=last || level+(wall ? 2*base+1 : base)<first) continue;
+            const int sx=image.source.x+(2*u+1)*image.scale/(2*K);
+            const int rise=4+std::abs(bearing), run=broad ? 48 : 32;
+            const int begin=std::max(1,((first-level)*run+rise-1)/rise);
+            const int end=std::min(base,((last-level)*run-1)/rise);
+            for (int elevation=begin; elevation<=end; ++elevation)
+            {
+                const int sy=image.source.y+(2*(base-elevation)+1)*image.scale/(2*K);
+                if ((row(image.image.get(),sy)[sx]>>24)<127) continue;
                 const int shadeX = x + elevation*bearing/(longShadow ? 8 : 10);
                 const int shadeY = top+base + elevation*(4+std::abs(bearing))/(broad ? 48 : 32);
                 if (inside(shadeX,shadeY))
@@ -561,6 +592,15 @@ struct Region
                     const int strength = world && broad ? 177 : 196;
                     p.shadow = uint8_t(std::max(int(p.shadow),std::max(78,strength-elevation/3)));
                 }
+            }
+            if (unsigned(x)>=unsigned(width)) continue;
+            const int from=std::max(1,wall ? (first-level)/2 : first-level);
+            const int to=std::min(base,last-level-1);
+            for (int elevation=from; elevation<=to; ++elevation)
+            {
+                const int sy=image.source.y+(2*(base-elevation)+1)*image.scale/(2*K);
+                const uint32_t color=row(image.image.get(),sy)[sx];
+                if ((color>>24)<127) continue;
                 // A polished floor returns a short, muted reflection. The
                 // sloping bank permits a longer image in the water. Fill the
                 // projected interval to avoid a comb pattern on slanted walls.
@@ -577,7 +617,7 @@ struct Region
                 }
                 if (wall && unsigned(x)<unsigned(width))
                 {
-                    for (int j=std::max(0,y+elevation); j<std::min(height,y+elevation+2); ++j)
+                    for (int j=std::max(first,y+elevation); j<std::min(last,y+elevation+2); ++j)
                     {
                         auto& p = pixel(x,j);
                         if (p.kind!=Water) continue;
@@ -601,23 +641,22 @@ struct Region
         const int indexed=sprite.surface->format==SDL_PIXELFORMAT_INDEX8;
         if ((indexed && w<=1 && h<=1) || sprite.coverage.size()!=size_t(w)*h) return;
         const int left=(px-sprite.anchorX+indexed)*K, top=(py-sprite.anchorY+indexed)*K;
-        for (int y=std::max(0,top); y<std::min(height,top+h*K); ++y)
+        for (int y=std::max(first,top); y<std::min(last,top+h*K); ++y)
             for (int x=std::max(0,left); x<std::min(width,left+w*K); ++x)
                 if (sprite.coverage[((y-top)/K)*w+(x-left)/K]) pixel(x,y)={};
     }
 
-    void stamp(const HdSample& image, int px, int py, int kind, const Binding* binding, const Kit& kit)
+    void stamp(const Imprint& item, const Kit& kit)
     {
-        const int w = image.source.w*K/image.scale, h = image.source.h*K/image.scale;
-        const int left = (px-image.x)*K, top = (py-image.y)*K;
+        const auto& image=item.image;
+        const auto* binding=item.binding;
+        const int px=item.x, py=item.y, kind=item.kind;
+        const auto [left,top,w,h]=item.bounds;
         if (w<=0 || h<=0) return;
         const bool relief=world && binding && binding->relief[2]==w && binding->relief[3]==h;
-        const bool raised = kind==Wall || kind==Tree || kind==Object || kind==Person;
-        if (raised && !(binding && binding->flat))
-            project(image,px,py,kind,binding,relief ? kit.relief.get() : nullptr);
+        if (raised(kind) && !(binding && binding->flat)) project(item);
         const bool peg=kind==Object && binding && binding->lantern;
-        const int below=inside(px*K,py*K) ? pixel(px*K,py*K).substrate : None;
-        const bool fixture=details && binding && binding->lantern && (!peg || below==Grass || below==Paving);
+        const bool fixture=item.fixture;
         if (binding && binding->radius && (!binding->lantern || fixture))
             emitter((px+binding->lightX)*K,(py+binding->lightY)*K,binding->radius*K,py*K,
                     binding->lantern!=0,binding->power,binding->sconce);
@@ -627,9 +666,9 @@ struct Region
             emitter(px*K,py*K-h/2,33*K,py*K-6*K,true);
         }
         if (left>=width || top>=height || left+w<=0 || top+h<=0) return;
-        const bool sheltered = !world && inside(px*K,py*K-5*K) && pixel(px*K,py*K-5*K).shelter;
         const bool mixed = binding && binding->mask[2]>0;
-        for (int y=std::max(top,0); y<std::min(top+h,height); ++y)
+        const int reach=binding && binding->bridge ? 6*K : 0;
+        for (int y=std::max({top,0,first-reach}); y<std::min(top+h,last); ++y)
         {
             const int sy = image.source.y + (2*(y-top)+1)*image.scale/(2*K);
             const auto* src = row(image.image.get(),sy)+image.source.x;
@@ -641,6 +680,19 @@ struct Region
                 const int u=(2*(x-left)+1)*image.scale/(2*K);
                 const uint32_t c = src[u];
                 if ((c>>24)<(kind==None ? 1u : 128u)) continue;
+                if (reach)
+                {
+                    // A plank can cast into the following band. Sample its
+                    // upstream pixels but only write to our own destination.
+                    const int dx=x+bearing/2;
+                    for (int offset : {2*K,4*K,6*K})
+                        if (inside(dx,y+offset))
+                        {
+                            auto& level=pixel(dx,y+offset).deckShade;
+                            if (level<3) ++level;
+                        }
+                    if (y<first) continue;
+                }
                 const int k = mask ? blue(mask[(x-left)*binding->mask[2]/w]) : kind;
                 auto& p = out[x];
                 p.kind = uint8_t(k<Count ? k : None);
@@ -656,18 +708,6 @@ struct Region
                 p.pond = uint8_t(binding && binding->pond && k==Water);
                 p.dune = binding && binding->dune;
                 p.iceBank = k==Rock && binding && binding->iceBank;
-                if (binding && binding->bridge)
-                {
-                    // A short penumbra below the deck, clipped to water in
-                    // the final pass. Subsequent planks may overlap a seam.
-                    const int dx=x+bearing/2;
-                    for (int offset : {2*K,4*K,6*K})
-                        if (inside(dx,y+offset))
-                        {
-                            auto& level=pixel(dx,y+offset).deckShade;
-                            if (level<3) ++level;
-                        }
-                }
                 p.stone = 0;
                 p.detail = 0;
                 p.fixture = 0;
@@ -690,7 +730,7 @@ struct Region
                 }
                 if (binding && binding->window && red(c)>green(c) && green(c)>blue(c)+28)
                     p.lit = uint8_t(clamp8((green(c)-110)*3));
-                p.shelter = uint8_t(!world && (indoor(k) || (raised && (sheltered || k==Wall))));
+                p.shelter = uint8_t(!world && (indoor(k) || (raised(kind) && (item.sheltered || k==Wall))));
             }
         }
         if (fixture)
@@ -720,60 +760,170 @@ struct Region
         }
     }
 
+};
+
+struct Region : Grid
+{
+    std::vector<Receiver> material;
+    std::vector<uint8_t> blur, coast;
+    std::vector<uint32_t> soil;
+    std::vector<Imprint> items;
+
+    void reset(int w, int h, int x, int y, bool worldMap, const EnvironmentOptions& options)
+    {
+        width=w*K;
+        height=last=h*K;
+        originX=x*K;
+        originY=y*K;
+        world=worldMap;
+        details=options.details;
+        bearing=shadowBearing(options,worldMap);
+        items.clear();
+        material.resize(size_t(width)*height);
+        pixels=material;
+        soil.resize(worldMap ? pixels.size() : 0);
+        terrain=soil;
+    }
+
+    // Only an object's mounting point and shelter probe can depend on a
+    // different band. Resolve those sparse reads in the original paint order.
+    int sampleBelow(int x, int y, bool shelter, const Kit& kit) const
+    {
+        if (!inside(x,y)) return 0;
+        for (auto it=items.rbegin(); it!=items.rend(); ++it)
+        {
+            const auto& d=*it;
+            const int u=x-d.bounds.x, v=y-d.bounds.y;
+            if (unsigned(u)>=unsigned(d.bounds.w) || unsigned(v)>=unsigned(d.bounds.h)) continue;
+            if (d.legacy)
+            {
+                if (d.legacy->coverage[(v/K)*d.legacy->surface->w+u/K]) return 0;
+                continue;
+            }
+            const auto& image=d.image;
+            const auto color=row(image.image.get(),image.source.y+(2*v+1)*image.scale/(2*K))
+                                [image.source.x+(2*u+1)*image.scale/(2*K)];
+            if ((color>>24)<(d.kind==None ? 1u : 128u)) continue;
+            int k=d.kind;
+            if (d.binding && d.binding->mask[2])
+            {
+                const auto [mx,my,w,h]=d.binding->mask;
+                k=blue(row(kit.masks.get(),my+v*h/d.bounds.h)[mx+u*w/d.bounds.w]);
+            }
+            if (shelter) return indoor(k) || (raised(d.kind) && (d.sheltered || k==Wall));
+            if (ground(k)) return k;
+        }
+        return 0;
+    }
+
+    void queue(Imprint d, const Kit& kit)
+    {
+        if (d.legacy)
+        {
+            const auto* base=d.legacy->surface.get();
+            if (!base || d.legacy->coverage.size()!=size_t(base->w)*base->h) return;
+            const int adjust=base->format==SDL_PIXELFORMAT_INDEX8;
+            if (adjust && base->w<=1 && base->h<=1) return;
+            d.bounds={(d.x-d.legacy->anchorX+adjust)*K,(d.y-d.legacy->anchorY+adjust)*K,base->w*K,base->h*K};
+        }
+        else
+        {
+            const auto& h=d.image;
+            d.bounds={(d.x-h.x)*K,(d.y-h.y)*K,h.source.w*K/h.scale,h.source.h*K/h.scale};
+            if (!world && raised(d.kind))
+                d.sheltered=sampleBelow(d.x*K,(d.y-5)*K,true,kit)!=0;
+            if (details && d.binding && d.binding->lantern)
+            {
+                const int below=sampleBelow(d.x*K,d.y*K,false,kit);
+                d.fixture=d.kind!=Object || below==Grass || below==Paving;
+            }
+        }
+        items.push_back(std::move(d));
+    }
+
+    void rasterize(const Kit& kit)
+    {
+        // Contact geometry is read-only while the bands replay the commands.
+        rasterBands(int(items.size()),12,[&](int begin,int end) {
+            for (int i=begin; i<end; ++i) prepare(items[i],kit);
+        });
+        rasterBands(height,40,[&](int begin,int end) {
+            Grid strip=*this;
+            strip.first=begin;
+            strip.last=end;
+            std::fill_n(pixels.data()+begin*width,(end-begin)*width,Receiver{});
+            if (world) std::fill_n(terrain.data()+begin*width,(end-begin)*width,0u);
+            for (const auto& item : items)
+            {
+                if (item.legacy) strip.legacy(*item.legacy,item.x,item.y);
+                else
+                {
+                    strip.stamp(item,kit);
+                    if (item.rim) strip.rim(kit,item.rim,item.x,item.y);
+                }
+            }
+        });
+        items.clear();
+    }
+
     void finish(const Kit& kit)
     {
+        rasterize(kit);
         if (details) scatter(kit);
-        // Chamfer distance in projected coordinates. Thin floating leaves and
-        // boats do not turn into islands or emit a second band of surf.
-        const int end = int(pixels.size());
-        auto wet = [](const Receiver& p) {
-            return p.kind==Water || p.kind==Lily || p.kind==Person || p.kind==Road;
-        };
-        for (int i=0; i<end; ++i)
-        {
-            auto& p = pixels[i];
-            if (!wet(p)) continue;
-            int d = 255;
-            if (i%width) d = pixels[i-1].distance+1;
-            if (i>=width) d = std::min(d,pixels[i-width].distance+2);
-            p.distance = uint8_t(std::min(255,d));
-        }
-        for (int i=end-1; i>=0; --i)
-        {
-            auto& p = pixels[i];
-            if (p.distance)
-            {
-                int d = p.distance;
-                if ((i+1)%width) d = std::min(d,pixels[i+1].distance+1);
-                if (i+width<end) d = std::min(d,pixels[i+width].distance+2);
-                p.distance = uint8_t(d);
-            }
-        }
-        // Separable penumbra in material space, including the padded part of
-        // the scene cache. Leave the map's original depth buffer untouched.
+        // The shoreline metric is |dx|+2|dy|, capped at 255. Compute the
+        // same distance in two separable sweeps on bytes, alongside the
+        // horizontal and vertical box filters for the shadow penumbra.
         blur.resize(pixels.size());
-        for (int y=0; y<height; ++y)
-        {
-            int sum = 0;
-            for (int x=-3; x<width; ++x)
+        coast.resize(pixels.size());
+        rasterBands(height,16,[&](int first,int last) {
+            for (int y=first; y<last; ++y)
             {
-                if (x+3<width) sum += pixel(x+3,y).shadow;
-                if (x>=4) sum -= pixel(x-4,y).shadow;
-                if (x>=0) blur[y*width+x] = uint8_t(sum/7);
+                const auto* src=&pixel(0,y);
+                auto* dist=coast.data()+y*width;
+                auto* shade=blur.data()+y*width;
+                int sum=0, d=255;
+                for (int x=-3; x<width; ++x)
+                {
+                    if (x+3<width) sum+=src[x+3].shadow;
+                    if (x>=4) sum-=src[x-4].shadow;
+                    if (x<0) continue;
+                    shade[x]=uint8_t(sum/7);
+                    const auto k=src[x].kind;
+                    // Leaves, boats and people are transparent to the surf.
+                    d=k==Water || k==Lily || k==Person || k==Road ? std::min(255,d+1) : 0;
+                    dist[x]=uint8_t(d);
+                }
+                for (int x=width-2; x>=0; --x)
+                    dist[x]=uint8_t(std::min(int(dist[x]),dist[x+1]+1));
             }
-        }
-        // Walk the second pass by rows, too. A vertical stride across all
-        // those Receiver structures otherwise evicts most of the cache.
-        for (int y=0; y<height; ++y)
-        {
-            const int begin=std::max(0,y-2), endRow=std::min(height,y+3);
-            for (int x=0; x<width; ++x)
+        });
+        rasterBands(width,96,[&](int first,int last) {
+            for (int y=1; y<height; ++y)
             {
-                int sum=0;
-                for (int r=begin; r<endRow; ++r) sum+=blur[r*width+x];
-                pixel(x,y).shadow=uint8_t(sum/5);
+                auto* line=coast.data()+y*width;
+                for (int x=first; x<last; ++x)
+                    line[x]=uint8_t(std::min(int(line[x]),line[x-width]+2));
             }
-        }
+            for (int y=height-2; y>=0; --y)
+            {
+                auto* line=coast.data()+y*width;
+                for (int x=first; x<last; ++x)
+                    line[x]=uint8_t(std::min(int(line[x]),line[x+width]+2));
+            }
+        });
+        rasterBands(height,16,[&](int first,int last) {
+            for (int y=first; y<last; ++y)
+            {
+                auto* dst=&pixel(0,y);
+                for (int x=0; x<width; ++x)
+                {
+                    int sum=0;
+                    for (int r=std::max(0,y-2); r<std::min(height,y+3); ++r) sum+=blur[r*width+x];
+                    dst[x].shadow=uint8_t(sum/5);
+                    dst[x].distance=coast[y*width+x];
+                }
+            }
+        });
     }
 };
 
@@ -833,7 +983,14 @@ struct PlayerPatch
         saved.resize(size_t(bounds.w)*bounds.h);
         for (int v=0; v<bounds.h; ++v)
             std::copy_n(&map.pixel(bounds.x,bounds.y+v),bounds.w,saved.data()+v*bounds.w);
-        if (image.image) map.stamp(image,x,y,Person,nullptr,kit);
+        if (image.image)
+        {
+            Imprint actor{image,x,y,Person};
+            actor.bounds={(x-image.x)*K,(y-image.y)*K,image.source.w*K/image.scale,image.source.h*K/image.scale};
+            actor.sheltered=map.inside(x*K,(y-5)*K) && map.pixel(x*K,(y-5)*K).shelter;
+            map.prepare(actor,kit);
+            map.stamp(actor,kit);
+        }
         else map.legacy(*draw.sprite,x,y);
         // Mirror executeSprite's block comparison at each material sample.
         // A partially revealed actor is visible, so decals cannot cover it.
@@ -993,7 +1150,7 @@ HdSample Environment::place(const SpriteDraw& draw, int x, int y, int layer)
         const auto* base=draw.sprite->surface.get();
         if (region.world && base && base->format==SDL_PIXELFORMAT_INDEX8 && (base->w>1 || base->h>1))
             impl->usesPalette=true;
-        region.legacy(*draw.sprite,draw.x,draw.y);
+        region.queue({{},draw.x,draw.y,None,0,nullptr,draw.sprite},impl->kit);
         return {};
     }
     const auto& kit = impl->kit;
@@ -1003,12 +1160,11 @@ HdSample Environment::place(const SpriteDraw& draw, int x, int y, int layer)
     {
         const SDL_Rect frame{(x%7)*160,(y%7)*112,160,112};
         HdSample flowers{kit.lotus,nullptr,frame,kit.pivot[0],kit.pivot[1],4};
-        region.stamp(flowers,draw.x,draw.y,Lily,nullptr,kit);
+        region.queue({flowers,draw.x,draw.y,Lily},kit);
         return flowers;
     }
-    region.stamp(draw.hd,draw.x,draw.y,b ? b->kind : None,b,kit);
-    if (region.details && b && b->pond && b==earth && layer==0)
-        region.rim(kit,impl->rimSlot(x,y),draw.x,draw.y);
+    const int rim=region.details && b && b->pond && b==earth && layer==0 ? impl->rimSlot(x,y) : 0;
+    region.queue({draw.hd,draw.x,draw.y,b ? b->kind : None,rim,b},kit);
     return {};
 }
 void Environment::player(const SpriteDraw& draw)
@@ -1476,13 +1632,9 @@ void Environment::Impl::render(SDL_Surface* target, float sx, float sy, Weather 
             dst[x]=rgb(r,g,b);
         }
     };
-    std::vector<int> rows(bottom-top);
-    std::iota(rows.begin(),rows.end(),top);
-#ifdef _MSC_VER
-    std::for_each(std::execution::par,rows.begin(),rows.end(),scan);
-#else
-    std::for_each(rows.begin(),rows.end(),scan);
-#endif
+    rasterBands(bottom-top,8,[&](int first,int last) {
+        for (int y=top+first; y<top+last; ++y) scan(y);
+    });
     particles(target,sx,sy,weather,light);
 }
 

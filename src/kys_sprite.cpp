@@ -1,8 +1,11 @@
 #include "kys_sprite.h"
+#include "kys_bands.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <stdexcept>
+#include <tuple>
 
 namespace kysppc
 {
@@ -117,6 +120,14 @@ SpriteGroup decodeSprites(std::span<const int> offsets, std::span<const uint8_t>
     return result;
 }
 
+struct FilteredTile
+{
+    std::weak_ptr<SDL_Surface> source, mask;
+    int width{}, height{};
+    std::vector<uint32_t> pixels, coverage;
+    uint64_t access{};
+};
+
 namespace
 {
 // Both the presenter and the map cache use straight ARGB. The isolated battle
@@ -139,7 +150,22 @@ uint32_t over(uint32_t color, uint32_t below, int opacity)
 uint32_t filtered(const uint32_t* a, const uint32_t* b, int x, int right, int fx, int fy)
 {
     const uint32_t colors[] = {a[x], a[right], b[x], b[right]};
+    if (!((colors[0]|colors[1]|colors[2]|colors[3])>>24)) return 0;
     const int weights[] = {(256-fx)*(256-fy), fx*(256-fy), (256-fx)*fy, fx*fy};
+    if ((colors[0]&colors[1]&colors[2]&colors[3])>=0xff000000u)
+    {
+        // On an opaque footprint the alpha cancels out. Keep 32 bits per
+        // lane so rounding and accumulation are exact even at weight 65536.
+        uint64_t rb=0x800000008000ull;
+        unsigned green=32768;
+        for (int i=0; i<4; ++i)
+        {
+            const uint64_t pair=(uint64_t(colors[i]&0xff0000u)<<16)|(colors[i]&255);
+            rb+=pair*weights[i];
+            green+=(colors[i]>>8&255)*weights[i];
+        }
+        return 0xff000000u | uint32_t(rb>>32 & 0xff0000u) | (green>>16)<<8 | uint32_t(rb>>16&255);
+    }
     unsigned alpha = 0, r = 0, g = 0, blue = 0;
     for (int i = 0; i < 4; ++i)
     {
@@ -154,18 +180,25 @@ uint32_t filtered(const uint32_t* a, const uint32_t* b, int x, int right, int fx
         | ((g+alpha/2)/alpha) << 8 | ((blue+alpha/2)/alpha);
 }
 
-void executeHd(const SpriteDraw& d, SDL_Surface* target, float sx, float sy)
+SDL_Rect hdBounds(const HdDraw& d, SDL_Rect clip, float sx, float sy)
 {
     const auto& h = d.hd;
     const int left = d.x - h.x, top = d.y - h.y;
     const int right = left + h.source.w / h.scale, bottom = top + h.source.h / h.scale;
-    SDL_Rect clip;
-    SDL_GetSurfaceClipRect(target, &clip);
     const int x0 = std::max(clip.x, int(std::round(std::max(d.clip.x, left) * sx)));
     const int x1 = std::min(clip.x + clip.w, int(std::round(std::min(d.clip.x + d.clip.w, right) * sx)));
     const int y0 = std::max(clip.y, int(std::round(std::max(d.clip.y, top) * sy)));
     const int y1 = std::min(clip.y + clip.h, int(std::round(std::min(d.clip.y + d.clip.h, bottom) * sy)));
-    if (x0 >= x1 || y0 >= y1) return;
+    return {x0,y0,x1-x0,y1-y0};
+}
+
+void executeHd(const HdDraw& d, SDL_Surface* target, float sx, float sy, SDL_Rect bounds,
+               const FilteredTile* raster=nullptr)
+{
+    if (bounds.w <= 0 || bounds.h <= 0) return;
+    const auto& h = d.hd;
+    const int left = d.x - h.x, top = d.y - h.y;
+    const int x0=bounds.x, x1=x0+bounds.w, y0=bounds.y, y1=y0+bounds.h;
     const float dx = h.scale / sx, dy = h.scale / sy;
     const float bx = d.blockScale / sx, by = d.blockScale / sy;
     const bool filter = dx != 1.f || dy != 1.f;
@@ -175,17 +208,19 @@ void executeHd(const SpriteDraw& d, SDL_Surface* target, float sx, float sy)
     // A camera move usually redraws thousands of aligned tiles. A source
     // texel is already one output pixel here, including on a 2x mip page.
     // Avoid the fractional sampling math without changing alpha or sorting.
-    if (!filter && !d.totalPixels && (d.terrain || (!d.blocks && !d.alpha && !d.shadow && !d.mixAlpha)))
+    if (raster || (!filter && !d.totalPixels && (d.terrain || (!d.blocks && !d.alpha && !d.shadow && !d.mixAlpha))))
     {
+        const int ox=raster ? int(std::round(left*sx)) : left*h.scale;
+        const int oy=raster ? int(std::round(top*sy)) : top*h.scale;
         for (int y=y0; y<y1; ++y)
         {
-            const int v=y-top*h.scale;
-            const auto* src=row(h.image.get(),h.source.y+v)+h.source.x;
-            const auto* mask=h.occlusion ? row(h.occlusion.get(),v) : nullptr;
+            const int v=y-oy;
+            const auto* src=raster ? raster->pixels.data()+v*raster->width : row(h.image.get(),h.source.y+v)+h.source.x;
+            const auto* mask=!h.occlusion ? nullptr : raster ? raster->coverage.data()+v*raster->width : row(h.occlusion.get(),v);
             auto* dst=row(target,y);
             for (int x=x0; x<x1; ++x)
             {
-                const int u=x-left*h.scale;
+                const int u=x-ox;
                 const uint32_t color=src[u];
                 const int opacity=color>>24;
                 if (!opacity) continue;
@@ -249,6 +284,148 @@ void executeHd(const SpriteDraw& d, SDL_Surface* target, float sx, float sy)
 }
 }
 
+// At common output densities the four-tap footprint repeats after one or
+// five logical pixels. Cache only those phases. Keep material sampling on the
+// original pages, and sample the separate occlusion mask with nearest taps.
+struct TileBatch::Cache
+{
+    using Key=std::tuple<SDL_Surface*,SDL_Surface*,int,int,int,int,int,int>;
+    std::map<Key,FilteredTile> entries;
+    struct Job { const HdDraw* draw; FilteredTile* tile; };
+    std::vector<Job> misses;
+    size_t resident{};
+    uint64_t frame{};
+    float density{};
+    static constexpr size_t budget=32*1024*1024;
+
+    static void sample(const HdDraw& d, FilteredTile& out, float scale)
+    {
+        const auto& h=d.hd;
+        const float ratio=h.scale/scale;
+        const int left=d.x-h.x, top=d.y-h.y;
+        const int ox=int(std::round(left*scale)), oy=int(std::round(top*scale));
+        const auto row=[](SDL_Surface* s, int y) {
+            return reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(s->pixels)+y*s->pitch);
+        };
+        for (int y=0; y<out.height; ++y)
+        {
+            const float sy=std::clamp((oy+y+.5f)*ratio-top*h.scale-.5f,0.f,float(h.source.h-1));
+            const int v=int(sy), fy=int((sy-v)*256+.5f);
+            const auto* a=row(h.image.get(),h.source.y+v)+h.source.x;
+            const auto* b=v+1<h.source.h ? row(h.image.get(),h.source.y+v+1)+h.source.x : a;
+            const auto* mask=h.occlusion ? row(h.occlusion.get(),std::min(v+int(fy>=128),h.source.h-1)) : nullptr;
+            for (int x=0; x<out.width; ++x)
+            {
+                const float sx=std::clamp((ox+x+.5f)*ratio-left*h.scale-.5f,0.f,float(h.source.w-1));
+                const int u=int(sx), i=y*out.width+x;
+                out.pixels[i]=filtered(a,b,u,std::min(u+1,h.source.w-1),int((sx-u)*256+.5f),fy);
+                if (mask) out.coverage[i]=mask[std::min(int(sx+.5f),h.source.w-1)];
+            }
+        }
+    }
+
+    void prepare(std::vector<Tile>& tiles, float scale)
+    {
+        if (density!=scale)
+        {
+            entries.clear();
+            resident=0;
+            density=scale;
+        }
+        ++frame;
+        if (resident>budget*3/4)
+            std::erase_if(entries,[&](const auto& entry) {
+                const auto& r=entry.second;
+                if (r.access+1>=frame && !r.source.expired()) return false;
+                resident-=4*(r.pixels.size()+r.coverage.size());
+                return true;
+            });
+        for (auto& t : tiles)
+        {
+            const auto& d=t.draw;
+            const auto& h=d.hd;
+            if (h.scale!=(scale==1.6f ? 2 : 4) ||
+                (!d.terrain && (d.blocks || d.alpha || d.shadow || d.mixAlpha))) continue;
+            const int left=d.x-h.x, top=d.y-h.y, period=scale==3.f ? 1 : 5;
+            const auto& s=h.source;
+            const int right=left+s.w/h.scale, bottom=top+s.h/h.scale;
+            // Stay below the precision limit of the 8-bit tap weights.
+            if (s.w>1024 || s.h>1024 || right*scale>4096 || bottom*scale>4096) continue;
+            const Key key{h.image.get(),h.occlusion.get(),s.x,s.y,s.w,s.h,
+                          (left%period+period)%period,(top%period+period)%period};
+            auto it=entries.find(key);
+            if (it!=entries.end() && (it->second.source.expired() || (h.occlusion && it->second.mask.expired())))
+            {
+                resident-=4*(it->second.pixels.size()+it->second.coverage.size());
+                entries.erase(it);
+                it=entries.end();
+            }
+            if (it==entries.end())
+            {
+                const int w=int(std::round(right*scale))-int(std::round(left*scale));
+                const int hgt=int(std::round(bottom*scale))-int(std::round(top*scale));
+                const size_t bytes=size_t(w)*hgt*(h.occlusion ? 8 : 4);
+                if (resident+bytes>budget) continue;
+                it=entries.try_emplace(key).first;
+                auto& r=it->second;
+                r.source=h.image;
+                r.mask=h.occlusion;
+                r.width=w;
+                r.height=hgt;
+                r.pixels.resize(w*hgt);
+                if (h.occlusion) r.coverage.resize(w*hgt);
+                resident+=bytes;
+                misses.push_back({&d,&r});
+            }
+            it->second.access=frame;
+            t.filtered=&it->second;
+        }
+        rasterBands(int(misses.size()),1,[&](int first,int end) {
+            for (int i=first; i<end; ++i) sample(*misses[i].draw,*misses[i].tile,scale);
+        });
+        misses.clear();
+    }
+};
+
+TileBatch::TileBatch() = default;
+TileBatch::~TileBatch() = default;
+
+void TileBatch::add(const HdDraw& d, SDL_Surface* target, SDL_Rect clip, float sx, float sy)
+{
+    const auto bounds=hdBounds(d,clip,sx,sy);
+    if (bounds.w>0 && bounds.h>0) tiles.push_back({d,target,bounds});
+}
+
+void TileBatch::flush(float sx, float sy)
+{
+    if (tiles.empty()) return;
+    // Small runs (actors, UI) stay serial. Never split a pixel-count reveal.
+    if (tiles.size()<24)
+    {
+        for (const auto& t : tiles) executeHd(t.draw,t.target,sx,sy,t.bounds);
+    }
+    else
+    {
+        if (sx==sy && (sx==3.f || sx==2.4f || sx==3.2f || sx==1.6f))
+        {
+            if (!cache) cache=std::make_unique<Cache>();
+            cache->prepare(tiles,sx);
+        }
+        rasterBands(tiles.front().target->h,24,[&](int first, int end) {
+            for (const auto& t : tiles)
+            {
+                auto r=t.bounds;
+                if (r.y>=end || r.y+r.h<=first) continue;
+                const int bottom=std::min(end,r.y+r.h);
+                r.y=std::max(first,r.y);
+                r.h=bottom-r.y;
+                executeHd(t.draw,t.target,sx,sy,r,t.filtered);
+            }
+        });
+    }
+    tiles.clear();
+}
+
 std::shared_ptr<SDL_Surface> halfSizeArgb(SDL_Surface* image)
 {
     if (!image || image->w % 2 || image->h % 2 || image->format != SDL_PIXELFORMAT_ARGB8888) return {};
@@ -270,7 +447,9 @@ void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float 
 {
     if (target && draw.hd.image)
     {
-        executeHd(draw, target, sx, sy);
+        SDL_Rect clip;
+        SDL_GetSurfaceClipRect(target,&clip);
+        executeHd(draw, target, sx, sy, hdBounds(draw,clip,sx,sy));
         return;
     }
     if (!draw.sprite || !draw.sprite->surface || !target)

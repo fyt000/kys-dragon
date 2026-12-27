@@ -275,7 +275,12 @@ void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
         if (&pictures == &gui->sSprites && draw.blocks && !draw.terrain && gui->environment.active())
             gui->environment.player(draw);
     }
-    std::memcpy(draw.palette.data(), palette, draw.palette.size());
+    if (!draw.hd.image)
+    {
+        const auto* base=draw.sprite->surface.get();
+        if (!base || (base->format==SDL_PIXELFORMAT_INDEX8 && base->w<=1 && base->h<=1)) return;
+        std::memcpy(draw.palette.data(), palette, draw.palette.size());
+    }
     gui->presenter.sprite(std::move(draw), target);
 }
 

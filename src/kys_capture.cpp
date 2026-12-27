@@ -80,15 +80,15 @@ static SceneImage sceneView(const CampaignData& campaign, int scene)
     return result;
 }
 
-// One scoped GUI session per requested command. Resources and the decorative
-// clock are independent of earlier shots, window state, audio and player saves.
+// Ordinary captures run in isolation. A route explicitly keeps the same
+// renderer across commands so movement, cold decodes and cache hits are visible.
 class NativeCapture final : public CommandObserver
 {
 public:
     fs::path output;
     std::set<int> steps;
     int width = 1600, height = 900;
-    bool motion = false, itemSheets = false, sceneViews = false;
+    bool motion = false, itemSheets = false, sceneViews = false, route = false;
     std::optional<std::string> artwork;
     EnvironmentOptions environment;
     int ambientFrames = 1, interval = 80, benchmarkFrames = 0;
@@ -113,31 +113,38 @@ public:
             report.open(output / "frames.jsonl", std::ios::binary);
             if (!report) throw std::runtime_error("Cannot create capture index");
         }
-        auto gui = std::make_unique<GuiSession>(game);
-        auto& renderer = gui->render;
-        gui->setArtwork(artwork);
         auto sky = environment;
         if (!sky.directory.empty()) sky.fixedTime = sky.fixedTime.value_or(0);
-        gui->setEnvironment(sky);
-        gui->preferences.resolutionX = width;
-        gui->preferences.resolutionY = height;
-        gui->menus.readFiles();
-        gui->menus.setModVersion();
-        gui->preferences.cloudAmount = 0;
-        renderer.initializeSurfaces();
-        renderer.initialFonts();
-        SurfacePtr surface(SDL_CreateSurface(width, height, SDL_PIXELFORMAT_ARGB8888));
-        if (!surface) throw std::runtime_error(SDL_GetError());
+        if (!gui)
+        {
+            gui = std::make_unique<GuiSession>(game);
+            gui->setArtwork(artwork);
+            gui->setEnvironment(sky);
+            gui->preferences.resolutionX = width;
+            gui->preferences.resolutionY = height;
+            gui->menus.readFiles();
+            gui->menus.setModVersion();
+            gui->preferences.cloudAmount = 0;
+            gui->render.initializeSurfaces();
+            gui->render.initialFonts();
+            surface.reset(SDL_CreateSurface(width, height, SDL_PIXELFORMAT_ARGB8888));
+            if (!surface) throw std::runtime_error(SDL_GetError());
+        }
+        auto& renderer = gui->render;
         std::srand(step); // Presentation-only flashes use visualRandom().
         auto capture = [&](const std::string& suffix, const SceneImage* scene = nullptr)
         {
             const auto name = std::format("{:04}{}.png", step, suffix);
+            const auto start = std::chrono::steady_clock::now();
             renderer.captureFrame(surface.get());
+            const auto elapsed = std::chrono::steady_clock::now()-start;
             if (!IMG_SavePNG(surface.get(), (output / name).string().c_str()))
                 throw std::runtime_error(std::format("Cannot save {}: {}", name, SDL_GetError()));
             report << std::format("{{\"file\":\"{}\",\"step\":{},\"tool\":\"{}\",\"location\":{},\"rng\":{},"
                                   "\"width\":{},\"height\":{}", name, step, tool, state.control.location,
                                   state.random, width, height);
+            if (route)
+                report << std::format(",\"drawMs\":{:.3f}",std::chrono::duration<double,std::milli>(elapsed).count());
             if (scene)
                 report << std::format(",\"sceneView\":{{\"id\":{},\"x\":{},\"y\":{},\"depthCrc\":{}}}",
                                       scene->scene,scene->cameraX,scene->cameraY,renderer.sceneDepthCrc());
@@ -195,9 +202,21 @@ public:
             }
             prepare(battle);
         }
-        renderer.invalidateMap();
+        // The CLI has no GUI event loop to deliver invalidations on script
+        // edits. Only reuse immutable world data, or identical scene layers.
+        bool reuse = route && lastLocation == state.control.location && state.control.location == 0;
+        if (route && state.control.location == 1)
+        {
+            const auto scene = renderer.sceneImage();
+            reuse = lastLocation == 1 && lastScene.scene == scene.scene &&
+                !std::memcmp(lastScene.tiles,scene.tiles,sizeof(scene.tiles)) &&
+                !std::memcmp(lastScene.objects,scene.objects,sizeof(scene.objects));
+            lastScene = scene;
+        }
+        if (!reuse) renderer.invalidateMap();
+        lastLocation = state.control.location;
         capture("");
-        if (state.control.location==0 || state.control.location==1)
+        if (state.control.location>=0 && state.control.location<=2)
         {
             if (benchmarkFrames)
             {
@@ -221,7 +240,7 @@ public:
                 }
                 if (!timings) throw std::runtime_error("Cannot write capture timings");
             }
-            for (int n=1; n<ambientFrames; ++n)
+            for (int n=1; state.control.location!=2 && n<ambientFrames; ++n)
             {
                 sky.fixedTime = (*sky.fixedTime + interval) % 86400000;
                 gui->setEnvironment(sky);
@@ -258,9 +277,11 @@ public:
             }
         }
         last = step;
+        if (!route) gui.reset();
     }
     void finish() override
     {
+        gui.reset();
         if (!last || (!steps.empty() && last < *steps.rbegin()))
             throw std::runtime_error("Requested capture step was not reached");
         if (sceneViews) throw std::runtime_error("--scene-views needs an active campaign");
@@ -268,6 +289,10 @@ public:
         if (!report) throw std::runtime_error("Cannot finish capture index");
     }
 private:
+    std::unique_ptr<GuiSession> gui;
+    SurfacePtr surface;
+    SceneImage lastScene{};
+    int lastLocation = -1;
     std::ofstream report;
     int last = 0;
 };
@@ -331,6 +356,7 @@ int runDesktopCli(int argc, char** argv)
             }
             else if (key == "--item-sheets") observer.itemSheets = options = true;
             else if (key == "--scene-views") observer.sceneViews = options = true;
+            else if (key == "--benchmark-route") observer.route = options = true;
             else if (key == "--benchmark-frames" && i + 1 < argc)
             {
                 observer.benchmarkFrames = positive(argv[++i]);
@@ -341,12 +367,15 @@ int runDesktopCli(int argc, char** argv)
             {
                 if (key == "--help")
                     std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion] [--item-sheets] [--hd DIRECTORY | --classic] "
-                              << EnvironmentOptions::usage << " [--ambient-frames N --interval-ms N] [--scene-views] [--benchmark-frames N]\n";
+                              << EnvironmentOptions::usage << " [--ambient-frames N --interval-ms N] [--scene-views] [--benchmark-frames N | --benchmark-route]\n";
                 argv[kept++] = argv[i];
             }
         }
         if (options && observer.output.empty()) throw std::runtime_error("Capture options require --capture NEW_DIRECTORY");
         observer.environment.validate();
+        if (observer.route && (observer.motion || observer.itemSheets || observer.sceneViews ||
+            observer.benchmarkFrames || observer.ambientFrames!=1))
+            throw std::runtime_error("Use --benchmark-route with one gameplay frame per selected step");
         if (observer.artwork && observer.artwork->empty() && !observer.environment.directory.empty())
             throw std::runtime_error("--classic and --biomes cannot be combined");
         if (observer.ambientFrames > 600 || observer.interval > 86400000 ||

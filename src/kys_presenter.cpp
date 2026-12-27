@@ -40,6 +40,7 @@ struct Presenter::Impl
         std::variant<Blit, Glyph, Rectangle, Uint32, SpriteDraw, Environment*> operation;
     };
     std::vector<Command> commands;
+    TileBatch tiles;
     std::map<std::pair<TTF_Font*, int>, FontHandle> fonts;
     std::map<std::tuple<TTF_Font*, int, std::string>, ResourceHandle<SDL_Surface, SDL_DestroySurface>> glyphs;
     ResourceHandle<SDL_Surface, SDL_DestroySurface> output;
@@ -60,7 +61,15 @@ struct Presenter::Impl
         const float sx = float(target->w) / screen->get()->w, sy = float(target->h) / screen->get()->h;
         for (const auto& command : commands)
         {
-            SDL_Rect clip = scaled(command.clip, sx, sy), dst = scaled(command.destination, sx, sy);
+            SDL_Rect clip = scaled(command.clip, sx, sy);
+            if (const auto* draw=std::get_if<SpriteDraw>(&command.operation);
+                draw && draw->hd.image && !draw->totalPixels)
+            {
+                tiles.add(*draw,target,clip,sx,sy);
+                continue;
+            }
+            tiles.flush(sx,sy);
+            SDL_Rect dst = scaled(command.destination, sx, sy);
             SDL_SetSurfaceClipRect(target, &clip);
             if (const auto* draw = std::get_if<Blit>(&command.operation))
             {
@@ -149,6 +158,7 @@ struct Presenter::Impl
                 }
             }
         }
+        tiles.flush(sx,sy);
         SDL_SetSurfaceClipRect(target, nullptr);
         commands.clear();
     }

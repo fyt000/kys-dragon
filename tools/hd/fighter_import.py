@@ -1,12 +1,16 @@
 """Register published fighter poses on Dragon's original WMP and fight IDs."""
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
+from struct import unpack_from
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 import json
 import math
 import subprocess
+
+from PIL import Image
 
 from .fighter_review import STYLE, compare_fighters
 from .fighters import PAINTED_FOR, Role, pivots, role_name, strips
@@ -50,7 +54,74 @@ def shared_move(raw, start, other, count):
     return False
 
 
-def plan_moves(raw, counts, actions, contacts):
+def repeated_strip(raw, counts):
+    """Prove an unused second copy without giving the owner a new R skill."""
+    n = sum(counts)
+    if n and len(raw) == 8*n and sum(bool(x) for x in counts) == 1:
+        proof = shared_move(raw, 0, 4*n, n)
+        if proof and all(map(drawable, raw)):
+            return proof
+    return None
+
+
+def source_match(data, row, actions, start, count, directory):
+    """Check every pre-HD pixel and 1-based pivot in all four directions."""
+    path = directory / f"fight{row['appearance']:03}.zip"
+    if not path.is_file():
+        return {}
+    n = count*4
+    # Some original sect archives were written one slot late. Only try
+    # that alignment after checking the whole duplicated bank, pivots too.
+    if row.get("repeat") == "doubled opening and repeated sequence":
+        start += 1
+    bank = f"fight/{row['head']}"
+    with ZipFile(path) as archive:
+        names = set(archive.namelist())
+        size = 4*sum(length for _,length in actions.values())
+        if ("index.ka" not in names or archive.getinfo("index.ka").file_size != 4*size
+                or len(names) != len(archive.namelist())
+                or {p for p in names if p.endswith(".png")} != {f"{i}.png" for i in range(size)}):
+            return {}
+        anchors = archive.read("index.ka")
+
+        def matches(i, j):
+            source = data.sprite(bank, i)
+            if not source or unpack_from("<hh", anchors, j*4) != (source.x+1, source.y+1):
+                return False
+            with Image.open(BytesIO(archive.read(f"{j}.png"))) as im:
+                return (im.format == "PNG" and im.n_frames == 1 and im.size == source.image.size
+                        and im.convert("RGBA").tobytes() == source.image.tobytes())
+
+        return {key: "all pre-HD pictures and pivots match" for key,(offset,length) in actions.items()
+                if key != 0 and length == count and all(matches(start+i,offset+i) for i in range(n))}
+
+
+def physical_strip(data, row, layouts, actions, contacts, originals):
+    """Different role skills can reference the same physical drawing range."""
+    if not originals or len(actions) != 1:
+        return None
+    donor, (offset, n) = next(iter(actions.items()))
+    raw = data.fight(row["head"])
+    # No owner may cross a facing boundary or interpret these as utility
+    # pictures. A second set of IDs needs the full duplication proof.
+    if (not donor or any(c[0] or not any(c) or 4*sum(c)>len(raw)
+                         or not set(c) <= {0,n} for c in layouts)):
+        return None
+    repeat = repeated_strip(raw, (n,))
+    if len(raw) != 4*n and not repeat:
+        return None
+    proof = source_match(data, dict(row,repeat=repeat), actions, 0, n, originals)
+    if donor not in proof:
+        return None
+    row["repeat"] = repeat
+    result = dict(count=n, start=0, available=n, donor=donor, offset=offset,
+                  frames=list(range(n)), proof=proof[donor])
+    if donor in contacts:
+        result["contact"] = contacts[donor]
+    return result
+
+
+def plan_moves(raw, counts, actions, contacts, historical=None):
     plans = []
     for style,count in enumerate(counts):
         if not count:
@@ -65,6 +136,8 @@ def plan_moves(raw, counts, actions, contacts):
         if style not in actions:
             same = {i:proof for i in actions if counts[i] == count and
                     (proof:=shared_move(raw,start,sum(counts[:i])*4,count))}
+            if not same and historical and style != 0:
+                same = historical(start, count)
             if len(same) != 1:
                 plan["fallback"] = "no matching action"
                 continue
@@ -120,7 +193,7 @@ def contact_frames(archive, actions):
     return result
 
 
-def prepare(data, row, actions, contacts, terrain):
+def prepare(data, row, actions, contacts, terrain, originals=None):
     head = row["head"]
     counts = {tuple(o["frames"]) for o in row["roles"]}
     first = min(actions)
@@ -128,10 +201,19 @@ def prepare(data, row, actions, contacts, terrain):
     if not row["bank"]:
         row["reason"] = "no Dragon fight archive"
     elif len(counts) != 1:
-        row["reason"] = "shared head with different R layouts"
+        shared = physical_strip(data, row, counts, actions, contacts, originals)
+        if shared:
+            row["physical"] = shared
+        else:
+            row["reason"] = "shared head with different R layouts"
     else:
-        row["moves"] = plan_moves(data.fight(head),counts.pop(),actions,contacts)
+        def historical(start, count):
+            return source_match(data, row, actions, start, count, originals)
+        row["moves"] = plan_moves(data.fight(head),counts.pop(),actions,contacts,
+                                  historical if originals else None)
     usable = [m for m in row["moves"] if "donor" in m]
+    if "physical" in row:
+        usable.append(row["physical"])
     if usable:
         first = usable[0]["donor"]
     elif "reason" not in row:
@@ -148,6 +230,8 @@ def prepare(data, row, actions, contacts, terrain):
             start = move["start"] + face*move["count"]
             for k,pose in enumerate(move["frames"]):
                 yield f"fight/{head}", start+k, move["donor"], face, pose
+                if row.get("repeat"):
+                    yield f"fight/{head}", start+k+4*move["count"], move["donor"], face, pose
 
 
 def source_pose(actions, mirror, style, face, frame):
@@ -158,7 +242,7 @@ def source_pose(actions, mirror, style, face, frame):
     return offset + (face-2 if flip else face)*count + frame, flip
 
 
-def register(data, writer, repo, row, baker, terrain):
+def register(data, writer, repo, row, baker, terrain, originals=None):
     head = row["appearance"]
     with ZipFile(repo / "assets/resource/fight" / f"fight{head:03}.zip") as z, TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -168,7 +252,7 @@ def register(data, writer, repo, row, baker, terrain):
         mirror = "mirror-x" in z.namelist()
         jobs = {}
         outputs = []
-        for bank,sid,style,face,k in prepare(data,row,actions,contact_frames(z,actions),terrain):
+        for bank,sid,style,face,k in prepare(data,row,actions,contact_frames(z,actions),terrain,originals):
             pose,flip = source_pose(actions, mirror, style, face, k)
             dx,dy = anchors[pose]
             x,y,feet = poses[pose]
@@ -208,16 +292,21 @@ def describe(row):
     return "no published name match"
 
 
-def bake_fighters(data, repo, destination, baker, archive=False):
+def bake_fighters(data, repo, destination, baker, archive=False, originals=None):
+    if originals is not None and not any(originals.glob("fight???.zip")):
+        raise ValueError("Expected pre-HD fighter ZIPs for --pixel-kits")
     writer = Writer(data,destination)
     rows = compare_fighters(data,repo)["rows"]
     terrain = {int(n)//2 for n in data.battles.ravel() if n >= 0}
     for row in rows:
         reason = describe(row)
+        layouts = {tuple(r["frames"]) for r in row["roles"]}
+        if row["bank"] and len(layouts)==1:
+            row["repeat"] = repeated_strip(data.fight(row["head"]),layouts.pop())
         if row["appearance"] is None:
             row.update(reason=reason, imported=0, moves=[])
         else:
-            register(data,writer,repo,row,baker.resolve(),terrain)
+            register(data,writer,repo,row,baker.resolve(),terrain,originals)
     writer.finish("KYS Dragon · Name-matched fighters")
     pack = Pack(destination)
     checked = pack.check(data)
@@ -230,6 +319,9 @@ def bake_fighters(data, repo, destination, baker, archive=False):
                    stances=len(matched)*4, actions=len(moves),
                    retimed=sum(m["count"]!=m["available"] for m in moves),
                    shared=sum(m["donor"]!=m["style"] for m in moves),
+                    historical=sum(m.get("reuse")=="all pre-HD pictures and pivots match" for m in moves),
+                    sharedLayouts=sum("physical" in r for r in rows),
+                    duplicateFrames=sum(r["imported"]//2 for r in rows if r.get("repeat")),
                    animated=sum(bool(r["imported"]) for r in rows),
                    complete=sum(bool(r["imported"]) and r["slots"]==r["imported"] for r in rows),
                    frames=sum(r["imported"] for r in rows),

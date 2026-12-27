@@ -25,7 +25,8 @@ def issues(row, styles, flags=()):
     offered = layout(row["donor"]["actions"],styles) if row["donor"] else "—"
 
     def add(kind,group,title,reason,move="idle",first=None,last=None):
-        key = f"{label}-{kind}-{move}"
+        # Keep the existing archive note URL when a tail is proven to repeat.
+        key = f"{label}-{'tail' if kind=='repeat' else kind}-{move}"
         notes.append(dict(key=key,head=head,kind=kind,group=group,title=title,detail=reason,
                           move=move,first=first,last=last,source=donor,offered=offered,
                           roles=[o["id"] for o in roles],names=row["names"],
@@ -56,12 +57,23 @@ def issues(row, styles, flags=()):
             first=0 if count_needed else None,last=count_needed-1 if count_needed else None)
     elif len(expected)>1:
         layouts = " / ".join(layout(c,styles) for c in expected)
-        add("layout","gap","Conflicting R layouts",
-            f"Owners use different offsets in the same {count}-frame bank. {layouts}. Kept the original actions.",
-            "raw",0,count-1)
+        if "physical" in row:
+            n = row["physical"]["count"]
+            add("layout","check","Shared poses under different R skills",
+                f"{layouts}. Every facing uses {n} poses. All pre-HD pictures and pivots match. Check each owner.",
+                "raw",0,count-1)
+        else:
+            add("layout","gap","Conflicting R layouts",
+                f"Owners use different skills in the same {count}-frame bank. {layouts}. Kept the original actions.",
+                "raw",0,count-1)
     elif expected:
         n = 4*sum(expected[0])
-        if count>n:
+        if count>n and row.get("repeat"):
+            status = "Also exported at the second set of IDs." if row["imported"]==count else "Kept the original pictures."
+            add("repeat","inventory","Repeated strip outside the R moves",
+                f"{row['repeat'].capitalize()}. R uses one {n//4}-pose sequence per facing. {status}",
+                "raw",n,count-1)
+        elif count>n:
             add("tail","inventory","Frames outside the R moves",
                 f"R addresses {n} of {count} pictures. These trailing frames are preserved in the original bank.",
                 "raw",n,count-1)

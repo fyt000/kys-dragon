@@ -91,6 +91,12 @@ def roster(data, pack, destination, findings, flags, repo, sources):
                 moves.append(dict(name=report["styles"][style],key=str(style),kind=f"fight{n:03}",
                                   count=count,frames=frames,native=m.get("donor")==style,
                                   note=reason,poses=m.get("frames",[])))
+        if "physical" in entry:
+            strip = entry["physical"]
+            count = strip["count"]
+            moves.append(dict(name="Shared poses",key="shared",kind=f"fight{n:03}",
+                              count=count,frames=[action(i) for i in range(4*count)],
+                              native=False,note=strip["proof"],poses=strip["frames"]))
         row_issues = fighter_issues.issues(entry,report["styles"],flags.pop(n,[]))
         if any(q["move"]=="raw" for q in row_issues):
             count = max(entry["slots"],max((4*sum(c) for c in layouts),default=0))

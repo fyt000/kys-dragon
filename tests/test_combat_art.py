@@ -6,7 +6,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-from struct import pack_into
+from struct import pack, pack_into
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -22,8 +22,9 @@ except ImportError as exc:
 from tools.hd.battle_review import coverage, encounters
 from tools.hd.effects import annotate, references
 from tools.hd.fighter_issues import issues, publish, register
-from tools.hd.fighter_import import (calibration, contact_frames, frame_map, plan_moves,
-                                     shared_move, source_pose, register as bake_head)
+from tools.hd.fighter_import import (calibration, contact_frames, frame_map, plan_moves, prepare,
+                                     repeated_strip, shared_move, source_match, source_pose,
+                                     register as bake_head)
 from tools.hd.fighter_review import STYLE, check_strips
 from tools.hd.fighters import Role, match_names, pivots
 from tools.hd.legacy import HEADER
@@ -203,6 +204,80 @@ class FighterTests(unittest.TestCase):
                 self.assertEqual("feet" in json.loads((folder/"index.json").read_text())["sprites"][0],option)
             with self.assertRaises(ValueError):
                 writer.add_png("fight/58",7,picture(),1,2,4,"fighters")
+
+
+class ArchivedPoseTests(unittest.TestCase):
+    def test_verify_every_pre_hd_pivot_and_pixel_before_reuse(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            donors = {4:(0,2)}
+            row = dict(head=71, appearance=55)
+            image = Image.open(BytesIO(picture())).convert("RGBA")
+            sprites = [SimpleNamespace(x=i,y=-1,image=image.copy()) for i in range(8)]
+            data = SimpleNamespace(sprite=lambda bank,i:sprites[i])
+            with ZipFile(directory/"fight055.zip","w") as z:
+                z.writestr("index.ka",b"".join(pack("<hh",i+1,0) for i in range(8)))
+                for i in range(8):
+                    z.writestr(f"{i}.png",picture())
+            match = lambda pos,n:source_match(data,row,donors,pos,n,directory)
+            raw = [HEADER.pack(4,4,1,1)]*8
+            move, = plan_moves(raw,[0,0,0,2,0],donors,{},match)
+            self.assertEqual(move["donor"],4)
+            self.assertIn("pivots",move["reuse"])
+            self.assertFalse(source_match(data,row,{0:(0,2)},0,2,directory))
+            self.assertIn("fallback",plan_moves(raw,[2,0,0,0,0],donors,{},match)[0])
+            sprites[-1].x += 1
+            self.assertFalse(match(0,2))
+            sprites[-1].x -= 1
+            sprites[-1].image.putpixel((11,7),(255,255,255,255))
+            self.assertFalse(match(0,2))
+
+    def test_repeated_art_preserves_both_sets_of_ids_and_one_action(self):
+        original = [HEADER.pack(4,4,i,1) for i in range(8)]
+        counts = (0,0,2,0,0)
+        self.assertIsNone(repeated_strip(original*2,(0,2,2,0,0)))
+        self.assertIsNone(repeated_strip(original*2,(0,0,3,0,0)))
+        self.assertIsNone(repeated_strip(original+original[:-1]+[original[0]],counts))
+        for raw in [original*2, original[:1]+original+original[1:]]:
+            data = SimpleNamespace(fight=lambda h:raw, battle_start=2500, raw=lambda b,n:original[0])
+            row = dict(head=92, roles=[dict(id=92,frames=counts)], bank=True, repeat=repeated_strip(raw,counts),
+                       names=["李沅芷"],appearance=92,otherNames=[],slots=16,pictures=16,imported=16,donor=dict(actions=counts))
+            poses = list(prepare(data,row,{2:(0,2)},{},set()))
+            self.assertEqual(len(row["moves"]),1)
+            ids = {i:args for bank,i,*args in poses if bank=="fight/92"}
+            self.assertEqual(set(ids),set(range(16)))
+            self.assertTrue(all(ids[i]==ids[i+8] for i in range(8)))
+            finding, = issues(row, STYLE)
+            self.assertEqual(finding["kind"],"repeat")
+            self.assertEqual(finding["key"],"092-tail-raw")
+
+    def test_shared_skills_require_exact_poses_and_every_owner_to_fit(self):
+        raw = [HEADER.pack(4,4,i,1) for i in range(8)]
+        raw = raw[:1]+raw+raw[1:]
+        image = Image.open(BytesIO(picture())).convert("RGBA")
+        data = SimpleNamespace(fight=lambda h:raw,battle_start=2500,raw=lambda b,n:raw[0],
+                               sprite=lambda bank,i:SimpleNamespace(x=i-1,y=0,image=image))
+        owners = [dict(id=1,frames=(0,2,0,0,0)),dict(id=2,frames=(0,0,0,0,2)),
+                  dict(id=3,frames=(0,2,0,0,2))]
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            with ZipFile(folder/"fight055.zip","w") as z:
+                z.writestr("index.ka",b"".join(pack("<hh",i+1,1) for i in range(8)))
+                for i in range(8):
+                    z.writestr(f"{i}.png",picture())
+
+            def check(roles, path):
+                row = dict(head=55,roles=roles,bank=True,appearance=55)
+                poses = list(prepare(data,row,{4:(0,2)},{},set(),path))
+                return row,len(poses)
+            row,total = check(owners,folder)
+            self.assertEqual(total,20)
+            self.assertEqual(row["physical"]["count"],2)
+            self.assertEqual(check(owners,None)[1],4)
+            for invalid in ((0,3,0,0,0),(0,2,2,2,0),(2,0,0,0,0),(0,0,0,0,0)):
+                self.assertEqual(check([*owners,dict(id=4,frames=invalid)],folder)[1],4)
+            raw[-1] = raw[1]
+            self.assertEqual(check(owners,folder)[1],4)
 
 
 class ReviewTests(unittest.TestCase):

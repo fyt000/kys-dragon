@@ -60,8 +60,9 @@ def issues(row, styles, flags=()):
 
     if row.get("redraw"):
         sheet = row["redraw"]
-        for style in sheet["styles"]:
-            add("redraw","check",f"{styles[style]} · Dragon redraw",
+        for style in sheet["styles"] or ["shared"]:
+            label_text = "Shared poses" if style=="shared" else styles[style]
+            add("redraw","check",f"{label_text} · Dragon redraw",
                 (sheet.get("basis","")+" Check ground contacts and trails in all four facings.").strip(),
                 str(style))
     elif donor is None:

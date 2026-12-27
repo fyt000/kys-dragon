@@ -890,7 +890,8 @@ void BattleSystem::useHiddenWeapon(int bnum, int inum, bool targeted)
                 data_->battleRoles[bnum1].ShowNumber = hurt;
                 setAnimationPosition(0, 0);
                 emitBattleCaption(inum, 1);
-                prepareBattleActionAnimation(bnum, 0);
+                const auto& role = inputs().state.campaign.roles[rnum];
+                prepareBattleActionAnimation(bnum, mods::active(policy()).hiddenWeaponAnimation(rnum, role, inum));
                 emitBattleEffect(bnum, inputs().state.campaign.items[inum].AmiNum);
                 emitBattleNumbers(0);
             }

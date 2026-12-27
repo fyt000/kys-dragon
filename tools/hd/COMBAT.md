@@ -44,12 +44,22 @@ python -B -m tools.dragon_moves work/game --report output/combat/r-moves.json
 python -B -m tools.dragon_moves work/game --apply work/reviews/ranger-before-moves.grp
 ```
 
-The tool recognizes the reviewed DOS 1.2 and clzr distributions. It checks
-the R index, owners, skill types, animation fields and relevant fight IDX
-and GRP files. Unknown combinations stop the repair. Only the five counts,
-delays and sound cues at bytes 50–79 of selected role records can change.
-The report uses the role's array index. Keep the backup with its installation.
-Applying the repair twice leaves the second run with zero changes.
+The tool recognizes the reviewed DOS 1.2 and clzr distributions and the
+earlier moves-only repair. It checks the R index, owners, skill types,
+animation fields and relevant fight IDX and GRP files. Unknown combinations
+stop the repair. The report uses the role's array index because several
+different enemies have the same ListNum. Keep each backup with its
+installation. Use a fresh backup filename for an upgrade. Applying the
+repair twice leaves the second run with zero changes.
+
+The repair changes counts, delays and sound cues at bytes 50–79 of selected
+182-byte records. It also changes the head at bytes 2–3 for R311–319
+大鱷魚. Both original distributions point those roles at 216 with a
+nine-pose attack. Their crocodile drawings are in 214, with nine poses
+per facing. R440 火蟾 keeps the eleven-pose 216 bank. Upgrading a
+moves-only installation changes just those nine crocodile heads and
+resets their fourth attack style from eleven to nine. Skills, names and
+fight archives stay intact. Start a new game to pick up the corrected R.
 
 Some archives contain two copies of a four-facing sequence. R should
 use one copy for each such attack. The two distributions also disagree
@@ -66,6 +76,38 @@ corrected version of the supplied backup.
 ```powershell
 python -B -m tools.dragon_moves work/game --restore work/reviews/ranger-before-moves.grp
 ```
+
+## Japanese encounters and ground points
+
+In scene 104, scripts 997–1000 call battles 128–131 in order. Check these
+against the installed `war.sta` enemy slots and the R array positions.
+
+| Battle | Fight bank | Deployed owners |
+| --- | --- | --- |
+| 128 日本忍者 | 093 and 219 | Fifteen of R497–515, plus R553 真田幸村 |
+| 129 日本劍客 | 217 | Twenty of R516–536 |
+| 130 日本大名 | 219 | Twenty of R537–557 |
+| 131 日本戰犯 | 218 | All of R558–577 |
+
+The R name fields use Big5 (CP950). R502, R506, R515 and R519 contain
+literal `3F 3F` in both supplied releases. None of those four slots are
+deployed in these encounters. The swordsmen also have 日本忍者 in R's
+title field despite the separate 日本劍客 battle name. Preserve the stored
+names when matching. Use the head and the physical archive to select art.
+
+The ninjas use 黑血神針 (item 35). With their original skill and frame
+layout, the utility slot is empty. Dragon plays the existing ten pictures
+of slot 1 for the throw before EFT 30. This presentation choice leaves
+the item, skill selection, damage and random sequence alone. R093 李沅芷
+shares the drawing but keeps her own action selection.
+
+Classic mode corrects the foot pivots of 093 and 217–219 at load time.
+The [pivot table](dragon_pivots.csv) records zero-based logical points
+for each of the 140 attack pictures. The four stances per bank use the
+matching opening poses. Each correction requires the original picture's
+CRC including its old pivot. The renderer adds one for indexed RLE.
+HD entries keep the pivots registered on their own sheets. The source
+archives and the CRCs used for matching HD packs remain unchanged.
 
 ## Import by name
 
@@ -151,7 +193,9 @@ python -B -m tools.hd review-combat output/fighters output/combat --kits path/to
 Open `output/combat/index.html` locally. Leave the fighter and effect folders
 beside it. The atlas references their cooked images by relative path. Choose
 **Dragon redraws** in the fighter filter to compare new art with the
-original. The timeline identifies body cells, trail IDs, layer order,
+original. On corrected pictures, **Archive anchor** switches the left
+view from the in-game placement to the unmodified archive placement.
+The timeline identifies body cells, trail IDs, layer order,
 flashes and charge outlines. Each redrawn action has a finding under
 **Check art** with its sources and any costume or weapon caveats. Choose
 **Review queue**, then **Gaps in play** for the most important items. Search

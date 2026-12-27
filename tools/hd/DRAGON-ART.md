@@ -26,22 +26,21 @@ compare the two trees before adopting it.
 & $svn checkout $url assets/masters
 ```
 
-To reproduce the first complete set of registered sheets, use a fresh
-directory and revision 393. Supply the same installed R data, published
-game kits and pre-HD ZIPs used for the original import. The checkout
-contains the Dragon originals and registrations. Those external inputs
-stay in their own collections.
+Revision 394 contains 40 registered sheets. Use the corrected R311–319
+mapping and the published game kits and pre-HD ZIPs used for the import.
+The checkout contains only the Dragon inputs. To reproduce the earlier
+33 sheets, use revision 393 with the moves-only R data in a separate
+installation. Build into a fresh output directory in either case.
 
 ```powershell
-& $svn checkout -r 393 "$url@393" tmp/dragon-art-393
-python -B -m tools.hd fighters tmp/fighters-393 --kits D:/projects/kys-reimagined --pixel-kits D:/projects/kys-cpp/asset-sources/fight-originals/pixel-art --redraws tmp/dragon-art-393/dragon-fighters --zip
-python -B -m tools.hd check tmp/fighters-393
-python -B -m tools.hd numbered tmp/fighters-393 tmp/numbered-393 --dragon --zip
+& $svn checkout -r 394 "$url@394" tmp/dragon-art-394
+python -B -m tools.hd fighters tmp/fighters-394 --kits D:/projects/kys-reimagined --pixel-kits D:/projects/kys-cpp/asset-sources/fight-originals/pixel-art --redraws tmp/dragon-art-394/dragon-fighters --zip
+python -B -m tools.hd check tmp/fighters-394
+python -B -m tools.hd numbered tmp/fighters-394 tmp/numbered-394 --dragon --zip
 ```
 
 See [combat setup](COMBAT.md) for build requirements, R repair and playback.
-Use a fresh output directory so stale images never appear beside a new
-release. The game reads the native pack. A mod can load the independently
+The game reads the native pack. A mod can load the independently
 registered, [numbered PNGs](NUMBERED.md) directly.
 
 ## Edit Dragon drawings
@@ -58,7 +57,8 @@ corresponding JSON because it records the sheet digest.
 ```
 
 For a new sheet, add only the new PNG, registration and referenced layer
-files. Check the rendered animation in the combat gallery, including all
+files. Set `svn:needs-lock` on each new path with `svn propset svn:needs-lock yes`.
+Check the rendered animation in the combat gallery, including all
 four facings and contacts during fast motions. Commit the reviewed paths
 explicitly. A normal commit releases their locks. Use `svn unlock` to
 release an unchanged file. Keep local changes until they have been reviewed.
@@ -99,7 +99,11 @@ transparent trail. Both numbers use the Dragon registration. An effect
 ID is local to its head. These files stay in SVN. The baker outputs
 straight-alpha PNGs with four physical pixels per Dragon logical unit.
 
-* Use version 1, a numeric `head` and the exact canonical `name`. Copy
+* Use version 1 and a numeric `head`. Supply `name` for one canonical
+  name or `names` for multiple names, never both. Copy the complete
+  deduplicated list in R order from `matches.json`, including any literal
+  question marks in the original bytes. Each role remains in the source
+  binding even when several names are identical. Copy
   the row's `sourceKey` from the current import's `matches.json` into
   `source`. It binds the owners, R frame counts, WMP range and checksums
   of every original picture including its pivot. Investigate changed
@@ -120,6 +124,17 @@ straight-alpha PNGs with four physical pixels per Dragon logical unit.
   `stance` array contains one body index per supplied facing. Omit it to
   keep the existing named WMP poses. Keep existing imported moves by
   omitting their keys. Cover every remaining action for this head.
+* If the R layouts differ, use `moves.shared` only when every owner
+  selects the whole bank as a single non-utility action. The bank must
+  have four complete facings, no repeated strip and no assigned donor.
+  Heads 093 and 140 meet this condition. Register their ten pictures per
+  facing once. Preserve the individual R style numbers and do not create
+  additional slots. A partial overlap requires separate review.
+* Anchor a grounded body between its supporting feet. Keep a genuine
+  lunge and ignore the tip of a weapon or a baked shadow below the soles.
+  The Classic renderer and gallery use [the same pivot table](dragon_pivots.csv)
+  for 093 and 217–219. Never rewrite the original headers to match a
+  painting. Register HD roots and contact points on the new sheet.
 * Use zero-based tick numbers within the move, across the stored facings.
   Each `fx` value gives the layer ID, root x, root y and scale for that
   overlay. Its root is measured in the layer image's own pixels. The body
@@ -133,6 +148,12 @@ straight-alpha PNGs with four physical pixels per Dragon logical unit.
   references private with the recipe.
 
 ## Future cross-project review
+
+The local `handoff-r394.json` describes the 40 sheets in r394. Version 2
+records `names` and individual `owners` for each sheet. A `shared` range
+uses inclusive picture IDs, just like a numeric style range. It also
+identifies the Classic pivot table and the nine missing source banks.
+Proposed display names are separate from the original owner records.
 
 The private `handoff-r392.json` in SVN r393 indexes the r392 artwork.
 It records the pinned Reimagined Git commit, hashes of published inputs

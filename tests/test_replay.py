@@ -141,6 +141,51 @@ class ReplayTests(unittest.TestCase):
             with (fast/bmp["file"]).open("rb") as stream:
                 self.assertEqual(stream.read(2), b"BM")
 
+    def test_dragon_shared_and_crossover_attacks(self):
+        if not (BIN / ("kys-dragon" + EXE)).is_file():
+            self.skipTest("The headless CLI has no renderer")
+        base, = struct.unpack_from("<i", (GAME/"save/ranger.idx").read_bytes())
+        catalog = (GAME/"save/ranger.grp").read_bytes()
+        # Start each real script with the hero acting first. Let the enemies
+        # make their own choices. The in-battle actor index is not the R ID.
+        cases = [
+            # battle, scene, script, choices, rests, head, poses per facing, effect
+            (128,104,997,2,1,93,10,30),
+            (129,104,998,2,1,217,10,47),
+            (130,104,999,2,1,219,10,45),
+            (131,104,1000,2,1,218,5,8),
+            (151,72,288,1,2,216,11,18),
+        ]
+        if struct.unpack_from("<5h",catalog,base+111*182+50)==(0,0,0,0,10):
+            cases.append((192,54,566,0,2,140,10,29))
+        if struct.unpack_from("<h",catalog,base+311*182+2)[0]==214:
+            cases.extend([(89,77,1055,1,1,214,9,35),(90,77,1061,1,1,214,9,35)])
+        for battle,scene,script,choices,rests,head,count,effect in cases:
+            with self.subTest(battle=battle):
+                journal = self.root/f"battle-{battle}.jsonl"
+                folder = self.root/f"captures-{battle}"
+                commands = [*self.actions[:3],
+                            dict(tool="debug",arguments=dict(scene=scene,script=script,field=44,value=950)),
+                            *[dict(tool="choose",arguments=dict(index=1))]*choices,
+                            *[dict(tool="battle_action",arguments=dict(action="rest"))]*rests]
+                result,_ = self.invoke("--debug","--record",journal,commands=commands)
+                start = result[-1-rests]["state"]["battle"]
+                self.assertEqual(start["id"],battle)
+                verified,_ = self.invoke("--debug","--verify",journal,"--classic","--capture",folder,
+                                         "--battle-playback","--bmp","--steps",str(len(commands)),"--size","320x180")
+                self.assertEqual(verified,[{"verified":True,"steps":len(commands)}])
+                frames = [json.loads(s) for s in (folder/"frames.jsonl").read_text().splitlines()]
+                attack = [f for f in frames if f.get("head")==head and f["kind"]=="fight"]
+                self.assertTrue(attack)
+                first = attack[0]
+                actor = start["actors"][first["actor"]]
+                self.assertEqual(actor["team"],1)
+                self.assertEqual(struct.unpack_from("<h",catalog,base+182*actor["role"]+2)[0],head)
+                offset = first["facing"]*count
+                self.assertEqual([f["picture"] for f in attack],list(range(offset,offset+count)))
+                self.assertTrue(any(f.get("effect")==effect and f.get("actor")==first["actor"]
+                                    and f["event"]==first["event"]+1 for f in frames))
+
     def test_repaired_beiming_replay(self):
         if not (BIN / ("kys-dragon" + EXE)).is_file():
             self.skipTest("The headless CLI has no renderer")

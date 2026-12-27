@@ -1,11 +1,15 @@
 #include "kys_presenter.h"
 #include "kys_hd_pack.h"
 #include "kys_sprite.h"
+#include "kys_content_io.h"
+#include "mods/dragon_fighters.h"
+#include "mods/mod.h"
 #include <SDL3_image/SDL_image.h>
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <span>
@@ -497,6 +501,70 @@ void packTests()
     check(rejected,"An unrelated WMP tile does not constitute a fighter pack");
 }
 
+void dragonHiddenWeapon()
+{
+    TRole role{};
+    role.HeadNum = 93;
+    role.AmiFrameNum[1] = 10;
+    role.Magic[0] = 11;
+    const auto& mod = mods::dragon();
+    check(mod.hiddenWeaponAnimation(497, role, 35)==1 && mod.hiddenWeaponAnimation(515, role, 35)==1,
+          "Black blood needle uses the island ninja throw");
+    check(mod.hiddenWeaponAnimation(93, role, 35)==0 && mod.hiddenWeaponAnimation(497, role, 36)==0,
+          "Other owners and weapons retain their own animations");
+    role.AmiFrameNum[0] = 3;
+    check(mod.hiddenWeaponAnimation(497, role, 35)==0, "Never override an authored utility action");
+    role.AmiFrameNum[0] = 0;
+    role.AmiFrameNum[1] = 8;
+    check(mod.hiddenWeaponAnimation(497, role, 35)==0, "Leave other R layouts alone");
+}
+
+// Optional integration test for the locally supplied Dragon archives.
+void dragonFootPivots()
+{
+    const char* game = std::getenv("KYS_GAME");
+    if (!game || !*game) return;
+    const auto path = std::filesystem::path(game);
+    std::vector<int> ends;
+    std::vector<uint8_t> bytes;
+    check(loadIdxGrp((path/"resource/wdx").string(), (path/"resource/wmp").string(), ends, bytes)>0,
+          "Need Dragon battle pictures");
+    constexpr int first = 2553, limit = 3501;
+    SpriteGroup idle(ends.size());
+    mods::alignDragonFighters("battle", ends, bytes, idle, first, limit);
+    check(std::count_if(idle.begin(),idle.end(),[](const auto& s){ return s.anchorY != 0; }) == 16,
+          "Only the four registered WMP fighter ranges should move");
+    for (int head : {93, 217, 218, 219})
+    {
+        auto file = (path/"fight"/(head==93 ? "fight093" : "fight"+std::to_string(head))).string();
+        check(loadIdxGrp(file+".idx", file+".grp", ends, bytes)>0,"Need Dragon fight pictures");
+        const auto bank = "fight/"+std::to_string(head);
+        SpriteGroup fight(ends.size());
+        mods::alignDragonFighters(bank, ends, bytes, fight, first, limit);
+        for (size_t i = 0; i < ends.size(); ++i)
+        {
+            const auto* img = bytes.data() + (i ? ends[i-1] : 0);
+            int16_t size[2];
+            std::memcpy(size, img, sizeof(size));
+            check(fight[i].anchorX > 0 && fight[i].anchorX <= size[0] &&
+                  fight[i].anchorY > 0 && fight[i].anchorY <= size[1], "Missing or invalid Dragon foot pivot");
+        }
+        for (int face = 0; face < 4; ++face)
+        {
+            const auto& a = idle.at(first+head*4+face);
+            const auto& b = fight.at(face*ends.size()/4);
+            check(a.anchorX == b.anchorX && a.anchorY == b.anchorY,"WMP and first fight pose disagree");
+        }
+        bytes.at(4) ^= 1;
+        SpriteGroup changed(ends.size());
+        mods::alignDragonFighters(bank, ends, bytes, changed, first, limit);
+        check(!changed[0].anchorX && !changed[0].anchorY && changed[1].anchorX == fight[1].anchorX,
+              "A changed legacy pivot must disable only that picture's correction");
+    }
+    check(idle[first+4*217+1].anchorX == 27 && idle[first+4*217+1].anchorY == 53,
+          "Swordsman stance needs a one-based RLE ground point");
+}
+
 int main()
 {
     try
@@ -506,6 +574,8 @@ int main()
         accentTests();
         tileBatchTests();
         packTests();
+        dragonHiddenWeapon();
+        dragonFootPivots();
         std::cout << "Rendering pixel and frame-command checks passed\n";
         return 0;
     } catch (const std::exception& e)

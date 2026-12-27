@@ -55,6 +55,7 @@ public:
     virtual void customizeStatusLabels(std::span<std::string, 22>) const { }
     virtual int statusMenuEvent() const { return -1; }
     virtual int battleSpecialEvent() const { return -1; }
+    virtual int hiddenWeaponAnimation(int roleId, const TRole& role, int itemId) const { return 0; }
     virtual bool attackRequirementMet(int attack, int minimum, int maximum) const;
     virtual bool instruction50UsesItemCheck(int instruction) const { return instruction > 128; }
     virtual bool eventUsesWorldPictures(int location, int event) const { return location != 1; }

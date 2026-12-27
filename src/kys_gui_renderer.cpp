@@ -8,6 +8,7 @@
 #include "kys_main.h"
 #include "kys_presentation.h"
 #include "mods/mod.h"
+#include "mods/dragon_fighters.h"
 #include "filefunc.h"
 
 #include <algorithm>
@@ -415,12 +416,14 @@ void GuiRenderer::drawTextWithRectNoUpdate(const std::string& word, int x, int y
 }
 
 static SpriteGroup loadSprites(const std::string& index, const std::string& group, SDL_Palette* palette,
-    HdPack* hd = nullptr, const std::string& bank = {})
+    HdPack* hd = nullptr, const std::string& bank = {}, int firstStance = -1, int stanceEnd = -1)
 {
     std::vector<int> offsets;
     std::vector<uint8_t> bytes;
     loadIdxGrp(index, group, offsets, bytes);
     auto sprites = decodeSprites(offsets, bytes, palette, loadSurfaceFromMem);
+    if (bank == "battle" || bank.starts_with("fight/"))
+        mods::alignDragonFighters(bank, offsets, bytes, sprites, firstStance, stanceEnd);
     if (hd) hd->bind(bank, offsets, bytes, sprites);
     return sprites;
 }
@@ -467,7 +470,8 @@ void GuiRenderer::ensureMapTiles(MapTiles tiles)
     case MapTiles::Battle:
         if (gui->wSprites.empty())
         {
-            gui->wSprites = loadSprites(path + "resource/wdx", path + "resource/wmp", gui->palette, &gui->hd, "battle");
+            gui->wSprites = loadSprites(path + "resource/wdx", path + "resource/wmp", gui->palette, &gui->hd,
+                "battle", view.content.beginBattleRolePic, view.content.itemBeginPic);
         }
         gui->bPicAmount = int(gui->wSprites.size());
         break;

@@ -301,12 +301,13 @@ def bake_fighters(data, repo, destination, baker, archive=False, originals=None,
     if checked["mismatches"]:
         raise ValueError("Source fighter banks changed while packaging")
     moves = [m for row in rows for m in row["moves"] if "donor" in m or m.get("redraw")]
+    shared_redraws = sum(bool(r.get("physical",{}).get("redraw")) for r in rows)
     matched = [r for r in rows if r["appearance"] is not None]
     summary = dict(sourceBanks=sum(r["bank"] for r in rows), originalFrames=sum(r["slots"] for r in rows),
                    matched=len(matched), differentHead=sum(r["head"]!=r["appearance"] for r in matched),
-                   stances=sum(4 for r in rows if "stance" in r), actions=len(moves),
+                   stances=sum(4 for r in rows if "stance" in r), actions=len(moves)+shared_redraws,
                    redraws=[r["head"] for r in rows if "redraw" in r],
-                   redrawnActions=sum(bool(m.get("redraw")) for m in moves),
+                   redrawnActions=sum(bool(m.get("redraw")) for m in moves)+shared_redraws,
                    retimed=sum(m["count"]!=m["available"] for m in moves),
                    shared=sum(m.get("donor",m["style"])!=m["style"] for m in moves),
                    historical=sum(m.get("reuse")==EXACT for m in moves),

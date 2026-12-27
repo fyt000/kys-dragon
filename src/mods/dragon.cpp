@@ -4,6 +4,7 @@
 #include "rules/dragon_dos12.h"
 #include "rules/growth_state.h"
 #include "rules/rules_internal.h"
+#include <algorithm>
 #include <random>
 
 namespace kysppc
@@ -27,6 +28,18 @@ public:
     bool clearPreviousEventTile(int targetScene, int currentScene) const override { return targetScene == currentScene; }
 
     PresentationDefaults presentationDefaults() const override { return {"蒼龍逐日 · KYS Dragon", 200, 250, {}, 200}; }
+
+    int hiddenWeaponAnimation(int roleId, const TRole& role, int itemId) const override
+    {
+        // The island ninjas throw 黑血神針. Their only strip shows the
+        // throws, but R puts it under 拳掌 and leaves the utility slot empty.
+        // Reuse its pictures without moving the offsets for 九陰白骨爪.
+        constexpr int16_t ninjaFrames[] = {0, 10, 0, 0, 0};
+        if (roleId >= 497 && roleId <= 515 && role.HeadNum == 93 && itemId == 35 &&
+            role.Magic[0] == 11 && std::ranges::equal(role.AmiFrameNum, ninjaFrames))
+            return 1;
+        return 0;
+    }
 
     std::string defaultPlayerName(const std::string& dataName) const override
     {

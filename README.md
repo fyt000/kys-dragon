@@ -86,10 +86,15 @@ review queue for gaps, source poses, timing and art decisions. It leaves the
 original archives and existing installation alone.
 
 For the two reviewed DOS distributions, the optional [R move repair](tools/hd/COMBAT.md#repair-starting-r-moves)
-corrects animation lengths and cues in the starting `save/ranger.grp`.
+corrects animation lengths and cues in the starting `save/ranger.grp` and
+assigns the crocodiles to bank 214. The fire toad keeps bank 216.
 Apply it before building a fighter pack or recording new journals. Existing
 player slots keep their own role records. Keep the original data to verify
 older journals.
+
+Classic mode also [aligns the Japanese fighters](tools/hd/COMBAT.md#japanese-encounters-and-ground-points)
+on the battle grid. This applies to recognized original pictures at load
+time. The combat atlas can show the original archive anchors for comparison.
 
 ## Headless play
 

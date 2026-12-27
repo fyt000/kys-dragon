@@ -84,13 +84,29 @@ def check_cell(cell, size, scale):
         raise ValueError("Invalid ground contact or cell pivot")
 
 
+def sheet_ranges(data, row, doc):
+    """Bind a private drawing to its complete owner list and physical R ranges."""
+    layouts = {tuple(r["frames"]) for r in row["roles"]}
+    owners = doc.get("names") if len(row["names"])>1 else [doc.get("name")]
+    if (not row["bank"] or not layouts or not row["names"] or owners!=row["names"]
+            or ("name" in doc)==("names" in doc) or doc["source"]!=source_key(data,row)):
+        raise ValueError(f"Redraw does not match Dragon owners, R layout or source records for {row['head']}")
+    if len(layouts)==1:
+        counts = layouts.pop()
+        return {str(i):(4*sum(counts[:i]),n) for i,n in enumerate(counts) if n}
+    # Several R styles may select exactly the same pictures. Require an
+    # explicit shared drawing, one non-utility action per owner, and no
+    # leftover slots. A partial overlap cannot be baked onto one set of IDs.
+    n, remainder = divmod(row["slots"],4)
+    if (not n or remainder or row["appearance"] is not None or row.get("repeat")
+            or any(c[0] or [v for v in c if v]!=[n] for c in layouts)):
+        raise ValueError(f"Incompatible shared R ranges for {row['head']}")
+    return {"shared":(0,n)}
+
+
 def register_sheet(data, writer, row, baker, terrain, root, doc):
     head = row["head"]
-    layouts = {tuple(r["frames"]) for r in row["roles"]}
-    if (not row["bank"] or len(layouts)!=1 or len(row["names"])!=1
-            or row["names"]!=[doc["name"]] or doc["source"]!=source_key(data,row)):
-        raise ValueError(f"Redraw does not match Dragon owners, R layout or source records for {head}")
-    counts = layouts.pop()
+    ranges = sheet_ranges(data,row,doc)
     bank = f"fight/{head}"
     start = data.battle_start + head*4
     if any(i in terrain or not drawable(data.raw("battle",i)) for i in range(start,start+4)):
@@ -111,7 +127,7 @@ def register_sheet(data, writer, row, baker, terrain, root, doc):
 
     directions = 2 if mirror else 4
     jobs, outputs, effects = {}, {}, {}
-    moves = {m["style"]:m for m in row["moves"]}
+    moves = {str(m["style"]):m for m in row["moves"]}
 
     def schedule(target, sid, face, cell_id, fx=None, flash=0, behind=False, outline=None):
         if type(cell_id) is not int or not 0<=cell_id<len(cells):
@@ -154,11 +170,9 @@ def register_sheet(data, writer, row, baker, terrain, root, doc):
     elif row.get("stance") is None:
         raise ValueError(f"Head {head} has no existing stance")
     for key,spec in doc["moves"].items():
-        if key not in {"0","1","2","3","4"}:
+        if key not in ranges:
             raise ValueError(f"Invalid style {key}")
-        style = int(key)
-        count = counts[style]
-        first = 4*sum(counts[:style])
+        first,count = ranges[key]
         sequence = spec["cells"]
         fx = spec.get("fx",{})
         flash = spec.get("flash",{})
@@ -168,7 +182,7 @@ def register_sheet(data, writer, row, baker, terrain, root, doc):
                 or not isinstance(fx,dict) or not isinstance(flash,dict) or not isinstance(outline,dict)
                 or not isinstance(behind,list) or any(type(i) is not int or str(i) not in fx for i in behind)
                 or (fx.keys()|flash.keys()|outline.keys())-{str(i) for i in range(len(sequence))}):
-            raise ValueError(f"Timeline does not match Dragon head {head} style {style}")
+            raise ValueError(f"Timeline does not match Dragon head {head} style {key}")
         for face in range(4):
             for j in range(count):
                 i = (face%directions)*count+j
@@ -177,10 +191,12 @@ def register_sheet(data, writer, row, baker, terrain, root, doc):
                 schedule(bank,sid,face,*pose)
                 if row.get("repeat"):
                     schedule(bank,sid+4*count,face,*pose)
-        moves[style] = dict(style=style,start=first,count=count,available=count,redraw=True,
-                            cells=sequence,trails={k:v[0] for k,v in fx.items()},flash=flash,
-                            behind=behind,outline=outline)
-    if set(moves)!={i for i,n in enumerate(counts) if n} or any("fallback" in m for m in moves.values()):
+        moves[key] = dict(start=first,count=count,available=count,redraw=True,
+                          cells=sequence,trails={k:v[0] for k,v in fx.items()},flash=flash,
+                          behind=behind,outline=outline)
+        if key!="shared":
+            moves[key]["style"] = int(key)
+    if moves.keys()!=ranges.keys() or any("fallback" in m for m in moves.values()):
         raise ValueError(f"Sheet must cover all unassigned actions for {head}")
 
     with TemporaryDirectory() as tmp:
@@ -202,7 +218,10 @@ def register_sheet(data, writer, row, baker, terrain, root, doc):
     if stance is not None:
         row.update(stance="redraw",wmp=start)
     row.pop("reason",None)
+    if "shared" in moves:
+        row["physical"] = moves.pop("shared")
+        row["physical"]["proof"] = "Each owner selects the entire bank as a single attack"
     row.update(imported=len(writer.entries[bank]),moves=[moves[k] for k in sorted(moves)],
                redraw=dict(mirror=mirror,scale=scale,stance=stance is not None,sha256=doc["sha256"],
                            basis=doc.get("provenance",{}).get("basis",""),
-                           styles=sorted(map(int,doc["moves"])),cells=len(cells)))
+                           styles=sorted(int(k) for k in doc["moves"] if k!="shared"),cells=len(cells)))

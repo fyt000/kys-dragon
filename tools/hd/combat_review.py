@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import csv
+from functools import lru_cache
 from hashlib import sha256
 import json
 import os
@@ -17,6 +19,37 @@ from .numbered import png
 from .pack import Pack, write_changed
 
 
+@lru_cache(maxsize=1)
+def classic_pivots():
+    """The renderer compiles these same zero-based points into the game."""
+    result = defaultdict(list)
+    with Path(__file__).with_name("dragon_pivots.csv").open(encoding="ascii",newline="") as f:
+        for row in csv.DictReader(f):
+            bank = result[int(row["head"])]
+            if int(row["id"]) != len(bank):
+                raise ValueError("Classic fighter pivots must follow archive order")
+            bank.append((int(row["crc32"],16),int(row["x"]),int(row["y"])))
+    return result
+
+
+def classic_pivot(data, bank, sid, crc):
+    if bank == "battle":
+        head,face = divmod(sid-data.battle_start,4)
+        poses = classic_pivots().get(head)
+        if not poses or data.battle_start+4*(head+1)>data.item_start:
+            return None
+        sid = face*(len(poses)//4)
+    elif bank.startswith("fight/"):
+        head = int(bank.split("/")[1])
+        poses = classic_pivots().get(head)
+        if not poses or len(data.fight(head))!=len(poses) or not 0<=sid<len(poses):
+            return None
+    else:
+        return None
+    source,x,y = poses[sid]
+    return [x,y] if source==crc else None
+
+
 def pair(data, pack, dest, bank, sid):
     source = data.sprite(bank,sid)
     original = None
@@ -24,6 +57,8 @@ def pair(data, pack, dest, bank, sid):
         name = f"original/{bank}/{sid}.png"
         write_changed(dest/name,png(source.image))
         original = [name,source.x,source.y,1,data.crc(bank,sid)]
+        if point := classic_pivot(data,bank,sid,original[4]):
+            original.append(point)
     entry = pack.entries.get((bank,sid))
     replacement = None
     if entry is not None:
@@ -106,9 +141,12 @@ def roster(data, pack, destination, findings, flags, repo, sources):
         if "physical" in entry:
             strip = entry["physical"]
             count = strip["count"]
+            painted = bool(strip.get("redraw"))
             moves.append(dict(name="Shared poses",key="shared",kind=f"fight{n:03}",
                               count=count,frames=[action(i) for i in range(4*count)],
-                              native=False,note=strip["proof"],poses=strip["frames"]))
+                              native=painted,redraw=painted,note=strip["proof"],poses=strip.get("frames",[])))
+            if painted:
+                moves[-1].update({k:strip[k] for k in ("cells","trails","flash","behind","outline")})
         row_issues = fighter_issues.issues(entry,report["styles"],flags.pop(n,[]))
         if any(q["move"]=="raw" for q in row_issues):
             count = max(entry["slots"],max((4*sum(c) for c in layouts),default=0))

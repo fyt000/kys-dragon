@@ -20,10 +20,11 @@ try:
 except ImportError as exc:
     raise unittest.SkipTest("Install tools/hd/requirements.txt for art tests") from exc
 
+from tools.hd.combat_review import classic_pivot, classic_pivots, roster
 from tools.hd.fighter_evidence import source_match
 from tools.hd.fighter_import import register
 from tools.hd.fighter_issues import issues
-from tools.hd.fighter_redraw import read_sheets, register_sheet, source_key
+from tools.hd.fighter_redraw import read_sheets, register_sheet, sheet_ranges, source_key
 from tools.hd.legacy import HEADER, Sprite
 from tools.hd.pack import Pack, Writer
 
@@ -144,6 +145,72 @@ class SheetTests(unittest.TestCase):
 
     def bake(self, terrain=None):
         register_sheet(self.data,self.writer,self.row,BAKER,terrain or set(),self.root,self.doc)
+
+    def second_owner(self, frames):
+        self.row["names"].append("Second")
+        self.row["roles"].append(dict(id=2,name="Second",frames=frames))
+        del self.doc["name"]
+        self.doc.update(names=["Fighter","Second"],source=source_key(self.data,self.row))
+
+    def test_shared_names_are_explicit_even_when_the_layout_is_identical(self):
+        self.second_owner([0,2,0,0,0])
+        self.assertEqual(sheet_ranges(self.data,self.row,self.doc),{"1":(0,2)})
+        for edit in (dict(names=["Fighter"]),dict(names=["Second","Fighter"]),
+                     dict(name="Fighter"),dict(source="stale")):
+            with self.subTest(edit=edit),self.assertRaisesRegex(ValueError,"owners"):
+                sheet_ranges(self.data,self.row,dict(self.doc,**edit))
+        self.row["roles"][1]["id"] = 3
+        with self.assertRaisesRegex(ValueError,"owners"):
+            self.bake()
+
+    def test_shared_drawing_requires_one_whole_nonutility_strip_for_each_role(self):
+        self.second_owner([0,0,2,0,0])
+        self.assertEqual(sheet_ranges(self.data,self.row,self.doc),{"shared":(0,2)})
+        with self.assertRaisesRegex(ValueError,"Invalid style"):
+            self.bake()
+        for options in (dict(slots=7),dict(slots=12),dict(appearance=7),dict(repeat="double")):
+            row = dict(self.row,**options)
+            doc = dict(self.doc,source=source_key(self.data,row))
+            with self.subTest(options=options),self.assertRaisesRegex(ValueError,"Incompatible"):
+                sheet_ranges(self.data,row,doc)
+        for frames in ([2,0,0,0,0],[0,0,0,0,0],[0,0,1,1,0],[0,0,1,0,0],[0,0,3,0,0]):
+            self.row["roles"][1]["frames"] = frames
+            self.doc["source"] = source_key(self.data,self.row)
+            with self.subTest(frames=frames),self.assertRaisesRegex(ValueError,"Incompatible"):
+                self.bake()
+        self.assertFalse(self.writer.entries)
+
+    @unittest.skipUnless(BAKER.is_file(),"Native fighter baker required")
+    def test_shared_redraw_exports_once_and_links_both_review_timelines(self):
+        self.second_owner([0,0,0,0,2])
+        self.doc["moves"] = {"shared":self.doc["moves"]["1"]}
+        roles = deepcopy(self.row["roles"])
+        self.bake()
+        self.assertEqual(self.row["roles"],roles)
+        self.assertEqual(self.row["moves"],[])
+        self.assertEqual(self.row["physical"]["count"],2)
+        self.assertEqual(self.row["imported"],8)
+        self.writer.finish("shared")
+        art = Pack(self.writer.output)
+        self.assertEqual(art.check(self.data)["sprites"],12)
+        for face in range(4):
+            pose = art.entries["fight/1",face*2]
+            standing = art.entries["battle",2504+face]
+            self.assertEqual((pose["image"],pose["feet"]),(standing["image"],standing["feet"]))
+        doc = dict(rows=[self.row],styles=list("01234"))
+        (self.writer.output/"matches.json").write_text(json.dumps(doc),encoding="utf8")
+        self.data.sprite = lambda bank,sid:square()
+        self.data.offsets = (0,182*3,182*3,182*3,182*3)
+        self.data.catalog = bytes(182*3)
+        findings = []
+        fighter, = roster(self.data,art,self.root/"gallery",findings,{},None,{})
+        self.assertEqual([m["key"] for m in fighter["moves"]],["idle","shared","raw"])
+        shared = fighter["moves"][1]
+        self.assertTrue(shared["redraw"])
+        self.assertEqual(shared["cells"],[0,0,1,1])
+        self.assertEqual(shared["trails"],{"1":7})
+        self.assertEqual([(i["key"],i["group"],i["last"]) for i in findings],
+                         [("001-redraw-shared","check",7),("001-layout-raw","check",7)])
 
     def test_binding_includes_owners_layout_wmp_and_original_fight_records(self):
         key = self.doc["source"]
@@ -303,3 +370,25 @@ class SheetTests(unittest.TestCase):
         self.doc["cells"][0]["rect"] = [0,0,7,12]
         with self.assertRaisesRegex(ValueError,"boundary"):
             self.bake()
+
+
+class ClassicPivotTests(unittest.TestCase):
+    def test_registration_is_bound_to_frame_crc_facing_and_wmp_range(self):
+        table = classic_pivots()
+        self.assertEqual({h:len(p) for h,p in table.items()},{93:40,217:40,218:20,219:40})
+        data = SimpleNamespace(battle_start=2500,item_start=3501,fight=lambda h:table[h])
+        for head,poses in table.items():
+            for i,(crc,x,y) in enumerate(poses):
+                bank = f"fight/{head}"
+                self.assertEqual(classic_pivot(data,bank,i,crc),[x,y])
+                self.assertIsNone(classic_pivot(data,bank,i,crc^1))
+                face,offset = divmod(i,len(poses)//4)
+                if not offset:
+                    sid = data.battle_start+head*4+face
+                    self.assertEqual(classic_pivot(data,"battle",sid,crc),[x,y])
+                    self.assertIsNone(classic_pivot(data,"battle",sid,crc^1))
+        data.item_start = data.battle_start+4*217+3
+        data.fight = lambda h: table[h][1:]
+        self.assertIsNone(classic_pivot(data,"battle",2500+4*217,0x6f59a0e3))
+        self.assertIsNone(classic_pivot(data,"fight/217",0,0x6f59a0e3))
+        self.assertIsNone(classic_pivot(data,"fight/140",0,0x6f59a0e3))

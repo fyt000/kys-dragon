@@ -65,6 +65,7 @@ def roster(data, pack, destination, findings, flags, repo, sources):
         idle = [pair(data,pack,destination,"battle",stance+i) for i in range(4)]
         moves = [dict(name="站姿",kind="WMP",key="idle",count=1,frames=idle)]
         layouts = {tuple(r["frames"]) for r in entry["roles"]}
+        skills = fighter_issues.starting_skills(data,entry["roles"])
         by_style = {m["style"]:m for m in entry["moves"]}
         records = {}
 
@@ -82,6 +83,9 @@ def roster(data, pack, destination, findings, flags, repo, sources):
                 frames = [action(i) for i in range(start,start+4*count)]
                 m = by_style.get(style,{})
                 reason = m.get("fallback",entry.get("reason",""))
+                if reason=="no matching action":
+                    m["startingSkills"] = skills.get(style,"")
+                    reason = fighter_issues.original_action(m)
                 if "donor" in m:
                     reason = f'{m["available"]} → {count} poses per facing'
                     if m.get("reuse"):

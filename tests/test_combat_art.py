@@ -21,7 +21,7 @@ except ImportError as exc:
 
 from tools.hd.battle_review import coverage, encounters
 from tools.hd.effects import annotate, references
-from tools.hd.fighter_issues import issues, publish, register
+from tools.hd.fighter_issues import issues, publish, register, starting_skills
 from tools.hd.fighter_import import (calibration, contact_frames, frame_map, plan_moves, prepare,
                                      repeated_strip, shared_move, source_match, source_pose,
                                      register as bake_head)
@@ -281,6 +281,27 @@ class ArchivedPoseTests(unittest.TestCase):
 
 
 class ReviewTests(unittest.TestCase):
+    def test_missing_hd_move_has_real_pictures_and_starting_skill_names(self):
+        catalog = bytearray(182*2+136*4)
+        pack_into("<3h",catalog,182+126,3,3,99)
+        pack_into("<h",catalog,364+136*3+24,1)
+        data = SimpleNamespace(catalog=catalog, offsets=[0,364,364,364,len(catalog)],
+                               name=lambda pos: "五毒神掌" if pos==364+136*3+2 else "wrong")
+        owners = [dict(id=1,frames=[0,10,0,0,0])]
+        names = starting_skills(data,owners)
+        self.assertEqual(names,{1:"003 五毒神掌"})
+        entry = dict(head=2,appearance=141,roles=owners,names=["程靈素"],otherNames=[],
+                     slots=40,pictures=40,bank=True,donor=dict(actions=[16,0,16,0,0]),
+                     moves=[dict(style=1,count=10,start=0,fallback="no matching action",
+                                 startingSkills=names[1])])
+        issue, = issues(entry,STYLE)
+        self.assertEqual(issue["key"],"002-style-1")
+        self.assertIn("40 original frames",issue["detail"])
+        self.assertIn("五毒神掌",issue["detail"])
+        self.assertIn("御劍 × 16",issue["detail"])
+        entry["moves"][0]["startingSkills"] = ""
+        self.assertIn("No starting R skill",issues(entry,STYLE)[0]["detail"])
+
     def test_issue_priority_ranges_stable_links_and_private_notes(self):
         entry = dict(head=36,appearance=36,roles=[dict(id=41,frames=[0,2,2,0,0])],names=["林平之"],
                      slots=20,pictures=20,bank=True,otherNames=[],donor=dict(actions=[0,0,3,0,0]),

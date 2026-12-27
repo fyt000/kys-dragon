@@ -6,12 +6,38 @@ import csv
 from hashlib import sha256
 from io import StringIO
 import json
+from struct import unpack_from
 
 from .pack import write_changed, write_json
 
 
 def layout(counts, styles):
     return " · ".join(f"{style} × {n}" for style,n in zip(styles,counts) if n) or "—"
+
+
+def starting_skills(data, roles):
+    """List the skills selecting each style in the initial R role records."""
+    skills = {}
+    for owner in roles:
+        offset = data.offsets[0] + 182 * owner["id"]
+        for magic in unpack_from("<10h", data.catalog, offset + 126):
+            pos = data.offsets[3] + 136 * magic
+            if magic <= 0 or pos + 136 > data.offsets[4]:
+                continue
+            style, = unpack_from("<h", data.catalog, pos + 24)
+            skills.setdefault(style, {})[magic] = data.name(pos + 2)
+    return {style: " · ".join(f"{i:03} {name}" for i,name in sorted(moves.items()))
+            for style,moves in skills.items()}
+
+
+def original_action(move):
+    """The importer only calls a donor missing after the entire original passes."""
+    count = move["count"]
+    skills = move.get("startingSkills")
+    detail = f"Dragon has {4*count} original frames ({count} per facing)."
+    if skills is not None:
+        detail += f" Starting R skills — {skills}." if skills else " No starting R skill selects this style."
+    return detail
 
 
 def issues(row, styles, flags=()):
@@ -90,8 +116,9 @@ def issues(row, styles, flags=()):
         style = styles[m["style"]]
         if "donor" not in m:
             if m["fallback"]=="no matching action":
-                add("style","gap",f"{style} · no matching action",
-                    f"Dragon expects {length} poses per facing. The published moves are {offered}. Kept the original.",*where)
+                add("style","gap",f"{style} · original frames only",
+                    f"{original_action(m)} The HD pack offers {offered}. No verified match. "
+                    "The game plays the original frames.",*where)
             elif start+4*length<=count:
                 add("incomplete","gap",f"{style} · incomplete action",
                     "At least one original record is blank. Check the source before replacing this move.",*where)

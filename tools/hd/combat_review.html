@@ -306,7 +306,7 @@ function seek(i){
   const [id,raw,hd]=sequence[frame]
   display('classic',raw);display('updated',hd||raw)
   setText('left',move.kind+' / '+id)
-  setText('rightTitle',hd?(tab=='effects'?'Dragon HD':'Reimagined'):raw?'Dragon fallback':tab=='effects'?'Hold':'No source frame')
+  setText('rightTitle',hd?(tab=='effects'?'Dragon HD':'Reimagined'):raw?'Original in play':tab=='effects'?'Hold':'No source frame')
   setText('right',hd?('×'+hd[3]+' · '+hd[1]+', '+hd[2]):'')
   if(move.poses?.length)setText('notes',move.note+' · source pose '+move.poses[frame])
   if(move.single)setText('notes',move.note+' ID '+id+(raw?'':' · missing original'))

@@ -140,6 +140,12 @@ with `--kits`. It shows separately fitted thumbnails for each source style,
 including explicitly rejected candidates. Selecting a pose opens the stored
 WebP. Rejected costumes and unmatched moves remain outside the game pack.
 
+**Original frames only** means Dragon contains the complete four-facing
+sequence. The game still plays it. The published HD fighter has no verified
+equivalent. The finding lists starting R skills that select this style.
+Utility actions and skills learned later can use other slots. A missing
+archive, a short sequence or an empty record has its own finding.
+
 | Category | Review task |
 | --- | --- |
 | Gaps in play | Check unassigned costumes, missing archives, short records, conflicting R layouts and absent styles. |

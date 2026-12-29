@@ -17,10 +17,16 @@ std::vector<TBuildInfo> worldPlacements(const GameContent& content, const Sprite
     int cx, int cy, int width, int height, int actor, bool ground, int marginX=0, int marginY=0);
 
 // A single page cache, lighting clock, worker and presenter for travelling
-// through the world and scenes. The sources differ only in placement and depth.
+// through the world, scenes and battles. The sources differ only in placement and depth.
 class MapScroll
 {
 public:
+    struct BattleDepth
+    {
+        const int16_t* blocks{};
+        int width{}, height{}, scale{};
+        TPosition offset{};
+    };
     explicit MapScroll(bool backgroundJobs=true);
     ~MapScroll();
     void reset();
@@ -32,7 +38,14 @@ public:
                    Presenter& presenter, TPosition origin, const uint8_t* palette,
                    int cx, int cy, int actor, int depth, int elevation, TPosition shift,
                    int width, int height, int scale);
+    bool drawBattle(HdMapCache& terrain, const SpriteGroup& sprites, HdPack& art,
+                    const Environment& environment, const EnvironmentOptions& settings,
+                    Presenter& presenter, TPosition origin, const uint8_t* palette,
+                    int cx, int cy, int width, int height, int scale);
+    BattleDepth battleDepth() const;
+    void addBattleFighter(SpriteDraw& draw, std::span<const std::array<float,2>> feet);
     Weather weather() const;
+    bool active() const;
 private:
     bool backgroundJobs;
     struct Impl;

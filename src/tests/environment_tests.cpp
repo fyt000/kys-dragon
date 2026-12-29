@@ -686,6 +686,242 @@ void sceneTravel(Kit& kit)
     require(draw(2,{},0)==old,"Full invalidation must replace the scene immediately");
 }
 
+void battleTravel(Kit& kit)
+{
+    std::ofstream(kit.root/"pack.json")<<R"({"version":1,"logicalTile":[36,18],"banks":{"battle":7}})";
+    fs::create_directories(kit.root/"art"/"travel");
+    HdPack art;
+    art.open("",kit.root.string());
+    Picture turf(1,0,0,240,190,base), fighter(2,0,0,22,39,0xffb01d30);
+    Picture wall(6,0,0,10,45,0xff2961d2);
+    SpriteGroup sprites(7);
+    for (auto* p : {&turf,&fighter,&wall})
+    {
+        auto& r=p->record;
+        auto& sprite=sprites[r.id];
+        sprite.hd=&r;
+        sprite.anchorX=r.x=r.width/4;
+        sprite.anchorY=r.y=r.id==1 ? 95 : r.height/2-2;
+        if (r.id==2) r.feet=std::vector<std::array<float,2>>{{-4.f,0.f},{4.f,0.f}};
+        sprite.surface=SDL_CreateSurface(r.width/2,r.height/2,SDL_PIXELFORMAT_ARGB8888);
+        const auto name="art/travel/battle"+std::to_string(r.id);
+        r.image=name+".png";
+        kit.save(name,p->draw.hd.image);
+    }
+    auto options=kit.options;
+    options.weather=Weather::Clear;
+    Environment lighting;
+    lighting.open(options);
+    int16_t tiles[6][64][64]{};
+    tiles[0][32][32]=tiles[0][33][32]=2;
+    lighting.layout(tiles,sprites,true);
+    constexpr int w=512,h=320,px=108,py=54;
+    const TPosition origin{1552,234};
+    const int cx=origin.x,cy=origin.y+32*18;
+    std::array<uint8_t,768> palette{};
+    HdMapCache terrain;
+    terrain.begin(false);
+    terrain.add({&sprites[1],cx,cy,0,false,false,0});
+    terrain.add({&sprites[6],cx+4,cy+2,128,true,true,1});
+    terrain.finish();
+    MapScroll scroll(false);
+    Presenter presenter;
+    SurfaceHandle screen;
+    screen=SDL_CreateSurface(w,h,SDL_PIXELFORMAT_ARGB8888);
+    presenter.bindTarget(screen);
+
+    auto renderScroll=[&](int k,int camX,int camY,int fighterX,int fighterY,int depth,bool withContacts,
+                          const EffectAccent* accent=nullptr) {
+        presenter.clear(screen);
+        require(scroll.drawBattle(terrain,sprites,art,lighting,options,presenter,origin,palette.data(),
+            camX,camY,w,h,k),"HD battle travel unavailable");
+        const auto depthInfo=scroll.battleDepth();
+        require(depthInfo.blocks && depthInfo.scale==k,"Battle scroll must expose full-page depth mask");
+        SpriteDraw actor;
+        actor.sprite=&sprites[2];
+        actor.hd=art.sample(*actor.sprite);
+        actor.x=fighterX;
+        actor.y=fighterY;
+        actor.clip={0,0,w,h};
+        actor.blocks=depthInfo.blocks;
+        actor.blockWidth=depthInfo.width;
+        actor.blockHeight=depthInfo.height;
+        actor.blockScale=depthInfo.scale;
+        actor.blockX=depthInfo.offset.x;
+        actor.blockY=depthInfo.offset.y;
+        actor.depth=depth;
+        actor.alpha=75;
+        actor.accent=accent;
+        if (withContacts) scroll.addBattleFighter(actor, *actor.sprite->hd->feet);
+        presenter.sprite(actor,screen);
+        auto result=image(w*k,h*k,0);
+        presenter.execute(result.get());
+        return pixels(result.get());
+    };
+
+    auto renderReference=[&](int k,int camX,int camY,int fighterX,int fighterY,int depth,bool withContacts,
+                             const EffectAccent* accent=nullptr) {
+        const SDL_Rect page{(camY-camX)*18-w/2-px,(camX+camY)*9-h/2-py,w+2*px,h+2*py};
+        MapPlan plan;
+        terrain.resolve(plan,art,page,origin.x,origin.y,palette.data(),true);
+        auto ground=image(page.w*k,page.h*k,0);
+        auto buildings=image(page.w*k,page.h*k,0);
+        const SDL_Rect area{0,0,ground->w,ground->h};
+        std::vector<int16_t> blocks(size_t(area.w)*area.h,-1);
+        TileBatch batch;
+        lighting.beginScene(page.w,page.h,page.x,page.y);
+        plan.queue(batch,{ground.get(),page,k,{&area,1},blocks.data(),buildings.get(),-1},&lighting);
+        batch.flush(float(k),float(k));
+        SDL_SetSurfaceBlendMode(buildings.get(),SDL_BLENDMODE_BLEND);
+        require(SDL_BlitSurface(buildings.get(),nullptr,ground.get(),nullptr),"Composite battle buildings");
+        lighting.beginView(0,0);
+        SpriteDraw actor;
+        actor.sprite=&sprites[2];
+        actor.hd=art.sample(*actor.sprite);
+        actor.x=fighterX+px;
+        actor.y=fighterY+py;
+        actor.clip={0,0,page.w,page.h};
+        actor.blocks=blocks.data();
+        actor.blockWidth=area.w;
+        actor.blockHeight=area.h;
+        actor.blockScale=k;
+        actor.depth=depth;
+        actor.alpha=75;
+        actor.accent=accent;
+        lighting.clearFighters();
+        if (withContacts) lighting.fighter(actor, *actor.sprite->hd->feet);
+        lighting.paint(ground.get(),float(k),float(k));
+        executeSprite(actor,ground.get(),float(k),float(k));
+        auto view=image(w*k,h*k,0);
+        const SDL_Rect crop{px*k,py*k,w*k,h*k};
+        SDL_SetSurfaceBlendMode(ground.get(),SDL_BLENDMODE_NONE);
+        require(SDL_BlitSurface(ground.get(),&crop,view.get(),nullptr),"Crop battle reference");
+        return pixels(view.get());
+    };
+
+    EffectAccent glow;
+    glow.x=0; glow.y=-8; glow.radius=18; glow.strength=160; glow.color=0x44aaffu;
+    glow.motes=4; glow.age=1; glow.duration=6; glow.seed=17;
+
+    for (int k : {2,4})
+    {
+        const auto noContacts=renderScroll(k,32,32,w/2,h/2,200,false);
+        const auto withContacts=renderScroll(k,32,32,w/2,h/2,200,true);
+        require(withContacts!=noContacts,"Battle presenter execute() must apply fighter contact shadows");
+        require(withContacts==renderReference(k,32,32,w/2,h/2,200,true),
+                "Battle scroll terrain + contacts + fighter must match full-page reference");
+        require(renderScroll(k,32,32,w/2,h/2,200,true,&glow)==renderReference(k,32,32,w/2,h/2,200,true,&glow),
+                "Battle scroll software fallback with VFX accent must preserve fighter contacts");
+        require(renderScroll(k,32,32,w/2+4,h/2+2,64,true)==renderReference(k,32,32,w/2+4,h/2+2,64,true),
+                "Battle scroll building occlusion must match full-page reference");
+        require(renderScroll(k,34,31,w/2-18,h/2-9,200,true)==renderReference(k,34,31,w/2-18,h/2-9,200,true),
+                "Panned battle scroll camera must match full-page reference");
+    }
+
+    // Interleaved ground + building placements (EXPAND_GROUND=0) must keep all
+    // buildings above all ground tiles when flattened onto one battle surface.
+    {
+        Picture translucentWall(3,0,0,20,32,0x802050d0);
+        auto& wr=translucentWall.record;
+        sprites[3].hd=&wr;
+        sprites[3].anchorX=wr.x=wr.width/4;
+        sprites[3].anchorY=wr.y=wr.height/2-2;
+        sprites[3].surface=SDL_CreateSurface(wr.width/2,wr.height/2,SDL_PIXELFORMAT_ARGB8888);
+        wr.image="art/travel/battle3.png";
+        kit.save("art/travel/battle3",translucentWall.draw.hd.image);
+        HdMapCache interleaved, ordered, groundOnly;
+        interleaved.begin(false);
+        interleaved.add({&sprites[1],cx,cy,0,false,false,0});
+        interleaved.add({&sprites[3],cx,cy,64,true,true,1});
+        // A later ground tile overlapping the earlier translucent building.
+        interleaved.add({&sprites[1],cx+4,cy+2,0,false,false,0});
+        interleaved.finish();
+        ordered.begin(false);
+        ordered.add({&sprites[1],cx,cy,0,false,false,0});
+        ordered.add({&sprites[1],cx+4,cy+2,0,false,false,0});
+        ordered.add({&sprites[3],cx,cy,64,true,true,1});
+        ordered.finish();
+        groundOnly.begin(false);
+        groundOnly.add({&sprites[1],cx,cy,0,false,false,0});
+        groundOnly.add({&sprites[1],cx+4,cy+2,0,false,false,0});
+        groundOnly.finish();
+        const SDL_Rect area{-w/2,32*18-h/2,w,h};
+        MapPlan planFlat, planOrdered, planGround;
+        interleaved.resolve(planFlat,art,area,origin.x,origin.y,palette.data(),true);
+        ordered.resolve(planOrdered,art,area,origin.x,origin.y,palette.data(),true);
+        groundOnly.resolve(planGround,art,area,origin.x,origin.y,palette.data(),true);
+        auto flat=image(w*2,h*2,0), ref=image(w*2,h*2,0), ground=image(w*2,h*2,0), buildings=image(w*2,h*2,0);
+        auto justGround=image(w*2,h*2,0);
+        const SDL_Rect clip{0,0,w*2,h*2};
+        std::vector<int16_t> flatBlocks(size_t(w*2)*h*2,-1), ordBlocks(size_t(w*2)*h*2,-1), twoBlocks(size_t(w*2)*h*2,-1);
+        TileBatch b1, b2, b3, b4;
+        planFlat.queue(b1,{flat.get(),area,2,{&clip,1},flatBlocks.data(),nullptr,-1},nullptr);
+        b1.flush(2.f,2.f);
+        planOrdered.queue(b2,{ref.get(),area,2,{&clip,1},ordBlocks.data(),nullptr,-1},nullptr);
+        b2.flush(2.f,2.f);
+        planFlat.queue(b3,{ground.get(),area,2,{&clip,1},twoBlocks.data(),buildings.get(),-1},nullptr);
+        b3.flush(2.f,2.f);
+        planGround.queue(b4,{justGround.get(),area,2,{&clip,1},nullptr,nullptr,-1},nullptr);
+        b4.flush(2.f,2.f);
+        require(pixels(flat.get())==pixels(ref.get()) && flatBlocks==ordBlocks && flatBlocks==twoBlocks &&
+                pixels(flat.get())!=pixels(justGround.get()),
+                "Flattened battle plan must preserve ground-before-buildings order with EXPAND_GROUND=0");
+    }
+
+    // Verify Environment::paintContacts() matches full-frame Environment::paint()
+    // fighter contacts bit-for-bit, including transitive 3-fighter box merging.
+    for (int k : {2,4})
+    {
+        const SDL_Rect page{-w/2-px,32*18-h/2-py,w+2*px,h+2*py};
+        MapPlan plan;
+        terrain.resolve(plan,art,page,origin.x,origin.y,palette.data(),true);
+        auto full=image(page.w*k,page.h*k,0);
+        const SDL_Rect area{0,0,full->w,full->h};
+        std::vector<int16_t> blocks(size_t(area.w)*area.h,-1);
+        TileBatch batch;
+        lighting.beginScene(page.w,page.h,page.x,page.y);
+        plan.queue(batch,{full.get(),page,k,{&area,1},blocks.data(),nullptr,-1},&lighting);
+        batch.flush(float(k),float(k));
+        auto litA=image(w*k,h*k,0), litB=image(w*k,h*k,0);
+        const SDL_Rect crop{px*k,py*k,w*k,h*k};
+        SDL_SetSurfaceBlendMode(full.get(),SDL_BLENDMODE_NONE);
+        require(SDL_BlitSurface(full.get(),&crop,litA.get(),nullptr),"Copy litA");
+        require(SDL_BlitSurface(full.get(),&crop,litB.get(),nullptr),"Copy litB");
+        lighting.beginView(px,py);
+        lighting.paint(litA.get(),float(k),float(k));
+        SpriteDraw a, b, c;
+        a.sprite=b.sprite=c.sprite=&sprites[2];
+        a.hd=b.hd=c.hd=art.sample(sprites[2]);
+        // Fighter a and b are disjoint; fighter c overlaps both to require transitive merging.
+        a.x=w/2-55; a.y=h/2;
+        b.x=w/2+55; b.y=h/2;
+        c.x=w/2;    c.y=h/2;
+        const auto& feet=*sprites[2].hd->feet;
+        lighting.clearFighters();
+        lighting.fighter(a,feet);
+        lighting.fighter(b,feet);
+        lighting.fighter(c,feet);
+        lighting.paint(litB.get(),float(k),float(k));
+        lighting.clearFighters();
+        lighting.fighter(a,feet);
+        lighting.fighter(b,feet);
+        lighting.fighter(c,feet);
+        const auto boxes=lighting.fighterBounds({0,0,w,h});
+        require(boxes.size()==1,"Transitively overlapping battle fighters must merge into one contact box");
+        const auto box=boxes.front();
+        auto patch=image(box.w*k,box.h*k,0);
+        const SDL_Rect src{box.x*k,box.y*k,box.w*k,box.h*k};
+        SDL_SetSurfaceBlendMode(litA.get(),SDL_BLENDMODE_NONE);
+        require(SDL_BlitSurface(litA.get(),&src,patch.get(),nullptr),"Extract contact patch");
+        lighting.paintContacts(patch.get(),float(k),float(k),options,{0,0,box.w*k,box.h*k},{box.x,box.y});
+        SDL_SetSurfaceBlendMode(patch.get(),SDL_BLENDMODE_NONE);
+        require(SDL_BlitSurface(patch.get(),nullptr,litA.get(),&src),"Write contact patch");
+        require(pixels(litA.get())==pixels(litB.get()),
+                "Battle paintContacts patch must match full-frame Environment::paint() bit-for-bit");
+        lighting.clearFighters();
+    }
+}
+
 void worldTravel(Kit& kit,bool backgroundJobs)
 {
     std::ofstream(kit.root/"pack.json")<<R"({"version":1,"logicalTile":[36,18],"banks":{"world":4}})";
@@ -1233,6 +1469,7 @@ int main()
         worldTravel(kit,false);
         worldTravel(kit,true);
         sceneTravel(kit);
+        battleTravel(kit);
         ownership(kit);
         detailsAndWorld(kit);
         toggleCachedLotus(kit);

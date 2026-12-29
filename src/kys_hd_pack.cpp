@@ -77,7 +77,23 @@ bool CombatArtwork::parse(int& i, int argc, char** argv)
 {
     const std::string_view option(argv[i]);
     if (option == "--vfx-extras" && !extras) { extras = true; return true; }
+    if (option == "--no-fighters")
+    {
+        if (noFighters || !fighters.empty())
+            throw std::runtime_error("--no-fighters cannot be combined with --fighters");
+        noFighters = true;
+        return true;
+    }
+    if (option == "--no-vfx")
+    {
+        if (noVfx || !vfx.empty())
+            throw std::runtime_error("--no-vfx cannot be combined with --vfx");
+        noVfx = true;
+        return true;
+    }
     if (option != "--fighters" && option != "--vfx" && option != "--portraits") return false;
+    if ((option == "--fighters" && noFighters) || (option == "--vfx" && noVfx))
+        throw std::runtime_error(std::string(option) + " conflicts with its --no-* switch");
     auto& dir = option == "--fighters" ? fighters : option == "--portraits" ? portraits : vfx;
     if (!dir.empty() || i+1 >= argc || !*argv[i+1] || std::string_view(argv[i+1]).starts_with("--"))
         throw std::runtime_error(std::string(option) + " requires one pack directory");
@@ -87,8 +103,10 @@ bool CombatArtwork::parse(int& i, int argc, char** argv)
 
 void CombatArtwork::validate(const std::optional<std::string>& base) const
 {
-    if (base && base->empty() && (!fighters.empty() || !vfx.empty() || !portraits.empty() || extras))
+    if (base && base->empty() && (!fighters.empty() || !vfx.empty() || !portraits.empty() || extras || noFighters || noVfx))
         throw std::runtime_error("--classic cannot be combined with combat artwork");
+    if (noVfx && extras)
+        throw std::runtime_error("--vfx-extras cannot be combined with --no-vfx");
 }
 
 void HdPack::open(const std::string& mod, const std::optional<std::string>& path,
@@ -101,6 +119,8 @@ void HdPack::open(const std::string& mod, const std::optional<std::string>& path
     auto isFightBank = [](const auto& entry) {
         return entry.first.starts_with("fight/") && entry.second > 0;
     };
+    disableFighters = combat.noFighters;
+    disableVfx = combat.noVfx;
     auto mount = [&](Slot slot, std::string dir, bool required) {
         if (!dir.ends_with('/') && !dir.ends_with('\\')) dir += '/';
         HdManifest manifest;
@@ -125,7 +145,10 @@ void HdPack::open(const std::string& mod, const std::optional<std::string>& path
             }
         }
         if (slot == Vfx && !manifest.banks.contains("eft"))
-            throw std::runtime_error("No EFT bank in " + dir);
+        {
+            if (required) throw std::runtime_error("No EFT bank in " + dir);
+            return;
+        }
         if (slot == Portraits && (!manifest.banks.contains("head") || manifest.banks.at("head") <= 0))
         {
             if (required) throw std::runtime_error("No portrait bank in " + dir);
@@ -136,9 +159,9 @@ void HdPack::open(const std::string& mod, const std::optional<std::string>& path
     };
     mount(Base, path.value_or(mod + "hd"), path.has_value());
     if (!combat.fighters.empty()) mount(Fighters, combat.fighters, true);
-    else if (!path && std::ranges::none_of(packs[Base].counts, isFightBank))
-        mount(Fighters, mod + "fighters", false);
+    else if (!combat.noFighters && !path) mount(Fighters, mod + "fighters", false);
     if (!combat.vfx.empty()) mount(Vfx, combat.vfx, true);
+    else if (!combat.noVfx && !path) mount(Vfx, mod + "vfx", false);
     if (!combat.portraits.empty()) mount(Portraits, combat.portraits, true);
     else if (!path && !packs[Base].counts.contains("head")) mount(Portraits, mod + "portraits", false);
     if (combat.extras && !packs[Vfx].counts.contains("eft") && !packs[Base].counts.contains("eft"))
@@ -180,6 +203,7 @@ void HdPack::bind(const std::string& name, const std::vector<int>& ends, const s
         for (const auto& record : it->second)
         {
             if (slot == Fighters && name == "battle" && (record.id < firstStance || record.id >= stanceEnd)) continue;
+            if (disableFighters && name == "battle" && record.id >= firstStance && record.id < stanceEnd) continue;
             if (record.id < 0 || record.source > UINT32_MAX || !validArt(record) || size_t(record.id) >= ends.size()) continue;
             const auto start = record.id ? ends[record.id - 1] : 0;
             const auto finish = ends[record.id];
@@ -188,9 +212,11 @@ void HdPack::bind(const std::string& name, const std::vector<int>& ends, const s
                 group[record.id].hd = &record;
         }
     };
+    if (disableFighters && name.starts_with("fight/")) return;
+    if (disableVfx && name == "eft") return;
     attach(Base);
-    if (name == "battle" || name.starts_with("fight/")) attach(Fighters);
-    if (name == "eft") attach(Vfx);
+    if (!disableFighters && (name == "battle" || name.starts_with("fight/"))) attach(Fighters);
+    if (!disableVfx && name == "eft") attach(Vfx);
     if (name == "head") attach(Portraits);
 }
 
@@ -221,6 +247,12 @@ void HdPack::prefetchWorld(const SpriteGroup& sprites,std::span<const TBuildInfo
     prefetch(tiles,[&](const auto& tile) {
         return size_t(tile.b)<sprites.size() ? sprites[tile.b].hd : nullptr;
     });
+}
+
+void HdPack::prefetchGroup(const SpriteGroup& sprites) const
+{
+    if (!enabled()) return;
+    prefetch(sprites,[](const CachedSprite& sprite) { return sprite.hd; });
 }
 
 namespace
@@ -636,14 +668,14 @@ bool MapPlan::Tile::touchesWorldPatch(SDL_Rect area) const
 
 void MapPlan::queue(TileBatch& batch,const Target& target,Environment* environment,const HdDraw* actor) const
 {
-    const auto& [ground,area,density,clips,blocks,buildings]=target;
+    const auto& [ground,area,density,clips,blocks,buildings,emptyBlock]=target;
     for (const auto& clip : clips)
     {
         if (!clip.w || !clip.h) continue;
         SDL_FillSurfaceRect(ground,&clip,blocks ? 0xff000000 : 0);
         if (blocks)
             for (int y=clip.y;y<clip.y+clip.h;++y)
-                std::fill_n(blocks+y*ground->w+clip.x,clip.w,buildings ? -1 : 0);
+                std::fill_n(blocks+y*ground->w+clip.x,clip.w,buildings ? -1 : emptyBlock);
     }
     if (buildings) SDL_FillSurfaceRect(buildings,nullptr,0);
     SpriteDraw draw;
@@ -690,10 +722,21 @@ void MapPlan::queue(TileBatch& batch,const Target& target,Environment* environme
                 draw.hd=std::move(replacement);
             }
         }
-        paint(tile.building ? buildings : ground);
+        paint(tile.building && buildings ? buildings : ground);
     };
     // The world interleaves its traveller by depth. Scenes have a per-pixel
     // depth mask and composite the traveller against the finished terrain.
+    // Flattened battles (buildings==nullptr && emptyBlock<0) must preserve the
+    // two-plane order (all ground tiles first, then all building tiles) even
+    // when EXPAND_GROUND=0 interleaves them in diagonal traversal order.
+    if (!actor && !buildings && emptyBlock < 0)
+    {
+        for (const auto& tile : draws)
+            if (!tile.building) stamp(tile);
+        for (const auto& tile : draws)
+            if (tile.building) stamp(tile);
+        return;
+    }
     bool inserted=false;
     const auto insert=[&] {
         stamp({actor->sprite,actor->hd,actor->x,actor->y,actor->depth});
@@ -729,6 +772,7 @@ SDL_Rect HdMapCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildi
         const SDL_Rect full{0,0,ground->w,ground->h};
         plan.queue(batch,{ground,area,density,{&full,1},blocks,buildings},environment);
         batch.flush(float(density),float(density));
+        ++surfaceRev;
     }
     if (environment) environment->beginView(view.x-viewport.x,view.y-viewport.y);
     return {(view.x - viewport.x) * density, (view.y - viewport.y) * density, view.w * density, view.h * density};

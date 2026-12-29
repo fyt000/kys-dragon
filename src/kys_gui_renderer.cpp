@@ -111,6 +111,9 @@ void GuiRenderer::presentFrame()
     {
         return;
     }
+#ifdef __EMSCRIPTEN__
+    const double frameStart = emscripten_get_now();
+#endif
     audio.poll();
     if (mapTransitionActive())
     {
@@ -121,6 +124,9 @@ void GuiRenderer::presentFrame()
     }
     if (display.background || view.state.control.location >= 2) animation.camera.reset();
     if (animation.camera.advance(SDL_GetTicks())) requestFrame();
+    if (!display.frameRequested && !display.background && view.state.control.location <= 2 &&
+        !preferences.environment.fixedTime && gui->scrolling && gui->map.active())
+        requestFrame();
     if (!display.frameRequested) return;
     display.frameRequested = false;
     // The outgoing image remains on the display while the destination
@@ -150,7 +156,7 @@ void GuiRenderer::presentFrame()
     SDL_RenderPresent(gui->renderer);
     gui->hd.trim();
 #ifdef __EMSCRIPTEN__
-    EM_ASM({ Module.gamePresented(); });
+    EM_ASM({ Module.gamePresented($0); }, emscripten_get_now() - frameStart);
 #endif
 }
 
@@ -321,7 +327,21 @@ int GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
     draw.blockHeight = draw.terrain ? target->h : heightW;
     if (gui->hd.hasBase() || draw.sprite->hd)
     {
-        if (blocks && !draw.terrain && gui->hd.hasBase())
+        const bool battleScroll = gui->scrolling && view.state.control.location == 2;
+        if (blocks && !draw.terrain && battleScroll)
+        {
+            const auto depthInfo = gui->map.battleDepth();
+            if (depthInfo.blocks)
+            {
+                draw.blocks = depthInfo.blocks;
+                draw.blockScale = depthInfo.scale;
+                draw.blockWidth = depthInfo.width;
+                draw.blockHeight = depthInfo.height;
+                draw.blockX = depthInfo.offset.x;
+                draw.blockY = depthInfo.offset.y;
+            }
+        }
+        else if (blocks && !draw.terrain && gui->hd.hasBase())
         {
             draw.blockScale = gui->terrain.density;
             draw.blockWidth = gui->surfaces().mapGround->w;
@@ -346,7 +366,10 @@ int GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
         {
             const auto& art = alternate ? *alternate : *draw.sprite->hd;
             if (preferences.environment.battles() && art.feet)
-                gui->environment.fighter(draw, *art.feet);
+            {
+                if (battleScroll) gui->map.addBattleFighter(draw, *art.feet);
+                else gui->environment.fighter(draw, *art.feet);
+            }
             if (&pictures == &gui->eSprites && preferences.combat.extras && art.accent)
                 draw.accent = &*art.accent;
         }
@@ -780,9 +803,12 @@ void GuiRenderer::prepareBattleAssets(const BattleStartedEvent& started)
             const auto path = std::format("{}fight/fight{:03d}", view.content.appPath, head);
             gui->fSprites[head] = loadSprites(path + ".idx", path + ".grp", gui->palette, &gui->hd, "fight/" + std::to_string(head));
         }
+        gui->hd.prefetchGroup(gui->fSprites[head]);
     }
     for (size_t i=0; i<used.size(); ++i)
         if (!used[i]) gui->fSprites[i].clear();
+    ensureEffects();
+    gui->hd.prefetchGroup(gui->eSprites);
 }
 
 void GuiRenderer::initializeWindow()
@@ -907,7 +933,7 @@ void GuiRenderer::updateEnvironment(std::string notice)
 
 Weather GuiRenderer::currentWeather() const
 {
-    return gui->scrolling && view.state.control.location<2 ? gui->map.weather() : gui->environment.weather();
+    return gui->scrolling && view.state.control.location<=2 ? gui->map.weather() : gui->environment.weather();
 }
 
 void GuiRenderer::loadVirtualKeys()
@@ -2027,22 +2053,24 @@ void GuiRenderer::loadScenePart(int x1, int y1)
     blitTerrain(x1, y1, false);
 }
 
-void GuiRenderer::blitTerrain(int x, int y, bool battle, bool buildings)
+void GuiRenderer::blitTerrain(int x, int y, bool battle, bool buildings, bool needEnv)
 {
     SDL_Rect src = { x, y, screenWidth(), screenHeight() };
     SDL_Rect dst = { 0, 0, src.w, src.h };
     auto& surfaces = gui->surfaces();
     int density = 1;
+    uint64_t cacheKey = 0;
     if (gui->hd.hasBase())
     {
         src = gui->terrain.render(gui->hd, surfaces.mapGround, battle ? surfaces.mapBuildings.get() : nullptr,
             gui->blockImg.data(), gui->aCol, src, gui->imageWidth / 2, preferences.centerY + 9,
-            (!battle || preferences.environment.battles()) && gui->environment.active() ? &gui->environment : nullptr);
+            needEnv && (!battle || preferences.environment.battles()) && gui->environment.active() ? &gui->environment : nullptr);
         density = gui->terrain.density;
+        cacheKey = gui->terrain.surfaceRevision();
     }
     gui->blockScreen.x = src.x / density;
     gui->blockScreen.y = src.y / density;
-    gui->presenter.blitScaled(buildings ? surfaces.mapBuildings.get() : surfaces.mapGround.get(), &src, surfaces.screen, &dst, gui->hd.hasBase());
+    gui->presenter.blitScaled(buildings ? surfaces.mapBuildings.get() : surfaces.mapGround.get(), &src, surfaces.screen, &dst, gui->hd.hasBase(), cacheKey);
 }
 
 // ---- 战场绘制 ----
@@ -2222,13 +2250,29 @@ void GuiRenderer::loadBfieldPart(int cx, int cy, int noBuild)
 {
     battleCamera.x = cx;
     battleCamera.y = cy;
+    gui->scrolling = false;
     if (!gui->surfaces().mapGround || !gui->surfaces().screen)
     {
         return;
     }
+    if (noBuild == 0 && gui->renderer && !preferences.bigPngTile &&
+        gui->hd.hasBase() && preferences.environment.battles() && gui->environment.active())
+    {
+        const int w = screenWidth(), h = screenHeight();
+        int width = preferences.resolutionX, height = preferences.resolutionY;
+        SDL_GetRenderOutputSize(gui->renderer, &width, &height);
+        const int density = mapScale(width, height, w, h);
+        gui->presenter.clear(gui->surfaces().screen);
+        gui->hd.setDensity(density);
+        gui->scrolling = gui->map.drawBattle(gui->terrain, gui->wSprites, gui->hd, gui->environment,
+            preferences.environment, gui->presenter, {gui->imageWidth / 2, preferences.centerY + 9},
+            gui->aCol, cx, cy, w, h, density);
+        gui->hd.setDensity(gui->terrain.density);
+        if (gui->scrolling) return;
+    }
     TPosition lt = calLtPosOnImageByCenter(cx, cy);
     gui->presenter.clear(gui->surfaces().screen);
-    blitTerrain(lt.x, lt.y, true);
+    blitTerrain(lt.x, lt.y, true, false, noBuild == 0);
     if (noBuild == 0)
     {
         loadBFieldPart2(lt.x, lt.y, 0);
@@ -2245,7 +2289,7 @@ void GuiRenderer::loadBFieldPart2(int x, int y, int alpha)
         return;
     }
     SDL_SetSurfaceAlphaMod(gui->surfaces().mapBuildings, 255 - alpha * 255 / 100);
-    blitTerrain(x, y, true, true);
+    blitTerrain(x, y, true, true, alpha == 0);
 }
 
 void GuiRenderer::drawBattleCursor(const GuiBattleAim& request, int aimX, int aimY)

@@ -7,7 +7,7 @@
 
 namespace kysppc
 {
-enum class MapKind { World, Scene };
+enum class MapKind { World, Scene, Battle };
 enum class Weather { Auto, Clear, Rain, Snow, Mist, Dust };
 enum class Sunlight { Golden, Day, Night, Cycle };
 
@@ -70,8 +70,9 @@ public:
     // surface clip and deposit its particles once, after the last strip.
     Weather shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas,
                      const EnvironmentOptions& settings, SDL_Surface* source=nullptr, const SDL_Rect* strip=nullptr);
-    void shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
-                    const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor);
+    SDL_Rect shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
+                        const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor);
+    bool hasReflections(SDL_Rect area) const;
     void paletteChanged();
     SDL_Surface* worldBackdrop(int width, int height) const;
     bool finishMap(const WorldCoast* coast=nullptr,int lines=0);
@@ -85,6 +86,11 @@ public:
     SDL_Rect sceneColorBounds(const CachedSprite& sprite,const HdSample& image,int x,int y,int layer) const;
     void player(const SpriteDraw& draw);
     void fighter(SpriteDraw& draw, std::span<const std::array<float,2>> feet);
+    bool hasFighters() const;
+    void clearFighters();
+    std::vector<SDL_Rect> fighterBounds(SDL_Rect viewport) const;
+    void paintContacts(SDL_Surface* target, float sx, float sy, const EnvironmentOptions& settings,
+                       SDL_Rect clip, SDL_Point offset = {});
     void paint(SDL_Surface* target, float sx, float sy);
     Weather weather() const;
 private:

@@ -402,9 +402,10 @@ class ReplayTests(unittest.TestCase):
     def test_incompatible_capture_options(self):
         for i,args in enumerate((["--classic","--fighters","missing"],["--vfx","--motion"],
                                  ["--fighters","a","--fighters","b"],["--no-biomes","--biomes","folder"],
+                                 ["--no-fighters","--fighters","a"],["--no-vfx","--vfx","a"],
                                  ["--battle-biomes","--no-battle-biomes"],["--biomes","--light","cycle"],
                                  ["--benchmark-route","--motion"],["--benchmark-route","--battle-views"],
-                                 ["--classic","--vfx-extras"])):
+                                 ["--classic","--vfx-extras"],["--classic","--no-fighters"])):
             self.invoke("--capture",self.root/str(i),*args,commands=self.actions[:1],expected=1)
 
     @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
@@ -416,11 +417,14 @@ class ReplayTests(unittest.TestCase):
                   "--battle-biomes","--weather","clear","--at-ms","1250"]
         baseline,_ = self.invoke("--record",self.record,commands=self.actions)
         keys = ["stock","fighters","eft","extras","repeat"]
-        layers = [[],["--fighters",FIGHTERS],["--vfx",VFX],["--vfx-extras"],[]]
+        layers = [["--no-fighters","--no-vfx"],
+                  ["--fighters",FIGHTERS,"--no-vfx"],
+                  ["--fighters",FIGHTERS,"--vfx",VFX],
+                  ["--fighters",FIGHTERS,"--vfx",VFX,"--vfx-extras"],
+                  ["--fighters",FIGHTERS,"--vfx",VFX,"--vfx-extras"]]
         logs = []
         for tag,layer in zip(keys,layers):
-            common.extend(layer)
-            out,_ = self.invoke("--verify",self.record,"--capture",self.root/tag,*common)
+            out,_ = self.invoke("--verify",self.record,"--capture",self.root/tag,*common,*layer)
             self.assertEqual(out,[dict(verified=True,steps=len(baseline))])
             logs.append((self.root/tag/"frames.jsonl").read_bytes())
         self.assertEqual(len(set(logs)),1)
@@ -463,7 +467,7 @@ class ReplayTests(unittest.TestCase):
         # No default terrain pack. A fighter-only install must retain the
         # original map projection, palette and block-coordinate system.
         mod = self.root/"classic"
-        shutil.copytree(GAME,mod,ignore=shutil.ignore_patterns("hd","fighters","*.kys-save"))
+        shutil.copytree(GAME,mod,ignore=shutil.ignore_patterns("hd","fighters","vfx","*.kys-save"))
         captures = []
         for tag,flags in (("original",[]),("cast",["--fighters",FIGHTERS]),("fx",["--vfx",VFX])):
             dest = self.root/tag

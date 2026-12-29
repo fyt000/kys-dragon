@@ -23,11 +23,15 @@ function saveSlot(file, slot) {
   return Buffer.from(JSON.stringify({ game, files: selected }));
 }
 
-function intervals(samples) {
-  const dt = samples.slice(1).map((v, i) => v - samples[i]).sort((a,b) => a-b);
-  if (!dt.length) throw new Error('Too few frames to measure');
-  const p = q => Number(dt[Math.ceil(q * dt.length) - 1].toFixed(2));
+function percentiles(samples) {
+  const s = samples.slice().sort((a,b) => a-b);
+  if (!s.length) throw new Error('Too few frames to measure');
+  const p = q => Number(s[Math.ceil(q * s.length) - 1].toFixed(2));
   return { median: p(.5), p95: p(.95), p99: p(.99), max: p(1) };
+}
+
+function intervals(samples) {
+  return percentiles(samples.slice(1).map((v, i) => v - samples[i]));
 }
 
 async function main() {
@@ -75,7 +79,7 @@ async function main() {
       const gl = Module.canvas.getContext('webgl2') || Module.canvas.getContext('webgl');
       if (!gl) throw new Error('Expected the SDL WebGL renderer');
       const ext = gl.getExtension('WEBGL_debug_renderer_info');
-      const state = window.walk = { presented:[], departure:[], raf:[], strips:0, panWidths:{}, bytes:0, active:false };
+      const state = window.walk = { presented:[], departure:[], work:[], departureWork:[], raf:[], strips:0, panWidths:{}, bytes:0, active:false };
       const upload = gl.texSubImage2D;
       gl.texSubImage2D = function(...args) {
         const [, , , , w,h] = args;
@@ -94,10 +98,15 @@ async function main() {
         return upload.apply(this,args);
       };
       const present = Module.gamePresented;
-      Module.gamePresented = function(...args) {
-        if (state.active) state.presented.push(performance.now());
-        else if (state.departedAt) state.departure.push(performance.now());
-        return present.apply(this,args);
+      Module.gamePresented = function(workMs, ...args) {
+        if (state.active) {
+          state.presented.push(performance.now());
+          if (typeof workMs === 'number') state.work.push(workMs);
+        } else if (state.departedAt) {
+          state.departure.push(performance.now());
+          if (typeof workMs === 'number') state.departureWork.push(workMs);
+        }
+        return present.call(this, workMs, ...args);
       };
       const frame = t => { if (state.active) state.raf.push(t); requestAnimationFrame(frame); };
       requestAnimationFrame(frame);
@@ -157,10 +166,12 @@ async function main() {
       firstRoundTrip:{
         elapsedMs:Math.round(result.firstTripMs), frames:result.departure.length,
         firstPresentMs:result.departure.length ? +(result.departure[0]-result.departedAt).toFixed(2) : null,
-        presentIntervalMs:result.departure.length>1 ? intervals(result.departure) : null
+        presentIntervalMs:result.departure.length>1 ? intervals(result.departure) : null,
+        frameWorkMs:result.departureWork.length ? percentiles(result.departureWork) : null
       },
       panWidthTexels:Number(widths[0]), elapsedMs:Math.round(result.elapsed), frames:result.presented.length,
       presentedPerSecond:perSecond(result.presented.length), presentIntervalMs:intervals(result.presented),
+      frameWorkMs:result.work.length ? percentiles(result.work) : null,
       animationFrameMs:intervals(result.raf), panStripsPerSecond:perSecond(result.strips),
       textureMBPerSecond:perSecond(result.bytes/1e6), resourceRequests:result.resources },null,2));
   } finally {

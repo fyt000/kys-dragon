@@ -518,7 +518,7 @@ static void paintAccent(const SpriteDraw& d, SDL_Surface* target, SDL_Rect clip,
     }
 }
 
-void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float sy)
+void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float sy, bool transparentTarget)
 {
     if (target && draw.hd.image)
     {
@@ -599,6 +599,13 @@ void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float 
                 auto* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(target->pixels) + yy * target->pitch);
                 for (int xx = std::max(clip.x, int(std::round(x * sx))); xx < std::min(clip.x + clip.w, int(std::round((x + 1) * sx))); ++xx)
                 {
+                    if (transparentTarget)
+                    {
+                        const int finalAlpha = (alpha > 0 && alpha <= 100) ? opacity * (100 - alpha) / 100 : opacity;
+                        const uint32_t color = (uint32_t(finalAlpha) << 24) | (r << 16) | (g << 8) | b;
+                        row[xx] = over(color, row[xx], finalAlpha);
+                        continue;
+                    }
                     uint32_t color = 0xff000000u | (r << 16) | (g << 8) | b;
                     if (alpha > 0 && alpha <= 100)
                     {

@@ -74,6 +74,7 @@ struct Source
     HdMapCache* scene{};
     TPosition origin{};
     const uint8_t* palette{};
+    bool battle{};
 };
 
 bool inside(SDL_Rect bounds,SDL_Rect r,int x,int y)
@@ -226,16 +227,17 @@ struct Raster
         // Only the inner rectangle of a traveller pass needs color. On a
         // scrolling world page preserve a matching overlap. Scene depth is
         // generated from the same stamps as the ground, one row at a time.
-        const bool scene=kind==MapKind::Scene;
-        if (scene) blocks.resize(size_t(surface->w)*surface->h);
-        auto* depth=scene ? blocks.data() : nullptr;
+        const bool hasBlocks=kind!=MapKind::World;
+        if (hasBlocks) blocks.resize(size_t(surface->w)*surface->h);
+        auto* depth=hasBlocks ? blocks.data() : nullptr;
         pending=actor ? MapDamage(patch) :
             exposed(surface,depth,light,prepared.get(),page,scale,pending,painted);
         painted=0;
         light.beginMapArea(area,settings,kind,!actor);
         batch.discard();
         prepared.reset();
-        page.queue(batch,{surface,area,scale,pending.clips(),depth},&light,actor);
+        page.queue(batch,{surface,area,scale,pending.clips(),depth,nullptr,
+                          kind==MapKind::Battle ? int16_t(-1) : int16_t(0)},&light,actor);
     }
 };
 
@@ -251,6 +253,16 @@ struct Underlay
 
     void copy(const Raster& src,SDL_Rect page,int scale,MapKind kind)
     {
+        if (kind==MapKind::Battle)
+        {
+            // Battles need the full page depth mask (fighters can stand anywhere
+            // in the arena) and material grid for contacts, never the unlit RGB.
+            bounds=page;
+            surface.reset();
+            blocks=src.blocks;
+            light.copyMapArea(src.light,bounds);
+            return;
+        }
         const bool scene=kind==MapKind::Scene;
         const int w=padX+(scene ? 112 : 88), h=padY+(scene ? 144 : 88);
         bounds={page.x+page.w/2-w,page.y+page.h/2-h,2*w,2*h};
@@ -302,16 +314,16 @@ struct MapScroll::Impl
     Raster background,patch;
     Underlay underlays[2];
     int back{};
-    bool relight{},publishedTerrain{};
+    bool relight{},publishedTerrain{},underlayReady{},nextBaked{};
     Frame front, next, parkedWorld;
     MapKind kind{};
     uint64_t layout{};
     int scale{}, parkedScale{};
     uint64_t submitted{}, lastDraw{}, lastMove{}, motion{};
-    SDL_Rect lastView{};
+    SDL_Rect lastView{}, battleView{};
     enum class Stage { Queue, Color, Material, Filter, Light };
     Stage stage{};
-    int row{};
+    int row{}, stageWaits{};
     std::atomic<bool> obsolete{};
     int reserve=4;
     PageTurns walk;
@@ -334,7 +346,7 @@ struct MapScroll::Impl
 
     void select(const Source& source,const Environment& kit,int density,SDL_Rect view)
     {
-        const auto mode=source.scene ? MapKind::Scene : MapKind::World;
+        const auto mode=source.battle ? MapKind::Battle : source.scene ? MapKind::Scene : MapKind::World;
         const auto revision=source.scene ? source.scene->layoutRevision() : 0;
         const auto fits=[&](const Frame& frame,int k) {
             return k==density && frame.view.w==view.w && frame.view.h==view.h;
@@ -346,10 +358,12 @@ struct MapScroll::Impl
             pending.advance(true,true,[](bool) { return true; });
             next.page.reset();
             next.coast.reset();
+            nextBaked=false;
+            stageWaits=0;
         }
         // Save just the last lit world page for the return trip. There is
         // still only one active raster job and one lookahead decoder.
-        if (kind==MapKind::World && mode==MapKind::Scene)
+        if (kind==MapKind::World && mode!=MapKind::World)
         {
             parkedWorld=std::move(front);
             parkedScale=scale;
@@ -390,6 +404,8 @@ struct MapScroll::Impl
         publishedTerrain=true;
         next.page.reset();
         next.coast.reset();
+        nextBaked=false;
+        stageWaits=0;
     }
 
     // Only the owner of the matching unlit raster can grow a frame.
@@ -425,18 +441,20 @@ struct MapScroll::Impl
         const auto elapsed=[&] { return SDL_GetTicksNS()-frameStart; };
         // On one thread leave time for the measured actor pass, SDL
         // upload and input. A worker never reads the foreground estimate.
-        const uint64_t budget=drain ? 0 : 14'000'000-std::clamp<uint64_t>(foreground,2'000'000,10'000'000);
+        const uint64_t budget=drain ? 0 : 10'000'000-std::clamp<uint64_t>(foreground,2'000'000,7'000'000);
         const auto yield=[&](uint64_t margin=0) { return !drain && elapsed()+margin>=budget; };
         // A previous slice may have finished or new art may have been
         // decoded during this same frame. Share one budget across both.
-        if (stage==Stage::Queue && yield(3'000'000)) return false;
+        const bool isRelight=stage==Stage::Queue && publishedTerrain &&
+                             background.prepared==next.page && background.light.reusableMap(next.settings);
+        if (stage==Stage::Queue && yield(isRelight ? 1'500'000 : 2'500'000)) return false;
         if (obsolete.load(std::memory_order_relaxed)) return true;
         if (stage==Stage::Queue)
         {
             // A change of sun direction can rebuild the very same layout.
             // A cancelled rebuild may have finished filtering, but its new
             // shadow receivers do not belong to the published actor crop.
-            relight=publishedTerrain && background.prepared==next.page && background.light.reusableMap(next.settings);
+            relight=isRelight;
             if (!relight)
             {
                 publishedTerrain=false;
@@ -455,29 +473,29 @@ struct MapScroll::Impl
             {
                 if (obsolete.load(std::memory_order_relaxed)) return true;
                 if (yield()) return false;
-                const int end=drain ? height : std::min(row+64,height);
+                const int end=drain ? height : std::min(row+32,height);
                 background.batch.flushRows(float(scale),float(scale),row,end);
                 row=end;
                 background.painted=end;
             }
             row=0;
             stage=Stage::Material;
-            if (yield(1'000'000)) return false;
+            if (yield(500'000)) return false;
         }
         if (stage==Stage::Material)
         {
-            while (!background.light.rasterMapRows(drain ? 160 : 32))
+            while (!background.light.rasterMapRows(drain ? 160 : 24))
             {
                 if (obsolete.load(std::memory_order_relaxed)) return true;
-                if (yield(1'000'000)) return false;
+                if (yield(500'000)) return false;
             }
             stage=Stage::Filter;
-            if (yield(1'000'000)) return false;
+            if (yield(500'000)) return false;
         }
         if (stage==Stage::Filter)
         {
             if (obsolete.load(std::memory_order_relaxed)) return true;
-            while (!background.light.finishMap(nullptr,drain ? 0 : 96))
+            while (!background.light.finishMap(nullptr,drain ? 0 : 32))
             {
                 if (obsolete.load(std::memory_order_relaxed)) return true;
                 if (yield()) return false;
@@ -485,12 +503,14 @@ struct MapScroll::Impl
             stage=Stage::Light;
             if (yield(500'000)) return false;
         }
-        if (!row)
+        if (!underlayReady)
         {
             if (obsolete.load(std::memory_order_relaxed)) return true;
             background.light.beginView(0,0);
             if (!relight) underlays[back].copy(background,page.bounds,scale,kind);
             if (kind==MapKind::World) next.coast=background.light.worldCoast();
+            underlayReady=true;
+            if (!relight && yield(500'000)) return false;
         }
         auto* src=background.surface.get();
         allocate(next.pixels,src->w,src->h);
@@ -501,7 +521,7 @@ struct MapScroll::Impl
             // Check between strips on every job. A reversal can invalidate
             // a terrain shift just as easily as an in-place relight.
             if (obsolete.load(std::memory_order_relaxed)) return true;
-            const int rows=drain ? 256 : 32;
+            const int rows=drain ? 256 : 16;
             const SDL_Rect clip{area.x,area.y+row,area.w,std::min(rows,area.h-row)};
             // Resolve automatic weather once for this page. Every later
             // slice and the foreground use the very same weather.
@@ -514,8 +534,8 @@ struct MapScroll::Impl
         return true;
     }
 
-    bool prepare(const Source& source,const EnvironmentOptions& settings, SDL_Rect view, int cx, int cy,
-                 bool backgroundJobs)
+    bool prepare(const Source& source,const EnvironmentOptions& settings,const Presenter& presenter,
+                 SDL_Rect view, int cx, int cy, bool backgroundJobs)
     {
         const auto frameStart=SDL_GetTicksNS(), now=frameStart/1'000'000;
         // A sliced bake spans several draw calls. Only a gap between actual
@@ -535,6 +555,11 @@ struct MapScroll::Impl
         const auto centered=[&](const Layout& page) {
             return anchor && page.x==anchor->x && page.y==anchor->y;
         };
+        const auto extended=(!settings.fixedTime && anchor && moving && front.page && centered(*front.page))
+            ? walk.extend(cx,cy,2*vy-vx,2*vy+vx,padX/18) : std::nullopt;
+        const auto isExtended=[&](const Layout& page) {
+            return extended && page.x==extended->x && page.y==extended->y;
+        };
         const auto leaving=[&] {
             if (!front.page) return true;
             if (anchor && !centered(*front.page)) return true;
@@ -545,8 +570,17 @@ struct MapScroll::Impl
             // to either edge, be ready to walk beyond the previous turn.
             // Let in-place work finish first, or repeated turns on slow
             // machines can prevent every lighting update from completing.
-            if (anchor && next.page && centered(*next.page)) return !front.page->contains(view);
-            const int steps=anchor ? 3 : reserve;
+            if (anchor && next.page && (centered(*next.page) || isExtended(*next.page)))
+            {
+                if (extended && !isExtended(*next.page))
+                {
+                    const int warn=std::min(padX/18-2,std::max(3,reserve/2));
+                    if ((vx && (vx>0 ? dx : -dx)>=padX-18*warn) ||
+                        (vy && (vy>0 ? dy : -dy)>=padY-9*warn)) return true;
+                }
+                return !front.page->contains(view);
+            }
+            const int steps=extended ? std::min(padX/18-1,std::max(3,reserve-2)) : (anchor ? 3 : reserve);
             return !front.page->contains(view) || (vx && (vx>0 ? dx : -dx)>=padX-18*steps) ||
                    (vy && (vy>0 ? dy : -dy)>=padY-9*steps);
         };
@@ -576,28 +610,45 @@ struct MapScroll::Impl
             // immediate turn can still use it without a synchronous bake.
             const bool hold=reserve==10 && !needed && moving && !SDL_RectsEqual(&to,&from);
             // Hold a speculative extension until we actually leave the
-            // shared page. A turn within its bounds keeps the same centre.
-            const bool extending=!needed && centered(*front.page) && !centered(*next.page);
+            // shared page. A small extension that still covers the opposite
+            // turn publishes at the last covered step so both ends stay covered.
+            const bool edgeReach=isExtended(*next.page) && moving && !front.page->contains(view,18,9);
+            const bool extending=!needed && !edgeReach && centered(*front.page) && !centered(*next.page);
             const bool early=extending ||
                 (!needed && !anchor && (hold || offset(to)>offset(from)) && !settings.fixedTime);
             // Ambient scene animation can replace the layout object while
             // covering the same area. It still cannot extend a pan.
             if ((!covered && !ahead) || (SDL_RectsEqual(&to,&from) && leaving()) ||
-                (!needed && (anchor && !extending ? !centered(*next.page) : reversed)) ||
+                (!needed && (anchor && !extending && !isExtended(*next.page) ? !centered(*next.page) : reversed)) ||
                 (early && !moving && now-submitted>=150))
                 obsolete.store(true,std::memory_order_relaxed);
             const bool discard=obsolete.load(std::memory_order_relaxed);
             if (!pending.advance(needed,discard,render)) return true;
+            if (!discard) nextBaked=true;
             if (!discard && (!covered || early)) return true;
+            // On a moved page, only hold back for incremental GPU staging while
+            // the current page still has comfortable margin to avoid delaying
+            // the next prediction on long walks. Bound the wait so a stalled or
+            // failed staging upload can never prevent publication.
+            const bool canHoldStage=SDL_RectsEqual(&to,&from) || front.page->contains(view,54,27);
+            if (!discard && !needed && canHoldStage && !settings.fixedTime &&
+                stageWaits<12 && presenter.canStagePage(next.revision) && !presenter.pageStaged(next.revision))
+            {
+                ++stageWaits;
+                return true;
+            }
             if (!discard)
             {
                 if (next.page!=front.page) setReserve(settings.fixedTime.has_value());
                 publish();
+                if (!settings.fixedTime && front.contains(view)) return true;
             }
             else
             {
                 next.page.reset();
                 next.coast.reset();
+                nextBaked=false;
+                stageWaits=0;
             }
         }
         extend(view);
@@ -607,10 +658,29 @@ struct MapScroll::Impl
         const bool animated=source.scene && front.page && front.sceneRevision!=sceneRevision;
         const bool wait=settings.fixedTime || now<submitted+32 || now<=finished;
         if (!preload && !animated && wait) return true;
+        bool shifted=false;
         if (anchor && preload && visible && !centered(*front.page))
         {
             cx=anchor->x;
             cy=anchor->y;
+        }
+        else if (visible && extended && (preload || animated || !wait))
+        {
+            const auto& b=front.page->bounds;
+            const int dx=view.x-b.x-padX, dy=view.y-b.y-padY;
+            const int steps=std::min(padX/18-1,std::max(3,reserve-2));
+            if (preload || (vx && (vx>0 ? dx : -dx)>=padX-18*steps) ||
+                (vy && (vy>0 ? dy : -dy)>=padY-9*steps))
+            {
+                cx=extended->x;
+                cy=extended->y;
+                shifted=true;
+            }
+            else if (animated && !preload)
+            {
+                cx=front.page->x;
+                cy=front.page->y;
+            }
         }
         else if (visible && preload)
         {
@@ -633,7 +703,7 @@ struct MapScroll::Impl
             cx=front.page->x;
             cy=front.page->y;
         }
-        next.page=preload || animated ? collect(source,cx,cy,view.w,view.h) : front.page;
+        next.page=preload || animated || shifted ? collect(source,cx,cy,view.w,view.h) : front.page;
         if (!next.page) return false;
         // Do not give the unlit raster to a prediction while the path to
         // it still has a hole. A long prediction starts ten steps ahead,
@@ -672,11 +742,12 @@ struct MapScroll::Impl
         next.revision=++revision;
         next.view=view;
         next.lit=next.page->bounds;
-        if (!settings.fixedTime && !moving && (!preload || !visible))
+        if (!settings.fixedTime && !moving && !visible)
         {
-            // Show the first crop promptly, then use the measured cost
-            // to leave enough headroom for the next walking prediction.
-            const int steps=visible ? std::min(reserve,padX/18) : 2;
+            // Show the initial crop promptly; subsequent stationary passes
+            // light the full padded page asynchronously so departure never
+            // stalls on a synchronous margin extension.
+            constexpr int steps=2;
             const int x=steps*18,y=steps*9;
             const SDL_Rect close{view.x-x,view.y-y,view.w+2*x,view.h+2*y};
             SDL_GetRectIntersection(&next.page->bounds,&close,&next.lit);
@@ -687,6 +758,9 @@ struct MapScroll::Impl
         submitted=now;
         stage=Stage::Queue;
         row=0;
+        stageWaits=0;
+        underlayReady=false;
+        nextBaked=false;
         obsolete.store(false,std::memory_order_relaxed);
         if (visible)
         {
@@ -780,8 +854,13 @@ struct MapScroll::Impl
         const auto& h=actor.hd;
         const int w=h.source.w/h.scale, height=h.source.h/h.scale;
         const int shadow=Environment::shadowReach(front.settings,height,kind);
+        const auto& terrain=underlays[1-back];
+        const SDL_Rect reflectArea{actor.x-h.x-8,actor.y-h.y+height/2,w+16,height+height/2+8};
+        const bool reflect=front.settings.reflections &&
+            (!terrain.contains(reflectArea) || terrain.light.hasReflections(reflectArea));
+        const int reachY=reflect ? 2*height : height+(3*height+7)/8;
         const SDL_Rect dirty{actor.x-h.x+std::min(0,shadow)-8,actor.y-h.y-8,
-                             w+std::abs(shadow)+16,2*height+16};
+                             w+std::abs(shadow)+16,reachY+16};
         SDL_Rect visible,clip;
         if (!SDL_GetRectIntersection(&dirty,&view,&visible)) return false;
         const auto& settings=front.settings;
@@ -792,11 +871,19 @@ struct MapScroll::Impl
         const auto& b=front.page->bounds;
         auto& light=patch.light;
         SDL_SetSurfaceClipRect(pixels,&clip);
-        light.shadePatch(pixels,scale,front.view,b,settings,landscape,actor);
+        const SDL_Rect active=light.shadePatch(pixels,scale,front.view,b,settings,landscape,actor);
         SDL_SetSurfaceClipRect(pixels,nullptr);
         const SDL_Rect src{(view.x-b.x)*scale,(view.y-b.y)*scale,view.w*scale,view.h*scale};
-        const SDL_Rect dst{(visible.x-view.x)*scale,(visible.y-view.y)*scale,clip.w,clip.h};
-        presenter.mapPage(front.pixels,src,pixels,clip,dst,front.revision);
+        const SDL_Rect dst{(visible.x-view.x)*scale+(active.x-clip.x),
+                           (visible.y-view.y)*scale+(active.y-clip.y),
+                           active.w,active.h};
+        presenter.mapPage(front.pixels,src,pixels,active,dst,front.revision);
+        if (next.page && nextBaked && next.pixels && next.contains(view) && presenter.canStagePage(next.revision))
+        {
+            const auto& nb=next.page->bounds;
+            const SDL_Rect nextSrc{(view.x-nb.x)*scale,(view.y-nb.y)*scale,view.w*scale,view.h*scale};
+            presenter.stageMapPage(next.pixels,nextSrc,next.revision);
+        }
         return true;
     }
 
@@ -819,11 +906,36 @@ struct MapScroll::Impl
         player.y-=elevation;
         select(source,environment,density,view);
         const auto start=SDL_GetTicksNS();
-        if (!prepare(source,settings,view,cx,cy,backgroundJobs)) return false;
+        if (!prepare(source,settings,presenter,view,cx,cy,backgroundJobs)) return false;
         const auto beforeActor=SDL_GetTicksNS();
         if (!draw(presenter,view,player)) return false;
         foreground=(foreground*3+std::min<uint64_t>(SDL_GetTicksNS()-beforeActor,16'000'000))/4;
         if (source.world) lookahead.advance(source.art,backgroundJobs,SDL_GetTicksNS()-start<4'000'000);
+        return true;
+    }
+
+    bool renderBattle(const Source& source,const Environment& environment,const EnvironmentOptions& settings,
+                      Presenter& presenter,int cx,int cy,int width,int height,int density,bool backgroundJobs)
+    {
+        if (!environment.active() || width<512 || height<288) return false;
+        const int px=(cy-cx)*18, py=(cx+cy)*9;
+        const SDL_Rect view{px-width/2,py-height/2,width,height};
+        select(source,environment,density,view);
+        if (!prepare(source,settings,presenter,view,cx,cy,backgroundJobs)) return false;
+        const auto& b=front.page->bounds;
+        auto& terrain=underlays[1-back];
+        terrain.light.beginView(view.x-terrain.bounds.x,view.y-terrain.bounds.y);
+        terrain.light.clearFighters();
+        battleView=view;
+        const SDL_Rect src{(view.x-b.x)*scale,(view.y-b.y)*scale,view.w*scale,view.h*scale};
+        presenter.mapPage(front.pixels,src,nullptr,{},{},front.revision);
+        presenter.setBattleContacts(&terrain.light,front.settings,scale);
+        if (next.page && nextBaked && next.pixels && next.contains(view) && presenter.canStagePage(next.revision))
+        {
+            const auto& nb=next.page->bounds;
+            const SDL_Rect nextSrc{(view.x-nb.x)*scale,(view.y-nb.y)*scale,view.w*scale,view.h*scale};
+            presenter.stageMapPage(next.pixels,nextSrc,next.revision);
+        }
         return true;
     }
 };
@@ -835,6 +947,14 @@ Weather MapScroll::weather() const
 {
     if (impl && impl->front.page) return impl->front.settings.weather;
     return Weather::Auto;
+}
+
+bool MapScroll::active() const
+{
+    if (!impl || !impl->front.page) return false;
+    if (impl->next.page) return true;
+    const auto now=SDL_GetTicks();
+    return impl->lastMove && now>=impl->lastMove && now-impl->lastMove<100;
 }
 
 bool MapScroll::drawWorld(const GameContent& content,const SpriteGroup& sprites,HdPack& art,
@@ -857,6 +977,32 @@ bool MapScroll::drawScene(HdMapCache& terrain,const SpriteGroup& sprites,HdPack&
     if (!impl) impl=std::make_unique<Impl>();
     return impl->render({art,sprites,nullptr,&terrain,origin,palette},environment,settings,presenter,
                         cx,cy,actor,depth,elevation,shift,width,height,scale,backgroundJobs);
+}
+
+bool MapScroll::drawBattle(HdMapCache& terrain,const SpriteGroup& sprites,HdPack& art,
+                           const Environment& environment,const EnvironmentOptions& settings,
+                           Presenter& presenter,TPosition origin,const uint8_t* palette,
+                           int cx,int cy,int width,int height,int scale)
+{
+    if (unsigned(cx)>=64 || unsigned(cy)>=64) return false;
+    if (!impl) impl=std::make_unique<Impl>();
+    return impl->renderBattle({art,sprites,nullptr,&terrain,origin,palette,true},environment,settings,presenter,
+                              cx,cy,width,height,scale,backgroundJobs);
+}
+
+MapScroll::BattleDepth MapScroll::battleDepth() const
+{
+    if (!impl || impl->kind!=MapKind::Battle || !impl->front.page) return {};
+    const auto& terrain=impl->underlays[1-impl->back];
+    if (terrain.blocks.empty()) return {};
+    return {terrain.blocks.data(),terrain.bounds.w*impl->scale,terrain.bounds.h*impl->scale,impl->scale,
+            {impl->battleView.x-terrain.bounds.x,impl->battleView.y-terrain.bounds.y}};
+}
+
+void MapScroll::addBattleFighter(SpriteDraw& draw, std::span<const std::array<float,2>> feet)
+{
+    if (!impl || impl->kind!=MapKind::Battle || !impl->front.page) return;
+    impl->underlays[1-impl->back].light.fighter(draw, feet);
 }
 
 int sceneActorAlpha(int x,int foot,int depth,const int16_t* blocks,int w,int h,int scale)

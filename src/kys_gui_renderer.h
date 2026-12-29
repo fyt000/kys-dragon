@@ -177,7 +177,7 @@ private:
     void drawWorldTiles();
     void drawWorldLabels();
     TPosition battleCamera{};
-    void blitTerrain(int x, int y, bool battle, bool buildings = false);
+    void blitTerrain(int x, int y, bool battle, bool buildings = false, bool needEnv = true);
     void ensureTerrainResolution();
     SDL_Surface* loosePortrait(int num);
     GuiDisplayState& display;

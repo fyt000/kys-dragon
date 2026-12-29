@@ -16,10 +16,11 @@ struct CombatArtwork
 {
     std::string fighters, vfx;
     bool extras = false;
+    bool noFighters = false, noVfx = false;
     std::string portraits;
     bool parse(int& index, int argc, char** argv);
     void validate(const std::optional<std::string>& base) const;
-    static constexpr const char* usage = "[--fighters DIRECTORY] [--vfx DIRECTORY] [--vfx-extras] [--portraits DIRECTORY]";
+    static constexpr const char* usage = "[--fighters DIRECTORY | --no-fighters] [--vfx DIRECTORY | --no-vfx] [--vfx-extras] [--portraits DIRECTORY]";
 };
 // Pivots and tile coordinates are logical, relative to the original map point.
 // A record is attached only after checking the original archive bytes.
@@ -74,6 +75,7 @@ public:
     void setDensity(int density) { outputDensity = density > 0 ? density : 1; }
     void bind(const std::string& bank, const std::vector<int>& ends, const std::vector<uint8_t>& bytes, SpriteGroup& group);
     void prefetchWorld(const SpriteGroup& sprites,std::span<const TBuildInfo> tiles) const;
+    void prefetchGroup(const SpriteGroup& sprites) const;
     // Optional work beyond the next page. The main thread alone owns the
     // file cache. A decoder can run on the compressed bytes in isolation.
     class Lookahead
@@ -111,6 +113,7 @@ private:
     };
     std::array<Source, SlotCount> packs;
     int firstStance{}, stanceEnd{};
+    bool disableFighters{}, disableVfx{};
     std::map<std::string, std::vector<HdTileset>> sheets;
     std::unordered_map<std::string, Page> pages;
     static constexpr size_t budget = 96 * 1024 * 1024;
@@ -143,6 +146,7 @@ struct MapPlan
         std::span<const SDL_Rect> clips;
         int16_t* blocks=nullptr;
         SDL_Surface* buildings=nullptr;
+        int16_t emptyBlock=0;
     };
     std::vector<Tile> draws;
     std::array<uint8_t,768> palette{};
@@ -179,6 +183,7 @@ public:
     void finish();
     uint64_t revision() const { return generation; }
     uint64_t layoutRevision() const { return layout; }
+    uint64_t surfaceRevision() const { return surfaceRev; }
     void resolve(MapPlan& plan, HdPack& hd, SDL_Rect area, int originX, int originY,
                  const uint8_t* palette, bool decorated);
     SDL_Rect render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildings, int16_t* blocks,
@@ -188,7 +193,7 @@ private:
     struct EventSlot { size_t index; int event,y; };
     std::vector<EventSlot> events;
     std::vector<Placement> placements, previous;
-    uint64_t generation{}, layout{};
+    uint64_t generation{}, layout{}, surfaceRev{};
     TileBatch batch;
     SDL_Rect viewport{};
     bool decorated = false;

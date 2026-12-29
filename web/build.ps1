@@ -3,6 +3,8 @@ param(
     [string]$EmsdkRoot = $env:EMSDK,
     [string]$MlccDir = $env:MLCC_DIR,
     [string]$VcpkgRoot = $env:VCPKG_ROOT,
+    [string]$Fighters,
+    [string]$Vfx,
     [switch]$CompressSoundFont,
     [switch]$PackageOnly
 )
@@ -20,6 +22,18 @@ Write-Host "Game data source: $GameData"
 function Export-GameData {
     $options = @()
     if ($CompressSoundFont) { $options += '--sf3' }
+    $fightersDir = $Fighters
+    if (-not $fightersDir -and -not (Test-Path -LiteralPath (Join-Path $GameData 'fighters/pack.json'))) {
+        $candidate = Join-Path $repo 'output/fighters'
+        if (Test-Path -LiteralPath (Join-Path $candidate 'pack.json')) { $fightersDir = $candidate }
+    }
+    if ($fightersDir) { $options += @('--fighters', (Resolve-Path -LiteralPath $fightersDir).ProviderPath) }
+    $vfxDir = $Vfx
+    if (-not $vfxDir -and -not (Test-Path -LiteralPath (Join-Path $GameData 'vfx/pack.json'))) {
+        $candidate = Join-Path $repo 'output/vfx'
+        if (Test-Path -LiteralPath (Join-Path $candidate 'pack.json')) { $vfxDir = $candidate }
+    }
+    if ($vfxDir) { $options += @('--vfx', (Resolve-Path -LiteralPath $vfxDir).ProviderPath) }
     python -B (Join-Path $PSScriptRoot 'package_assets.py') $GameData (Join-Path $PSScriptRoot 'dist') `
         --player-zip (Join-Path $repo 'output/KYS-Dragon-assets.zip') @options
     if ($LASTEXITCODE -ne 0) { throw 'Asset packaging failed (install Python dependencies from web/requirements.txt)' }

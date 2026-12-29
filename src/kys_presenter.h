@@ -4,6 +4,7 @@
 namespace kysppc
 {
 class Environment;
+struct EnvironmentOptions;
 class Presenter
 {
 public:
@@ -14,7 +15,7 @@ public:
     void bindTarget(const SurfaceHandle& screen);
     bool blit(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_Surface* target, SDL_Rect* targetRect);
     bool blitScaled(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_Surface* target, const SDL_Rect* targetRect,
-                    bool filterArt = false);
+                    bool filterArt = false, uint64_t cacheKey = 0);
     bool fill(SDL_Surface* target, const SDL_Rect* rect, Uint32 color);
     void rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed);
     void sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport = {});
@@ -23,6 +24,14 @@ public:
     // same surface is reused after a page swap. Zero always refreshes.
     void mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination,
                uint64_t revision = 0);
+    // Optional battle contact shadow/reflection overlay rendered over the
+    // resident map page before dynamic fighter sprites.
+    void setBattleContacts(Environment* light, const EnvironmentOptions& settings, int scale);
+    // Incrementally pre-upload a completed back page to a second GPU texture
+    // while the current page remains displayed. No-op on software presenters.
+    void stageMapPage(SDL_Surface* page, SDL_Rect view, uint64_t revision);
+    bool canStagePage(uint64_t revision = 0) const;
+    bool pageStaged(uint64_t revision) const;
     void glyph(TTF_Font* font, const char* text, int x, int y, SDL_Color color);
     void clear(SDL_Surface* target);
     void shutdown();

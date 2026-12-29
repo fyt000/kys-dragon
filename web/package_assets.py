@@ -19,31 +19,59 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 
 
-PACK_ROOTS = ("hd", "portraits", "fighters")
+PACK_ROOTS = ("hd", "portraits", "fighters", "vfx")
 ART_ROOTS = {*PACK_ROOTS, "biomes"}
 BIOME_FIELDS = ("masks relief rims lotus accents meadow dunes powder waves canopy cloud "
                 "glints mist ridges frost foam puddles embers slate ochre crag basalt").split()
 
 
-def runtime_art(source: Path) -> dict[str, str]:
+def stance_range(source: Path) -> tuple[int, int]:
+    ini = source / "kysmod.ini"
+    settings = ini.read_bytes() if ini.is_file() else b""
+    def constant(key: bytes, default: int) -> int:
+        match = re.search(rb"(?im)^\s*" + key + rb"\s*=\s*(\d+)", settings)
+        return int(match[1]) if match else default
+    return constant(b"BEGIN_BATTLE_ROLE_PIC", 2553), constant(b"ITEM_BEGIN_PIC", 3501)
+
+
+def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[str, tuple[Path, str]]:
     """Only ship installed runtime banks and the pictures those banks reference."""
-    files = {}
+    files: dict[str, tuple[Path, str]] = {}
+    first_stance, stance_end = stance_range(source)
     for root in PACK_ROOTS:
+        is_override = bool(overrides and root in overrides)
+        root_dir = overrides[root] if is_override else (source / root)
         manifest = f"{root}/pack.json"
-        if not (source / manifest).is_file():
+        if not (root_dir / "pack.json").is_file():
+            if is_override:
+                raise ValueError(f"Missing HD manifest override: {root_dir / 'pack.json'}")
             continue
-        pack = json.loads((source / manifest).read_bytes())
+        pack = json.loads((root_dir / "pack.json").read_bytes())
         if pack.get("version") != 1 or pack.get("logicalTile") != [36, 18] or not pack.get("banks"):
             raise ValueError(f"Invalid HD manifest: {manifest}")
-        files[manifest] = "art-index"
+        if root == "fighters":
+            has_fight = any(b.startswith("fight/") and c > 0 for b, c in pack["banks"].items())
+            has_stance = False
+            if not has_fight and pack["banks"].get("battle", 0) > 0:
+                battle_idx = root_dir / "battle/index.json"
+                if battle_idx.is_file():
+                    bdata = json.loads(battle_idx.read_bytes())
+                    has_stance = any(first_stance <= row.get("id", -1) < stance_end for row in bdata.get("sprites", []))
+            if not has_fight and not has_stance:
+                raise ValueError(f"No fighter poses in {root_dir}")
+        if root == "vfx" and pack["banks"].get("eft", 0) <= 0:
+            raise ValueError(f"No EFT bank in {root_dir}")
+        files[manifest] = (root_dir / "pack.json", "art-index")
+        index_group = f"{root}-index" if root in ("fighters", "vfx") else "art-index"
         for bank, count in sorted(pack["banks"].items()):
             if not re.fullmatch(r"[a-z0-9_-]+(?:/[0-9]+)?", bank):
                 raise ValueError(f"Invalid HD bank: {bank}")
+            index_file = root_dir / f"{bank}/index.json"
             index = f"{root}/{bank}/index.json"
-            data = json.loads((source / index).read_bytes())
+            data = json.loads(index_file.read_bytes())
             if data["version"] != 1 or data["bank"] != bank or len(data["sprites"]) != count:
                 raise ValueError(f"Invalid HD bank index: {index}")
-            files[index] = "art-index"
+            files[index] = (index_file, index_group)
             # Keep neighboring IDs together, even when filenames are hashes.
             records = sorted(data["sprites"], key=lambda row: row["id"])
             records.extend(sheet["art"] for sheet in data.get("tilesets", []))
@@ -55,25 +83,37 @@ def runtime_art(source: Path) -> dict[str, str]:
                     if not re.fullmatch(r"art/[a-z0-9_-]+/[A-Za-z0-9_.-]+\.(?:webp|png)", path):
                         raise ValueError(f"Invalid HD image path: {path}")
                     # Missing replacements use the same original-ID fallback as native.
-                    if (source / root / path).is_file():
-                        files[f"{root}/{path}"] = f"{root}-{path.split('/')[1]}"
+                    art_file = root_dir / path
+                    if art_file.is_file():
+                        rel = f"{root}/{path}"
+                        if root == "fighters":
+                            group_name = f"fighters-{bank.replace('/', '-')}"
+                        else:
+                            group_name = f"{root}-{path.split('/')[1]}"
+                        files.setdefault(rel, (art_file, group_name))
     if "hd/pack.json" in files and (source / "biomes/biome.json").is_file():
         # The v1 kit uses fixed file names. Do not publish arbitrary PNGs from
         # this folder, or run material-channel and mask values through lossy WebP.
         for name in ["biome.json", "interiors.json", *(f"{field}.png" for field in BIOME_FIELDS)]:
-            if (source / "biomes" / name).is_file():
-                files[f"biomes/{name}"] = "biomes"
+            biome_file = source / "biomes" / name
+            if biome_file.is_file():
+                files[f"biomes/{name}"] = (biome_file, "biomes")
     return files
 
 
-def add_art(source: Path, groups: dict) -> int:
+def add_art(source: Path, groups: dict, overrides: dict[str, Path] | None = None) -> int:
     sizes = defaultdict(int)
     chunks = defaultdict(int)
     total = 0
-    for relative, group_name in runtime_art(source).items():
-        data = (source / relative).read_bytes()
-        if group_name not in ("art-index", "biomes"):
-            limit = 512 * 1024 if group_name.startswith("portraits-") else 2 * 1024 * 1024
+    for relative, (disk_path, group_name) in runtime_art(source, overrides).items():
+        data = disk_path.read_bytes()
+        if group_name not in ("art-index", "fighters-index", "vfx-index", "biomes"):
+            if group_name.startswith("portraits-"):
+                limit = 512 * 1024
+            elif group_name.startswith(("fighters-", "vfx-")):
+                limit = 1024 * 1024
+            else:
+                limit = 2 * 1024 * 1024
             if sizes[group_name] and sizes[group_name] + len(data) > limit:
                 chunks[group_name] += 1
                 sizes[group_name] = 0
@@ -198,7 +238,8 @@ def write_player_zip(assets: Path, manifest: dict, target: Path) -> None:
     print(f"Player ZIP: {target} ({target.stat().st_size:,} bytes)")
 
 
-def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: bool = False) -> None:
+def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: bool = False,
+            fighters: Path | None = None, vfx: Path | None = None) -> None:
     if not (source / "kysmod.ini").is_file():
         raise ValueError(f"Game data is missing: {source / 'kysmod.ini'}")
     assets = output / "assets"
@@ -206,7 +247,12 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
     # Keep prior content-hashed bundles available across deployments.
     assets.mkdir(parents=True, exist_ok=True)
     groups = defaultdict(list)
-    original_bytes = add_art(source, groups)
+    overrides = {}
+    if fighters is not None:
+        overrides["fighters"] = fighters
+    if vfx is not None:
+        overrides["vfx"] = vfx
+    original_bytes = add_art(source, groups, overrides)
     webp_bytes_saved = 0
     font_bytes_saved = 0
     for path in sorted(source.rglob("*")):
@@ -247,7 +293,8 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
         for path, data in entries:
             members.append([path, len(raw), len(data)])
             raw.extend(data)
-        compressed = gzip.compress(raw, compresslevel=9, mtime=0)
+        level = 1 if name.startswith(("hd-", "portraits-", "fighters-", "vfx-")) and not name.endswith("-index") else 9
+        compressed = gzip.compress(raw, compresslevel=level, mtime=0)
         filename = f"{name}-{hashlib.sha256(compressed).hexdigest()[:16]}.pack.gz"
         (assets / filename).write_bytes(compressed)
         manifest["bundles"][filename] = members
@@ -323,6 +370,10 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--player-zip", type=Path)
+    parser.add_argument("--fighters", type=Path, help="Override the fighters HD pack directory")
+    parser.add_argument("--vfx", type=Path, help="Override the EFT VFX HD pack directory")
     parser.add_argument("--sf3", action="store_true", help="Shrink the MIDI instrument bank at the cost of slower track changes")
     args = parser.parse_args()
-    package(args.source.resolve(), args.output.resolve(), args.player_zip, sf3=args.sf3)
+    package(args.source.resolve(), args.output.resolve(), args.player_zip, sf3=args.sf3,
+            fighters=args.fighters.resolve() if args.fighters else None,
+            vfx=args.vfx.resolve() if args.vfx else None)

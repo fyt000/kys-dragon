@@ -922,6 +922,100 @@ void packTests()
     try { HdPack wrongBank; wrongBank.open(mod, std::nullopt, selection); }
     catch (const std::runtime_error&) { rejected=true; }
     check(rejected, "An explicit portrait pack needs a head bank");
+
+    // Auto-mount <mod>/fighters and <mod>/vfx by default, matching portraits.
+    const auto autoFighters = root/"fighters", autoVfx = root/"vfx";
+    fs::create_directories(autoFighters/"fight/8");
+    fs::create_directories(autoFighters/"art/test");
+    fs::create_directories(autoVfx/"eft");
+    fs::create_directories(autoVfx/"art/test");
+    std::ofstream(autoFighters/"pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"fight/8":1}})";
+    std::ofstream(autoFighters/"fight/8/index.json") <<
+        R"({"version":1,"bank":"fight/8","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)" << crc << "}]}";
+    std::ofstream(autoVfx/"pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"eft":1}})";
+    std::ofstream(autoVfx/"eft/index.json") <<
+        R"({"version":1,"bank":"eft","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)" << crc << "}]}";
+    check(IMG_SavePNG(base, (autoFighters/"art/test/base.png").string().c_str()), "Write fighter png");
+    check(IMG_SavePNG(base, (autoVfx/"art/test/base.png").string().c_str()), "Write vfx png");
+    HdPack autoCombat;
+    autoCombat.open(mod, std::nullopt);
+    SpriteGroup autoF(3), autoE(3);
+    autoCombat.bind("fight/8", ends, bytes, autoF);
+    autoCombat.bind("eft", ends, bytes, autoE);
+    check(autoF[1].hd && autoE[1].hd, "Auto-mount <mod>/fighters and <mod>/vfx by default");
+    CombatArtwork suppressed;
+    suppressed.noFighters = true;
+    suppressed.noVfx = true;
+    HdPack noCombat;
+    noCombat.open(mod, std::nullopt, suppressed);
+    SpriteGroup noF(3), noE(3);
+    noCombat.bind("fight/8", ends, bytes, noF);
+    noCombat.bind("eft", ends, bytes, noE);
+    check(!noF[1].hd && !noE[1].hd, "--no-fighters and --no-vfx suppress automatic combat packs");
+
+    // Combined base pack: --no-fighters/--no-vfx suppress combat banks & fighter stances while keeping terrain.
+    const auto combined = root/"combined";
+    fs::create_directories(combined/"battle");
+    fs::create_directories(combined/"fight/8");
+    fs::create_directories(combined/"eft");
+    fs::create_directories(combined/"art/test");
+    std::ofstream(combined/"pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"battle":2,"fight/8":1,"eft":1}})";
+    std::ofstream(combined/"battle/index.json") <<
+        R"({"version":1,"bank":"battle","sprites":[{"id":0,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)" << crc <<
+        R"(},{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)" << crc << "}]}";
+    std::ofstream(combined/"fight/8/index.json") <<
+        R"({"version":1,"bank":"fight/8","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)" << crc << "}]}";
+    std::ofstream(combined/"eft/index.json") <<
+        R"({"version":1,"bank":"eft","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)" << crc << "}]}";
+    check(IMG_SavePNG(base, (combined/"art/test/base.png").string().c_str()), "Write combined png");
+    HdPack filteredBase;
+    filteredBase.open(mod, combined.string(), suppressed, 1, 2);
+    SpriteGroup baseBattle(3), baseF(3), baseE(3);
+    const std::vector<int> twoEnds{1, 2, 3};
+    const std::vector<uint8_t> twoBytes{2, 2, 3};
+    filteredBase.bind("battle", twoEnds, twoBytes, baseBattle);
+    filteredBase.bind("fight/8", ends, bytes, baseF);
+    filteredBase.bind("eft", ends, bytes, baseE);
+    check(baseBattle[0].hd && !baseBattle[1].hd && !baseF[1].hd && !baseE[1].hd,
+          "--no-fighters and --no-vfx disable combat categories in combined base packs while keeping terrain");
+    suppressed.extras = true;
+    rejected = false;
+    try { suppressed.validate(std::nullopt); }
+    catch (const std::runtime_error&) { rejected = true; }
+    check(rejected, "--no-vfx cannot be combined with --vfx-extras");
+
+    // Separate <mod>/fighters and <mod>/vfx override matching records in a combined <mod>/hd pack.
+    const auto combinedMod = root/"combined-mod";
+    fs::create_directories(combinedMod/"hd/fight/8");
+    fs::create_directories(combinedMod/"hd/eft");
+    fs::create_directories(combinedMod/"hd/art/test");
+    fs::create_directories(combinedMod/"fighters/fight/8");
+    fs::create_directories(combinedMod/"fighters/art/test");
+    fs::create_directories(combinedMod/"vfx/eft");
+    fs::create_directories(combinedMod/"vfx/art/test");
+    std::ofstream(combinedMod/"hd/pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"fight/8":1,"eft":1}})";
+    std::ofstream(combinedMod/"hd/fight/8/index.json") <<
+        R"({"version":1,"bank":"fight/8","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)" << crc << "}]}";
+    std::ofstream(combinedMod/"hd/eft/index.json") <<
+        R"({"version":1,"bank":"eft","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)" << crc << "}]}";
+    std::ofstream(combinedMod/"fighters/pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"fight/8":1}})";
+    std::ofstream(combinedMod/"fighters/fight/8/index.json") <<
+        R"({"version":1,"bank":"fight/8","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/over.png","source":)" << crc << "}]}";
+    std::ofstream(combinedMod/"vfx/pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"eft":1}})";
+    std::ofstream(combinedMod/"vfx/eft/index.json") <<
+        R"({"version":1,"bank":"eft","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/over.png","source":)" << crc << "}]}";
+    check(IMG_SavePNG(base, (combinedMod/"hd/art/test/base.png").string().c_str()), "Write combined base png");
+    SDL_FillSurfaceRect(base, nullptr, 0xff112233);
+    check(IMG_SavePNG(base, (combinedMod/"fighters/art/test/over.png").string().c_str()), "Write fighter override png");
+    check(IMG_SavePNG(base, (combinedMod/"vfx/art/test/over.png").string().c_str()), "Write vfx override png");
+    HdPack prec;
+    prec.open(combinedMod.string()+"/", std::nullopt);
+    SpriteGroup pf(3), pe(3);
+    prec.bind("fight/8", ends, bytes, pf);
+    prec.bind("eft", ends, bytes, pe);
+    auto pfs = prec.sample(pf[1]), pes = prec.sample(pe[1]);
+    check(pfs.image && pes.image && pixel(pfs.image.get(),0,0)==0xff112233 && pixel(pes.image.get(),0,0)==0xff112233,
+          "Installed <mod>/fighters and <mod>/vfx override matching records in a combined <mod>/hd pack");
 }
 
 void dragonHiddenWeapon()
@@ -1050,19 +1144,43 @@ void travelCameraTests()
     // to cover a wider stretch, then retain its centre through late frames.
     PageTurns turns;
     for (int y=9;y<=21;++y) turns.step(31,y,7);
-    for (int y=20;y>=7;--y) turns.step(31,y,7);
-    for (int y : {8,11,13,17,21,20,18,13,8,7,9,12,15,19,20,17,14,11,8})
+    const auto initialCenter=turns.step(31,20,7);
+    check(initialCenter && initialCenter->x==31 && initialCenter->y==15,
+          "First turn establishes midpoint between entry and first turn");
+    // Approaching y=8 while turn=21 still has 1 step of slack shifts centre to 14
+    // so both y=7 and y=21 stay covered without jumping to a full-lead page.
+    check(!turns.extend(31,18,0,-1,7),"Do not extend before crossing the midpoint");
+    const auto ext=turns.extend(31,12,0,-1,7);
+    check(ext && ext->x==31 && ext->y==14,"Short-route extension covers both ends when slack remains");
+    for (int y=19;y>=7;--y) turns.step(31,y,7);
+    const auto fullRoute=turns.step(31,8,7);
+    check(fullRoute && fullRoute->x==31 && fullRoute->y==14,
+          "A longer return leg must establish the new shared centre");
+    check(!turns.extend(31,18,0,1,7),"A full 14-step route has no remaining slack to shift");
+    for (int y : {11,13,17,21,20,18,13,8,7,9,12,15,19,20,17,14,11,8})
     {
         const auto center=turns.step(31,y,7);
         check(center && center->x==31 && center->y==14,
               "A longer return leg must establish the new shared centre");
     }
     check(!turns.step(31,6,7),"Walking past a shared route releases the centre");
+    check(!turns.extend(31,6,0,-1,7),"No extension once the shared route is released");
+
+    // Sustained straight travel never establishes a short-route anchor or extension.
+    PageTurns straight;
+    for (int y=10;y<=35;++y)
+    {
+        check(!straight.step(31,y,7),"Straight travel keeps normal lead prediction");
+        check(!straight.extend(31,y,0,1,7),"Straight travel never uses short-route extension");
+    }
 
     PageTurns corner;
     for (int x=20;x<=30;++x) corner.step(x,20,7);
     const auto pivot=corner.step(29,21,7);
     check(pivot && pivot->x==25 && pivot->y==20,"A late frame around a corner still counts as a turn");
+    // Walking along an L-turn with slack toward +y shifts the centre cleanly while keeping (30,20) covered.
+    const auto lExt=corner.extend(25,22,0,1,7);
+    check(lExt && lExt->x==25 && lExt->y==22,"L-turn extension preserves the prior turn within radius");
     for (auto [x,y] : std::array<TPosition,4>{{{27,23},{25,24},{23,24},{22,24}}})
     {
         const auto same=corner.step(x,y,7);

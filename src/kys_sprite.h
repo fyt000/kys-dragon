@@ -78,6 +78,7 @@ private:
     std::unique_ptr<Cache> cache;
     std::vector<Tile> tiles;
 };
-void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float scaleX = 1, float scaleY = 1);
+void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float scaleX = 1, float scaleY = 1,
+                   bool transparentTarget = false);
 std::shared_ptr<SDL_Surface> halfSizeArgb(SDL_Surface* image);
 }    //namespace kysppc

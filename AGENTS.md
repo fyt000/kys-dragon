@@ -3,6 +3,7 @@
 ## Local development
 
 - Use the assigned checkout. Base independent work on local `main`. Do not pull, push, or open a PR unless explicitly asked.
+- Keep a linear history on local `main`: rebase or cherry-pick onto `main` and fast-forward merge when ready.
 - Before editing, run `git status -sb` and `git remote -v` to confirm the checkout is `kys-dragon`. Leave other worktrees and unrelated changes alone.
 - Use PowerShell 7. Keep builds, test saves, and temporary output in this checkout. Use distinct ports for concurrent servers.
 

@@ -58,6 +58,28 @@ public:
         last={x,y};
         return center;
     }
+
+    // When approaching an edge of a short-route page while the opposite
+    // observed turnaround still has slack within the radius, shift the
+    // working centre toward the travel direction so both ends stay covered.
+    std::optional<TPosition> extend(int x,int y,int dx,int dy,int radius) const
+    {
+        if (!center || turn.x<0 || (!dx && !dy)) return std::nullopt;
+        const int sx=std::abs(dx)>=std::abs(dy) ? (dx>0 ? 1 : -1) : 0;
+        const int sy=sx ? 0 : (dy>0 ? 1 : -1);
+        if ((x-center->x)*sx+(y-center->y)*sy<0) return std::nullopt;
+        const int slack=radius-distance(*center,turn);
+        if (slack<=0) return std::nullopt;
+        TPosition shifted=*center;
+        for (int i=0;i<slack;++i)
+        {
+            const TPosition next{shifted.x+sx,shifted.y+sy};
+            if (distance(next,turn)>radius) break;
+            shifted=next;
+        }
+        if (shifted.x==center->x && shifted.y==center->y) return std::nullopt;
+        return shifted;
+    }
 };
 
 // Two remote events must not force a redraw of the room between them.

@@ -1163,7 +1163,8 @@ struct Region : Grid
         }
     }
     int rasterRow{};
-    struct Filters { int offset{}; bool rooms{}, water{}; } filters;
+    bool preparedItems{};
+    struct Filters { int offset{}; bool started{}, rooms{}, water{}; } filters;
 
     void clipChanges(SDL_Rect area,int dx=0,int dy=0)
     {
@@ -1206,7 +1207,7 @@ struct Region : Grid
         const bool reuse=scrolling && retain && worldMap==world && w*K==width && h*K==height &&
                          bearing==direction && details==options.details;
         const SDL_Point delta{x*K-originX,y*K-originY};
-        if (reuse && !rasterRow && !previous.empty())
+        if (reuse && !preparedItems && !rasterRow && !previous.empty())
         {
             // Cancelled during the color pass, before slide() touched
             // anything. The input grid still belongs to the earlier page.
@@ -1216,9 +1217,9 @@ struct Region : Grid
         else
         {
             previous.clear();
-            if (reuse && rasterRow && rasterRow<height) unfinishedRows();
+            if (reuse && (preparedItems || rasterRow) && rasterRow<height) unfinishedRows();
             else changed.clear();
-            if (reuse && rasterRow)
+            if (reuse && (preparedItems || rasterRow))
             {
                 shift=delta;
                 previous.swap(items);
@@ -1236,6 +1237,7 @@ struct Region : Grid
         bearing=direction;
         items.clear();
         rasterRow=0;
+        preparedItems=false;
         filters={};
         material.resize(size_t(width)*height);
         pixels=material;
@@ -1387,14 +1389,19 @@ struct Region : Grid
     bool rasterize(const Kit& kit, int rows)
     {
         if (rasterRow>=height) return true;
-        if (!rasterRow)
+        const bool small=!retain && pixels.size()<=131072;
+        if (!preparedItems)
         {
             if (retain) overlap=slide();
             previous.clear();
             // Contact geometry is read-only while the bands replay the commands.
-            rasterBands(int(items.size()),12,[&](int begin,int end) {
+            auto prep=[&](int begin,int end) {
                 for (int i=begin; i<end; ++i) prepare(items[i],kit);
-            });
+            };
+            if (small) prep(0,int(items.size()));
+            else rasterBands(int(items.size()),12,prep);
+            preparedItems=true;
+            if (rows<height) return false;
         }
         const int count=std::min(rows,height-rasterRow);
         const auto paint=[&](int left,int right,int begin,int end) {
@@ -1420,7 +1427,7 @@ struct Region : Grid
             // The centers still come from the same absolute grid on both sides.
             if (details) strip.scatter(kit);
         };
-        rasterBands(count,40,[&](int begin,int end) {
+        auto band=[&](int begin,int end) {
             begin+=rasterRow;
             end+=rasterRow;
             if (!overlap.w) return paint(0,width,begin,end);
@@ -1446,7 +1453,9 @@ struct Region : Grid
             paint(0,overlap.x,top,bottom);
             paint(overlap.x+overlap.w,width,top,bottom);
             paint(0,width,bottom,end);
-        });
+        };
+        if (small) band(0,count);
+        else rasterBands(count,40,band);
         rasterRow+=count;
         if (rasterRow<height) return false;
         // The shaft's center line can cross several raster bands. Read
@@ -1547,13 +1556,20 @@ struct Region : Grid
     // a frame budget can yield between independent rows (or columns).
     bool finish(const Kit& kit,const WorldCoast* reuse=nullptr,int lines=0)
     {
-        if (!filters.offset) startFilters(kit,reuse);
+        if (!filters.started)
+        {
+            startFilters(kit,reuse);
+            filters.started=true;
+            if (lines) return false;
+        }
+        const bool small=!retain && pixels.size()<=131072;
         const bool rooms=filters.rooms, water=filters.water;
         const auto sweep=[&](int start,int count,int grain,const auto& process) {
             if (filters.offset>=start+count) return true;
             const int first=filters.offset-start;
             const int n=lines ? std::min(lines,count-first) : count-first;
-            rasterBands(n,grain,[&](int a,int b) { process(first+a,first+b); });
+            if (small) process(first,first+n);
+            else rasterBands(n,grain,[&](int a,int b) { process(first+a,first+b); });
             filters.offset+=n;
             return first+n==count;
         };
@@ -1798,7 +1814,7 @@ struct PlayerPatch
     std::vector<Receiver> saved;
     const Region* landscape{};
     SDL_Surface* litPage{};
-    SDL_Rect area{}, cutout{};
+    SDL_Rect area{}, cutout{}, tight{};
     struct Span { int left,right; };
     std::vector<Span> spans;
 
@@ -1806,11 +1822,12 @@ struct PlayerPatch
     // the lit landscape. The complete actor rectangle includes faint
     // alpha missed by material sampling. Keep room for displaced water
     // taps and the particle strokes whose centres touch the actor.
-    void measure(const Region& map)
+    void measure(const Region& map, bool reflect)
     {
         const auto [x,y,w,height]=cutout;
         spans.resize(area.h*K);
         const int sx=landscape ? draw.blockX*K : 0, sy=landscape ? draw.blockY*K : 0;
+        int minX=area.w*K, maxX=0, minY=area.h*K, maxY=0;
         for (int v=0;v<area.h*K;++v)
         {
             int first=area.w*K, last=0;
@@ -1819,25 +1836,45 @@ struct PlayerPatch
             const int start=landscape ? (map.originY+sy+v-landscape->originY)*landscape->width+
                                        map.originX+sx-landscape->originX : 0;
             const auto* old=landscape ? landscape->pixels.data()+start : nullptr;
+            bool rowWater=false;
+            if (old && reflect)
+            {
+                const int w0=std::max(0,sx-12), w1=std::min(map.width,sx+area.w*K+12);
+                const auto* rowPixels=&map.pixel(0,sy+v);
+                for (int i=w0;i<w1;++i)
+                    if (rowPixels[i].kind==Water) { rowWater=true; break; }
+            }
             for (int i=0;i<area.w*K;++i)
             {
                 const auto& p=current[i];
                 if (old)
                 {
-                    if (p.shadow==old[i].shadow && p.mirror==old[i].mirror &&
-                        p.mirrorLight==old[i].mirrorLight && p.mirrorActor==old[i].mirrorActor &&
-                        p.mirrorWall==old[i].mirrorWall) continue;
+                    const bool mirrorMatters=reflect && (rowWater ||
+                        (p.kind==Floor && !cloth(p.finish)) || (p.kind==Cave && !caveFace(p.finish)));
+                    if (p.shadow==old[i].shadow && (!mirrorMatters ||
+                        (p.mirror==old[i].mirror && p.mirrorLight==old[i].mirrorLight &&
+                         p.mirrorActor==old[i].mirrorActor && p.mirrorWall==old[i].mirrorWall))) continue;
                 }
                 // World stamps are depth-sorted around the traveller. The
                 // immutable page carries no material copy, so conservatively
                 // include every nonzero filtered shadow in the nearby area.
-                else if (!p.mirrorActor && !map.filtered[v*map.width+i].shadow) continue;
+                else if (!(reflect && p.mirrorActor) && !map.filtered[v*map.width+i].shadow) continue;
                 first=std::min(first,i);
                 last=std::max(last,i+1);
             }
-            spans[v]=last<=first ? Span{} :
-                Span{std::clamp(first-6*K,0,area.w*K),std::clamp(last+6*K,0,area.w*K)};
+            if (last<=first) spans[v]={};
+            else
+            {
+                const int l=std::clamp(first-6*K,0,area.w*K), r=std::clamp(last+6*K,0,area.w*K);
+                spans[v]={l,r};
+                minX=std::min(minX,l);
+                maxX=std::max(maxX,r);
+                minY=std::min(minY,v);
+                maxY=std::max(maxY,v+1);
+            }
         }
+        if (maxX<=minX || maxY<=minY) tight={};
+        else tight={minX/K,minY/K,(maxX+K-1)/K-minX/K,(maxY+K-1)/K-minY/K};
     }
 
     void keepLandscape(SDL_Surface* out,int scale) const
@@ -1967,7 +2004,8 @@ struct Environment::Impl
     }
 
     Weather climate() const;
-    void contacts(SDL_Surface* target,float sx,float sy,const Daylight& light,const SDL_Rect& clip);
+    void contacts(SDL_Surface* target,float sx,float sy,const Daylight& light,const SDL_Rect& clip,
+                  SDL_Point offset={});
     void render(SDL_Surface* target,float sx,float sy,Weather weather,SDL_Surface* source=nullptr,
                 const SDL_Rect* strip=nullptr);
     void particles(SDL_Surface* target, float sx, float sy, Weather weather, const Daylight& light);
@@ -1995,12 +2033,13 @@ void Environment::shareKit(const Environment& source, MapKind kind)
 {
     if (!source.impl) { impl.reset(); return; }
     impl=std::make_unique<Impl>(source.impl->options,source.impl->resources);
-    // Only a full scene invalidation changes this layout. Workers must
+    // Only a full scene/battle invalidation changes this layout. Workers must
     // never consult the mutable game tiles while preparing the next page.
-    if (kind==MapKind::Scene)
+    if (kind!=MapKind::World)
     {
         impl->groundIds=source.impl->groundIds;
         impl->map.interiors=source.impl->map.interiors;
+        impl->combat=kind==MapKind::Battle;
     }
 }
 
@@ -2010,6 +2049,7 @@ void Environment::beginMapArea(SDL_Rect bounds, const EnvironmentOptions& settin
     impl->viewX=impl->viewY=0;
     impl->collecting=true;
     impl->ready=false;
+    impl->combat=kind==MapKind::Battle;
     const bool world=kind==MapKind::World;
     impl->map.reset(bounds.w,bounds.h,bounds.x,bounds.y,world,settings,scrolling);
 }
@@ -2023,11 +2063,12 @@ void Environment::copyMapArea(const Environment& landscape,SDL_Rect area)
         area.x+int64_t(area.w)>(src.originX+src.width)/K ||
         area.y+int64_t(area.h)>(src.originY+src.height)/K)
         throw std::out_of_range("Actor crop outside the source terrain");
-    beginMapArea(area,landscape.impl->options,src.world ? MapKind::World : MapKind::Scene);
+    const auto kind=src.world ? MapKind::World : landscape.impl->combat ? MapKind::Battle : MapKind::Scene;
+    beginMapArea(area,landscape.impl->options,kind);
     dst.bearing=src.bearing;
     dst.filtered.clear();
-    // World actors cast shadows before the penumbra filter. Scene actors
-    // are projected onto already filtered pixels, after testing depth.
+    // World actors cast shadows before the penumbra filter. Scene and battle
+    // actors are projected onto already filtered pixels, after testing depth.
     const int x=dst.originX-src.originX, y=dst.originY-src.originY;
     for (int i=0;i<dst.height;++i)
     {
@@ -2041,6 +2082,7 @@ void Environment::copyMapArea(const Environment& landscape,SDL_Rect area)
         else src.copyForeground(out,x,y+i,dst.width);
     }
     dst.rasterRow=dst.height;
+    if (kind==MapKind::Battle) impl->ready=true;
 }
 
 void Environment::beginWorldPatch(const Environment& landscape,SDL_Rect area,
@@ -2121,26 +2163,66 @@ Weather Environment::shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport,
     impl->mapCanvas=canvas;
     const auto weather=impl->climate();
     if (impl->player.draw.sprite) impl->player.apply(impl->map,impl->kit);
-    if (impl->player.litPage) impl->player.measure(impl->map);
+    if (impl->player.litPage) impl->player.measure(impl->map,settings.reflections);
     impl->render(target,float(scale),float(scale),weather,source,strip);
     if (impl->player.litPage) impl->player.keepLandscape(target,scale);
     if (impl->player.draw.sprite) impl->player.restore(impl->map);
     return weather;
 }
 
-void Environment::shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
-                             const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor)
+SDL_Rect Environment::shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
+                                 const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor)
 {
     auto& patch=impl->player;
     const int x=(impl->map.originX+impl->viewX)/K, y=(impl->map.originY+impl->viewY)/K;
     patch.area={x-canvas.x,y-canvas.y,target->w/scale,target->h/scale};
     const auto& h=actor.hd;
     patch.cutout={(actor.x-h.x-x)*K,(actor.y-h.y-y)*K,h.source.w*K/h.scale,h.source.h*K/h.scale};
+    SDL_Rect origClip;
+    SDL_GetSurfaceClipRect(target,&origClip);
     if ((scale==2 || scale==4) && patch.area.x>=0 && patch.area.y>=0 &&
         patch.area.x+patch.area.w<=canvas.w && patch.area.y+patch.area.h<=canvas.h)
         patch.litPage=litPage;
-    shadeMap(target,scale,viewport,canvas,settings);
+    impl->options=settings;
+    impl->mapView=viewport;
+    impl->mapCanvas=canvas;
+    const auto weather=impl->climate();
+    if (patch.draw.sprite) patch.apply(impl->map,impl->kit);
+    SDL_Rect active=origClip;
+    if (patch.litPage)
+    {
+        patch.measure(impl->map,settings.reflections);
+        const SDL_Rect tight{patch.tight.x*scale,patch.tight.y*scale,patch.tight.w*scale,patch.tight.h*scale};
+        if (!SDL_GetRectIntersection(&origClip,&tight,&active)) active={origClip.x,origClip.y,0,0};
+        SDL_SetSurfaceClipRect(target,&active);
+    }
+    if (active.w>0 && active.h>0)
+    {
+        impl->render(target,float(scale),float(scale),weather,nullptr,nullptr);
+        if (patch.litPage) patch.keepLandscape(target,scale);
+    }
+    if (patch.draw.sprite) patch.restore(impl->map);
     patch.litPage=nullptr;
+    return active;
+}
+
+bool Environment::hasReflections(SDL_Rect area) const
+{
+    const auto& m=impl->map;
+    const int x0=std::max(0,area.x*K-m.originX), y0=std::max(0,area.y*K-m.originY);
+    const int x1=std::min(m.width,(area.x+area.w)*K-m.originX);
+    const int y1=std::min(m.height,(area.y+area.h)*K-m.originY);
+    for (int y=y0;y<y1;++y)
+    {
+        const auto* line=&m.pixel(0,y);
+        for (int x=x0;x<x1;++x)
+        {
+            const auto& p=line[x];
+            if (p.kind==Water || (p.kind==Floor && !cloth(p.finish)) || (p.kind==Cave && !caveFace(p.finish)))
+                return true;
+        }
+    }
+    return false;
 }
 
 void Environment::beginWorld(int width, int height, int cx, int cy, int actor, int shiftX, int shiftY)
@@ -2337,12 +2419,58 @@ void Environment::fighter(SpriteDraw& draw, std::span<const std::array<float,2>>
         draw.mixAlpha = night * 23 / 256;
     }
 }
+bool Environment::hasFighters() const { return impl && !impl->fighters.empty(); }
+void Environment::clearFighters() { if (impl) impl->fighters.clear(); }
+std::vector<SDL_Rect> Environment::fighterBounds(SDL_Rect viewport) const
+{
+    std::vector<SDL_Rect> result;
+    if (!impl || impl->fighters.empty()) return result;
+    const float bx = impl->map.bearing/8.f;
+    for (const auto& actor : impl->fighters)
+    {
+        const auto& im = actor.image;
+        const int w = im.source.w / im.scale, h = im.source.h / im.scale;
+        const int reach = std::min(112,std::max(h,im.y));
+        const int l = int(std::floor(actor.x-std::max(28,im.x)+std::min(0.f,bx)*reach-6));
+        const int r = int(std::ceil(actor.x+std::max(28,w-im.x)+std::max(0.f,bx)*reach+6));
+        const int t = actor.y-28;
+        const int b = actor.y+reach+15;
+        const SDL_Rect rect{l,t,r-l,b-t};
+        SDL_Rect clipped;
+        if (!SDL_GetRectIntersection(&rect,&viewport,&clipped)) continue;
+        // Merge overlapping fighter contact regions transitively so nearby
+        // combatants paint their combined shadows once without overlapping boxes.
+        for (size_t i=0; i<result.size();)
+        {
+            if (SDL_HasRectIntersection(&result[i],&clipped))
+            {
+                SDL_GetRectUnion(&result[i],&clipped,&clipped);
+                result.erase(result.begin()+ptrdiff_t(i));
+                i=0;
+            }
+            else ++i;
+        }
+        result.push_back(clipped);
+    }
+    return result;
+}
+void Environment::paintContacts(SDL_Surface* target, float sx, float sy, const EnvironmentOptions& settings,
+                                SDL_Rect clip, SDL_Point offset)
+{
+    if (!active() || !impl->ready || impl->fighters.empty() || !target || clip.w <= 0 || clip.h <= 0) return;
+    impl->options = settings;
+    const auto weather = impl->climate();
+    const Daylight light(settings, weather);
+    rasterBands(clip.h, 48, [&](int first, int end) {
+        impl->contacts(target, sx, sy, light, {clip.x, clip.y + first, clip.w, end - first}, offset);
+    });
+}
 
 // The presenter has queued the actors but has not composited them yet.
 // Project onto visible receiving materials only. No depth writes and no
 // mutations of the cached terrain, even for an airborne or overlapping pose.
 void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const Daylight& light,
-                                 const SDL_Rect& clip)
+                                 const SDL_Rect& clip, SDL_Point offset)
 {
     for (const auto& actor : fighters)
     {
@@ -2355,10 +2483,10 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
         };
         const float bx = map.bearing/8.f, by = (4+std::abs(map.bearing))/32.f;
         const int reach = std::min(112,std::max(h,im.y));
-        const int l = std::max(clip.x,int((actor.x-std::max(28,im.x)+std::min(0.f,bx)*reach-6)*sx));
-        const int r = std::min(clip.x+clip.w,int((actor.x+std::max(28,w-im.x)+std::max(0.f,bx)*reach+6)*sx));
-        const int t = std::max(clip.y,int((actor.y-28)*sy));
-        const int b = std::min(clip.y+clip.h,int((actor.y+reach+15)*sy));
+        const int l = std::max(clip.x,int((actor.x-offset.x-std::max(28,im.x)+std::min(0.f,bx)*reach-6)*sx));
+        const int r = std::min(clip.x+clip.w,int((actor.x-offset.x+std::max(28,w-im.x)+std::max(0.f,bx)*reach+6)*sx));
+        const int t = std::max(clip.y,int((actor.y-offset.y-28)*sy));
+        const int b = std::min(clip.y+clip.h,int((actor.y-offset.y+reach+15)*sy));
         if (t>=b || l>=r) continue;
         const auto& a = actor.feet[0];
         const auto& z = actor.feet[1];
@@ -2369,15 +2497,17 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
         for (int y=t; y<b; ++y)
         {
             auto* dst = row(target,y);
-            const float dy = (y+.5f)/sy - actor.y;
-            const int iy = viewY+int((y+.5f)*K/sy);
+            const float ly = (y+.5f)/sy + offset.y;
+            const float dy = ly - actor.y;
+            const int iy = viewY+int(ly*K);
             for (int x=l; x<r; ++x)
             {
-                const int ix = viewX+int((x+.5f)*K/sx);
+                const float lx = (x+.5f)/sx + offset.x;
+                const int ix = viewX+int(lx*K);
                 if (!map.inside(ix,iy)) continue;
                 const auto& p = map.pixel(ix,iy);
                 if (!ground(p.kind) && p.kind!=Cave) continue;
-                const float dx = (x+.5f)/sx - actor.x;
+                const float dx = lx - actor.x;
                 const float foot = centerY + slope*std::clamp(dx-centerX,-14.f,14.f);
                 const float drop = dy-foot;
                 const bool wet = p.kind==Water;
@@ -3035,17 +3165,24 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
     };
     if (grouped)
     {
-        rasterBands((bottom-top)/2,4,[&](int first,int last) {
+        auto run=[&](int first,int last) {
             for (int y=top+2*first; y<top+2*last; y+=2) scan.template operator()<2>(y);
             if (combat && !fighters.empty())
                 contacts(target,sx,sy,light,SDL_Rect{left,top+2*first,right-left,2*(last-first)});
-        });
+        };
+        if (player.litPage) run(0,(bottom-top)/2);
+        else rasterBands((bottom-top)/2,4,run);
     }
-    else rasterBands(bottom-top,8,[&](int first,int last) {
-        for (int y=top+first; y<top+last; ++y) scan.template operator()<1>(y);
-        if (combat && !fighters.empty())
-            contacts(target,sx,sy,light,SDL_Rect{left,top+first,right-left,last-first});
-    });
+    else
+    {
+        auto run=[&](int first,int last) {
+            for (int y=top+first; y<top+last; ++y) scan.template operator()<1>(y);
+            if (combat && !fighters.empty())
+                contacts(target,sx,sy,light,SDL_Rect{left,top+first,right-left,last-first});
+        };
+        if (player.litPage) run(0,bottom-top);
+        else rasterBands(bottom-top,8,run);
+    }
     if (!strip || bottom==lastRow) particles(target,sx,sy,weather,light);
 }
 

@@ -211,3 +211,93 @@ class WebAssets(unittest.TestCase):
         self.assertTrue(soundfont.np.array_equal(decode(stable), decode(data)))
         with self.assertRaises(ValueError):
             soundfont.stable_stream(data[:-1], 23)
+
+    def test_combat_packs_packaged_by_default_and_override(self):
+        self.install("hd", "world", [])
+        self.install("fighters", "fight/8", [dict(id=1, image="art/fighters/f.png")])
+        self.install("vfx", "eft", [dict(id=1, image="art/eft/e.png")])
+        self.put("fighters/art/fighters/f.png", b"fighter-png")
+        self.put("vfx/art/eft/e.png", b"vfx-png")
+        manifest, decoded = self.bundle()
+        self.assertEqual(decoded["/game/fighters/art/fighters/f.png"], b"fighter-png")
+        self.assertEqual(decoded["/game/vfx/art/eft/e.png"], b"vfx-png")
+        self.assertTrue(manifest["files"]["/game/fighters/art/fighters/f.png"][0].startswith("fighters-fight-8-"))
+        self.assertTrue(manifest["files"]["/game/fighters/fight/8/index.json"][0].startswith("fighters-index-"))
+        self.assertTrue(manifest["files"]["/game/vfx/eft/index.json"][0].startswith("vfx-index-"))
+        self.assertIn(manifest["files"]["/game/fighters/pack.json"][0], manifest["preload"])
+        self.assertIn(manifest["files"]["/game/vfx/pack.json"][0], manifest["preload"])
+
+        # Explicit overrides take precedence over installed packs.
+        ext_f = self.game.parent / "ext-fighters"
+        ext_v = self.game.parent / "ext-vfx"
+        for root, bank, rel, payload in [
+            (ext_f, "fight/8", "art/fighters/f.png", b"override-fighter"),
+            (ext_v, "eft", "art/eft/e.png", b"override-vfx"),
+        ]:
+            (root / bank).mkdir(parents=True, exist_ok=True)
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / "pack.json").write_text(json.dumps(dict(version=1, logicalTile=[36, 18], banks={bank: 1})))
+            (root / bank / "index.json").write_text(
+                json.dumps(dict(version=1, bank=bank, sprites=[dict(id=1, image=rel)])))
+            (root / rel).write_bytes(payload)
+        pack.package(self.game, self.output, fighters=ext_f, vfx=ext_v)
+        manifest2 = json.loads((self.output / "assets/manifest.json").read_bytes())
+        def read_entry(path):
+            bname, _ = manifest2["files"][path]
+            raw = gzip.decompress((self.output / "assets" / bname).read_bytes())
+            for p, off, sz in manifest2["bundles"][bname]:
+                if p == path:
+                    return raw[off:off+sz]
+        self.assertEqual(read_entry("/game/fighters/art/fighters/f.png"), b"override-fighter")
+        self.assertEqual(read_entry("/game/vfx/art/eft/e.png"), b"override-vfx")
+
+        # Missing or wrong-bank explicit overrides must fail loudly.
+        with self.assertRaises(ValueError):
+            pack.runtime_art(self.game, {"fighters": self.game.parent / "missing-dir"})
+        with self.assertRaises(ValueError):
+            pack.runtime_art(self.game, {"fighters": ext_v})
+        with self.assertRaises(ValueError):
+            pack.runtime_art(self.game, {"vfx": ext_f})
+
+        # Terrain-only battle bank, empty fight bank, and empty EFT bank must fail validation.
+        terrain_only = self.game.parent / "terrain-only"
+        (terrain_only / "battle").mkdir(parents=True, exist_ok=True)
+        (terrain_only / "pack.json").write_text(json.dumps(dict(version=1, logicalTile=[36, 18], banks={"battle": 1})))
+        (terrain_only / "battle/index.json").write_text(
+            json.dumps(dict(version=1, bank="battle", sprites=[dict(id=1, image="art/b/t.png")])))
+        with self.assertRaises(ValueError):
+            pack.runtime_art(self.game, {"fighters": terrain_only})
+
+        empty_fight = self.game.parent / "empty-fight"
+        (empty_fight / "fight/8").mkdir(parents=True, exist_ok=True)
+        (empty_fight / "pack.json").write_text(json.dumps(dict(version=1, logicalTile=[36, 18], banks={"fight/8": 0})))
+        (empty_fight / "fight/8/index.json").write_text(json.dumps(dict(version=1, bank="fight/8", sprites=[])))
+        with self.assertRaises(ValueError):
+            pack.runtime_art(self.game, {"fighters": empty_fight})
+
+        empty_vfx = self.game.parent / "empty-vfx"
+        (empty_vfx / "eft").mkdir(parents=True, exist_ok=True)
+        (empty_vfx / "pack.json").write_text(json.dumps(dict(version=1, logicalTile=[36, 18], banks={"eft": 0})))
+        (empty_vfx / "eft/index.json").write_text(json.dumps(dict(version=1, bank="eft", sprites=[])))
+        with self.assertRaises(ValueError):
+            pack.runtime_art(self.game, {"vfx": empty_vfx})
+
+        # Standing-pose range honors BEGIN_BATTLE_ROLE_PIC / ITEM_BEGIN_PIC from kysmod.ini.
+        self.put("kysmod.ini", b"[constant]\nBEGIN_BATTLE_ROLE_PIC=2553\nITEM_BEGIN_PIC=4131\n")
+        stance_ok = self.game.parent / "stance-3501"
+        (stance_ok / "battle").mkdir(parents=True, exist_ok=True)
+        (stance_ok / "art/fighters").mkdir(parents=True, exist_ok=True)
+        (stance_ok / "pack.json").write_text(json.dumps(dict(version=1, logicalTile=[36, 18], banks={"battle": 1})))
+        (stance_ok / "battle/index.json").write_text(
+            json.dumps(dict(version=1, bank="battle", sprites=[dict(id=3501, image="art/fighters/s.png")])))
+        (stance_ok / "art/fighters/s.png").write_bytes(b"stance-3501")
+        art_map = pack.runtime_art(self.game, {"fighters": stance_ok})
+        self.assertIn("fighters/art/fighters/s.png", art_map)
+
+        stance_oob = self.game.parent / "stance-4131"
+        (stance_oob / "battle").mkdir(parents=True, exist_ok=True)
+        (stance_oob / "pack.json").write_text(json.dumps(dict(version=1, logicalTile=[36, 18], banks={"battle": 1})))
+        (stance_oob / "battle/index.json").write_text(
+            json.dumps(dict(version=1, bank="battle", sprites=[dict(id=4131, image="art/fighters/s.png")])))
+        with self.assertRaises(ValueError):
+            pack.runtime_art(self.game, {"fighters": stance_oob})

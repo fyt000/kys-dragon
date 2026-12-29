@@ -84,7 +84,7 @@ public:
     HdSample place(const HdDraw& draw, int tileX=-1, int tileY=-1, int layer=-1, int order=-1);
     SDL_Rect sceneColorBounds(const CachedSprite& sprite,const HdSample& image,int x,int y,int layer) const;
     void player(const SpriteDraw& draw);
-    void fighter(SpriteDraw& draw);
+    void fighter(SpriteDraw& draw, std::span<const std::array<float,2>> feet);
     void paint(SDL_Surface* target, float sx, float sy);
     Weather weather() const;
 private:

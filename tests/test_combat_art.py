@@ -28,7 +28,7 @@ from tools.hd.fighter_import import (calibration, contact_frames, frame_map, pla
 from tools.hd.fighter_review import STYLE, check_strips
 from tools.hd.fighters import Role, match_names, pivots
 from tools.hd.legacy import HEADER
-from tools.hd.numbered import numbered
+from tools.hd.numbered import archive_numbered, numbered
 from tools.hd.pack import Pack, Writer, validate_combat
 
 BAKER = Path(os.getenv("KYS_BIN","build/Release")).resolve()/("kys_fighter_baker.exe" if os.name=="nt" else "kys_fighter_baker")
@@ -49,6 +49,38 @@ def picture(fmt="PNG"):
 
 
 class FighterTests(unittest.TestCase):
+    def test_fighter_variant_keeps_its_own_registration(self):
+        data = SimpleNamespace(raw=lambda bank,n:b"x",crc=lambda bank,n:51)
+        with TemporaryDirectory() as temp:
+            dest = Path(temp)
+            writer = Writer(data,dest/"pack")
+            writer.add_png("fight/140",7,picture(),-4,12,4,"fighters")
+            image = writer.put("fighters", Image.new("RGBA",(8,16),(1,2,3,255)))
+            pose = dict(x=2,y=3,width=8,height=16,scale=4,feet=[[0,1]],image=image)
+            writer.entries["fight/140"][7]["fighters"] = {"feng-qingyang":pose}
+            writer.finish("test")
+            art = Pack(writer.output)
+            self.assertEqual(art.check(data)["mismatches"],[])
+            art.export(dest/"pack.zip")
+            with ZipFile(dest/"pack.zip") as archive:
+                self.assertIn("hd/"+image,archive.namelist())
+            for dragon in (True,False):
+                folder = dest/str(dragon)
+                numbered(art, folder, dragon=dragon)
+                record = json.loads((folder/"fight/fight140/index.json").read_bytes())["sprites"][0]
+                self.assertEqual("fighters" in record,dragon)
+                self.assertEqual(record["x"],-4)
+                if dragon:
+                    self.assertEqual(record["fighters"]["feng-qingyang"]["x"],2)
+                    archive_numbered(folder,dest/"numbered.zip")
+                    with ZipFile(dest/"numbered.zip") as archive:
+                        self.assertIn("fight/fight140/fighters/7-feng-qingyang.png",archive.namelist())
+            for change in (dict(width=12),dict(x=10000),dict(feet=[[0,100]]),dict(image="../bad.png")):
+                writer.entries["fight/140"][7]["fighters"]["feng-qingyang"] = dict(pose,**change)
+                writer.finish("test")
+                with self.assertRaises(ValueError):
+                    Pack(writer.output).check(data)
+
     def test_name_authority_aliases_and_shared_costumes(self):
         # A numeric collision is not an identity. A different role AND head
         # with an exact name should work.

@@ -482,9 +482,9 @@ void GuiSession::drawBattleSnapshot(const BattleSceneImage& scene, int actionAct
                     : image.actor.Team != scene.actors[effect->actor].actor.Team;
             const int mix = flash ? 10 + visualRandom() % 40 : 0;
             if (actor == actionActor && actionFrame >= 0)
-                render.drawFPic(image.role.HeadNum, actionFrame, pos.x, pos.y, 0, 75, calBlock(x, y), 0, 0);
+                render.drawFighter(image, actionFrame, pos, 75, calBlock(x, y), 0, 0);
             else if (effect && actor == effect->actor && image.actor.Pic > 0)
-                render.drawFPic(image.role.HeadNum, image.actor.Pic, pos.x, pos.y, 0, 75, calBlock(x, y), 0xFFFFFFFF, mix);
+                render.drawFighter(image, image.actor.Pic, pos, 75, calBlock(x, y), 0xFFFFFFFF, mix);
             else render.drawBattleActorImage(image, x, y, scene.cameraX, scene.cameraY, image.actor.Face, 0xFFFFFFFF, mix, 75);
         }
         if (effect && delays[x][y] > 0)

@@ -1,10 +1,15 @@
 # Combat art and private review
 
 Use the desktop build and run commands from the Dragon repository root.
-The game looks for the installed terrain pack in `work/game/hd`. Point each
-combat switch at a separate directory containing a `pack.json`. If you use
-the native ZIPs, extract each one's `hd/` directory separately. Keep the
-original GRP and IDX files in place.
+The normal launch loads terrain from `work/game/hd` and discovers
+`work/game/fighters` and `work/game/portraits` for banks the base pack
+does not already supply. Each installed pack has its own `pack.json`.
+Keep the original GRP and IDX files in place. With native ZIPs, extract each
+archive's `hd/` directory to its corresponding pack directory.
+
+An explicit `--hd` selects the base alone. Add `--fighters` and `--portraits`
+to select overlays, or use either switch by itself to override the installed
+pack for that category. EFT remains a separate `--vfx` choice.
 
 ```powershell
 ./build/Release/kys-dragon.exe --mod work/game --fighters output/fighters
@@ -194,6 +199,40 @@ or effect accents.
   `catalogStatus` describes the published candidate and `status` describes
   the installed coverage. A shared physical strip counts toward coverage
   once, even when multiple role layouts refer to it.
+
+## Separate appearances for fighter 140
+
+The optional `--feng-qingyang` input to both bakers is a separate Reimagined
+tree at `2a6821c4`. Only the F740 ZIP, its calibration and calibration catalog,
+and H740 WebP are needed from this tree. The import checks the reviewed
+artwork hashes. Keep the historical catalog in `--kits` for all other owners.
+The aligned Reimagined roster has different head assignments.
+
+For the brown 小蝦米, 丁春秋 and 袁承志 handoff, use the frozen
+`dragon-brown-cb214c9c/kits` for both imports. The updated Dragon portrait
+registration uses the brown H000 donor for H000 and H259. The player and
+intro sheets supply the five matching expressions at H244–248.
+The [main map pack](DRAGON-ART.md#main-map-walking-and-idle-poses)
+supplies the matching walk and idle poses independently.
+
+```powershell
+python -B -m tools.hd fighters output/fighters --kits $fighterKit --pixel-kits $pixels --redraws $sheets --feng-qingyang $feng
+python -B -m tools.hd portraits output/portraits --kits $fighterKit --masters $portraitSheets --feng-qingyang $feng
+python -B -m tools.hd check output/fighters
+python -B -m tools.hd check output/portraits
+./build/Release/kys-dragon.exe --mod work/game --fighters output/fighters --portraits output/portraits
+```
+
+The original polearm stays on the numbered pictures for 游駒. Each of
+the 40 action records and four WMP stances has a `fighters.feng-qingyang`
+alternative with its own image, pivot, size and foot contacts. Both
+drawings use the same archive CRC. Only a snapshot of R140 with head 140,
+the original ten name bytes and counts 0/0/10/0/0 selects the sword.
+The four ten-frame facings play in order with no resampling. The first
+frame also supplies each stance. A missing alternative falls back to the
+numbered pose. Classic mode, R records, saves and EFT remain unchanged.
+The portrait baker uses H740 for H140 and H249, preserving the guarded
+`you-ju` alternate. The combat gallery lists both sets under 140.
 
 ## Review and keep notes
 

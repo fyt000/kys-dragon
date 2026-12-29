@@ -64,6 +64,28 @@ Only the swatches feed the [biome bake](README.md#installed-biome-kit).
 The [baseline bake](README.md#rebuild-from-local-sources) reads its wall
 faces from the published ZIPs. Keep the two working copies separate.
 
+## Main map walking and idle poses
+
+Revision 429 matches 小蝦米's vest to F000 on `set-worldstride.png`,
+`set-worldturn.png` and `set-resting.png`. The front has red lacing and
+the back has uninterrupted brown cloth. The private `world-walk.cpp`
+recipe records the r428 inputs, r421 costume donor, per-pose placement
+and output hashes. The [baseline bake](README.md#rebuild-from-local-sources)
+reads the three finished sheets directly.
+
+Check MMAP 2501–2528 in all four directions, including the two strides
+where the forearm covers the lacing. MMAP 2529–2552 includes eight
+repeated idle pictures. Keep the original pivots, shadows and sweat drops.
+Ships, actor 4003 and indoor scene sprites have their own drawings.
+
+To preview the complete set alongside the [paired combat and portrait
+packs](COMBAT.md#separate-appearances-for-fighter-140), put the baked
+map pack in `output/hd` and use the installed biome kit.
+
+```powershell
+./build/Release/kys-dragon.exe --mod work/game --hd output/hd --biomes work/game/biomes --fighters output/fighters --portraits output/portraits
+```
+
 ## Portrait originals
 
 The private `dragon-portraits/` directory at revision 396 stores 22 transparent 2 × 2
@@ -72,6 +94,13 @@ references in order. Resolve `hdgrp/N` against the supplied packed bank.
 `registration.json` pins all used cells by rectangle and source digest,
 plus the approved published WebPs, R identity signature and head archives.
 The unused cell in `creatures.png` stays out of every pack.
+
+Revision 428 registers the brown 小蝦米 portrait for H000 and H259.
+The H244–248 expressions retain the original faces and use the matching
+costume from the approved portrait. The private recipe records the source
+digests and layer positions. H255, H256 and H261 on the intro sheet are
+unchanged. See [paired packs](COMBAT.md#separate-appearances-for-fighter-140)
+for the matching kit and the separate 風清揚 option.
 
 Lock the affected PNG and both metadata files before revising an existing
 drawing. Keep the independent Reimagined inputs read-only. Run the

@@ -76,7 +76,7 @@ def findings(rows):
 
     note("review", "R92 and R93 both say 李沅芷. R93 has a male flag, 62 HP and the ninja bank. "
          "Battle 18 lists both. No direct script call to that battle was found.", [92, 93])
-    note("shared fighter", "R111 游駒 and R140 風清揚 have separate faces and retain one combat animation bank.", [111, 140])
+    note("shared fighter", "R111 游駒 and R140 風清揚 share archive 140. The optional sword poses apply to R140 only.", [111, 140])
     note("intentional", "R30 and R55 both depict 郭靖. Packed heads 30 and 55 are identical.", [30, 55], [30])
     note("class", "Four island classes share one face per costume. Names and enemy slots stay independent.", range(497, 578))
     note("dialogue", "The innkeeper uses head 111. The shipped loose 111 PNG belongs to 游駒.", heads=[111])
@@ -154,6 +154,8 @@ def gallery(data, pack, output, audit, rows, issues, fighters):
             n = data.battle_start + head*4 + 1
             sprite = fighters.entries.get(("battle", n))
             if sprite and sprite["source"] == data.crc("battle", n) and audit["heads"][head]["owners"]:
+                if slot == "R140" and head == 140:
+                    sprite = sprite.get("fighters", {}).get("feng-qingyang", sprite)
                 stance = link(fighters.root/sprite["image"])
         loose = data.root/"head"/f"{head}.png"
         images = (picture(f"packed/{head}.png", "packed"), picture(link(loose) if loose.is_file() else "", "loose"),

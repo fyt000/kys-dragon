@@ -48,6 +48,20 @@ static_assert([] {
 }(), "Dragon pivot rows must cover four complete facings per bank in ID order");
 }
 
+std::string_view dragonFighterVariant(const BattleActorImage& image)
+{
+    // R111 uses the same archive for a polearm. Match the snapshot, including
+    // the packed Big5 name and padding, independently of portrait preferences.
+    const auto& role = image.role;
+    constexpr char feng[] = "\xad\xb7\xb2\x4d\xb4\xad\0\0\0";
+    constexpr int16_t sword[] = {0, 0, 10, 0, 0};
+    if (image.actor.rnum == 140 && role.HeadNum == 140 &&
+        std::string_view(role.Name, sizeof role.Name) == std::string_view(feng, sizeof feng) &&
+        std::ranges::equal(role.AmiFrameNum, sword))
+        return "feng-qingyang";
+    return {};
+}
+
 void alignDragonFighters(std::string_view bank, std::span<const int> ends, std::span<const uint8_t> bytes,
                          SpriteGroup& sprites, int firstStance, int stanceEnd)
 {

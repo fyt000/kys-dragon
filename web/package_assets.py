@@ -19,7 +19,8 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 
 
-ART_ROOTS = {"hd", "biomes", "portraits"}
+PACK_ROOTS = ("hd", "portraits", "fighters")
+ART_ROOTS = {*PACK_ROOTS, "biomes"}
 BIOME_FIELDS = ("masks relief rims lotus accents meadow dunes powder waves canopy cloud "
                 "glints mist ridges frost foam puddles embers slate ochre crag basalt").split()
 
@@ -27,7 +28,7 @@ BIOME_FIELDS = ("masks relief rims lotus accents meadow dunes powder waves canop
 def runtime_art(source: Path) -> dict[str, str]:
     """Only ship installed runtime banks and the pictures those banks reference."""
     files = {}
-    for root in ("hd", "portraits"):
+    for root in PACK_ROOTS:
         manifest = f"{root}/pack.json"
         if not (source / manifest).is_file():
             continue
@@ -48,7 +49,8 @@ def runtime_art(source: Path) -> dict[str, str]:
             records.extend(sheet["art"] for sheet in data.get("tilesets", []))
             for record in records:
                 paths = [record["image"], record.get("grid"), record.get("occlusion"),
-                         *record.get("portraits", {}).values()]
+                         *record.get("portraits", {}).values(),
+                         *(pose["image"] for pose in record.get("fighters", {}).values())]
                 for path in filter(None, paths):
                     if not re.fullmatch(r"art/[a-z0-9_-]+/[A-Za-z0-9_.-]+\.(?:webp|png)", path):
                         raise ValueError(f"Invalid HD image path: {path}")
@@ -260,8 +262,8 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
     manifest["startup"] = sorted({manifest["files"]["/game/" + name][0] for name in startup})
     # GameContent opens the script tables and the renderer discovers the
     # installed packs before the menu. Overlap these reads with initialization.
-    early = ("resource/kdef.idx", "resource/talk.idx", "hd/pack.json",
-             "portraits/pack.json", "biomes/biome.json")
+    early = ("resource/kdef.idx", "resource/talk.idx", "biomes/biome.json",
+             *(f"{root}/pack.json" for root in PACK_ROOTS))
     manifest["preload"] = sorted({manifest["files"][f"/game/{name}"][0] for name in early
                                   if f"/game/{name}" in manifest["files"]} - set(manifest["startup"]))
     # Once the player uses the title menu, resolve the first map's data and

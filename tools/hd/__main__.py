@@ -79,6 +79,8 @@ def parser():
     portraits.add_argument("--masters", type=Path, default=Path("assets/masters/dragon-portraits"))
     portraits.add_argument("--baker", type=Path, default=Path("build/Release/kys_fighter_baker.exe"))
     portraits.add_argument("--zip", action="store_true")
+    for command in (fighters, portraits):
+        command.add_argument("--feng-qingyang", type=Path, help="separate Reimagined H740/F740 kit at 2a6821c4")
     faces = commands.add_parser("review-portraits", help="audit and compare numbered, role and dialogue portraits")
     faces.add_argument("pack", type=Path)
     faces.add_argument("destination", type=Path)
@@ -207,10 +209,12 @@ def run(opts):
         return review(GameData(opts.game),opts.kits,opts.destination)
     if cmd == "fighters":
         from .fighter_import import bake_fighters
-        return bake_fighters(GameData(opts.game),opts.kits,opts.destination,opts.baker,opts.zip,opts.pixel_kits,opts.redraws)
+        return bake_fighters(GameData(opts.game),opts.kits,opts.destination,opts.baker,opts.zip,opts.pixel_kits,
+                             opts.redraws,opts.feng_qingyang)
     if cmd == "portraits":
         from .portraits import bake_portraits
-        return bake_portraits(GameData(opts.game),opts.kits,opts.destination,opts.masters,opts.baker,opts.zip)
+        return bake_portraits(GameData(opts.game),opts.kits,opts.destination,opts.masters,opts.baker,opts.zip,
+                              opts.feng_qingyang)
     if cmd == "effects":
         from .effects import bake_effects
         return bake_effects(GameData(opts.game),opts.destination,opts.masters,opts.baker,opts.zip)

@@ -50,7 +50,7 @@ def classic_pivot(data, bank, sid, crc):
     return [x,y] if source==crc else None
 
 
-def pair(data, pack, dest, bank, sid):
+def pair(data, pack, dest, bank, sid, variant=None):
     source = data.sprite(bank,sid)
     original = None
     if source is not None:
@@ -64,6 +64,8 @@ def pair(data, pack, dest, bank, sid):
     if entry is not None:
         if entry["source"] != data.crc(bank,sid):
             raise ValueError(f"Outdated {bank}/{sid}")
+        if variant:
+            entry = entry["fighters"][variant]
         path = Path(os.path.relpath(pack.root/entry["image"],dest)).as_posix()
         replacement = [path,entry["x"],entry["y"],entry["scale"]]
     return [sid,original,replacement]
@@ -147,6 +149,15 @@ def roster(data, pack, destination, findings, flags, repo, sources):
                               native=painted,redraw=painted,note=strip["proof"],poses=strip.get("frames",[])))
             if painted:
                 moves[-1].update({k:strip[k] for k in ("cells","trails","flash","behind","outline")})
+            if "feng-qingyang" in entry.get("fighters", {}):
+                moves[0]["name"] = "游駒 · 站姿"
+                moves[-1]["name"] = "游駒 · 奇門"
+                key = "feng-qingyang"
+                moves.append(dict(name="風清揚 · 站姿", key=key+"-idle", kind="WMP", count=1,
+                                  frames=[pair(data,pack,destination,"battle",stance+i,key) for i in range(4)]))
+                moves.append(dict(name="風清揚 · 御劍", key=key, kind=f"fight{n:03}", count=count,
+                                  frames=[pair(data,pack,destination,f"fight/{n}",i,key) for i in range(4*count)],
+                                  native=True, note="Reimagined F740 · R140 · marked pose 6", poses=list(range(count))))
         row_issues = fighter_issues.issues(entry,report["styles"],flags.pop(n,[]))
         if any(q["move"]=="raw" for q in row_issues):
             count = max(entry["slots"],max((4*sum(c) for c in layouts),default=0))

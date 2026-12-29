@@ -265,14 +265,14 @@ void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
 {
     drawSprite(palette, num, px, py, pictures, area, target, shadow, alpha, nullptr, nullptr, 0, 0, 0, 0, 0);
 }
-void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
+int GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
     const SpriteGroup& pictures, const char* area, SDL_Surface* target, int shadow, int alpha,
     char* blocks, const char* position, int widthW, int heightW,
-    int depth, uint32_t mixColor, int mixAlpha, int totalPixels, SDL_Point viewport)
+    int depth, uint32_t mixColor, int mixAlpha, int totalPixels, SDL_Point viewport, std::string_view fighter)
 {
     if (num < 0 || num >= int(pictures.size()))
     {
-        return;
+        return 0;
     }
     if (!target)
     {
@@ -280,13 +280,13 @@ void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
     }
     if (!target)
     {
-        return;
+        return 0;
     }
     if (gui->hd.hasBase() && (target == gui->surfaces().mapGround || target == gui->surfaces().mapBuildings))
     {
         const bool building = target == gui->surfaces().mapBuildings;
         gui->terrain.add({&pictures[num], px, py, depth, building, blocks != nullptr, building ? 1 : 0});
-        return;
+        return 0;
     }
     SpriteDraw draw;
     draw.sprite = &pictures[num];
@@ -331,16 +331,22 @@ void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
         const auto dx = px - preferences.centerX, dy = py - preferences.centerY;
         const auto x = (2 * dy - dx) / 36 + (world ? view.state.exploration.worldX : battleCamera.x);
         const auto y = (2 * dy + dx) / 36 + (world ? view.state.exploration.worldY : battleCamera.y);
-        draw.hd = gui->hd.sample(*draw.sprite, x, y, world || &pictures == &gui->wSprites);
+        const auto* alternate = draw.sprite->hd ? draw.sprite->hd->fighter(fighter) : nullptr;
+        if (alternate) draw.hd = gui->hd.sample(*alternate);
+        if (!draw.hd.image)
+        {
+            alternate = nullptr;
+            draw.hd = gui->hd.sample(*draw.sprite, x, y, world || &pictures == &gui->wSprites);
+        }
         if (world && gui->environment.collectingWorld())
             gui->environment.place(draw);
         if (&pictures == &gui->sSprites && draw.blocks && !draw.terrain && gui->environment.active())
             gui->environment.player(draw);
         if (draw.blocks && !draw.terrain && draw.hd.image && draw.sprite->hd)
         {
-            const auto& art = *draw.sprite->hd;
+            const auto& art = alternate ? *alternate : *draw.sprite->hd;
             if (preferences.environment.battles() && art.feet)
-                gui->environment.fighter(draw);
+                gui->environment.fighter(draw, *art.feet);
             if (&pictures == &gui->eSprites && preferences.combat.extras && art.accent)
                 draw.accent = &*art.accent;
         }
@@ -348,10 +354,12 @@ void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
     if (!draw.hd.image)
     {
         const auto* base=draw.sprite->surface.get();
-        if (!base || (base->format==SDL_PIXELFORMAT_INDEX8 && base->w<=1 && base->h<=1)) return;
+        if (!base || (base->format==SDL_PIXELFORMAT_INDEX8 && base->w<=1 && base->h<=1)) return 0;
         std::memcpy(draw.palette.data(), palette, draw.palette.size());
     }
+    const int height = draw.hd.image ? draw.hd.y : 0;
     gui->presenter.sprite(std::move(draw), target, viewport);
+    return height;
 }
 
 TPosition GuiRenderer::getPositionOnScreen(int x, int y, int centerX, int centerY)
@@ -1292,39 +1300,21 @@ void GuiRenderer::drawEPic(int num, int px, int py, int shadow, int alpha, int d
         depth, mixColor, mixAlpha);
 }
 
-void GuiRenderer::drawFPic(int headnum, int num, int px, int py, int shadow, int alpha)
+int GuiRenderer::drawFighter(const BattleActorImage& image, int num, TPosition pos, int alpha, int depth,
+                             uint32_t mixColor, int mixAlpha, bool wmp)
 {
-
-    drawFPic(headnum, num, px, py, shadow, alpha, 0, 0, 0);
-}
-
-void GuiRenderer::drawFPic(int headnum, int num, int px, int py, int shadow, int alpha, uint32_t mixColor, int mixAlpha)
-{
-
-    drawFPic(headnum, num, px, py, shadow, alpha, 0, mixColor, mixAlpha);
-}
-
-void GuiRenderer::drawFPic(int headnum, int num, int px, int py, int shadow, int alpha, int depth, uint32_t mixColor, int mixAlpha)
-{
-
-    if (headnum < 0 || headnum >= 1000)
+    const int head = image.role.HeadNum;
+    if (wmp)
     {
-        return;
+        ensureMapTiles(MapTiles::Battle);
+        if (num <= 0 || num >= gui->bPicAmount) return 0;
     }
-    if (gui->fSprites[headnum].empty())
-    {
-        return;
-    }
-    if (num < 0 || num >= (int)gui->fSprites[headnum].size())
-    {
-        return;
-    }
-    drawSprite((const char*)gui->aCol, num, px, py, gui->fSprites[headnum],
-        nullptr, gui->surfaces().screen,
-        shadow, alpha,
+    else if (size_t(head) >= std::size(gui->fSprites)) return 0;
+    return drawSprite((const char*)gui->aCol, num, pos.x, pos.y, wmp ? gui->wSprites : gui->fSprites[head],
+        nullptr, gui->surfaces().screen, 0, alpha,
         (char*)gui->blockImg.data(), (const char*)&gui->blockScreen,
         gui->imageWidth, gui->imageHeight,
-        depth, mixColor, mixAlpha);
+        depth, mixColor, mixAlpha, 0, {}, mods::dragonFighterVariant(image));
 }
 
 void GuiRenderer::drawCPic(int num, int px, int py, int shadow, int alpha)
@@ -2108,20 +2098,10 @@ void GuiRenderer::drawBattleActorImage(const BattleActorImage& image, int x, int
     TPosition pos = getPositionOnScreen(x, y, cameraX, cameraY);
     int depth = calBlock(x, y);
     int headnum = image.role.HeadNum;
-    int hpOffset = 52;
-    const auto measure = [&](const SpriteGroup& group, int id) {
-        if (size_t(id) < group.size() && group[id].hd && gui->hd.sample(group[id]).image)
-            hpOffset = std::max(hpOffset, group[id].hd->y + 8);
-    };
-    if (preferences.wmp4Pic != 0)
+    const bool wmp = preferences.wmp4Pic != 0;
+    int num = wmp ? view.content.beginBattleRolePic + headnum * 4 + face : 0;
+    if (!wmp)
     {
-        int pic = view.content.beginBattleRolePic + headnum * 4 + face;
-        drawBPic(pic, pos.x, pos.y, 0, alpha_, depth, mixColor, mixAlpha);
-        measure(gui->wSprites, pic);
-    }
-    else
-    {
-        int num = 0;
         for (int i = 0; i < 5; i++)
         {
             if (image.role.AmiFrameNum[i] > 0)
@@ -2130,9 +2110,9 @@ void GuiRenderer::drawBattleActorImage(const BattleActorImage& image, int x, int
                 break;
             }
         }
-        drawFPic(headnum, num, pos.x, pos.y, 0, alpha_, depth, mixColor, mixAlpha);
-        if (headnum >= 0 && headnum < 1000) measure(gui->fSprites[headnum], num);
     }
+    const int height = drawFighter(image, num, pos, alpha_, depth, mixColor, mixAlpha, wmp);
+    const int hpOffset = std::max(52, height + 8);
     if (preferences.showBattleHp != 0)
     {
         // HP bar above head

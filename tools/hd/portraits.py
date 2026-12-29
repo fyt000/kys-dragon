@@ -194,7 +194,7 @@ def bake_cells(baker, jobs):
                 yield key, image.copy()
 
 
-def bake_portraits(data, kits, destination, masters, baker, bundle=False):
+def bake_portraits(data, kits, destination, masters, baker, bundle=False, feng=None):
     roster = read_roster(data)
     doc = read_index(masters, "registration.json")
     signature = sha256(b"".join(r["head"].to_bytes(2, "little", signed=True) + bytes.fromhex(r["packed"])
@@ -209,6 +209,13 @@ def bake_portraits(data, kits, destination, masters, baker, bundle=False):
     alts = assignments(roster, lines, talks)
     donors = sources(data, kits, roster)
     jobs = register(masters, doc, kits, donors)
+    if feng is not None:
+        source = feng/"assets/resource/head/740.webp"
+        if sha256(source.read_bytes()).hexdigest() != "3ba592b5fa4e51f014072ffc56367c3f024f39e2afa7e36f2e1f0a1f7eea55d1":
+            raise ValueError("Unexpected H740 portrait")
+        for head in (140, 249):
+            jobs[str(head)] = (source, (0, 0, 256, 256), 0)
+            donors[head] = 740
     expected = set(map(str, range(len(data.bank["head"])))) | set(alts)
     if expected != jobs.keys():
         raise ValueError(f"Unresolved portrait cells: {sorted(expected ^ jobs.keys())}")

@@ -66,6 +66,13 @@ bool validArt(const HdRecord& r)
 }
 }
 
+const HdRecord* HdRecord::fighter(std::string_view key) const
+{
+    if (!fighters || key.empty()) return nullptr;
+    const auto it = fighters->find(key);
+    return it != fighters->end() && validArt(it->second) ? &it->second : nullptr;
+}
+
 bool CombatArtwork::parse(int& i, int argc, char** argv)
 {
     const std::string_view option(argv[i]);
@@ -91,6 +98,9 @@ void HdPack::open(const std::string& mod, const std::optional<std::string>& path
     if (enabled() || (path && path->empty())) return;
     firstStance = begin;
     stanceEnd = end;
+    auto isFightBank = [](const auto& entry) {
+        return entry.first.starts_with("fight/") && entry.second > 0;
+    };
     auto mount = [&](Slot slot, std::string dir, bool required) {
         if (!dir.ends_with('/') && !dir.ends_with('\\')) dir += '/';
         HdManifest manifest;
@@ -100,8 +110,7 @@ void HdPack::open(const std::string& mod, const std::optional<std::string>& path
             if (required) throw std::runtime_error("Missing or unsupported HD pack: " + dir);
             return;
         }
-        if (slot == Fighters && std::ranges::none_of(manifest.banks, [](const auto& entry) {
-                return entry.first.starts_with("fight/") && entry.second > 0; }))
+        if (slot == Fighters && std::ranges::none_of(manifest.banks, isFightBank))
         {
             // A mod can use a standing pose pack before any attack is ready.
             // Reject a terrain-only WMP pack passed to the wrong switch.
@@ -110,7 +119,10 @@ void HdPack::open(const std::string& mod, const std::optional<std::string>& path
                 || wmp.version!=1 || wmp.bank!="battle" || int(wmp.sprites.size())!=manifest.banks.at("battle")
                 || std::ranges::none_of(wmp.sprites,[&](const auto& r) {
                     return r.id>=firstStance && r.id<stanceEnd && validArt(r); }))
-                throw std::runtime_error("No fighter poses in " + dir);
+            {
+                if (required) throw std::runtime_error("No fighter poses in " + dir);
+                return;
+            }
         }
         if (slot == Vfx && !manifest.banks.contains("eft"))
             throw std::runtime_error("No EFT bank in " + dir);
@@ -124,6 +136,8 @@ void HdPack::open(const std::string& mod, const std::optional<std::string>& path
     };
     mount(Base, path.value_or(mod + "hd"), path.has_value());
     if (!combat.fighters.empty()) mount(Fighters, combat.fighters, true);
+    else if (!path && std::ranges::none_of(packs[Base].counts, isFightBank))
+        mount(Fighters, mod + "fighters", false);
     if (!combat.vfx.empty()) mount(Vfx, combat.vfx, true);
     if (!combat.portraits.empty()) mount(Portraits, combat.portraits, true);
     else if (!path && !packs[Base].counts.contains("head")) mount(Portraits, mod + "portraits", false);
@@ -145,7 +159,17 @@ void HdPack::bind(const std::string& name, const std::vector<int>& ends, const s
                 || index.bank != name || int(index.sprites.size()) != pack.counts.at(name)) return;
             std::ranges::sort(index.sprites, {}, &HdRecord::id);
             if (std::ranges::adjacent_find(index.sprites, {}, &HdRecord::id) != index.sprites.end()) return;
-            for (auto& record : index.sprites) record.packIndex = slot;
+            for (auto& record : index.sprites)
+            {
+                record.packIndex = slot;
+                if (record.fighters)
+                    for (auto& [key, pose] : *record.fighters)
+                    {
+                        pose.packIndex = slot;
+                        pose.id = record.id;
+                        pose.source = record.source;
+                    }
+            }
             it->second = std::move(index.sprites);
             if (slot == Base)
             {

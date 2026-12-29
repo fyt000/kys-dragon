@@ -93,6 +93,12 @@ and `count`. Tick each targeted cell after its original delay. Draw
 An unassigned raw frame is available only by ID. The last frame must
 never be inferred from the length of the directory.
 
+For a Dragon export with the R140 split, the numbered images still show
+游駒's polearm. The `fighters.feng-qingyang` object on each WMP stance
+and fight140 pose supplies a separate PNG relative to the bank directory,
+with its own dimensions, scale, pivot and feet. Check the
+[R140 guard](COMBAT.md#separate-appearances-for-fighter-140) before selecting it.
+
 With the optional Dragon metadata, `feet` contains up to two planted sole
 positions relative to the anchor in logical pixels. An empty list means
 the fighter is airborne. An optional `accent` describes effect light and

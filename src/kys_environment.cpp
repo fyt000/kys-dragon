@@ -2317,11 +2317,9 @@ void Environment::player(const SpriteDraw& draw)
 {
     if (active() && impl->ready && !impl->map.world) impl->player.draw=draw;
 }
-void Environment::fighter(SpriteDraw& draw)
+void Environment::fighter(SpriteDraw& draw, std::span<const std::array<float,2>> feet)
 {
-    if (!active() || !impl->ready || !impl->combat || impl->map.world || !draw.hd.image ||
-        !draw.sprite || !draw.sprite->hd || !draw.sprite->hd->feet) return;
-    const auto& feet = *draw.sprite->hd->feet;
+    if (!active() || !impl->ready || !impl->combat || impl->map.world || !draw.hd.image) return;
     if (feet.size()>2 || !std::ranges::all_of(feet, [](auto foot) {
         return std::abs(foot[0])<=64 && std::abs(foot[1])<=64;
     })) return;

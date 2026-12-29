@@ -252,6 +252,17 @@ class Pack:
                     raise ValueError(f"Invalid source for {key}")
                 validate_combat(entry,bank)
                 self._read_art(entry, key)
+                if "fighters" in entry:
+                    poses = entry["fighters"]
+                    if (not (bank == "battle" or bank.startswith("fight/"))
+                            or not isinstance(poses, dict) or not poses):
+                        raise ValueError(f"Invalid fighter variants for {key}")
+                    for label, pose in poses.items():
+                        if (not PORTRAIT_KEY.fullmatch(label) or not isinstance(pose, dict)
+                                or set(pose) != {"image","x","y","width","height","scale","feet"}):
+                            raise ValueError(f"Invalid fighter pose {key}/{label}")
+                        validate_combat(dict(pose, id=sid), bank)
+                        self._read_art(pose, key)
                 if "portraits" in entry:
                     variants = entry["portraits"]
                     if bank != "head" or not isinstance(variants, dict) or not variants:
@@ -313,6 +324,7 @@ class Pack:
             if not data.raw(bank, sid) or data.crc(bank, sid) != entry["source"]:
                 mismatches.append([bank, sid])
         art = list(self.entries.items())
+        art.extend((key, pose) for key, entry in self.entries.items() for pose in entry.get("fighters", {}).values())
         art.extend(((bank, "tileset"), layer["art"]) for bank, layers in self.tilesets.items() for layer in layers)
         for (bank, sid), entry in art:
             size = self.image(entry["image"]).size

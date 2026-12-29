@@ -71,19 +71,24 @@ class WebAssets(unittest.TestCase):
             [dict(art=dict(image="art/trees/sheet.png"))])
         self.install("portraits", "head", [dict(id=3, image="art/face/a.webp",
                                               portraits={"enemy": "art/face/b.webp"})])
+        self.install("fighters", "fight/140", [dict(id=0, image="art/cast/polearm.png",
+                     fighters={"feng-qingyang": dict(image="art/cast/sword.png")})])
         self.put("biomes/biome.json", dict(version=1))
         self.put("biomes/interiors.json", dict(version=1))
         pictures = ["hd/art/trees/a.webp", "hd/art/trees/cover.png", "hd/art/trees/grid.webp",
                     "hd/art/trees/sheet.png", "portraits/art/face/a.webp", "portraits/art/face/b.webp",
+                    "fighters/art/cast/polearm.png", "fighters/art/cast/sword.png",
                     "biomes/masks.png", "biomes/basalt.png"]
         for path in pictures:
             self.put(path, path.encode())  # Arbitrary bytes must survive verbatim.
         private = ["save/r1.grp", "save/S11.GRP", "save/d2.grp", "biomes/reference.png",
-                   "hd/art/trees/original.png", "hd/build.json", "portraits/art/face/unused.webp"]
+                   "hd/art/trees/original.png", "hd/build.json", "portraits/art/face/unused.webp",
+                   "fighters/matches.json", "fighters/art/cast/unused.png"]
         for path in private:
             self.put(path, b"private")
         manifest, decoded = self.bundle()
         for path in pictures + ["hd/pack.json", "hd/world/index.json", "portraits/pack.json",
+                                "fighters/pack.json", "fighters/fight/140/index.json",
                                 "portraits/head/index.json", "biomes/biome.json", "biomes/interiors.json"]:
             self.assertEqual(decoded["/game/" + path], (self.game / path).read_bytes())
             self.assertNotIn(manifest["files"]["/game/" + path][0], manifest["startup"])

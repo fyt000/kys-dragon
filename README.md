@@ -38,9 +38,10 @@ show its original bytes. No R or save conversion is needed.
 
 ## HD artwork
 
-The game and native capture look for `hd/pack.json` in the local
-game directory. Extract an existing native pack beside `resource/`, or pass
-`--hd path/to/pack` to try one without installing it. Use `--classic` to
+The game and native capture discover installed packs in `hd/`, `portraits/`
+and `fighters/` beside `resource/`. Each directory has its own `pack.json`.
+Use `--hd path/to/pack` to try a specific base pack without automatically
+loading the installed portraits or fighters. Use `--classic` to
 force the original art. A missing or mismatched picture falls back to its
 original. The interface, subscenes and battles keep their 800 × 450 logical view.
 The web build packages installed HD art by its runtime index and excludes personal saves.
@@ -113,17 +114,21 @@ clock, weather and shortcuts stay out of game state, saves and replay input.
 
 ### Optional combat art
 
-Use one or both of the [combat packs](tools/hd/COMBAT.md). Each path must
-contain its own `pack.json`. Fighters use Dragon's original standing IDs
+Install the fighter pack in `work/game/fighters` for normal play or select
+one with `--fighters`. The [combat packs](tools/hd/COMBAT.md) each need
+their own `pack.json`. Fighters use Dragon's original standing IDs
 and per-head animation slots. The independent Dragon EFT pack provides
 numbered frames. Add `--vfx-extras` for dynamic light and sparks.
 
 ```powershell
 ./build/Release/kys-dragon.exe --mod work/game --fighters output/fighters
+./build/Release/kys-dragon.exe --mod work/game --fighters output/fighters --portraits output/portraits
 ./build/Release/kys-dragon.exe --mod work/game --fighters output/fighters --vfx output/vfx --vfx-extras --biomes output/biomes --light golden
 ```
 
-The first command also works without a terrain pack. The second needs the
+The first two commands also work without a terrain pack. Use the second
+with the [paired fighter and portrait packs](tools/hd/COMBAT.md#separate-appearances-for-fighter-140)
+to see 風清揚 with his sword and 游駒 with his polearm. The third needs the
 native terrain pack and biome kit. The local combat atlas includes an offline
 review queue for gaps, source poses, timing and art decisions. It leaves the
 original archives and existing installation alone.
@@ -270,7 +275,7 @@ a separate compressed bundle. FluidSynth can switch tracks without decoding
 all the Vorbis samples again. Use `-CompressSoundFont` for a smaller SF3
 bundle if download size matters more than first playback and track changes.
 
-Install the same `hd/`, `portraits/` and `biomes/` folders under `-GameData`
+Install the same `hd/`, `portraits/`, `fighters/` and `biomes/` folders under `-GameData`
 as for desktop play. The web packager preserves indexed images, variant
 atlases, occlusion masks, portrait alternatives and kit textures byte for
 byte. It groups artwork by category and nearby IDs. The first title input

@@ -37,6 +37,10 @@ struct HdRecord
     // Only shared head IDs have alternate images. All inherit the base
     // registration, archive signature and pack root.
     std::shared_ptr<std::map<std::string, std::string, std::less<>>> portraits;
+    // Fighter alternatives inherit the archive binding but have their own
+    // crop, pivot and sole contacts.
+    std::shared_ptr<std::map<std::string, HdRecord, std::less<>>> fighters;
+    const HdRecord* fighter(std::string_view key) const;
 };
 
 // Regions describe neighborhoods of original map IDs. A rule changes only

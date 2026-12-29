@@ -82,6 +82,9 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
         pivots = []
         def extract(art, name):
             record = dict(art)
+            poses = record.pop("fighters", {})
+            if dragon and poses:
+                record["fighters"] = {key: extract(pose, f"fighters/{name}-{key}") for key, pose in poses.items()}
             portraits = record.pop("portraits", {})
             if dragon and portraits:
                 record["portraits"] = {}
@@ -194,6 +197,11 @@ def archive_numbered(root, destination):
         if any(r["kind"] != "hd" for r in index["sprites"]):
             raise ValueError("Unexpected classic fill")
         for entry in index["sprites"] + [o["art"] for o in index.get("tilesets", [])]:
+            for key, pose in entry.get("fighters", {}).items():
+                if (not (bank == "battle" or bank.startswith("fight/")) or not PORTRAIT_KEY.fullmatch(key)
+                        or type(entry["id"]) is not int or pose["image"] != f"fighters/{entry['id']}-{key}.png"):
+                    raise ValueError("Invalid numbered fighter path")
+                files.add(prefix + pose["image"])
             for key, path in entry.get("portraits", {}).items():
                 if (bank != "head" or not PORTRAIT_KEY.fullmatch(key) or type(entry["id"]) is not int
                         or path != f"portraits/{entry['id']}-{key}.png"):

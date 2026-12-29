@@ -411,7 +411,8 @@ class ReplayTests(unittest.TestCase):
                          and (BIOMES/"biome.json").is_file() and (FIGHTERS/"pack.json").is_file()
                          and (VFX/"pack.json").is_file(), "Local combat packs required")
     def test_combat_layers_preserve_replay(self):
-        common = ["--steps","11","--size","640x360","--motion","--biomes",BIOMES,
+        # Select terrain explicitly to isolate the baseline from any installed fighters.
+        common = ["--steps","11","--size","640x360","--motion","--hd",GAME/"hd","--biomes",BIOMES,
                   "--battle-biomes","--weather","clear","--at-ms","1250"]
         baseline,_ = self.invoke("--record",self.record,commands=self.actions)
         keys = ["stock","fighters","eft","extras","repeat"]
@@ -462,7 +463,7 @@ class ReplayTests(unittest.TestCase):
         # No default terrain pack. A fighter-only install must retain the
         # original map projection, palette and block-coordinate system.
         mod = self.root/"classic"
-        shutil.copytree(GAME,mod,ignore=shutil.ignore_patterns("hd","*.kys-save"))
+        shutil.copytree(GAME,mod,ignore=shutil.ignore_patterns("hd","fighters","*.kys-save"))
         captures = []
         for tag,flags in (("original",[]),("cast",["--fighters",FIGHTERS]),("fx",["--vfx",VFX])):
             dest = self.root/tag

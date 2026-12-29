@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from hashlib import sha256
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 import json
@@ -13,7 +14,7 @@ from .fighter_redraw import read_sheets, register_sheet, source_key
 from .fighter_review import STYLE, compare_fighters
 from .fighters import PAINTED_FOR, Role, pivots, role_name, strips
 from .legacy import drawable
-from .pack import Pack, Writer, write_json
+from .pack import Pack, Writer, read_index, write_json
 
 
 def frame_map(count, available, contact=None):
@@ -271,7 +272,37 @@ def describe(row):
     return "no published name match"
 
 
-def bake_fighters(data, repo, destination, baker, archive=False, originals=None, redraws=None):
+def register_feng(data, writer, kit, row, baker, terrain):
+    """Layer F740 over the reviewed shared D140 redraw for R140 alone."""
+    if (row["roles"] != [dict(id=111, name="游駒", frames=(0,0,0,0,10)),
+                         dict(id=140, name="風清揚", frames=(0,0,10,0,0))]
+            or row["slots"] != 40 or not row.get("physical", {}).get("redraw")
+            or row.get("stance") != "redraw"):
+        raise ValueError("Expected Dragon's registered D140 polearm for R111 and R140")
+    if "740" in read_index(kit/"assets/fighter-calibration", "catalog.json")["aliases"]:
+        raise ValueError("F740 needs its own calibration")
+    for path, digest in (
+        ("resource/fight/fight740.zip", "17e5eb0490864c46b25e16157f5a159d36744914cfd371f75a9ad79b3da96c78"),
+        ("fighter-calibration/fight740.json", "e5f4b6ac14ab2dc26fc55de43c19e13cf232b334e3db44a574f70285a1296d31"),
+    ):
+        if sha256((kit/"assets"/path).read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Unexpected F740 input: {path}")
+    # Reuse the calibrated mirror, filtering and sole registration. The
+    # temporary index shares the output blob store, never the numbered rows.
+    alternate = Writer(data, writer.output)
+    sword = dict(head=140, appearance=740, roles=row["roles"][1:], bank=True)
+    register(data, alternate, kit, sword, baker, terrain)
+    if (sword["imported"] != 40 or sword["moves"][0]["frames"] != list(range(10))
+            or sword["moves"][0]["donor"] != 2):
+        raise ValueError("Expected four complete ten-frame 御劍 facings")
+    for bank, entries in alternate.entries.items():
+        for sid, pose in entries.items():
+            base = writer.entries[bank][sid]
+            base["fighters"] = {"feng-qingyang": {k:v for k,v in pose.items() if k not in ("id","source")}}
+    row["fighters"] = {"feng-qingyang": sword}
+
+
+def bake_fighters(data, repo, destination, baker, archive=False, originals=None, redraws=None, feng=None):
     if originals is not None and not any(originals.glob("fight???.zip")):
         raise ValueError("Expected pre-HD fighter ZIPs for --pixel-kits")
     writer = Writer(data,destination)
@@ -295,6 +326,8 @@ def bake_fighters(data, repo, destination, baker, archive=False, originals=None,
             register_sheet(data,writer,row,baker.resolve(),terrain,redraws,sheet)
         row["status"] = ("original" if "stance" not in row else "stance" if not row["imported"]
                          else "complete" if row["imported"]==row["slots"] else "partial")
+    if feng is not None:
+        register_feng(data, writer, feng, next(r for r in rows if r["head"] == 140), baker.resolve(), terrain)
     writer.finish("KYS Dragon · Fighters with redraws" if redraws is not None else "KYS Dragon · Name-matched fighters")
     pack = Pack(destination)
     checked = pack.check(data)

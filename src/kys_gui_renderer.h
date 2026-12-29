@@ -48,9 +48,8 @@ public:
     void initialBPic(int num, int px, int py, SDL_Surface* img, char* blockW, int depth, uint32_t mixColor = 0, int mixAlpha = 0);
     void drawEPic(int num, int px, int py);
     void drawEPic(int num, int px, int py, int shadow, int alpha, int depth, uint32_t mixColor, int mixAlpha);
-    void drawFPic(int headnum, int num, int px, int py, int shadow, int alpha);
-    void drawFPic(int headnum, int num, int px, int py, int shadow, int alpha, uint32_t mixColor, int mixAlpha);
-    void drawFPic(int headnum, int num, int px, int py, int shadow, int alpha, int depth, uint32_t mixColor, int mixAlpha);
+    int drawFighter(const BattleActorImage& image, int num, TPosition pos, int alpha, int depth,
+                    uint32_t mixColor, int mixAlpha, bool wmp = false);
     void drawCPic(int num, int px, int py, int shadow, int alpha);
     void drawCPic(int num, int px, int py, int shadow, int alpha, uint32_t mixColor, int mixAlpha);
     void redraw();
@@ -121,14 +120,14 @@ public:
         const SpriteGroup& pictures,
         const char* rectArea, SDL_Surface* Image,
         int shadow, int alpha);
-    void drawSprite(const char* colorPanel, int num, int px, int py,
+    int drawSprite(const char* colorPanel, int num, int px, int py,
         const SpriteGroup& pictures,
         const char* rectArea, SDL_Surface* Image,
         int shadow, int alpha,
         char* blockImageW, const char* blockPosition,
         int widthW, int heightW,
         int depth, uint32_t mixColor, int mixAlpha,
-        int totalpix = 0, SDL_Point viewport = {});
+        int totalpix = 0, SDL_Point viewport = {}, std::string_view fighter = {});
     TPosition getPositionOnScreen(int x, int y, int centerX, int centerY);
     void drawText(const std::string& word, int xPos, int yPos, uint32_t color);
     void drawEngText(const std::string& word, int xPos, int yPos, uint32_t color);

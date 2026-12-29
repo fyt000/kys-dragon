@@ -72,7 +72,7 @@ Other reviewed cases include the following.
 
 | Original ID | Treatment |
 | --- | --- |
-| R111 and R140 | 游駒 has a separate face. 風清揚 retains H140 and the same design for H249 dialogue. Both R rows still use fighter 140. |
+| R111 and R140 | 游駒 has a separate face. 風清揚 uses H140 and H249 for dialogue. The [paired packs](../tools/hd/COMBAT.md#separate-appearances-for-fighter-140) give him the H740 face and F740 sword while 游駒 keeps the polearm. Both use archive 140. |
 | H111 | The loose picture belongs to 游駒. The packed image and script 1002, talks 3843–3845 identify the innkeeper. |
 | R441–460 | Soldiers, palace guards, the four 關東 leaders, 丁氏 and 王氏 retainers, 解風 and 史火龍 have alternate portraits. |
 | R461–496 | The 18 wooden and 18 bronze figures have separate faces. Shaolin monks and their ordinary dialogue keep H210. |
@@ -130,6 +130,8 @@ rescue. When HD art is present it takes priority over loose files.
 The 4× pack uses 240 × 240 transparent pictures with the logical bottom-left
 pivot `(0,60)`. Of 267 numbered slots, 206 use published Reimagined art
 matched by name or a confirmed duplicate. Sixty-one use new Dragon drawings.
+With `--feng-qingyang`, H140 and H249 use one additional published portrait,
+bringing the numbered assignments to 208 published and 59 Dragon drawings.
 There are 27 optional alternatives for 87 guarded role rows and the
 script-only speakers. The new drawings are interpretations of supplied
 artwork and dialogue. No generated face establishes a historical identity.

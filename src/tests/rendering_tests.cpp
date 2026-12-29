@@ -766,7 +766,7 @@ void packTests()
     check(run(1) == 0xff804020, "Missing optional page falls back to base");
 
     // Two roots may store a different PNG at the same relative path.
-    const auto overlay=root/"combat";
+    const auto overlay=root/"fighters";
     fs::create_directories(overlay/"fight/8");
     fs::create_directories(overlay/"art/test");
     fs::create_directories(overlay/"battle");
@@ -774,9 +774,14 @@ void packTests()
     std::ofstream(overlay/"pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"fight/8":1,"battle":1,"eft":1}})";
     for (std::string bank : {"fight/8","battle","eft"})
         std::ofstream(overlay/bank/"index.json") << R"({"version":1,"bank":")" << bank <<
-            R"(","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","packIndex":55,"source":)" << crc << "}]}";
+            R"(","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","packIndex":55,)"
+            R"("fighters":{"feng-qingyang":{"x":7,"y":12,"scale":2,"image":"art/test/sword.png","feet":[[1,2]],"packIndex":55}},)"
+            R"("source":)" << crc << "}]}";
     SDL_FillSurfaceRect(base,nullptr,0xff123456);
     check(IMG_SavePNG(base,(overlay/"art/test/base.png").string().c_str()),"Write overlay page");
+    SDL_FillSurfaceRect(base,nullptr,0xffabcdef);
+    check(IMG_SavePNG(base,(overlay/"art/test/sword.png").string().c_str()),"Write alternate fighter page");
+    SDL_FillSurfaceRect(base,nullptr,0xff123456);
     HdPack layers;
     layers.open("",root.string(),{overlay.string(),overlay.string(),true},2,3);
     SpriteGroup scene(3),fight(3),battle(3),vfx(3);
@@ -799,6 +804,47 @@ void packTests()
     SpriteGroup idle(3);
     standing.bind("battle",ends,bytes,idle);
     check(standing.enabled() && !standing.hasBase() && idle[1].hd,"WMP stances can be mounted independently");
+    BattleActorImage feng{};
+    feng.actor.rnum = feng.role.HeadNum = 140;
+    feng.role.AmiFrameNum[2] = 10;
+    std::memcpy(feng.role.Name, "\xad\xb7\xb2\x4d\xb4\xad\0\0\0", sizeof feng.role.Name);
+    const auto sword = mods::dragonFighterVariant(feng);
+    check(sword == "feng-qingyang", "Recognize the original R140 snapshot");
+    for (auto& byte : feng.role.Name)
+    {
+        byte ^= 1;
+        check(mods::dragonFighterVariant(feng).empty(), "Check all ten name bytes");
+        byte ^= 1;
+    }
+    auto other = feng;
+    other.actor.rnum = 111;
+    check(mods::dragonFighterVariant(other).empty(), "Never give R111 the R140 sword");
+    other = feng;
+    other.role.HeadNum = 111;
+    check(mods::dragonFighterVariant(other).empty(), "Respect a mod's changed head");
+    other = feng;
+    other.role.AmiFrameNum[2] = 9;
+    check(mods::dragonFighterVariant(other).empty(), "Respect a mod's changed action length");
+    auto verifySword = [&](HdPack& hd, const CachedSprite& sprite) {
+        const auto* pose = sprite.hd->fighter(sword);
+        check(pose && pose->source == crc && pose->id == 1 && pose->feet && pose->feet->size() == 1,
+              "The sword inherits the CRC and has its own foot contacts");
+        auto sample = hd.sample(*pose);
+        check(sample.image && sample.x == 7 && sample.y == 12 && pixel(sample.image.get(),0,0) == 0xffabcdef,
+              "Use the fighter pack's own root and alternate pivot");
+        check(!sprite.hd->fighter({}) && pixel(hd.sample(sprite).image.get(),0,0) == 0xff123456,
+              "Drawing the sword must leave the shared polearm intact");
+    };
+    verifySword(layers, fight[1]);
+    verifySword(standing, idle[1]);
+    const auto mod = root.string()+"/";
+    HdPack installed;
+    installed.open(mod, std::nullopt, {}, 1, 2);
+    SpriteGroup installedIdle(3), noEffects(3);
+    installed.bind("battle", ends, bytes, installedIdle);
+    installed.bind("eft", ends, bytes, noEffects);
+    check(installedIdle[1].hd && !noEffects[1].hd, "Auto-discover installed stances independently of EFT");
+    verifySword(installed, installedIdle[1]);
     bool rejected=false;
     try
     {
@@ -807,6 +853,20 @@ void packTests()
     }
     catch (const std::runtime_error&) { rejected=true; }
     check(rejected,"An unrelated WMP tile does not constitute a fighter pack");
+    HdPack unrelated;
+    unrelated.open(mod, std::nullopt, {}, 2, 3);
+    check(!unrelated.enabled(), "Ignore an unrelated optional WMP pack");
+    std::ofstream(overlay/"pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"fight/8":1,"battle":1,"eft":1}})";
+    HdPack automaticCast;
+    automaticCast.open(mod, std::nullopt);
+    SpriteGroup installedFight(3), noEft(3);
+    automaticCast.bind("fight/8",ends,bytes,installedFight);
+    automaticCast.bind("eft",ends,bytes,noEft);
+    check(installedFight[1].hd && !noEft[1].hd, "Only fighter banks are mounted from the installed cast");
+    verifySword(automaticCast, installedFight[1]);
+    HdPack classicCast;
+    classicCast.open(mod, std::string{});
+    check(!classicCast.enabled(), "Classic mode bypasses the installed cast");
 
     const auto portraits = root/"portraits";
     fs::create_directories(portraits/"head");
@@ -838,16 +898,16 @@ void packTests()
         hd.bind("head", ends, {1,9,3}, stale);
         check(!stale[1].hd, "A changed hdgrp record disables its numbered and alternate faces together");
     };
-    const auto mod = root.string()+"/";
     HdPack automatic;
     automatic.open(mod, std::nullopt);
     check(automatic.enabled() && !automatic.hasBase(), "Auto-mount a standalone portrait directory");
     verifyFaces(automatic);
     HdPack explicitBase;
     explicitBase.open(mod, root.string());
-    SpriteGroup noHeads(3);
+    SpriteGroup noHeads(3), noCast(3);
     explicitBase.bind("head", ends, bytes, noHeads);
-    check(!noHeads[1].hd, "Explicit HD selection suppresses automatic portrait discovery");
+    explicitBase.bind("fight/8", ends, bytes, noCast);
+    check(!noHeads[1].hd && !noCast[1].hd, "Explicit HD selection suppresses automatic portrait and fighter discovery");
     CombatArtwork selection;
     selection.portraits = portraits.string();
     HdPack explicitFaces;

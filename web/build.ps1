@@ -3,6 +3,7 @@ param(
     [string]$EmsdkRoot = $env:EMSDK,
     [string]$MlccDir = $env:MLCC_DIR,
     [string]$VcpkgRoot = $env:VCPKG_ROOT,
+    [switch]$CompressSoundFont,
     [switch]$PackageOnly
 )
 
@@ -17,12 +18,15 @@ $GameData = (Resolve-Path -LiteralPath $GameData).ProviderPath
 Write-Host "Game data source: $GameData"
 
 function Export-GameData {
-    python -B (Join-Path $PSScriptRoot 'package_assets.py') $GameData (Join-Path $PSScriptRoot 'dist')
+    $options = @()
+    if ($CompressSoundFont) { $options += '--sf3' }
+    python -B (Join-Path $PSScriptRoot 'package_assets.py') $GameData (Join-Path $PSScriptRoot 'dist') `
+        --player-zip (Join-Path $repo 'output/KYS-Dragon-assets.zip') @options
     if ($LASTEXITCODE -ne 0) { throw 'Asset packaging failed (install Python dependencies from web/requirements.txt)' }
 }
 
 if ($PackageOnly) {
-    foreach ($name in @('kys-dragon.js', 'kys-dragon.wasm')) {
+    foreach ($name in @('kys-dragon.js', 'kys-dragon.wasm', 'kys-dragon-mt.js', 'kys-dragon-mt.wasm')) {
         if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot "dist/$name"))) {
             throw "Missing dist/$name; run web/build.ps1 without -PackageOnly first."
         }
@@ -46,21 +50,37 @@ foreach ($required in @(
 
 $env:EMSDK_QUIET = '1'
 & (Join-Path $EmsdkRoot 'emsdk_env.ps1') | Out-Null
-$build = Join-Path $repo 'tmp/wasm/build-web'
-$depsInstall = Join-Path $repo 'tmp/wasm/vcpkg_installed'
-& (Join-Path $VcpkgRoot 'vcpkg.exe') install --x-wait-for-lock `
-    "--x-manifest-root=$PSScriptRoot" "--x-install-root=$depsInstall" `
-    "--overlay-triplets=$(Join-Path $PSScriptRoot 'triplets')" `
-    "--overlay-ports=$(Join-Path $PSScriptRoot 'ports')" --triplet=wasm32-emscripten `
-    "--x-buildtrees-root=$(Join-Path $repo 'tmp/wasm/vcpkg-buildtrees')" `
-    "--x-packages-root=$(Join-Path $repo 'tmp/wasm/vcpkg-packages')"
-if ($LASTEXITCODE -ne 0) { throw 'WebAssembly dependency build failed' }
 $toolchain = Join-Path $EmsdkRoot 'upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake'
-cmake -S (Join-Path $repo 'src') -B $build -G Ninja `
-    "-DCMAKE_TOOLCHAIN_FILE=$toolchain" "-DWASM_DEPS_DIR=$depsInstall/wasm32-emscripten" `
-    "-DMLCC_DIR=$MlccDir" "-DWASM_ICONV_DIR=$depsInstall/wasm32-emscripten" `
-    -DKYS_BUILD_MCP=OFF -DCMAKE_BUILD_TYPE=Release
-if ($LASTEXITCODE -ne 0) { throw 'WebAssembly configure failed' }
-cmake --build $build --parallel 6
-if ($LASTEXITCODE -ne 0) { throw 'WebAssembly build failed' }
+
+function Build-WebGame([bool]$Threads) {
+    $suffix = if ($Threads) { '-threads' } else { '' }
+    $triplet = "wasm32-emscripten$suffix"
+    $build = Join-Path $repo "tmp/wasm/build-web$suffix"
+    $depsInstall = Join-Path $repo "tmp/wasm/vcpkg_installed$suffix"
+    $features = @()
+    if ($Threads) { $features += '--x-feature=threads' }
+    $oldFlags = $env:EMCC_CFLAGS
+    try {
+        if ($Threads) { $env:EMCC_CFLAGS = "$oldFlags -pthread".Trim() }
+        & (Join-Path $VcpkgRoot 'vcpkg.exe') install --x-wait-for-lock `
+            "--x-manifest-root=$PSScriptRoot" "--x-install-root=$depsInstall" `
+            "--overlay-triplets=$(Join-Path $PSScriptRoot 'triplets')" `
+            "--overlay-ports=$(Join-Path $PSScriptRoot 'ports')" "--triplet=$triplet" @features `
+            "--x-buildtrees-root=$(Join-Path $repo 'tmp/wasm/vcpkg-buildtrees')" `
+            "--x-packages-root=$(Join-Path $repo 'tmp/wasm/vcpkg-packages')"
+        if ($LASTEXITCODE -ne 0) { throw 'WebAssembly dependency build failed' }
+    } finally {
+        $env:EMCC_CFLAGS = $oldFlags
+    }
+    cmake -S (Join-Path $repo 'src') -B $build -G Ninja `
+        "-DCMAKE_TOOLCHAIN_FILE=$toolchain" "-DWASM_DEPS_DIR=$depsInstall/$triplet" `
+        "-DMLCC_DIR=$MlccDir" "-DWASM_ICONV_DIR=$depsInstall/$triplet" `
+        "-DKYS_WEB_THREADS=$Threads" -DKYS_BUILD_MCP=OFF -DCMAKE_BUILD_TYPE=Release
+    if ($LASTEXITCODE -ne 0) { throw 'WebAssembly configure failed' }
+    cmake --build $build --parallel 6
+    if ($LASTEXITCODE -ne 0) { throw 'WebAssembly build failed' }
+}
+
+Build-WebGame $true
+Build-WebGame $false
 Export-GameData

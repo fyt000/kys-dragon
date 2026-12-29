@@ -12,6 +12,39 @@ VORBIS_QUALITY = 4
 SAMPLE_HEADER = struct.Struct('<20sIIIIIBbHH')
 
 
+def crc_entry(value):
+    # Ogg uses a direct, non-reflected CRC with zero initial and final XOR.
+    # https://www.xiph.org/ogg/doc/framing.html
+    value <<= 24
+    for _ in range(8):
+        value = ((value << 1) ^ (0x04C11DB7 if value & 0x80000000 else 0)) & 0xFFFFFFFF
+    return value
+
+
+OGG_CRC = tuple(map(crc_entry, range(256)))
+
+
+def stable_stream(encoded, serial):
+    """Replace libsndfile's random stream ID without touching any Vorbis data."""
+    data = bytearray(encoded)
+    pos = 0
+    while pos < len(data):
+        if pos + 27 > len(data) or data[pos:pos + 5] != b'OggS\0':
+            raise ValueError('Invalid encoded Ogg page')
+        payload = pos + 27 + data[pos + 26]
+        end = payload + sum(data[pos + 27:payload])
+        if end > len(data):
+            raise ValueError('Truncated encoded Ogg page')
+        struct.pack_into('<I', data, pos + 14, serial)
+        struct.pack_into('<I', data, pos + 22, 0)
+        crc = 0
+        for byte in data[pos:end]:
+            crc = ((crc << 8) & 0xFFFFFFFF) ^ OGG_CRC[(crc >> 24) ^ byte]
+        struct.pack_into('<I', data, pos + 22, crc)
+        pos = end
+    return bytes(data)
+
+
 def chunks(data):
     position = 0
     while position < len(data):
@@ -45,7 +78,8 @@ def convert_sf2(original):
         raise ValueError('Invalid SF2 sample header table')
     headers = [list(values) for values in SAMPLE_HEADER.iter_unpack(shdr[:-SAMPLE_HEADER.size])]
 
-    def encode(header):
+    def encode(item):
+        serial, header = item
         if header[9] & (0x8000 | 0x10):
             raise ValueError('ROM or already compressed samples are not supported')
         start, end = header[1:3]
@@ -57,10 +91,10 @@ def convert_sf2(original):
                           format='OGG', subtype='VORBIS',
                           compression_level=1.0 - VORBIS_QUALITY / 10) as encoder:
             encoder.write(samples)
-        return stream.getvalue()
+        return stable_stream(stream.getvalue(), serial)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        streams = list(pool.map(encode, headers))
+        streams = list(pool.map(encode, enumerate(headers, 1)))
     encoded_headers = []
     position = 0
     for header, stream in zip(headers, streams):

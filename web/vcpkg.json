@@ -36,5 +36,16 @@
     },
     "bzip2",
     "brotli"
-  ]
+  ],
+  "features": {
+    "threads": {
+      "description": "Run background raster jobs on Web Workers",
+      "dependencies": [
+        {
+          "name": "sdl3",
+          "features": ["emscripten-pthreads"]
+        }
+      ]
+    }
+  }
 }

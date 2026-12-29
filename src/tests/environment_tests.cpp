@@ -287,13 +287,13 @@ void scrollingWater(Kit& kit)
     const SDL_Rect canvas{-112,290,144,94}, view{-80,315,80,45}, area{-71,320,50,30};
     Picture sea(1,0,0,144,94);
     auto paintArea=[&](Environment& env,SDL_Rect bounds) {
-        env.beginWorldArea(bounds,options);
+        env.beginMapArea(bounds,options,MapKind::World);
         sea.draw.x=canvas.x-bounds.x;
         sea.draw.y=canvas.y-bounds.y;
         env.place(sea.draw);
-        env.endWorld();
+        env.finishMap();
         auto out=image(bounds.w*2,bounds.h*2,base);
-        require(env.shadeWorld(out.get(),2,view,canvas,options)==options.weather,"Explicit world weather");
+        require(env.shadeMap(out.get(),2,view,canvas,options)==options.weather,"Explicit world weather");
         return pixels(out.get());
     };
     const auto original=paintArea(page,canvas);
@@ -312,10 +312,225 @@ void scrollingWater(Kit& kit)
     options.motionTime=waveTime;
     require(comparePatch()==original,"A paused map must resume at its visible wave phase");
     options.motionTime.reset();
-    require(page.reusableWorld(options),"The same terrain can be relit without loading more art");
+    require(page.reusableMap(options),"The same terrain can be relit without loading more art");
     options.light=Sunlight::Day;
-    require(!page.reusableWorld(options),"Changing the sun bearing invalidates the shadow layout");
+    require(!page.reusableMap(options),"Changing the sun bearing invalidates the shadow layout");
     kit.save("waves",image(512,512,0xff758193));
+}
+
+void groupedLighting(Kit& kit)
+{
+    // Every 2x2 block at 4x intentionally has four different colors.
+    // Splitting at an odd column forces two independent scalar passes.
+    auto options=kit.options;
+    Environment env;
+    env.open(options);
+    const SDL_Rect view{-46,140,80,46};
+    Picture sea(1,1,0,75,46), meadow(4,4,1,35,40), snow(7,54,2,17,20),
+        ridge(8,5,6,30,20), town(9,14,20,7,5), walker(2,36,8,7,16),
+        bridge(12,44,24,20,7), dune(14,9,2,8,7);
+    auto input=image(320,184,0), result=image(320,184,0), scalar=image(320,184,0), sliced=image(320,184,0);
+    for (int y=0;y<input->h;++y)
+        for (int x=0;x<input->w;++x)
+            pixel(input.get(),x,y)=0xff000000u|((x*370031u+y*1723121u)&0xffffffu);
+    const auto unlit=pixels(input.get());
+    for (auto light : {Sunlight::Day,Sunlight::Golden,Sunlight::Night,Sunlight::Cycle})
+    {
+        options.light=light;
+        env.beginMapArea(view,options,MapKind::World);
+        for (auto* pic : {&sea,&meadow,&snow,&ridge,&town,&walker,&bridge,&dune})
+            env.place(pic->draw);
+        env.finishMap();
+        for (auto weather : {Weather::Clear,Weather::Rain,Weather::Snow,Weather::Mist,Weather::Dust})
+        {
+            options.weather=weather;
+            env.shadeMap(result.get(),4,view,view,options,input.get());
+            for (SDL_Rect clip : {SDL_Rect{0,0,141,184},{141,0,179,184}})
+            {
+                SDL_SetSurfaceClipRect(scalar.get(),&clip);
+                env.shadeMap(scalar.get(),4,view,view,options,input.get());
+            }
+            require(pixels(result.get())==pixels(scalar.get()),"Grouped light changed a full-resolution texel");
+            // Exercise actual slice boundaries without depending on the
+            // host's speed or a worker finishing before the next frame.
+            SDL_FillSurfaceRect(sliced.get(),nullptr,0);
+            for (int y=0;y<sliced->h;y+=32)
+            {
+                const SDL_Rect strip{0,y,sliced->w,std::min(32,sliced->h-y)};
+                env.shadeMap(sliced.get(),4,view,view,options,input.get(),&strip);
+            }
+            require(pixels(sliced.get())==pixels(result.get()),"Light or particles differ across row slices");
+            // Light a partial camera first and then grow it in four
+            // directions. Particle strokes can cross every one of the joins.
+            SDL_FillSurfaceRect(sliced.get(),nullptr,0);
+            for (SDL_Rect area : {SDL_Rect{26,20,250,138},{0,0,320,20},{0,158,320,26},
+                                  {0,20,26,138},{276,20,44,138}})
+            {
+                SDL_SetSurfaceClipRect(sliced.get(),&area);
+                for (int y=area.y;y<area.y+area.h;y+=32)
+                {
+                    SDL_Rect strip{area.x,y,area.w,std::min(32,area.y+area.h-y)};
+                    env.shadeMap(sliced.get(),4,view,view,options,input.get(),&strip);
+                }
+            }
+            SDL_SetSurfaceClipRect(sliced.get(),nullptr);
+            require(pixels(sliced.get())==pixels(result.get()),"A newly lit margin missed or repeated weather");
+        }
+    }
+    require(pixels(input.get())==unlit,"Relighting must leave the original art unchanged");
+}
+
+void scrollingMaterials(Kit& kit)
+{
+    auto options=kit.options;
+    Environment rolling, reference;
+    reference.open(options);
+    rolling.shareKit(reference);
+    Picture sea(1,-500,-200,630,390), meadow(4,-100,-100,66,220),
+        ridge(8,-61,28,30,20), town(9,-62,26,10,12), bridge(12,-44,14,53,6),
+        walker(2,-17,8,8,27), dune(14,-56,21,60,6), wall(6,-6,12,5,27);
+    std::vector<Picture*> layer{&sea,&meadow,&ridge,&town,&bridge,&dune,&wall,&walker};
+    auto begin=[&](Environment& env,SDL_Rect area,bool cache) {
+        env.beginMapArea(area,options,MapKind::World,cache);
+        for (const auto* p : layer)
+        {
+            auto d=p->draw;
+            d.x-=area.x;
+            d.y-=area.y;
+            env.place(d);
+        }
+    };
+    auto render=[&](Environment& env,SDL_Rect area,bool cache) {
+        begin(env,area,cache);
+        if (cache)
+        {
+            while (!env.rasterMapRows(7)) {}
+            while (!env.finishMap(nullptr,13)) {}
+        }
+        else env.finishMap();
+        auto out=image(4*area.w,4*area.h,base);
+        env.shadeMap(out.get(),4,area,area,options);
+        return pixels(out.get());
+    };
+    for (auto sun : {Sunlight::Golden,Sunlight::Night})
+    {
+        options.light=sun;
+        for (SDL_Point p : {SDL_Point{-88,-11},{-70,-2},{-39,8},{-66,19},{-78,10},
+                             {-78,-12},{-42,-12},{-6,6},{-120,10}})
+        {
+            const SDL_Rect area{p.x,p.y,106,73};
+            const auto a=render(reference,area,false), b=render(rolling,area,true);
+            require(a==b,
+                    "Moving a material grid changed the coast, a light or a projected shadow");
+        }
+        // Same positions and source images, different foreground order.
+        const SDL_Rect area{-88,-11,106,73};
+        render(rolling,area,true);
+        std::swap(layer[2],layer[3]);
+        require(render(reference,area,false)==render(rolling,area,true),"Changed depth order must invalidate overlap");
+        // Discard predicted moves before the first stamp, during material
+        // rows, and while filtering. Include a second cancellation before
+        // sliding again and a changed stamp in the unpainted lower rows.
+        for (int rows : {0,1,37,85,145,146})
+        {
+            begin(rolling,{-70,-2,106,73},true);
+            if (rows) rolling.rasterMapRows(rows);
+            if (rows==146) rolling.finishMap(nullptr,13);
+            std::swap(layer[2],layer[3]);
+            begin(rolling,{-52,7,106,73},true);
+            begin(rolling,{-83,16,106,73},true);
+            rolling.rasterMapRows(61);
+            const SDL_Rect turn{-95,-6,106,73};
+            require(render(reference,turn,false)==render(rolling,turn,true),
+                    "Cancelling a slide retained an incomplete light or shadow");
+        }
+    }
+}
+
+void shorelinePatch(Kit& kit)
+{
+    auto options=kit.options;
+    options.light=Sunlight::Night;
+    options.weather=Weather::Rain;
+    Environment page,patch;
+    page.open(options);
+    patch.shareKit(page);
+    const SDL_Rect canvas{-142,-70,240,156}, area{-78,-22,100,66};
+    Picture sea(1,canvas.x,canvas.y,canvas.w,canvas.h), bank(4,canvas.x,canvas.y,96,canvas.h),
+            actor(2,-40,-8,15,18), bridge(12,-62,-11,48,6);
+    bool dry=false;
+    auto start=[&](Environment& env, SDL_Rect bounds,bool withActor) {
+        env.beginMapArea(bounds,options,MapKind::World);
+        for (const auto* p : {&sea,&bank,&bridge,&actor})
+        {
+            if (dry && p==&sea) continue;
+            if (!withActor && p==&actor) continue;
+            auto draw=p->draw;
+            draw.x-=bounds.x;
+            draw.y-=bounds.y;
+            env.place(draw);
+        }
+    };
+    start(page,canvas,false);
+    page.finishMap();
+    const auto coast=page.worldCoast();
+    require(coast && patch.canReuseCoast(*coast,actor.draw,area),"A boat over water can reuse the static coast");
+    auto beyond=area;
+    beyond.x=canvas.x-1;
+    require(!patch.canReuseCoast(*coast,actor.draw,beyond),"A cropped grid cannot read outside the visible coast");
+    Environment underlay;
+    underlay.shareKit(page);
+    bool rejected=false;
+    try { underlay.copyMapArea(page,beyond); }
+    catch (const std::out_of_range&) { rejected=true; }
+    require(rejected,"An invalid actor crop must fail before copying any samples");
+    const SDL_Rect crop{area.x-4,area.y-4,area.w+8,area.h+8};
+    underlay.copyMapArea(page,crop);
+    auto out=image(canvas.w*4,canvas.h*4,base);
+    auto part=image(area.w*4,area.h*4,base);
+    for (int x : {-40,-54,-67,-61})
+    {
+        dry=x==-61;
+        actor.draw.x=x;
+        if (dry)
+        {
+            start(page,canvas,false);
+            page.finishMap();
+            underlay.copyMapArea(page,crop);
+        }
+        const auto field=dry ? page.worldCoast() : coast;
+        require(field && patch.canReuseCoast(*field,actor.draw,area),
+                "Dry and wet terrain must both support a cropped actor pass");
+        // The next page is allowed to reuse its material buffers. The
+        // distance plane held by the visible frame must remain immutable.
+        start(page,canvas,true);
+        page.finishMap();
+        require(coast!=page.worldCoast(),"Never overwrite the displayed coast");
+        SDL_FillSurfaceRect(out.get(),nullptr,base);
+        page.shadeMap(out.get(),4,canvas,canvas,options);
+        // Compare both the ordered replay and the published underlay to
+        // a full pass after the source grid has already been overwritten.
+        for (bool cached : {false,true})
+        {
+            if (cached)
+            {
+                auto draw=actor.draw;
+                draw.x-=area.x;
+                draw.y-=area.y;
+                patch.beginWorldPatch(underlay,area,options,draw);
+            }
+            else start(patch,area,true);
+            patch.finishMap(field.get());
+            SDL_Rect clip{24,24,part->w-48,part->h-48};
+            SDL_SetSurfaceClipRect(part.get(),&clip);
+            SDL_FillSurfaceRect(part.get(),nullptr,base);
+            patch.shadeMap(part.get(),4,canvas,canvas,options);
+            for (int y=clip.y;y<clip.y+clip.h;++y)
+                for (int u=clip.x;u<clip.x+clip.w;++u)
+                    require(pixel(part.get(),u,y)==pixel(out.get(),u+4*(area.x-canvas.x),y+4*(area.y-canvas.y)),
+                            "An actor crop must preserve coastal reflections, bridge shadows and rainfall");
+        }
+    }
 }
 
 void worldDepthTies()
@@ -341,15 +556,145 @@ void worldDepthTies()
     }
 }
 
-void worldTravel(Kit& kit)
+void sceneTravel(Kit& kit)
 {
-#ifndef __EMSCRIPTEN__
-    std::ofstream(kit.root/"pack.json")<<R"({"version":1,"logicalTile":[36,18],"banks":{"world":3}})";
+    std::ofstream(kit.root/"pack.json")<<R"({"version":1,"logicalTile":[36,18],"banks":{"scene":7}})";
+    fs::create_directories(kit.root/"art"/"travel");
+    HdPack art;
+    art.open("",kit.root.string());
+    Picture pool(1,0,0,240,190,base), player(2,0,0,22,39,0xffb01d30);
+    Picture sill(6,0,0,7,45,0xff2961d2), lotus(5,0,0,20,18,0xff0fa612);
+    SpriteGroup sprites(7);
+    for (auto* p : {&pool,&player,&sill,&lotus})
+    {
+        auto& r=p->record;
+        auto& sprite=sprites[r.id];
+        sprite.hd=&r;
+        sprite.anchorX=r.x=r.width/4;
+        sprite.anchorY=r.y=r.id==1 ? 95 : r.height/2-2;
+        sprite.surface=SDL_CreateSurface(r.width/2,r.height/2,SDL_PIXELFORMAT_ARGB8888);
+        const auto name="art/travel/scene"+std::to_string(r.id);
+        r.image=name+".png";
+        kit.save(name,p->draw.hd.image);
+    }
+    auto options=kit.options;
+    options.weather=Weather::Rain;
+    Environment lighting;
+    lighting.open(options);
+    int16_t tiles[6][64][64]{};
+    tiles[0][32][32]=tiles[0][33][32]=2;
+    lighting.layout(tiles,sprites);
+    constexpr int w=512,h=320,px=108,py=54;
+    const TPosition origin{1552,234};
+    const int cx=origin.x,cy=origin.y+32*18;
+    const SDL_Rect page{-w/2-px,32*18-h/2-py,w+2*px,h+2*py};
+    std::array<uint8_t,768> palette{};
+    HdMapCache terrain;
+    const auto update=[&](bool animate,int offset) {
+        terrain.begin(animate);
+        terrain.add({&sprites[1],cx,cy,0,false,false,0});
+        terrain.add({&sprites[5],cx-18,cy+9,3,false,true,1});
+        terrain.add({&sprites[6],cx+offset,cy,12,false,true,1});
+        terrain.finish();
+    };
+    update(false,0);
+    MapScroll scroll(false);
+    Presenter presenter;
+    SurfaceHandle screen;
+    screen=SDL_CreateSurface(w,h,SDL_PIXELFORMAT_ARGB8888);
+    presenter.bindTarget(screen);
+    const auto walk=[&](MapScroll& cache,int k,TPosition shift,int rise,int x,int y) {
+        auto result=image(w*k,h*k,0);
+        require(cache.drawScene(terrain,sprites,art,lighting,options,presenter,origin,palette.data(),
+            x,y,2,9,rise,shift,w,h,k),"HD scene travel unavailable");
+        presenter.execute(result.get());
+        return pixels(result.get());
+    };
+    const auto draw=[&](int k,TPosition shift,int rise) { return walk(scroll,k,shift,rise,32,32); };
+    // Draw the entire page with the actor in place, then crop it. Compare
+    // every pixel against the small patch, including mirrored rain and
+    // fractional occlusion around the shifted torso and lotus.
+    const auto reference=[&](int k,TPosition shift,int rise) {
+        MapPlan plan;
+        terrain.resolve(plan,art,page,origin.x,origin.y,palette.data(),true);
+        auto full=image(page.w*k,page.h*k,0);
+        const SDL_Rect area{0,0,full->w,full->h};
+        std::vector<int16_t> blocks(size_t(area.w)*area.h);
+        TileBatch batch;
+        lighting.beginScene(page.w,page.h,page.x,page.y);
+        plan.queue(batch,{full.get(),page,k,{&area,1},blocks.data()},&lighting);
+        batch.flush(float(k),float(k));
+        lighting.beginView(0,0);
+        SpriteDraw actor;
+        actor.sprite=&sprites[2];
+        actor.hd=art.sample(*actor.sprite);
+        actor.x=w/2+px-shift.x;
+        actor.y=h/2+py-shift.y-rise;
+        actor.clip={0,0,page.w,page.h};
+        actor.blocks=blocks.data();
+        actor.blockWidth=area.w;
+        actor.blockHeight=area.h;
+        actor.blockScale=k;
+        actor.depth=9;
+        actor.alpha=sceneActorAlpha(actor.x,actor.y,9,blocks.data(),area.w,area.h,k);
+        require(actor.alpha==(shift.x ? 100 : 42),"Scene wall must reveal only the covered torso");
+        executeSprite(actor,full.get(),float(k),float(k));
+        lighting.player(actor);
+        lighting.paint(full.get(),float(k),float(k));
+        auto view=image(w*k,h*k,0);
+        const SDL_Rect crop{(px-shift.x)*k,(py-shift.y)*k,w*k,h*k};
+        SDL_SetSurfaceBlendMode(full.get(),SDL_BLENDMODE_NONE);
+        require(SDL_BlitSurface(full.get(),&crop,view.get(),nullptr),"Crop scene reference");
+        return pixels(view.get());
+    };
+    for (int k : {2,4})
+    {
+        const auto first=draw(k,{},0);
+        require(first==reference(k,{},0),"Scene player, wall and wet reflections differ from a full redraw");
+        require(draw(k,{9,5},7)==reference(k,{9,5},7),"Raised scene actor or cropped weather differs");
+        require(first==draw(k,{},0),"A moving player must restore the scene depth and material grid");
+    }
+    // Change an event frame without moving the camera. Do not show a mix
+    // of old and new masks during a cooperative repaint.
+    auto old=draw(2,{},0);
+    const auto previous=draw(2,{9,5},7);
+    update(true,35);
+    const auto revised=draw(2,{9,5},7);
+    int passes=0;
+    auto fresh=reference(2,{9,5},7);
+    auto current=revised;
+    while (current!=fresh && ++passes<100)
+    {
+        require(current==previous,"An incomplete animated scene cannot be published");
+        current=draw(2,{9,5},7);
+    }
+    require(current==fresh,"Scene animation must reach the static and depth layers together");
+    require(old!=draw(2,{},0),"Animated scene object must leave no stale mask");
+    // Force both raster buffers to slide in all directions. Shift the
+    // foreground object between draws, including across the crop edge.
+    int offset=-8;
+    for (auto [x,y] : std::array<TPosition,8>{{
+        {32,40},{24,40},{24,32},{32,32},{32,24},{40,24},{40,32},{32,32}}})
+    {
+        update(true,offset);
+        MapScroll freshPage(false);
+        require(walk(scroll,2,{},3,x,y)==walk(freshPage,2,{},3,x,y),
+                "Scrolled scene, mask or character differs from a freshly rendered page");
+        offset+=17;
+    }
+    update(false,0);
+    require(draw(2,{},0)==old,"Full invalidation must replace the scene immediately");
+}
+
+void worldTravel(Kit& kit,bool backgroundJobs)
+{
+    std::ofstream(kit.root/"pack.json")<<R"({"version":1,"logicalTile":[36,18],"banks":{"world":4}})";
     fs::create_directories(kit.root/"art"/"travel");
     HdPack art;
     art.open("",kit.root.string());
     Picture sea(1,0,0,36,18,base), person(2,0,0,20,32,0xffdc2929), wall(6,0,0,4,36,0xff1e52df);
-    SpriteGroup sprites(3);
+    Picture meadow(4,0,0,36,18,0xff42832e);
+    SpriteGroup sprites(4);
     auto make=[&](int slot,Picture& p,int x,int y) {
         auto& s=sprites[slot];
         s.hd=&p.record;
@@ -363,6 +708,7 @@ void worldTravel(Kit& kit)
     make(0,sea,18,9);
     make(1,person,10,30);
     make(2,wall,2,36);
+    make(3,meadow,18,9);
     auto content=std::make_unique<GameContent>();
     content->building[101][101]=4;
     auto settings=kit.options;
@@ -373,10 +719,10 @@ void worldTravel(Kit& kit)
     SurfaceHandle screen;
     screen=SDL_CreateSurface(512,320,SDL_PIXELFORMAT_ARGB8888);
     presenter.bindTarget(screen);
-    WorldScroll scroll;
+    MapScroll scroll(backgroundJobs);
     auto draw=[&](int x,int y,TPosition shift) {
         auto surface=image(1024,640,0);
-        require(scroll.draw(*content,sprites,art,env,settings,presenter,x,y,1,shift,512,320,2),"Padded map render");
+        require(scroll.drawWorld(*content,sprites,art,env,settings,presenter,x,y,1,shift,512,320,2),"Padded map render");
         presenter.execute(surface.get());
         return surface;
     };
@@ -397,7 +743,7 @@ void worldTravel(Kit& kit)
         env.place(d);
         executeSprite(d,full.get(),2,2);
     }
-    env.endWorld();
+    env.finishMap();
     env.paint(full.get(),2,2);
     require(pixels(first.get())==pixels(full.get()),"Cached actor, wall, shadow, and shore must match a full redraw");
     auto red=[](uint32_t c) { return (c>>16 & 255)>(c&255); };
@@ -410,7 +756,7 @@ void worldTravel(Kit& kit)
     require(pixels(returned.get())==pixels(first.get()),"Returning across a pending page must restore the full scene");
     auto changeView=[&](int w,int h) {
         auto frame=image(2*w,2*h,0);
-        require(scroll.draw(*content,sprites,art,env,settings,presenter,100,100,1,{},w,h,2),
+        require(scroll.drawWorld(*content,sprites,art,env,settings,presenter,100,100,1,{},w,h,2),
                 "Keep the fast renderer at every world zoom");
         presenter.execute(frame.get());
         return frame;
@@ -428,10 +774,70 @@ void worldTravel(Kit& kit)
     draw(100,100,{});
     draw(80,90,{});   // A jump must never display the pending page.
     scroll.reset();
+    if (!backgroundJobs)
+    {
+        // Keep the visible weather and pixels coherent while a rainy page
+        // is being drawn. No row of a partial bake should leak through.
+        draw(100,100,{});
+        settings.weather=Weather::Rain;
+        auto old=draw(100,103,{}); // predict (100,104)
+        require(scroll.weather()==Weather::Clear,"A submitted page cannot replace the frame being drawn");
+        // A fast machine can finish within the submission budget and
+        // publish at the first follow-up. Test coherence, not CPU speed.
+        int passes=0;
+        for (; passes<64; ++passes)
+        {
+            auto partial=draw(100,103,{});
+            if (scroll.weather()==Weather::Rain) break;
+            require(scroll.weather()==Weather::Clear && pixels(partial.get())==pixels(old.get()),
+                    "Only complete relights can be displayed");
+        }
+        require(passes<64,"A sliced relight did not finish in 64 frames");
+        auto rainy=draw(100,104,{});
+        require(scroll.weather()==Weather::Rain,"Publish the finished weather with its page");
+        scroll.reset();
+        require(pixels(rainy.get())==pixels(draw(100,104,{}).get()),
+                "Sliced lighting and rain must match a single complete pass");
+        scroll.reset();
+        // Shift far enough to require an immediate full page. Different
+        // land and water stripes make copying from the wrong row visible.
+        for (int x=45;x<155;++x)
+            for (int y=45;y<155;++y)
+                if ((x*7+y*3)%11<5) content->earth[x][y]=6;
+        settings.weather=Weather::Clear;
+        for (const auto delta : std::array<TPosition,8>{{
+                {8,0},{-8,0},{0,8},{0,-8},{4,4},{-4,-4},{4,-4},{-4,4}}})
+        {
+            draw(100,100,{});
+            auto moved=draw(100+delta.x,100+delta.y,{});
+            scroll.reset();
+            auto clean=draw(100+delta.x,100+delta.y,{});
+            require(pixels(moved.get())==pixels(clean.get()),"Scrolled strips differ from a fresh terrain page");
+            scroll.reset();
+        }
+    }
+    // Keep particle motion deterministic without disabling predictive
+    // walking. Compare the first turn beyond each edge of a cold crop
+    // to a complete page at the same clock and sun bearing.
+    settings.light=Sunlight::Golden;
+    settings.weather=Weather::Rain;
+    settings.motionTime=kit.options.fixedTime;
+    for (auto [dx,dy] : std::array<TPosition,4>{{{3,0},{-3,0},{0,3},{0,-3}}})
+    {
+        scroll.reset();
+        settings.fixedTime=kit.options.fixedTime;
+        draw(100,100,{});
+        auto expected=draw(100+dx,100+dy,{});
+        scroll.reset();
+        settings.fixedTime.reset();
+        draw(100,100,{});
+        require(pixels(draw(100+dx,100+dy,{}).get())==pixels(expected.get()),
+                "Crossing a partial page exposed an unlit pixel");
+    }
+    scroll.reset();
     sprites[0].hd=nullptr;
-    require(!scroll.draw(*content,sprites,art,env,settings,presenter,100,100,1,{},512,320,2),
+    require(!scroll.drawWorld(*content,sprites,art,env,settings,presenter,100,100,1,{},512,320,2),
             "A missing replacement must use the ordinary fallback renderer");
-#endif
 }
 
 void ownership(Kit& kit)
@@ -457,7 +863,7 @@ void ownership(Kit& kit)
     require(terrain[16*160+10]==base,"Stale source must shield underlying water");
     require(terrain[4*160+4]==base && terrain[4*160+6]!=base,"Preserve original indexed coverage");
     std::vector<int16_t> blocks(160*90,0);
-    for (int x=52; x<76; ++x) std::fill_n(blocks.data()+90*x,90,120);
+    for (int y=0;y<90;++y) std::fill_n(blocks.data()+160*y+52,24,120);
     const auto original=blocks;
     auto& draw=player.draw;
     draw.blocks=blocks.data();
@@ -505,7 +911,7 @@ void detailsAndWorld(Kit& kit)
     env.beginWorld(80,45,13,14,2501);
     require(env.collectingWorld(),"World must replace the scene");
     env.place(snow.draw);
-    env.endWorld();
+    env.finishMap();
     require(env.weather()==Weather::Snow,"Snow cover must drive automatic weather");
     paint(env);
     env.beginWorld(80,45,13,14,2501);
@@ -514,7 +920,7 @@ void detailsAndWorld(Kit& kit)
     env.beginWorld(80,45,13,14,2502);
     require(env.collectingWorld() && !env.worldBackdrop(160,90),"Actor change must invalidate the backdrop");
     env.place(snow.draw);
-    env.endWorld();
+    env.finishMap();
     env.beginWorld(80,45,13,15,2502);
     require(env.collectingWorld(),"Camera movement must invalidate the backdrop");
 }
@@ -576,7 +982,7 @@ void worldRelief(Kit& kit)
         env.beginWorld(80,45,13,14,2501);
         env.place(grass.draw);
         env.place(pic.draw);
-        env.endWorld();
+        env.finishMap();
         return paint(env);
     };
     const auto first=render(feature);
@@ -602,7 +1008,7 @@ void bridgeShadow(Kit& kit)
         env.invalidate();
         env.beginWorld(80,45,13,14,2501);
         for (auto* p : {&river,&surface,&bank}) env.place(p->draw);
-        env.endWorld();
+        env.finishMap();
         return paint(env);
     };
     const auto crossing=render(deck), plain=render(road);
@@ -637,6 +1043,41 @@ void wallLighting(Kit& kit)
     require(candles[behind]!=dark[behind],"Candle rack must cast on the wall behind it");
     require(candles[front]==dark[front],"An opaque foreground wall must block an interior flame");
     require(mounted[front]!=dark[front],"Mounted torch must illuminate adjoining wall pieces");
+
+    // Adjacent animation frames can share an emitter. Moving it or
+    // changing its power or mounting must still repaint the old halo.
+    Environment rolling;
+    rolling.shareKit(env,MapKind::Scene);
+    Picture flicker(10,38,22,2,3,0xff9a4121), moved(10,22,22,2,3,0xff9a4121);
+    auto page=[&](Environment& target,Picture& lamp,int x,bool reuse) {
+        const SDL_Rect area{x,0,80,45};
+        target.beginMapArea(area,options,MapKind::Scene,reuse);
+        int order=0;
+        for (const auto* p : {&left,&lamp,&right})
+        {
+            auto d=p->draw;
+            d.x-=x;
+            target.place(d,-1,-1,-1,order++);
+        }
+        while (!target.rasterMapRows(9)) {}
+        while (!target.finishMap(nullptr,13)) {}
+        auto out=image(160,90,base);
+        target.shadeMap(out.get(),2,area,area,options);
+        return pixels(out.get());
+    };
+    auto compare=[&](Picture& lamp,int x) {
+        auto fresh=page(env,lamp,x,false);
+        require(page(rolling,lamp,x,true)==fresh,"An animated light left stale illumination on a rolling page");
+        return fresh;
+    };
+    compare(rack,0);
+    compare(flicker,0);
+    const auto shifted=compare(rack,3);
+    const int nearOld=44*160+60, beyondWall=44*160+82;
+    require(compare(moved,3)[nearOld]!=shifted[nearOld],"Moving the light must move the halo");
+    compare(flicker,3);
+    require(compare(torch,3)[beyondWall]!=shifted[beyondWall],"Changing the light mounting must update its halo");
+    compare(rack,0);
 }
 
 void interiors(Kit& kit)
@@ -785,8 +1226,13 @@ int main()
         invalidKits(kit);
         reflectionsAndTime(kit);
         scrollingWater(kit);
+        groupedLighting(kit);
+        scrollingMaterials(kit);
+        shorelinePatch(kit);
         worldDepthTies();
-        worldTravel(kit);
+        worldTravel(kit,false);
+        worldTravel(kit,true);
+        sceneTravel(kit);
         ownership(kit);
         detailsAndWorld(kit);
         toggleCachedLotus(kit);

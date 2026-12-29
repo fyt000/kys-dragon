@@ -58,7 +58,8 @@ void GuiSession::frame()
             nextWeather = now + 33;
             render.requestFrame();
         }
-        if (location == 0 && preferences.worldAnimationEnabled > 0 && now >= nextCloud)
+        if (location == 0 && preferences.worldAnimationEnabled > 0 && now >= nextCloud &&
+            (preferences.environment.directory.empty() || !preferences.environment.enabled))
         {
             render.advanceClouds();
             nextCloud = now + 40;
@@ -76,7 +77,14 @@ void GuiSession::start(bool phoneMode)
 
 void GuiSession::initialize(bool phoneMode)
 {
-#ifndef __EMSCRIPTEN__
+#ifdef __EMSCRIPTEN__
+    // SDL owns the browser callback. Explicitly select animation frames so
+    // the GLES renderer's default swap interval cannot change it to a timer.
+    // Yielding in SwapWindow would suspend and rewind Wasm again every frame.
+    // File opens still use the runtime's own Asyncify hook.
+    SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "0");
+    SDL_SetHint(SDL_HINT_EMSCRIPTEN_ASYNCIFY, "0");
+#else
     SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "60");
 #endif
     preferences.cellPhone = phoneMode ? 1 : 0;

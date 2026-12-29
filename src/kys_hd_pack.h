@@ -3,6 +3,7 @@
 #include <array>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -10,6 +11,7 @@
 namespace kysppc
 {
 class Environment;
+struct TBuildInfo;
 struct CombatArtwork
 {
     std::string fighters, vfx;
@@ -67,12 +69,29 @@ public:
     bool hasBase() const { return !packs[Base].root.empty(); }
     void setDensity(int density) { outputDensity = density > 0 ? density : 1; }
     void bind(const std::string& bank, const std::vector<int>& ends, const std::vector<uint8_t>& bytes, SpriteGroup& group);
+    void prefetchWorld(const SpriteGroup& sprites,std::span<const TBuildInfo> tiles) const;
+    // Optional work beyond the next page. The main thread alone owns the
+    // file cache. A decoder can run on the compressed bytes in isolation.
+    class Lookahead
+    {
+    public:
+        Lookahead();
+        ~Lookahead();
+        void plan(const HdPack& pack,const SpriteGroup& sprites,std::span<const TBuildInfo> tiles);
+        void advance(HdPack& pack,bool background,bool spare);
+    private:
+        struct Impl;
+        std::unique_ptr<Impl> impl;
+    };
     HdSample sample(const CachedSprite& sprite, int mapX = 0, int mapY = 0, bool variants = false);
     HdSample sample(const HdRecord& record, int mapX = 0, int mapY = 0, bool variants = false,
                     std::string_view portrait = {});
     std::span<const HdTileset> tilesets(const std::string& bank) const;
     void trim();
 private:
+    friend class HdMapCache;
+    template<class Range, class Select>
+    void prefetch(Range&& placements, Select select) const;
     struct Page
     {
         std::shared_ptr<SDL_Surface> image;
@@ -90,10 +109,42 @@ private:
     int firstStance{}, stanceEnd{};
     std::map<std::string, std::vector<HdTileset>> sheets;
     std::unordered_map<std::string, Page> pages;
+    static constexpr size_t budget = 96 * 1024 * 1024;
     size_t resident = 0;
     int outputDensity = 4;
     uint64_t tick = 0;
     std::shared_ptr<SDL_Surface> load(unsigned slot, const std::string& relative, int divisor);
+};
+
+// Tile selection and file reads finish on the caller. Both maps then have
+// an ordered list of pinned samples in the same projected coordinate space.
+// The worker may replay this list without accessing the game or the HD cache.
+struct MapPlan
+{
+    struct Tile
+    {
+        const CachedSprite* sprite{};
+        HdSample hd;
+        int x{}, y{}, depth{};
+        bool building{}, blocks{};
+        int layer=-1;
+        int order=-1; // Original traversal key before viewport culling.
+        bool touchesWorldPatch(SDL_Rect area) const;
+    };
+    struct Target
+    {
+        SDL_Surface* ground;
+        SDL_Rect area;
+        int scale;
+        std::span<const SDL_Rect> clips;
+        int16_t* blocks=nullptr;
+        SDL_Surface* buildings=nullptr;
+    };
+    std::vector<Tile> draws;
+    std::array<uint8_t,768> palette{};
+    bool usesPalette{}, usesLegacy{};
+    void queue(TileBatch& batch, const Target& target, Environment* environment,
+               const HdDraw* actor=nullptr) const;
 };
 
 // The map is authored in a much larger logical space than the display. Keep
@@ -117,14 +168,23 @@ public:
     void configure(int w, int h, int outputWidth);
     void begin(bool animated);
     void add(Placement p) { placements.push_back(p); }
+    void addEvent(int event,int x,int y,int depth);
+    void updateEvents(const SpriteGroup& sprites,const int16_t (&objects)[200][11]);
     void selectTiles(std::span<const HdTileset> tilesets, const SpriteGroup& group,
                   const int16_t (*tiles)[64][64], int originX, int originY, bool scene);
     void finish();
+    uint64_t revision() const { return generation; }
+    uint64_t layoutRevision() const { return layout; }
+    void resolve(MapPlan& plan, HdPack& hd, SDL_Rect area, int originX, int originY,
+                 const uint8_t* palette, bool decorated);
     SDL_Rect render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildings, int16_t* blocks,
                     const uint8_t* palette, SDL_Rect view, int originX, int originY,
                     Environment* environment = nullptr);
 private:
+    struct EventSlot { size_t index; int event,y; };
+    std::vector<EventSlot> events;
     std::vector<Placement> placements, previous;
+    uint64_t generation{}, layout{};
     TileBatch batch;
     SDL_Rect viewport{};
     bool decorated = false;

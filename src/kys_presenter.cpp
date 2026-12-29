@@ -6,8 +6,10 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <variant>
 
 namespace kysppc
@@ -36,52 +38,232 @@ struct Presenter::Impl
         int alpha;
         bool framed;
     };
-    struct World
+    struct MapPage
     {
         SDL_Surface* page;
         SDL_Rect view;
         SDL_Surface* patch;
         SDL_Rect source, destination;
+        uint64_t revision;
     };
     struct Command
     {
         SDL_Rect destination, clip;
-        std::variant<Blit, Glyph, Rectangle, Uint32, SpriteDraw, Environment*, World> operation;
+        std::variant<Blit, Glyph, Rectangle, Uint32, SpriteDraw, Environment*, MapPage> operation;
         SDL_Point viewport{}; // Zoomed map extent. Empty uses the UI dimensions.
     };
     std::vector<Command> commands;
     TileBatch tiles;
     std::map<std::pair<TTF_Font*, int>, FontHandle> fonts;
-    std::map<std::tuple<TTF_Font*, int, std::string>, ResourceHandle<SDL_Surface, SDL_DestroySurface>> glyphs;
+    struct GlyphImage { SurfaceHandle image; TextureHandle texture; };
+    std::map<std::tuple<TTF_Font*, int, std::string>, GlyphImage> glyphs;
+    TextureHandle composed, labelTexture;
     ResourceHandle<SDL_Surface, SDL_DestroySurface> output;
-    TextureHandle texture, worldTexture, cursorTexture;
+    TextureHandle texture, pageTexture, cursorTexture;
     TextureHandle held;
     TextureHandle* last = nullptr;
     TextureHandle* heldSlot = nullptr;
     std::weak_ptr<SDL_Surface> cursorPage;
+    uint64_t uploadedRevision{};
+    SDL_Rect uploaded{}, previousActor{};
+    SDL_Point textureOrigin{};
+    int textureLimit{};
+    SDL_FRect pageView{}, heldView{};
+    std::vector<Uint32> upload;
 
-    // Stream one contiguous image at artwork density. The patch is opaque
-    // and includes all occluders. Filtering once across this join avoids
-    // two independently rounded edges on fractional-sized displays.
-    bool presentWorld(SDL_Renderer* renderer, const World& world, int width, int height)
+    // The texture stays in page coordinates. Assemble only the changed
+    // rectangle into tightly packed rows (GLES otherwise repacks each
+    // pitched update). Restore the old actor from the immutable lit page.
+    bool updatePage(const MapPage& map, SDL_Rect area, SDL_Rect actor)
     {
-        if (commands.size()>2) return false;
-        const SpriteDraw* cursor=nullptr;
+        if (area.w<=0 || area.h<=0) return true;
+        // Keep the staging buffer bounded even for a 4x scene. Narrow
+        // pan strips and the traveller still fit in a single update.
+        const int rows=std::min(area.h,std::max(1,1024*1024/area.w));
+        const auto size=size_t(area.w)*rows;
+        if (upload.size()<size) upload.resize(size);
+        SDL_Rect part{};
+        if (!SDL_GetRectIntersection(&actor,&area,&part)) part={};
+        for (int first=area.y;first<area.y+area.h;first+=rows)
+        {
+            const int count=std::min(rows,area.y+area.h-first);
+            for (int y=first;y<first+count;++y)
+            {
+                auto* dst=upload.data()+(y-first)*area.w;
+                auto* src=static_cast<const Uint8*>(map.page->pixels)+y*map.page->pitch+area.x*4;
+                std::memcpy(dst,src,area.w*4);
+                if (y>=part.y && y<part.y+part.h)
+                {
+                    const auto* patch=static_cast<const Uint8*>(map.patch->pixels)
+                        +(map.source.y+y-actor.y)*map.patch->pitch+(map.source.x+part.x-actor.x)*4;
+                    std::memcpy(dst+part.x-area.x,patch,part.w*4);
+                }
+            }
+            const SDL_Rect strip{area.x-textureOrigin.x,first-textureOrigin.y,area.w,count};
+            if (!SDL_UpdateTexture(pageTexture,&strip,upload.data(),area.w*4)) return false;
+        }
+        return true;
+    }
+
+    bool streamPage(SDL_Renderer* renderer, const MapPage& map)
+    {
+        const auto& view=map.view;
+        const auto& dest=map.destination;
+        const SDL_Rect actor{view.x+dest.x,view.y+dest.y,dest.w,dest.h};
+        const SDL_Rect page{0,0,map.page->w,map.page->h};
+        // One texel of margin for the linear filter on larger displays.
+        const SDL_Rect padded{view.x-1,view.y-1,view.w+2,view.h+2};
+        SDL_Rect visible,overlap;
+        if (!SDL_GetRectIntersection(&padded,&page,&visible)) return false;
+        // A 4x page can exceed a 4096-wide texture even though its visible
+        // crop fits. Keep an overlapping window. Rebase only at its edges.
+        if (!textureLimit)
+        {
+            const auto props=SDL_GetRendererProperties(renderer);
+            textureLimit=int(SDL_GetNumberProperty(props,SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER,4096));
+            if (textureLimit<=0) textureLimit=4096;
+        }
+        const int w=std::min(page.w,textureLimit),h=std::min(page.h,textureLimit);
+        if (visible.w>w || visible.h>h) return false;
+        if (!pageTexture || pageTexture->w!=w || pageTexture->h!=h)
+        {
+            uploadedRevision=0;
+            textureOrigin={};
+            pageTexture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,w,h);
+            if (!pageTexture) return false;
+            SDL_SetTextureScaleMode(pageTexture,SDL_SCALEMODE_LINEAR);
+            SDL_SetTextureBlendMode(pageTexture,SDL_BLENDMODE_NONE);
+        }
+        if (visible.x<textureOrigin.x || visible.x+visible.w>textureOrigin.x+w ||
+            visible.y<textureOrigin.y || visible.y+visible.h>textureOrigin.y+h)
+        {
+            textureOrigin={std::clamp(visible.x-(w-visible.w)/2,0,page.w-w),
+                           std::clamp(visible.y-(h-visible.h)/2,0,page.h-h)};
+            uploadedRevision=0;
+        }
+        const auto old=std::exchange(uploadedRevision,0);
+        if (old && old==map.revision && SDL_GetRectIntersection(&uploaded,&visible,&overlap))
+        {
+            // A pan exposes two strips. In the overlap only the old and
+            // new traveller footprints can differ, including occluders.
+            const int right=overlap.x+overlap.w, bottom=overlap.y+overlap.h;
+            SDL_Rect both,dirty;
+            SDL_GetRectUnion(&previousActor,&actor,&both);
+            if (!updatePage(map,{visible.x,visible.y,visible.w,overlap.y-visible.y},actor) ||
+                !updatePage(map,{visible.x,bottom,visible.w,visible.y+visible.h-bottom},actor) ||
+                !updatePage(map,{visible.x,overlap.y,overlap.x-visible.x,overlap.h},actor) ||
+                !updatePage(map,{right,overlap.y,visible.x+visible.w-right,overlap.h},actor) ||
+                (SDL_GetRectIntersection(&both,&overlap,&dirty) && !updatePage(map,dirty,actor))) return false;
+        }
+        else if (!updatePage(map,visible,actor)) return false;
+        uploadedRevision=map.revision;
+        uploaded=visible;
+        previousActor=actor;
+        pageView={float(view.x-textureOrigin.x),float(view.y-textureOrigin.y),float(view.w),float(view.h)};
+        return true;
+    }
+
+    GlyphImage& glyphImage(const Glyph& draw,float sy)
+    {
+        const int size=std::max(1,int(std::lround(TTF_GetFontSize(draw.font)*sy)));
+        auto& cached=glyphs[{draw.font,size,draw.text}];
+        if (!cached.image)
+        {
+            auto& font=fonts[{draw.font,size}];
+            if (!font)
+            {
+                font=TTF_CopyFont(draw.font);
+                if (!font || !TTF_SetFontSize(font,float(size))) return cached;
+            }
+            cached.image=TTF_RenderText_Blended(font,draw.text.c_str(),draw.text.size(),{255,255,255,255});
+        }
+        return cached;
+    }
+
+    // Shared by the software compositor and the small, unscaled label
+    // texture. The frame has clipped corners and a diagonal opacity ramp.
+    static std::optional<Uint32> ink(const Rectangle& draw,SDL_Rect rect,int x,int y)
+    {
+        const int w=rect.w-1, h=rect.h-1;
+        const int corner=std::min({x+y,w-x+y,x+h-y,w-x+h-y});
+        if (draw.framed && corner<4) return std::nullopt;
+        const bool frame=draw.framed && (!x || !y || x==w || y==h || corner==4);
+        const auto color=frame ? draw.frame : draw.inside;
+        const auto alpha=frame ? int(250-std::abs(double(x)/std::max(1,w)+double(y)/std::max(1,h)-1)*150)
+                               : draw.alpha*255/100;
+        return (Uint32(alpha)<<24)|(color&0xffffffu);
+    }
+
+    bool labels(SDL_Renderer* renderer,size_t end,float sx,float sy)
+    {
+        for (size_t i=1;i<end;++i)
+        {
+            const auto& command=commands[i];
+            const auto dst=scaled(command.destination,sx,sy);
+            SDL_FRect rect{float(dst.x),float(dst.y),float(dst.w),float(dst.h)};
+            if (const auto* text=std::get_if<Glyph>(&command.operation))
+            {
+                auto& glyph=glyphImage(*text,sy);
+                if (!glyph.image) continue;
+                if (!glyph.texture) glyph.texture=SDL_CreateTextureFromSurface(renderer,glyph.image);
+                if (!glyph.texture) return false;
+                const auto c=text->color;
+                SDL_SetTextureColorMod(glyph.texture,c.r,c.g,c.b);
+                SDL_SetTextureAlphaMod(glyph.texture,c.a);
+                rect.w=float(glyph.image->w);
+                rect.h=float(glyph.image->h);
+                if (!SDL_RenderTexture(renderer,glyph.texture,nullptr,&rect)) return false;
+            }
+            else if (dst.w>0 && dst.h>0)
+            {
+                const auto& panel=std::get<Rectangle>(command.operation);
+                if (!labelTexture || labelTexture->w<dst.w || labelTexture->h<dst.h)
+                {
+                    // Wide and tall panels can alternate in a single frame.
+                    const int w=labelTexture ? std::max(labelTexture->w,dst.w) : dst.w;
+                    const int h=labelTexture ? std::max(labelTexture->h,dst.h) : dst.h;
+                    labelTexture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,w,h);
+                    if (!labelTexture) return false;
+                    SDL_SetTextureBlendMode(labelTexture,SDL_BLENDMODE_BLEND);
+                    SDL_SetTextureScaleMode(labelTexture,SDL_SCALEMODE_NEAREST);
+                }
+                const size_t count=size_t(dst.w)*dst.h;
+                if (upload.size()<count) upload.resize(count);
+                for (int y=0;y<dst.h;++y)
+                    for (int x=0;x<dst.w;++x)
+                        upload[y*dst.w+x]=ink(panel,command.destination,int(x/sx),int(y/sy)).value_or(0);
+                const SDL_Rect area{0,0,dst.w,dst.h};
+                const SDL_FRect src{0,0,rect.w,rect.h};
+                if (!SDL_UpdateTexture(labelTexture,&area,upload.data(),dst.w*4) ||
+                    !SDL_RenderTexture(renderer,labelTexture,&src,&rect)) return false;
+            }
+        }
+        return true;
+    }
+
+    // Filter a single contiguous image at artwork density. This avoids
+    // independently rounded patch edges on fractional-sized displays.
+    bool presentPage(SDL_Renderer* renderer, const MapPage& map, int width, int height)
+    {
         const auto frame=commands.front().destination;
         const auto full=[&](const SDL_Rect& r) { return SDL_RectsEqual(&r,&frame); };
         if (!full(commands.front().clip)) return false;
         int light=255;
-        if (commands.size()==2)
+        auto end=commands.size();
+        const SpriteDraw* cursor=nullptr;
+        if (end>1)
         {
             const auto& overlay=commands.back();
             if (!full(overlay.clip)) return false;
             if (const auto* fade=std::get_if<Rectangle>(&overlay.operation);
-                fade && !fade->framed && !fade->inside && full(overlay.destination))
-                light=255-fade->alpha*255/100;
-            else
+                end==2 && fade && !fade->framed && !fade->inside && full(overlay.destination))
             {
-                cursor=std::get_if<SpriteDraw>(&overlay.operation);
-                if (!cursor || !cursor->hd.image || cursor->blocks || cursor->shadow || cursor->alpha!=50 ||
+                light=255-fade->alpha*255/100;
+                --end;
+            }
+            else if ((cursor=std::get_if<SpriteDraw>(&overlay.operation)))
+            {
+                if (!cursor->hd.image || cursor->blocks || cursor->shadow || cursor->alpha!=50 ||
                     cursor->totalPixels || cursor->mixAlpha || cursor->accent || !full(cursor->clip)) return false;
                 if (!cursorTexture || cursorPage.lock()!=cursor->hd.image)
                 {
@@ -92,37 +274,42 @@ struct Presenter::Impl
                     SDL_SetTextureScaleMode(cursorTexture,SDL_SCALEMODE_LINEAR);
                     cursorPage=cursor->hd.image;
                 }
+                --end;
             }
         }
-        const auto& view=world.view;
-        const auto& dest=world.destination;
-        if (!worldTexture || worldTexture->w!=view.w || worldTexture->h!=view.h)
+        // Keep the page resident under location captions. Composing them
+        // into a target also preserves the complete image for travel fades.
+        for (size_t i=1;i<end;++i)
         {
-            worldTexture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,view.w,view.h);
-            if (!worldTexture) return false;
-            SDL_SetTextureScaleMode(worldTexture,SDL_SCALEMODE_LINEAR);
-            SDL_SetTextureBlendMode(worldTexture,SDL_BLENDMODE_NONE);
+            const auto& c=commands[i];
+            if (!full(c.clip) || c.viewport.x || c.viewport.y) return false;
+            if (std::holds_alternative<Glyph>(c.operation)) continue;
+            const auto* r=std::get_if<Rectangle>(&c.operation);
+            if (!r || !r->framed || c.destination.w>frame.w || c.destination.h>frame.h) return false;
         }
-        void* pixels;
-        int pitch;
-        if (!SDL_LockTexture(worldTexture,nullptr,&pixels,&pitch)) return false;
-        rasterBands(view.h,64,[&](int first,int end) {
-            for (int y=first; y<end; ++y)
+        if (!streamPage(renderer,map)) return false;
+        SDL_SetTextureColorMod(pageTexture,Uint8(light),Uint8(light),Uint8(light));
+        if (end>1)
+        {
+            if (!composed || composed->w!=width || composed->h!=height)
             {
-                auto* dst=static_cast<uint8_t*>(pixels)+y*pitch;
-                const auto* src=static_cast<const uint8_t*>(world.page->pixels)+(view.y+y)*world.page->pitch+view.x*4;
-                std::memcpy(dst,src,view.w*4);
-                if (y>=dest.y && y<dest.y+dest.h)
-                {
-                    const auto* patch=static_cast<const uint8_t*>(world.patch->pixels)
-                        +(world.source.y+y-dest.y)*world.patch->pitch+world.source.x*4;
-                    std::memcpy(dst+dest.x*4,patch,dest.w*4);
-                }
+                composed=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_TARGET,width,height);
+                if (!composed) return false;
+                SDL_SetTextureBlendMode(composed,SDL_BLENDMODE_NONE);
             }
-        });
-        SDL_UnlockTexture(worldTexture);
-        SDL_SetTextureColorMod(worldTexture,Uint8(light),Uint8(light),Uint8(light));
-        if (!SDL_RenderTexture(renderer,worldTexture,nullptr,nullptr)) return false;
+            auto* previous=SDL_GetRenderTarget(renderer);
+            if (!SDL_SetRenderTarget(renderer,composed)) return false;
+            const bool drawn=SDL_RenderTexture(renderer,pageTexture,&pageView,nullptr) &&
+                             labels(renderer,end,float(width)/frame.w,float(height)/frame.h);
+            if (!SDL_SetRenderTarget(renderer,previous) || !drawn ||
+                !SDL_RenderTexture(renderer,composed,nullptr,nullptr)) return false;
+            last=&composed;
+        }
+        else
+        {
+            if (!SDL_RenderTexture(renderer,pageTexture,&pageView,nullptr)) return false;
+            last=&pageTexture;
+        }
         if (!cursor) return true;
         const auto& h=cursor->hd;
         const auto extent=commands.back().viewport;
@@ -150,7 +337,7 @@ struct Presenter::Impl
         SDL_Point extent{};
         for (const auto& command : commands)
         {
-            // A frame can contain map tiles, a fade, UI and a world cursor.
+            // A frame can contain map tiles, a fade, UI and a map cursor.
             // The clip always belongs to the screen, even for a zoomed map.
             if (extent.x!=command.viewport.x || extent.y!=command.viewport.y)
             {
@@ -184,31 +371,17 @@ struct Presenter::Impl
                 SDL_SetSurfaceColorMod(draw->image, modulation.r, modulation.g, modulation.b);
                 SDL_SetSurfaceAlphaMod(draw->image, modulation.a);
             }
-            else if (const auto* world = std::get_if<World>(&command.operation))
+            else if (const auto* map = std::get_if<MapPage>(&command.operation))
             {
                 // Menus, script overlays and capture surfaces still use the
                 // normal physical-resolution presenter and its original UI.
-                SDL_BlitSurfaceScaled(world->page,&world->view,target,&dst,SDL_SCALEMODE_LINEAR);
-                const auto patch=scaled(world->destination,float(target->w)/world->view.w,float(target->h)/world->view.h);
-                SDL_BlitSurfaceScaled(world->patch,&world->source,target,&patch,SDL_SCALEMODE_LINEAR);
+                SDL_BlitSurfaceScaled(map->page,&map->view,target,&dst,SDL_SCALEMODE_LINEAR);
+                const auto patch=scaled(map->destination,float(target->w)/map->view.w,float(target->h)/map->view.h);
+                SDL_BlitSurfaceScaled(map->patch,&map->source,target,&patch,SDL_SCALEMODE_LINEAR);
             }
             else if (const auto* draw = std::get_if<Glyph>(&command.operation))
             {
-                const int size = std::max(1, int(std::lround(TTF_GetFontSize(draw->font) * sy)));
-                auto& image = glyphs[{ draw->font, size, draw->text }];
-                if (!image)
-                {
-                    auto& font = fonts[{ draw->font, size }];
-                    if (!font)
-                    {
-                        font = TTF_CopyFont(draw->font);
-                        if (!font || !TTF_SetFontSize(font, float(size)))
-                        {
-                            continue;
-                        }
-                    }
-                    image = TTF_RenderText_Blended(font, draw->text.c_str(), draw->text.size(), { 255, 255, 255, 255 });
-                }
+                auto& image=glyphImage(*draw,sy).image;
                 if (image)
                 {
                     SDL_SetSurfaceColorMod(image, draw->color.r, draw->color.g, draw->color.b);
@@ -263,19 +436,10 @@ struct Presenter::Impl
                     for (int x = region.x; x < region.x + region.w; ++x)
                     {
                         int ix = int((x - dst.x) / sx), iy = int((y - dst.y) / sy);
-                        int w = command.destination.w - 1, h = command.destination.h - 1;
-                        int l1 = ix + iy, l2 = w - ix + iy, l3 = ix + h - iy, l4 = w - ix + h - iy;
-                        if (draw->framed && std::min({ l1, l2, l3, l4 }) < 4)
-                        {
-                            continue;
-                        }
-                        Uint32 color = draw->inside;
-                        int alpha = draw->alpha * 255 / 100;
-                        if (draw->framed && (ix == 0 || iy == 0 || ix == w || iy == h || std::min({ l1, l2, l3, l4 }) == 4))
-                        {
-                            color = draw->frame;
-                            alpha = int(250 - std::abs(double(ix) / std::max(1, w) + double(iy) / std::max(1, h) - 1) * 150);
-                        }
+                        const auto sample=ink(*draw,command.destination,ix,iy);
+                        if (!sample) continue;
+                        const auto color=*sample;
+                        const int alpha=int(color>>24);
                         Uint32 old = row[x], mixed = 0xff000000u;
                         for (int shift : { 0, 8, 16 })
                         {
@@ -341,10 +505,11 @@ void Presenter::environment(Environment& effect, SDL_Point viewport)
 {
     if (effect.active()) impl_->commands.push_back({ {}, impl_->bounds(), &effect, viewport });
 }
-void Presenter::world(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination)
+void Presenter::mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination,
+                      uint64_t revision)
 {
     const SDL_Rect screen{0,0,impl_->screen->get()->w,impl_->screen->get()->h};
-    impl_->commands.push_back({screen,impl_->bounds(),Impl::World{page,view,patch,source,destination}});
+    impl_->commands.push_back({screen,impl_->bounds(),Impl::MapPage{page,view,patch,source,destination,revision}});
 }
 void Presenter::sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport)
 {
@@ -373,7 +538,12 @@ void Presenter::shutdown()
     impl_->glyphs.clear();
     impl_->fonts.clear();
     impl_->texture.reset();
-    impl_->worldTexture.reset();
+    impl_->pageTexture.reset();
+    impl_->labelTexture.reset();
+    impl_->composed.reset();
+    impl_->uploadedRevision=0;
+    impl_->textureLimit=0;
+    std::vector<Uint32>{}.swap(impl_->upload);
     impl_->cursorTexture.reset();
     impl_->cursorPage.reset();
     impl_->output.reset();
@@ -386,6 +556,7 @@ bool Presenter::holdFrame()
     // kinds of map, including a room-to-room jump, without GPU readback.
     if (!impl_->last || !*impl_->last || impl_->held) return false;
     impl_->heldSlot=impl_->last;
+    impl_->heldView=impl_->pageView;
     impl_->held=std::move(*impl_->last);
     impl_->last=nullptr;
     SDL_SetTextureBlendMode(impl_->held,SDL_BLENDMODE_BLEND);
@@ -393,13 +564,15 @@ bool Presenter::holdFrame()
 }
 bool Presenter::repeatFrame(SDL_Renderer* renderer)
 {
-    return impl_->last && *impl_->last && SDL_RenderTexture(renderer,*impl_->last,nullptr,nullptr);
+    const auto* view=impl_->last==&impl_->pageTexture ? &impl_->pageView : nullptr;
+    return impl_->last && *impl_->last && SDL_RenderTexture(renderer,*impl_->last,view,nullptr);
 }
 void Presenter::blendHeldFrame(SDL_Renderer* renderer, Uint8 opacity)
 {
     if (!impl_->held || !opacity) return;
     SDL_SetTextureAlphaMod(impl_->held,opacity);
-    SDL_RenderTexture(renderer,impl_->held,nullptr,nullptr);
+    const auto* view=impl_->heldSlot==&impl_->pageTexture ? &impl_->heldView : nullptr;
+    SDL_RenderTexture(renderer,impl_->held,view,nullptr);
 }
 void Presenter::releaseFrame()
 {
@@ -426,10 +599,9 @@ bool Presenter::present(SDL_Renderer* renderer)
     {
         return false;
     }
-    if (const auto* world=std::get_if<Impl::World>(&impl_->commands.front().operation);
-        world && impl_->presentWorld(renderer,*world,w,h))
+    if (const auto* map=std::get_if<Impl::MapPage>(&impl_->commands.front().operation);
+        map && impl_->presentPage(renderer,*map,w,h))
     {
-        impl_->last=&impl_->worldTexture;
         impl_->commands.clear();
         return true;
     }

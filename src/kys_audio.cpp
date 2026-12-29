@@ -209,7 +209,11 @@ void AudioPlayer::playMusic(int musicNum, int times, int fromBeginning)
     }
     int loops = (times == -1) ? -1 : 0;
     MIX_StopTrack(impl_->musicTrack, 0);
-    MIX_SetTrackAudio(impl_->musicTrack, impl_->music[musicNum]);
+    // Reattaching the current MIDI file destroys and rebuilds the synth
+    // and reloads the entire soundfont. Keep the decoder across restarts.
+    auto* audio=impl_->music[musicNum].get();
+    if (MIX_GetTrackAudio(impl_->musicTrack)!=audio && !MIX_SetTrackAudio(impl_->musicTrack,audio))
+        return;
     if (fromBeginning == 1)
     {
         MIX_SetTrackPlaybackPosition(impl_->musicTrack, 0);

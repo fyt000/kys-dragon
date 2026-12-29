@@ -5,6 +5,8 @@
 #ifdef _MSC_VER
 #include <execution>
 #include <thread>
+#elif defined(__EMSCRIPTEN_PTHREADS__)
+#include <functional>
 #endif
 
 namespace kysppc
@@ -28,7 +30,12 @@ private:
     static inline thread_local bool active=false;
 };
 
-// The portable path (including WebAssembly) has no thread-pool dependency.
+#if defined(__EMSCRIPTEN_PTHREADS__)
+void workerBands(int extent,int minimum,const std::function<void(int,int)>& process);
+#endif
+
+// All schedulers split only independent row or column ranges. Callers
+// see a completed pass, including on hosts without shared memory.
 template<class F>
 void rasterBands(int extent, int minimum, const F& process)
 {
@@ -42,6 +49,12 @@ void rasterBands(int extent, int minimum, const F& process)
         std::for_each(std::execution::par,indices.begin(),indices.begin()+count,[&](int i) {
             process(i*extent/count,(i+1)*extent/count);
         });
+        return;
+    }
+#elif defined(__EMSCRIPTEN_PTHREADS__)
+    if (extent>=minimum*2)
+    {
+        workerBands(extent,minimum,process);
         return;
     }
 #endif

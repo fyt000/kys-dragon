@@ -83,6 +83,8 @@ public:
     bool fullChineseFontAttempted = false;
     int displayedBattleMap = -1;
     int activeScene = -1;
+    decltype(SceneImage::tiles) sceneTiles{};
+    int sceneExpansion{}, sceneAnimationMode{};
     bool mapDirty = true;
     bool sceneAnimationDirty = false;
     bool battleSnapshotPrepared = false;
@@ -104,7 +106,7 @@ public:
     SpriteGroup mSprites, sSprites, wSprites, eSprites, hSprites, cSprites, titleSprites;
     SpriteGroup fSprites[1000];
     // Release pending terrain work before its bound sprite groups.
-    WorldScroll world;
+    MapScroll map;
     bool scrolling = false;
     size_t travelLayer{};
     std::optional<uint64_t> travelStart;

@@ -1,11 +1,16 @@
 #include "kys_hd_pack.h"
 #include "kys_environment.h"
 #include "kys_assets.h"
+#include "kys_records.h"
+#include "kys_raster_job.h"
+#include <unordered_set>
 #include <glaze/glaze.hpp>
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cstring>
 #include <fstream>
+#include <ranges>
 #include <stdexcept>
 
 namespace kysppc
@@ -165,6 +170,136 @@ void HdPack::bind(const std::string& name, const std::vector<int>& ends, const s
     if (name == "head") attach(Portraits);
 }
 
+template<class Range, class Select>
+void HdPack::prefetch(Range&& placements, Select select) const
+{
+    if (!usesAssetBundles()) return;
+    // File scheduling only. Keep decode, drawing and fallback in their
+    // original order, including on hosts where reads are synchronous.
+    std::unordered_set<const HdRecord*> seen;
+    std::string paths;
+    for (const auto& tile : placements)
+    {
+        const auto* record=select(tile);
+        if (!record || record->packIndex>=packs.size() || !seen.insert(record).second) continue;
+        for (const auto* path : {&record->image,&record->grid,&record->occlusion})
+        {
+            if (path->empty() || (record->packIndex==Base && pages.contains(*path))) continue;
+            paths+=packs[record->packIndex].root+*path+'\n';
+        }
+    }
+    if (!paths.empty()) requestAssetFiles(paths);
+}
+
+void HdPack::prefetchWorld(const SpriteGroup& sprites,std::span<const TBuildInfo> tiles) const
+{
+    if (!hasBase()) return;
+    prefetch(tiles,[&](const auto& tile) {
+        return size_t(tile.b)<sprites.size() ? sprites[tile.b].hd : nullptr;
+    });
+}
+
+namespace
+{
+int divisorFor(int scale,int density)
+{
+    int divisor=1;
+    while (scale/(2*divisor)>=density) divisor*=2;
+    return divisor;
+}
+
+std::shared_ptr<SDL_Surface> prepareImage(SDL_Surface* original,int divisor)
+{
+    SurfaceHandle input;
+    input=original;
+    if (!input || input->w>8192 || input->h>8192) return {};
+    std::shared_ptr<SDL_Surface> result(SDL_ConvertSurface(input, SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+    // Filter every 2x2 footprint before applying a fractional scale.
+    // Mip levels always end on whole tile boundaries.
+    for (int n=1;n<divisor && result;n*=2) result=halfSizeArgb(result.get());
+    return result;
+}
+}
+
+struct HdPack::Lookahead::Impl
+{
+    struct Request { std::string file; int divisor; };
+    std::vector<Request> queue;
+    Request current;
+    std::vector<char> bytes;
+    std::shared_ptr<SDL_Surface> image;
+    RasterJob job; // Join before releasing the input and output.
+};
+
+HdPack::Lookahead::Lookahead() : impl(std::make_unique<Impl>()) {}
+HdPack::Lookahead::~Lookahead()=default;
+
+void HdPack::Lookahead::plan(const HdPack& pack,const SpriteGroup& sprites,std::span<const TBuildInfo> tiles)
+{
+    impl->queue.clear();
+    if (pack.resident>=budget || !canReadAhead()) return;
+    std::unordered_set<const HdRecord*> seen;
+    for (const auto& tile : tiles)
+    {
+        if (size_t(tile.b)>=sprites.size()) continue;
+        const auto* r=sprites[tile.b].hd;
+        if (!r || r->packIndex!=Base || !seen.insert(r).second) continue;
+        for (const auto* file : {&r->image,&r->grid,&r->occlusion})
+            if (!file->empty() && *file!=impl->current.file && !pack.pages.contains(*file))
+                impl->queue.push_back({*file,divisorFor(r->scale,pack.outputDensity)});
+    }
+    if (!impl->queue.empty()) pack.prefetchWorld(sprites,tiles);
+}
+
+void HdPack::Lookahead::advance(HdPack& pack,bool background,bool spare)
+{
+    auto& p=*impl;
+    const auto decode=[&p](bool) {
+        p.image=prepareImage(loadSurfaceFromMem(p.bytes.data(),int(p.bytes.size())),p.current.divisor);
+        return true;
+    };
+    if (!p.current.file.empty())
+    {
+        if (!p.job.advance(false,false,decode)) return;
+        // A foreground open can win. Never replace or evict its result.
+        if (p.image && !pack.pages.contains(p.current.file))
+        {
+            const size_t size=size_t(p.image->pitch)*p.image->h;
+            if (pack.resident+size<=budget)
+            {
+                pack.pages.emplace(p.current.file,Page{std::move(p.image),++pack.tick,p.current.divisor});
+                pack.resident+=size;
+            }
+        }
+        p.image.reset();
+        p.current={};
+    }
+    if (p.queue.empty() || pack.resident>=budget || (!spare && !RasterJob::threaded(background))) return;
+    while (!p.queue.empty())
+    {
+        const auto& r=p.queue.back();
+        if (!pack.pages.contains(r.file))
+        {
+            const auto file=pack.packs[Base].root+r.file;
+            if (!assetReady(file)) return;
+            std::ifstream data(file,std::ios::binary|std::ios::ate);
+            const auto length=data.tellg();
+            if (length>0 && length<=4*1024*1024)
+            {
+                p.bytes.resize(size_t(length));
+                if (data.seekg(0).read(p.bytes.data(),length))
+                {
+                    p.current=std::move(p.queue.back());
+                    p.queue.pop_back();
+                    p.job.start(background,decode);
+                    return;
+                }
+            }
+        }
+        p.queue.pop_back();
+    }
+}
+
 std::shared_ptr<SDL_Surface> HdPack::load(unsigned slot, const std::string& relative, int divisor)
 {
     if (slot >= packs.size()) return {};
@@ -178,18 +313,8 @@ std::shared_ptr<SDL_Surface> HdPack::load(unsigned slot, const std::string& rela
         if (page.image) resident -= size_t(page.image->pitch) * page.image->h;
         page.image.reset();
         page.divisor = divisor;
-        SurfaceHandle input;
-        input = loadSurfaceFromFile(packs[slot].root + relative);
-        if (input && input->w <= 8192 && input->h <= 8192)
-        {
-            page.image.reset(SDL_ConvertSurface(input, SDL_PIXELFORMAT_ARGB8888), SDL_DestroySurface);
-            // Filter every 2x2 footprint before applying a fractional scale.
-            // Do it once per page, including mask and atlas pages. Mip levels
-            // always end on whole tile boundaries.
-            for (int n = 1; n < divisor && page.image; n *= 2)
-                page.image = halfSizeArgb(page.image.get());
-            if (page.image) resident += size_t(page.image->pitch) * page.image->h;
-        }
+        page.image=prepareImage(loadSurfaceFromFile(packs[slot].root+relative),divisor);
+        if (page.image) resident+=size_t(page.image->pitch)*page.image->h;
     }
     return page.image;
 }
@@ -216,8 +341,7 @@ HdSample HdPack::sample(const HdRecord& r, int mapX, int mapY, bool variants, st
         if (it == r.portraits->end() || !imagePath(it->second)) return {};
         path = &it->second;
     }
-    int divisor = 1;
-    while (r.scale / (2 * divisor) >= outputDensity) divisor *= 2;
+    const int divisor=divisorFor(r.scale,outputDensity);
     const int scale = r.scale / divisor;
     auto image = load(r.packIndex, *path, divisor);
     if (!image || image->w % scale || image->h % scale ||
@@ -241,7 +365,6 @@ HdSample HdPack::sample(const HdRecord& r, int mapX, int mapY, bool variants, st
 void HdPack::trim()
 {
     // Draw commands borrow shared pages until the presenter finishes the frame.
-    constexpr size_t budget = 96 * 1024 * 1024;
     if (resident <= budget) return;
     std::vector<decltype(pages)::iterator> order;
     for (auto it = pages.begin(); it != pages.end(); ++it)
@@ -265,9 +388,41 @@ void HdMapCache::configure(int w, int h, int outputWidth)
 
 void HdMapCache::begin(bool animated)
 {
+    events.clear();
     if (animated) placements.swap(previous);
-    else viewport = {};
+    else
+    {
+        ++layout;
+        viewport = {};
+    }
     placements.clear();
+}
+
+void HdMapCache::addEvent(int event,int x,int y,int depth)
+{
+    // Even an invisible frame keeps its place in the diagonal traversal.
+    events.push_back({placements.size(),event,y});
+    placements.push_back({nullptr,x,y,depth,false,true,-1});
+}
+
+void HdMapCache::updateEvents(const SpriteGroup& sprites,const int16_t (&objects)[200][11])
+{
+    bool changed=false;
+    for (const auto& slot : events)
+    {
+        const int id=objects[slot.event][5]/2;
+        auto& p=placements[slot.index];
+        const auto* sprite=id>0 && size_t(id)<sprites.size() ? &sprites[id==1941 ? 0 : id] : nullptr;
+        if (sprite==p.sprite) continue;
+        p.sprite=sprite;
+        p.y=slot.y-(id==1941 ? 50 : 0);
+        changed=true;
+    }
+    if (changed)
+    {
+        ++generation;
+        viewport={};
+    }
 }
 
 void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGroup& group,
@@ -372,8 +527,164 @@ void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGr
 
 void HdMapCache::finish()
 {
-    if (placements != previous) viewport = {};
+    if (placements!=previous)
+    {
+        ++generation;
+        viewport={};
+    }
     previous.clear();
+}
+
+void HdMapCache::resolve(MapPlan& plan,HdPack& hd,SDL_Rect area,int originX,int originY,
+                         const uint8_t* palette,bool withEnvironment)
+{
+    plan.draws.clear();
+    plan.usesPalette=plan.usesLegacy=false;
+    std::memcpy(plan.palette.data(),palette,plan.palette.size());
+    const auto onPage = [&](const Placement& p) {
+        if (!p.sprite) return false; // Hidden event frame.
+        const auto* record = p.sprite->hd;
+        const auto* base = p.sprite->surface.get();
+        const auto visible = [&](int x, int y, int w, int h) {
+            const int left = p.x-originX-area.x-x, top=p.y-originY-area.y-y;
+            return left < area.w && top < area.h && left + w > 0 && top + h > 0;
+        };
+        // Include both bounding boxes. A missing replacement still has
+        // to show the correctly positioned legacy image at the viewport edge.
+        const int adjust = base && base->format == SDL_PIXELFORMAT_INDEX8 ? 1 : 0;
+        const bool caster = withEnvironment && record && record->height &&
+            visible(record->x + record->height / record->scale,record->y,
+                    (record->width+2*record->height)/record->scale,3*record->height/record->scale);
+        return caster || (base && visible(p.sprite->anchorX - adjust, p.sprite->anchorY - adjust, base->w, base->h))
+            || (record && (!record->width || visible(record->x, record->y,
+                record->width / record->scale, record->height / record->scale)))
+            || (p.sheet && visible(p.sheet->art.x, p.sheet->art.y,
+                p.sheet->art.width / p.sheet->cols / p.sheet->art.scale,
+                p.sheet->art.height / p.sheet->rows / p.sheet->art.scale));
+    };
+    auto visible = placements | std::views::filter(onPage);
+    hd.prefetch(visible, [](const Placement& p) { return p.sheet ? &p.sheet->art : p.sprite->hd; });
+    for (const auto& p : visible)
+    {
+        MapPlan::Tile draw;
+        draw.x=p.x-originX;
+        draw.y=p.y-originY;
+        const auto* record = p.sprite->hd;
+        const auto* base = p.sprite->surface.get();
+        const int adjust = base && base->format == SDL_PIXELFORMAT_INDEX8 ? 1 : 0;
+        const int x = (2 * (p.y - originY) - (p.x - originX)) / 36;
+        const int y = (2 * (p.y - originY) + (p.x - originX)) / 36;
+        if (p.sheet)
+        {
+            draw.hd = hd.sample(p.sheet->art);
+            auto& src = draw.hd.source;
+            src.w /= p.sheet->cols;
+            src.h /= p.sheet->rows;
+            src.x = p.col * src.w;
+            src.y = p.row * src.h;
+        }
+        if (!draw.hd.image && record) draw.hd = hd.sample(*record, x, y, true);
+        if (!draw.hd.image)
+        {
+            if (!base || (adjust && base->w<=1 && base->h<=1)) continue;
+            plan.usesPalette |= adjust!=0;
+            plan.usesLegacy=true;
+        }
+        draw.sprite=p.sprite;
+        draw.depth=p.depth;
+        draw.building=p.building;
+        draw.blocks=p.blocks;
+        draw.layer=p.layer;
+        draw.order=int(&p-placements.data());
+        plan.draws.push_back(std::move(draw));
+    }
+    usesPalette=plan.usesPalette;
+}
+
+bool MapPlan::Tile::touchesWorldPatch(SDL_Rect area) const
+{
+    const int left=x-hd.x, top=y-hd.y;
+    const int w=hd.source.w/hd.scale, height=hd.source.h/hd.scale;
+    const int halo=depth==INT_MIN ? 8 : std::max(height,80);
+    return left-halo<=area.x+area.w && left+w+halo>=area.x &&
+           top-halo<=area.y+area.h && top+height+2*halo>=area.y;
+}
+
+void MapPlan::queue(TileBatch& batch,const Target& target,Environment* environment,const HdDraw* actor) const
+{
+    const auto& [ground,area,density,clips,blocks,buildings]=target;
+    for (const auto& clip : clips)
+    {
+        if (!clip.w || !clip.h) continue;
+        SDL_FillSurfaceRect(ground,&clip,blocks ? 0xff000000 : 0);
+        if (blocks)
+            for (int y=clip.y;y<clip.y+clip.h;++y)
+                std::fill_n(blocks+y*ground->w+clip.x,clip.w,buildings ? -1 : 0);
+    }
+    if (buildings) SDL_FillSurfaceRect(buildings,nullptr,0);
+    SpriteDraw draw;
+    draw.terrain=true;
+    draw.blockScale=density;
+    draw.blockWidth=ground->w;
+    draw.blockHeight=ground->h;
+    draw.clip={0,0,area.w,area.h};
+    draw.palette=palette;
+    const float scale=float(density);
+    const auto paint=[&](SDL_Surface* surface) {
+        if (draw.hd.image)
+        {
+            for (const auto& clip : clips)
+                if (clip.w && clip.h) batch.add(draw,surface,clip,scale,scale);
+        }
+        else
+        {
+            batch.flush(scale,scale);
+            executeSprite(draw,surface,scale,scale);
+        }
+    };
+    const auto stamp=[&](const Tile& tile) {
+        draw.x=tile.x-area.x;
+        draw.y=tile.y-area.y;
+        draw.hd=tile.hd;
+        draw.sprite=tile.sprite;
+        draw.blocks=tile.blocks ? blocks : nullptr;
+        draw.depth=tile.depth;
+        if (environment)
+        {
+            const int x=(2*tile.y-tile.x)/36, y=(2*tile.y+tile.x)/36;
+            if (auto replacement=environment->place(draw,x,y,tile.layer,tile.order); replacement.image)
+            {
+                // The replacement owns color only. Preserve the original
+                // tile's coverage and depth, even below a lotus variant.
+                if (draw.blocks)
+                {
+                    draw.depthOnly=true;
+                    paint(ground);
+                    draw.depthOnly=false;
+                    draw.blocks=nullptr;
+                }
+                draw.hd=std::move(replacement);
+            }
+        }
+        paint(tile.building ? buildings : ground);
+    };
+    // The world interleaves its traveller by depth. Scenes have a per-pixel
+    // depth mask and composite the traveller against the finished terrain.
+    bool inserted=false;
+    const auto insert=[&] {
+        stamp({actor->sprite,actor->hd,actor->x,actor->y,actor->depth});
+        inserted=true;
+    };
+    for (const auto& tile : draws)
+    {
+        if (actor)
+        {
+            if (!inserted && tile.depth>actor->depth) insert();
+            if (!tile.touchesWorldPatch(area)) continue;
+        }
+        stamp(tile);
+    }
+    if (actor && !inserted) insert();
 }
 
 SDL_Rect HdMapCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildings, int16_t* blocks,
@@ -387,84 +698,13 @@ SDL_Rect HdMapCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildi
     {
         viewport = {view.x - (width - view.w) / 2, view.y - (height - view.h) / 2, width, height};
         decorated = environment != nullptr;
-        if (environment) environment->beginScene(width,height,viewport.x-originX,viewport.y-originY);
-        usesPalette = false;
-        SDL_FillSurfaceRect(ground, nullptr, 0xff000000);
-        if (buildings) SDL_FillSurfaceRect(buildings, nullptr, 0);
-        std::fill_n(blocks, size_t(ground->w) * ground->h, buildings ? -1 : 0);
-        SpriteDraw draw;
-        draw.terrain = true;
-        draw.blockScale = density;
-        draw.blockWidth = ground->w;
-        draw.blockHeight = ground->h;
-        draw.clip = {0, 0, width, height};
-        std::memcpy(draw.palette.data(), palette, draw.palette.size());
-        const float scale=float(density);
-        const auto paint = [&](SDL_Surface* target) {
-            if (draw.hd.image)
-                batch.add(draw,target,{0,0,target->w,target->h},scale,scale);
-            else
-            {
-                batch.flush(scale,scale);
-                executeSprite(draw,target,scale,scale);
-            }
-        };
-        for (const auto& p : placements)
-        {
-            draw.x = p.x - viewport.x;
-            draw.y = p.y - viewport.y;
-            const auto* record = p.sprite->hd;
-            const auto* base = p.sprite->surface.get();
-            const auto visible = [&](int x, int y, int w, int h) {
-                return draw.x - x < width && draw.y - y < height && draw.x - x + w > 0 && draw.y - y + h > 0;
-            };
-            // Include both bounding boxes. A missing replacement still has
-            // to show the correctly positioned legacy image at the viewport edge.
-            const int adjust = base && base->format == SDL_PIXELFORMAT_INDEX8 ? 1 : 0;
-            const bool caster = environment && record && record->height &&
-                visible(record->x + record->height / record->scale,record->y,
-                        (record->width+2*record->height)/record->scale,3*record->height/record->scale);
-            if (!caster && !(base && visible(p.sprite->anchorX - adjust, p.sprite->anchorY - adjust, base->w, base->h))
-                && !(record && (!record->width || visible(record->x, record->y,
-                    record->width / record->scale, record->height / record->scale)))
-                && !(p.sheet && visible(p.sheet->art.x, p.sheet->art.y,
-                    p.sheet->art.width / p.sheet->cols / p.sheet->art.scale,
-                    p.sheet->art.height / p.sheet->rows / p.sheet->art.scale))) continue;
-            const int x = (2 * (p.y - originY) - (p.x - originX)) / 36;
-            const int y = (2 * (p.y - originY) + (p.x - originX)) / 36;
-            draw.hd = {};
-            if (p.sheet)
-            {
-                draw.hd = hd.sample(p.sheet->art);
-                auto& src = draw.hd.source;
-                src.w /= p.sheet->cols;
-                src.h /= p.sheet->rows;
-                src.x = p.col * src.w;
-                src.y = p.row * src.h;
-            }
-            if (!draw.hd.image && record) draw.hd = hd.sample(*record, x, y, true);
-            if (!draw.hd.image && adjust && (base->w>1 || base->h>1)) usesPalette = true;
-            draw.sprite = p.sprite;
-            draw.blocks = p.blocks ? blocks : nullptr;
-            draw.depth = p.depth;
-            if (environment)
-            {
-                if (auto replacement = environment->place(draw,x,y,p.layer); replacement.image)
-                {
-                    if (draw.blocks)
-                    {
-                        draw.depthOnly = true;
-                        paint(ground);
-                        draw.depthOnly = false;
-                        draw.blocks = nullptr;
-                    }
-                    draw.hd = std::move(replacement);
-                }
-            }
-            if (draw.hd.image || (base && (!adjust || base->w>1 || base->h>1)))
-                paint(p.building ? buildings : ground);
-        }
-        batch.flush(scale,scale);
+        const SDL_Rect area{viewport.x-originX,viewport.y-originY,width,height};
+        MapPlan plan;
+        resolve(plan,hd,area,originX,originY,palette,decorated);
+        if (environment) environment->beginScene(width,height,area.x,area.y);
+        const SDL_Rect full{0,0,ground->w,ground->h};
+        plan.queue(batch,{ground,area,density,{&full,1},blocks,buildings},environment);
+        batch.flush(float(density),float(density));
     }
     if (environment) environment->beginView(view.x-viewport.x,view.y-viewport.y);
     return {(view.x - viewport.x) * density, (view.y - viewport.y) * density, view.w * density, view.h * density};

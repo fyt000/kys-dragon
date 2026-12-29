@@ -23,20 +23,42 @@
     dialog::backdrop{background:#000a}dialog h2{font-size:20px;margin:0 0 16px;font-weight:500}dialog p{font-size:14px;color:#aaa}dialog button{display:block;width:100%;margin:10px 0;padding:10px 14px;background:#302d27;border:1px solid #b19e7840;border-radius:6px;text-align:left}#message{min-height:24px;color:#d5c29b}
     #name-input{width:100%;margin:12px 0;padding:10px;border:1px solid #b19e7860;border-radius:6px;background:#080808;color:#ece8d6;font:20px system-ui;touch-action:auto}#name-dialog label{display:block}
     @media(prefers-reduced-motion:reduce){#overlay{transition:none}#spinner{animation-duration:2s}}
+    #assets{top:max(6px,env(safe-area-inset-top));right:calc(max(6px,env(safe-area-inset-right)) + 44px)}
+    #resources progress{display:block;width:100%;margin:10px 0}#resources small{display:block;color:#ccc;line-height:1.6}
+    #asset-count{font-size:14px;color:#e5cf9a;font-variant-numeric:tabular-nums}
+    #asset-status{font-size:14px;color:#e5cf9a}#asset-clear{background:none;border-color:#ffffff35;color:#ccc}
+    button:disabled{opacity:.48;cursor:default}
   </style>
 </head>
 <body>
   <div id="wrap"><canvas id="canvas" width="800" height="450" tabindex="0" aria-label="苍龙逐日游戏画面"></canvas></div>
-  <div id="overlay"><h1>苍龙逐日</h1><div id="spinner"></div><progress id="progress" max="1" value="0"></progress><div id="status" role="status">正在准备游戏…</div><button id="retry" hidden>重新加载</button></div>
+  <div id="overlay"><h1>苍龙逐日</h1><div id="spinner"></div><progress id="progress" max="1" value="0"></progress><div id="status" role="status">正在准备游戏…</div><button id="retry" hidden>重新加载</button><button id="choose-pack" hidden>从本地 ZIP 安装</button></div>
   <nav id="toolbar" aria-label="网页操作">
+  <button class="float" id="assets" aria-label="资源管理" title="资源管理"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 9 5-9 5-9-5zM3 7v10l9 5 9-5V7m-9 5v10M8 4.8l9 4.5"/></svg></button>
   <button class="float" id="back" aria-label="取消或返回" title="取消／返回（Esc）">✕</button>
   <button class="float" id="fullscreen" aria-label="切换画面大小" title="切换画面大小">⛶</button>
   <button class="float" id="menu" aria-label="存档管理" title="存档管理"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 3h13l4 4v14H3V3zM7 3v6h10V3M7 21v-8h10v8"/></svg></button>
   </nav>
   <div id="busy" role="status" hidden></div>
+  <dialog id="resources" aria-labelledby="resource-title">
+    <h2 id="resource-title">游戏资源</h2>
+    <p>游戏会自动缓存用过的资源。也可以一次下载全部资源，或选择本机的配套 ZIP。</p>
+    <div id="asset-count"></div>
+    <progress id="asset-progress" max="1" value="0" aria-label="资源缓存进度"></progress>
+    <div id="asset-status" role="status"></div>
+    <button id="asset-all">下载并缓存全部资源</button>
+    <button id="asset-local">从本地 ZIP 安装</button>
+    <input id="asset-file" type="file" accept=".zip,application/zip" hidden>
+    <small>请选择原始 KYS-Dragon-assets.zip。文件仅在本机读取，安装后会在浏览器保留资源副本。</small>
+    <button id="asset-clear">清除资源缓存（保留存档）</button>
+    <button id="asset-pause" hidden>暂停下载</button>
+    <button id="asset-close">返回游戏</button>
+  </dialog>
   <dialog id="settings"><h2>存档管理</h2><p>方向键移动，回车确认，Esc 返回。触屏可点右下角取消／返回，左下角切换画面大小。</p><p>请在游戏的系统菜单中存档。这里可以导出备份，或导入其他浏览器的存档。</p><button id="export">导出存档</button><button id="import">导入存档</button><input id="save-file" type="file" accept=".json,application/json" hidden><div id="message" role="status"></div><button id="close">返回游戏</button></dialog>
   <dialog id="name-dialog"><form id="name-form"><h2>请输入主角姓名</h2><label for="name-input">姓名</label><input id="name-input" type="text" maxlength="20" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done"><button type="submit">确定</button><button type="button" id="name-cancel">取消</button></form></dialog>
   <!-- SAVE_BACKUP_SCRIPT -->
+  <!-- ASSET_STORE_SCRIPT -->
+  <!-- RESOURCES_SCRIPT -->
   <script>
     const canvas = document.getElementById('canvas');
     const overlay = document.getElementById('overlay');
@@ -60,6 +82,7 @@
       document.getElementById('spinner').hidden = true;
       document.getElementById('progress').hidden = true;
       document.getElementById('retry').hidden = false;
+      document.getElementById('choose-pack').hidden = !haveManifest;
       statusEl.textContent = '加载失败，请重试。' + (error?.message || '');
       console.error(error);
     }
@@ -77,6 +100,12 @@
       }
     }
 
+    // Emscripten shared-memory modules require cross-origin isolation.
+    // Download just the supported build, using the same game and pack manifest.
+    const workers = window.crossOriginIsolated && typeof SharedArrayBuffer === 'function' &&
+                    typeof Worker === 'function' && navigator.hardwareConcurrency > 1;
+    const gameScript = workers ? 'kys-dragon-mt.js' : 'kys-dragon.js';
+    const gameWasm = workers ? 'kys-dragon-mt.wasm.gz' : 'kys-dragon.wasm.gz';
     var Module = {
       canvas,
       setStatus(text) { if (!ready && !failed && text) statusEl.textContent = '正在准备游戏…'; },
@@ -89,7 +118,7 @@
         awaitingPresentation = true;
         updateLoading();
       },
-      assetStarted(name, label) { pendingAssets.add(name); Module.beginLoading('正在下载' + label + '…'); },
+      assetStarted(name, label) { pendingAssets.add(name); Module.beginLoading('正在读取' + label + '…'); },
       assetDecoding(label) { loadingLabel = '正在解压' + label + '…'; updateLoading(); },
       assetFinished(name, label) { pendingAssets.delete(name); loadingLabel = '正在准备' + label + '…'; updateLoading(); },
       gamePresented() {
@@ -137,7 +166,14 @@
         });
       },
       async fetchResponse(url, expected = 0, foreground = true) {
-        const transfer = {loaded:0,total:expected,done:false,foreground};
+        // Speculative reads and the explicit installer have their own
+        // progress. Avoid a DOM update for every chunk of a background fetch.
+        if (!foreground) {
+          const response = await fetch(url);
+          if (!response.ok) throw new Error('资源下载失败');
+          return response;
+        }
+        const transfer = {loaded:0,total:expected,done:false};
         transfers.set(url, transfer);
         updateLoading();
         try {
@@ -151,12 +187,12 @@
           return new Response(stream,{headers:response.headers});
         } catch (error) { fail(error); throw error; }
       },
-      async fetchBinary(url, expected = 0, foreground = true) {
-        return (await Module.fetchResponse(url, expected, foreground)).arrayBuffer();
+      async readPack(name, foreground = true) {
+        return (await assetStore).read(name, foreground);
       },
       instantiateWasm(imports, success) {
         (async () => {
-          const response = await Module.fetchResponse('kys-dragon.wasm.gz');
+          const response = await Module.fetchResponse(gameWasm);
           const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
           const result = await WebAssembly.instantiateStreaming(new Response(stream,{headers:{'Content-Type':'application/wasm'}}),imports);
           success(result.instance,result.module);
@@ -167,8 +203,8 @@
 
     function updateLoading() {
       if (failed) return;
-      const active = [...transfers.values()].filter(t=>t.foreground && !t.done);
-      const all = [...transfers.values()].filter(t=>t.foreground);
+      const all = [...transfers.values()];
+      const active = all.filter(t=>!t.done);
       const loaded = all.reduce((sum,t)=>sum+t.loaded,0), total = all.reduce((sum,t)=>sum+t.total,0);
       document.getElementById('progress').value = total ? loaded / total : 0;
       const progress = (loaded / 1048576).toFixed(1) + ' / ' + (Math.max(total,loaded) / 1048576).toFixed(1) + ' MB';
@@ -182,18 +218,18 @@
       }
     }
 
+    let haveManifest = false;
     Module.assetManifest = fetch('assets/manifest.json',{cache:'no-cache'}).then(response=>{
       if (!response.ok) throw new Error('无法读取游戏资源目录');
       return response.json();
     });
+    const assetStore = Module.assetManifest.then(manifest => {
+      haveManifest = true;
+      return DragonAssets.create(manifest, location.href, async (name,foreground) =>
+        (await Module.fetchResponse('assets/'+name, manifest.sizes[name], foreground)).arrayBuffer());
+    });
+    assetStore.catch(fail);
     Module.startupPacks = new Map();
-    Module.assetManifest.then(manifest=>{
-      for (const name of manifest.startup) {
-        const promise = Module.fetchBinary('assets/'+name,manifest.sizes[name]);
-        promise.catch(fail);
-        Module.startupPacks.set(name,promise);
-      }
-    }).catch(fail);
 
     for (const type of ['keydown','pointerdown','touchstart']) addEventListener(type,()=>{ Module.hasInteracted = true; },{once:true,capture:true});
 
@@ -202,6 +238,7 @@
     window.visualViewport?.addEventListener('resize', resize);
     document.addEventListener('fullscreenchange', resize);
     document.getElementById('retry').onclick = () => location.reload();
+    document.getElementById('choose-pack').onclick = () => location.search = '?local';
     document.getElementById('fullscreen').onclick = async event => {
       event.stopPropagation();
       Module.ccall('web_clear_keys',null,[],[]);
@@ -219,7 +256,7 @@
     document.getElementById('close').onclick = closeSettings;
     settings.addEventListener('close',()=>canvas.focus());
     settings.addEventListener('cancel',event=>{ event.preventDefault(); suppressedKeyUps.add('Escape'); closeSettings(); });
-    for (const element of [settings,nameDialog,document.getElementById('toolbar')]) {
+    for (const element of [settings,nameDialog,document.getElementById('resources'),document.getElementById('toolbar')]) {
       for (const type of ['keydown','keyup','keypress','pointerdown','pointerup','mousedown','mouseup','mousemove','click','dblclick','touchstart','touchend','touchmove','wheel']) element.addEventListener(type,event=>event.stopPropagation());
     }
     addEventListener('keyup',event=>{
@@ -254,8 +291,21 @@
       event.target.value = '';
     };
 
+    function startGame() {
+      Module.assetManifest.then(manifest=>{
+        for (const name of manifest.startup) {
+          const promise = Module.readPack(name);
+          promise.catch(fail);
+          Module.startupPacks.set(name,promise);
+        }
+      }).catch(fail);
+      const script=document.createElement('script');
+      script.src=gameScript;
+      script.onerror=()=>fail(new Error('游戏程序下载失败。'));
+      document.body.appendChild(script);
+    }
     if (!window.DecompressionStream || !window.WebAssembly) fail(new Error('请使用较新的浏览器。'));
-    else { const script=document.createElement('script'); script.src='kys-dragon.js'; script.onerror=()=>fail(new Error('游戏程序下载失败。')); document.body.appendChild(script); }
+    else setupDragonResources(assetStore, startGame);
   </script>
 </body>
 </html>

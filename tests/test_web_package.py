@@ -1,0 +1,208 @@
+"""Web packages must preserve the same registered art and source checks as native."""
+from base64 import b64encode
+import gzip
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unittest
+from zipfile import ZIP_STORED, ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "web"))
+try:
+    import package_assets as pack
+    import soundfont
+except ImportError as exc:
+    raise unittest.SkipTest("Install web/requirements.txt to check web packages") from exc
+finally:
+    sys.path.pop(0)
+
+
+class WebAssets(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.game = Path(scratch.name) / "game"
+        self.output = self.game.parent / "dist"
+        self.output.mkdir()
+        self.put("kysmod.ini", b"settings")
+        self.put("resource/title.grp", b"title")
+        self.put("resource/open.png", b"")
+        # A real tiny PNG exercises the classic conversion path.
+        pack.Image.new("RGBA", (2, 1)).save(self.game / "resource/open.png")
+        for stem in ("kys-dragon", "kys-dragon-mt"):
+            for suffix in (".wasm", ".js"):
+                (self.output / (stem + suffix)).write_bytes((stem + suffix).encode())
+
+    def put(self, path, data):
+        target = self.game / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
+
+    def install(self, root, bank, sprites, tilesets=()):
+        self.put(f"{root}/pack.json", dict(version=1, logicalTile=[36, 18], banks={bank: len(sprites)}))
+        self.put(f"{root}/{bank}/index.json",
+                 dict(version=1, bank=bank, sprites=sprites, tilesets=tilesets))
+
+    def bundle(self):
+        pack.package(self.game, self.output)
+        assets = self.output / "assets"
+        manifest = json.loads((assets / "manifest.json").read_bytes())
+        decoded = {}
+        for name, members in manifest["bundles"].items():
+            compressed = (assets / name).read_bytes()
+            self.assertEqual(len(compressed), manifest["sizes"][name])
+            raw = gzip.decompress(compressed)
+            for path, offset, size in members:
+                self.assertEqual(manifest["files"][path], [name, size])
+                self.assertNotIn(path, decoded)
+                decoded[path] = raw[offset:offset+size]
+        self.assertEqual(set(decoded), set(manifest["files"]))
+        return manifest, decoded
+
+    def test_registered_art_only(self):
+        self.install("hd", "world", [
+            dict(id=3, image="art/trees/a.webp", occlusion="art/trees/cover.png", grid="art/trees/grid.webp"),
+            dict(id=9, image="art/trees/a.webp"), dict(id=1, image="art/trees/missing.png")],
+            [dict(art=dict(image="art/trees/sheet.png"))])
+        self.install("portraits", "head", [dict(id=3, image="art/face/a.webp",
+                                              portraits={"enemy": "art/face/b.webp"})])
+        self.put("biomes/biome.json", dict(version=1))
+        self.put("biomes/interiors.json", dict(version=1))
+        pictures = ["hd/art/trees/a.webp", "hd/art/trees/cover.png", "hd/art/trees/grid.webp",
+                    "hd/art/trees/sheet.png", "portraits/art/face/a.webp", "portraits/art/face/b.webp",
+                    "biomes/masks.png", "biomes/basalt.png"]
+        for path in pictures:
+            self.put(path, path.encode())  # Arbitrary bytes must survive verbatim.
+        private = ["save/r1.grp", "save/S11.GRP", "save/d2.grp", "biomes/reference.png",
+                   "hd/art/trees/original.png", "hd/build.json", "portraits/art/face/unused.webp"]
+        for path in private:
+            self.put(path, b"private")
+        manifest, decoded = self.bundle()
+        for path in pictures + ["hd/pack.json", "hd/world/index.json", "portraits/pack.json",
+                                "portraits/head/index.json", "biomes/biome.json", "biomes/interiors.json"]:
+            self.assertEqual(decoded["/game/" + path], (self.game / path).read_bytes())
+            self.assertNotIn(manifest["files"]["/game/" + path][0], manifest["startup"])
+        for path in private + ["hd/art/trees/missing.png"]:
+            self.assertNotIn("/game/" + path, decoded)
+
+    def test_classic_installation_and_versioned_modules(self):
+        self.put("biomes/biome.json", dict(version=1))
+        self.put("save/ranger.grp", b"fresh game")
+        _, decoded = self.bundle()
+        self.assertNotIn("/game/biomes/biome.json", decoded)
+        self.assertEqual(decoded["/game/save/ranger.grp"], b"fresh game")
+        html = (self.output / "index.html").read_text(encoding="utf-8")
+        for stem in ("kys-dragon", "kys-dragon-mt"):
+            wasm = (self.output / (stem + ".wasm")).read_bytes()
+            self.assertEqual(gzip.decompress((self.output / (stem + ".wasm.gz")).read_bytes()), wasm)
+            version = pack.hashlib.sha256((self.output / (stem + ".js")).read_bytes() + wasm).hexdigest()[:16]
+            self.assertIn(f"'{stem}.wasm.gz?v={version}'", html)
+            self.assertIn(f"'{stem}.js?v={version}'", html)
+
+    def test_startup_reads_battle_layouts_without_the_sprite_bank(self):
+        self.put("resource/war.sta", b"table")
+        self.put("resource/warfld.grp", b"maps")
+        self.put("resource/warfld.idx", b"index")
+        self.put("resource/wmp", b"sprites")
+        self.put("resource/talk.idx", b"dialogue index")
+        self.put("resource/kdef.idx", b"event index")
+        self.install("hd", "world", [])
+        self.put("biomes/biome.json", dict(version=1))
+        manifest, _ = self.bundle()
+        def name(path):
+            return manifest["files"]["/game/" + path][0]
+        for path in ("resource/war.sta", "resource/warfld.grp", "resource/warfld.idx"):
+            self.assertIn(name(path), manifest["startup"])
+        self.assertNotIn(name("resource/wmp"), manifest["startup"] + manifest["preload"])
+        self.assertEqual(set(manifest["preload"]), {name(path) for path in
+            ("resource/kdef.idx", "resource/talk.idx", "hd/pack.json", "biomes/biome.json")})
+
+    def test_zip_direct_reads_and_launcher_integrity(self):
+        self.put("save/r1.grp", b"private")
+        self.put("resource/warfld.grp", b"maps")
+        target = self.game.parent / "KYS-Dragon-assets.zip"
+        def digest(data):
+            return b64encode(hashlib.sha256(data).digest()).decode("ascii")
+        def build():
+            pack.package(self.game, self.output, target)
+            html = (self.output / "index.html").read_text(encoding="utf-8")
+            worker = re.search(r"'(dragon-sw-[a-f0-9]{16}\.js)'", html)[1]
+            source = (self.output / worker).read_text(encoding="utf-8")
+            launcher = json.loads(re.search(r"const launcher = (.+);", source)[1])
+            self.assertEqual(len(launcher), 6)
+            for url, integrity in launcher.items():
+                if url != "index.html":
+                    self.assertIn(f"'{url}'", html)
+                    self.assertIn("?v=", url)
+                self.assertEqual(integrity, "sha256-" + digest((self.output / url.split("?")[0]).read_bytes()))
+            return worker, target.read_bytes()
+
+        worker, data = build()
+        assets = self.output / "assets"
+        manifest = json.loads((assets / "manifest.json").read_bytes())
+        names = sorted(manifest["bundles"])
+        self.assertNotIn("/game/save/r1.grp", manifest["files"])
+        self.assertEqual(data[-4:], b"KYS1")
+        length = int(data[-12:-4])
+        offsets = json.loads(data[-56-length:-56])
+        self.assertEqual(len(names), len(offsets))
+        self.assertEqual(digest("".join(manifest["hashes"][n] for n in names).encode()),
+                         data[-56:-12].decode())
+        with ZipFile(target) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual(archive.namelist(), ["assets/" + n for n in names])
+            for name, start, entry in zip(names, offsets, archive.infolist()):
+                self.assertEqual(entry.compress_type, ZIP_STORED)
+                blob = data[start:start + manifest["sizes"][name]]
+                self.assertEqual(blob, (assets / name).read_bytes())
+                self.assertEqual(manifest["hashes"][name], digest(blob))
+        self.assertEqual(build(), (worker, data))
+        (self.output / "kys-dragon-mt.js").write_bytes(b"engine update")
+        new_worker, same_zip = build()
+        self.assertNotEqual(new_worker, worker)
+        self.assertEqual(same_zip, data)
+        self.put("resource/warfld.grp", b"changed")
+        newer_worker, new_zip = build()
+        self.assertNotEqual(newer_worker, new_worker)
+        self.assertNotEqual(new_zip, same_zip)
+
+    def test_invalid_paths_cannot_publish_unrelated_files(self):
+        for bank, image in [("../save", "art/0/a.png"), ("world", "art/tree/../../secret.png")]:
+            with self.subTest(bank=bank):
+                self.install("hd", bank, [dict(id=1, image=image)])
+                with self.assertRaises(ValueError):
+                    pack.runtime_art(self.game)
+
+    def test_native_soundfont_is_on_demand_and_byte_identical(self):
+        data = b"original instrument bank"
+        self.put("music/mid.sf2", data)
+        manifest, decoded = self.bundle()
+        path = "/game/music/mid.sf2"
+        self.assertEqual(decoded[path], data)
+        name = manifest["files"][path][0]
+        self.assertNotIn(name, manifest["startup"] + manifest["preload"] + manifest["play"])
+        self.assertEqual(manifest["bundles"][name], [[path, 0, len(data)]])
+
+    def test_soundfont_stream_ids_are_stable_and_decodable(self):
+        original = soundfont.np.zeros(22050, dtype="int16")
+        original[::64] = 256
+        def encode():
+            output = io.BytesIO()
+            soundfont.sf.write(output, original, 22050, format="OGG", subtype="VORBIS")
+            return output.getvalue()
+
+        data = encode()
+        stable = soundfont.stable_stream(data, 23)
+        self.assertEqual(stable, soundfont.stable_stream(encode(), 23))
+        self.assertNotEqual(stable, soundfont.stable_stream(data, 24))
+        def decode(blob):
+            return soundfont.sf.read(io.BytesIO(blob), dtype="int16")[0]
+        self.assertEqual(len(decode(stable)), len(original))
+        self.assertTrue(soundfont.np.array_equal(decode(stable), decode(data)))
+        with self.assertRaises(ValueError):
+            soundfont.stable_stream(data[:-1], 23)

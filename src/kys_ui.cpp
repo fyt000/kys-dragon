@@ -154,9 +154,11 @@ bool UiLoop::iterate()
         poll();
         if (running && now >= frameTime)
         {
-            // Keep the SDL callback cadence through small scheduling jitter.
-            // A 15.9 ms interval at 60 Hz should not discard a whole frame.
-            frameTime = std::max(frameTime + frameInterval, now + frameInterval - std::chrono::milliseconds(2));
+            // Count from the previous deadline. A slightly late callback
+            // must not discard the next refresh. After a stall, allow at
+            // most one shortened interval before resuming the 60 Hz clock.
+            constexpr auto period = std::chrono::nanoseconds(1'000'000'000 / 60);
+            frameTime = std::max(frameTime + period, now + period / 4);
             if (frameHandler) frameHandler();
             for (auto& entry : ready) if (auto wait = entry.lock()) wait->wake.cancel();
             poll();

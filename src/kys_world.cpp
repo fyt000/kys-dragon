@@ -3,14 +3,14 @@
 #include "kys_content.h"
 #include "kys_gui_utils.h"
 #include "kys_hd_pack.h"
+#include "kys_map_overlap.h"
 #include "kys_presenter.h"
+#include "kys_raster_job.h"
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
-#ifndef __EMSCRIPTEN__
-#include <future>
-#endif
 
 namespace kysppc
 {
@@ -61,27 +61,45 @@ std::vector<TBuildInfo> worldPlacements(const GameContent& content, const Sprite
     return result;
 }
 
-#ifndef __EMSCRIPTEN__
 namespace
 {
-// Keep six steps on every side. After two steps, prepare a new page
-// one tile farther along the direction of travel. The remaining four
-// steps cover both a relight already in flight and a new terrain pass.
-constexpr int padX=108, padY=54;
-struct Layout
+// Seven steps of overlap on each side. On slow machines start preparing
+// the next page before reaching the center of the current one.
+constexpr int padX=126, padY=63;
+struct Source
+{
+    HdPack& art;
+    const SpriteGroup& sprites;
+    const GameContent* world{};
+    HdMapCache* scene{};
+    TPosition origin{};
+    const uint8_t* palette{};
+};
+
+bool inside(SDL_Rect bounds,SDL_Rect r,int x,int y)
+{
+    return r.x>=bounds.x+x && r.y>=bounds.y+y &&
+           r.x+r.w<=bounds.x+bounds.w-x && r.y+r.h<=bounds.y+bounds.h-y;
+}
+
+struct Layout : MapPlan
 {
     int x{}, y{};
     SDL_Rect bounds;
-    std::vector<HdDraw> draws;
     bool contains(SDL_Rect r, int x=0, int y=0) const
     {
-        return r.x>=bounds.x+x && r.y>=bounds.y+y &&
-               r.x+r.w<=bounds.x+bounds.w-x && r.y+r.h<=bounds.y+bounds.h-y;
+        return inside(bounds,r,x,y);
+    }
+    bool foreground(int depth,SDL_Rect area) const
+    {
+        // World draws end with the buildings in ascending depth order.
+        for (auto it=draws.rbegin();it!=draws.rend() && it->depth>depth;++it)
+            if (it->touchesWorldPatch(area)) return true;
+        return false;
     }
 };
 
-std::shared_ptr<const Layout> collect(const GameContent& content, const SpriteGroup& sprites,
-    HdPack& art, int cx, int cy, int width, int height)
+std::shared_ptr<const Layout> collect(const Source& source,int cx,int cy,int width,int height)
 {
     auto page=std::make_shared<Layout>();
     page->x=cx;
@@ -91,17 +109,28 @@ std::shared_ptr<const Layout> collect(const GameContent& content, const SpriteGr
     b.h=height+padY*2;
     b.x=(cy-cx)*18-b.w/2;
     b.y=(cx+cy)*9-b.h/2;
-    const auto list=worldPlacements(content,sprites,cx,cy,width,height,-1,true,3+padX/36,3+padY/9);
+    auto& art=source.art;
+    if (source.scene)
+    {
+        source.scene->resolve(*page,art,b,source.origin.x,source.origin.y,source.palette,true);
+        return page;
+    }
+    const auto& sprites=source.sprites;
+    const auto list=worldPlacements(*source.world,sprites,cx,cy,width,height,-1,true,3+(padX+35)/36,3+padY/9);
+    art.prefetchWorld(sprites,list);
     page->draws.reserve(list.size());
     for (const auto& [depth,id,x,y] : list)
     {
         if (size_t(id)>=sprites.size()) continue;
         const auto& sprite=sprites[id];
-        HdDraw d;
+        MapPlan::Tile d;
         d.sprite=&sprite;
         d.x=(y-x)*18;
         d.y=(x+y)*9;
         d.depth=depth;
+        // Ground is traversed by diagonal, then by increasing x. Buildings
+        // retain their legacy depth key (including ties).
+        d.order=depth==groundDepth ? groundDepth+(x+y+1024)*1024+x : depth;
         const auto* rec=sprite.hd;
         if (rec && rec->width && rec->height && depth==groundDepth)
         {
@@ -131,50 +160,115 @@ void allocate(SurfaceHandle& surface,int w,int h)
     SDL_SetSurfaceBlendMode(surface,SDL_BLENDMODE_NONE);
 }
 
+bool sameTile(const MapPlan::Tile& a,const MapPlan::Tile& b)
+{
+    return a.sprite==b.sprite && a.x==b.x && a.y==b.y && a.depth==b.depth &&
+        a.blocks==b.blocks && a.layer==b.layer && a.hd.image==b.hd.image &&
+        a.hd.occlusion==b.hd.occlusion && a.hd.x==b.hd.x && a.hd.y==b.hd.y &&
+        a.hd.scale==b.hd.scale && SDL_RectsEqual(&a.hd.source,&b.hd.source);
+}
+
+// Slide the unlit page, copying in the direction that preserves unread
+// rows for an in-place shift. Newly exposed strips never overlap.
+MapDamage exposed(SDL_Surface* surface,int16_t* blocks,const Environment& light,
+                  const Layout* previous,const Layout& page,int scale,const MapDamage& pending,int painted)
+{
+    const auto& area=page.bounds;
+    const MapDamage full({0,0,surface->w,surface->h});
+    MapDamage damage;
+    SDL_Rect overlap;
+    if (!previous || !SDL_GetRectIntersection(&area,&previous->bounds,&overlap)) return full;
+    // Palette-backed draws are immediate and cannot be replayed into
+    // individual strips by the HD tile batch.
+    if (previous->usesLegacy || page.usesLegacy) return full;
+    mapChanges(previous->draws,page.draws,overlap,sameTile,
+        [&](const MapPlan::Tile& tile,bool,const MapPlan::Tile*) {
+            const auto& h=tile.hd;
+            if (blocks) return light.sceneColorBounds(*tile.sprite,h,tile.x,tile.y,tile.layer);
+            return SDL_Rect{tile.x-h.x,tile.y-h.y,h.source.w/h.scale,h.source.h/h.scale};
+        },[&](SDL_Rect r) {
+            damage.add({(r.x-area.x)*scale,(r.y-area.y)*scale,r.w*scale,r.h*scale});
+        });
+    const auto& old=previous->bounds;
+    const int x=(overlap.x-area.x)*scale, y=(overlap.y-area.y)*scale;
+    const int w=overlap.w*scale, h=overlap.h*scale;
+    const SDL_Rect kept{x,y,w,h};
+    const int dx=(area.x-old.x)*scale, dy=(area.y-old.y)*scale;
+    if (painted<surface->h) damage.inherit(pending,painted,kept,dx,dy);
+    if (damage.clips().size()==1 && SDL_RectsEqual(&damage.clips()[0],&kept)) return full;
+    auto* data=static_cast<uint8_t*>(surface->pixels);
+    if (dx || dy) for (int i=0;i<h;++i)
+    {
+        const int row=y+(dy<0 ? h-1-i : i);
+        std::memmove(data+row*surface->pitch+x*4,
+                     data+(row+dy)*surface->pitch+(x+dx)*4,w*4);
+        if (blocks) std::memmove(blocks+row*surface->w+x,blocks+(row+dy)*surface->w+x+dx,w*sizeof(*blocks));
+    }
+    damage.add({0,y ? 0 : h,surface->w,surface->h-h});
+    damage.add({x ? 0 : w,y,surface->w-w,h});
+    return damage;
+}
+
 struct Raster
 {
     Environment light;
     TileBatch batch;
     SurfaceHandle surface;
+    std::vector<int16_t> blocks;
+    std::shared_ptr<const Layout> prepared;
+    MapDamage pending;
+    int painted{};
 
-    // Rasterize exactly the same ordered stamps for the static terrain and
-    // the cropped patch around the moving actor (including its reflection).
     void build(const Layout& page, SDL_Rect area, int scale, const EnvironmentOptions& settings,
-               const HdDraw* actor=nullptr)
+               MapKind kind,const HdDraw* actor=nullptr,SDL_Rect patch={})
     {
         allocate(surface,area.w*scale,area.h*scale);
-        SDL_FillSurfaceRect(surface,nullptr,0);
-        const SDL_Rect clip{0,0,surface->w,surface->h};
-        light.beginWorldArea(area,settings);
-        const auto stamp=[&](HdDraw d) {
-            d.x-=area.x;
-            d.y-=area.y;
-            d.clip={0,0,area.w,area.h};
-            batch.add(d,surface,clip,float(scale),float(scale));
-            light.place(d);
-        };
-        bool inserted=false;
-        for (const auto& tile : page.draws)
+        // Only the inner rectangle of a traveller pass needs color. On a
+        // scrolling world page preserve a matching overlap. Scene depth is
+        // generated from the same stamps as the ground, one row at a time.
+        const bool scene=kind==MapKind::Scene;
+        if (scene) blocks.resize(size_t(surface->w)*surface->h);
+        auto* depth=scene ? blocks.data() : nullptr;
+        pending=actor ? MapDamage(patch) :
+            exposed(surface,depth,light,prepared.get(),page,scale,pending,painted);
+        painted=0;
+        light.beginMapArea(area,settings,kind,!actor);
+        batch.discard();
+        prepared.reset();
+        page.queue(batch,{surface,area,scale,pending.clips(),depth},&light,actor);
+    }
+};
+
+// The traveller always stays near the view centre. Preserve only the
+// unlit samples, depth and shadow receivers reachable during a pan.
+// The worker can then slide the full terrain in place on either map.
+struct Underlay
+{
+    Environment light;
+    SurfaceHandle surface;
+    std::vector<int16_t> blocks;
+    SDL_Rect bounds{};
+
+    void copy(const Raster& src,SDL_Rect page,int scale,MapKind kind)
+    {
+        const bool scene=kind==MapKind::Scene;
+        const int w=padX+(scene ? 112 : 88), h=padY+(scene ? 144 : 88);
+        bounds={page.x+page.w/2-w,page.y+page.h/2-h,2*w,2*h};
+        const SDL_Rect crop{(bounds.x-page.x)*scale,(bounds.y-page.y)*scale,bounds.w*scale,bounds.h*scale};
+        allocate(surface,crop.w,crop.h);
+        if (!SDL_BlitSurface(src.surface,&crop,surface,nullptr)) throw std::runtime_error(SDL_GetError());
+        if (scene)
         {
-            if (actor)
-            {
-                if (!inserted && tile.depth>actor->depth)
-                {
-                    stamp(*actor);
-                    inserted=true;
-                }
-                const auto& h=tile.hd;
-                const int left=tile.x-h.x, top=tile.y-h.y;
-                const int w=h.source.w/h.scale, height=h.source.h/h.scale;
-                const int halo=tile.depth==groundDepth ? 8 : std::max(height,80);
-                if (left-halo>area.x+area.w || left+w+halo<area.x ||
-                    top-halo>area.y+area.h || top+height+2*halo<area.y) continue;
-            }
-            stamp(tile);
+            blocks.resize(size_t(crop.w)*crop.h);
+            for (int y=0;y<crop.h;++y)
+                std::copy_n(src.blocks.data()+(crop.y+y)*src.surface->w+crop.x,crop.w,blocks.data()+y*crop.w);
         }
-        if (actor && !inserted) stamp(*actor);
-        batch.flush(float(scale),float(scale));
-        light.endWorld();
+        light.copyMapArea(src.light,bounds);
+    }
+
+    bool contains(const SDL_Rect& r,int margin=0) const
+    {
+        return inside(bounds,r,margin,margin);
     }
 };
 
@@ -183,167 +277,593 @@ struct Frame
     std::shared_ptr<const Layout> page;
     SDL_Rect view{};
     EnvironmentOptions settings;
-    Weather weather{};
     SurfaceHandle pixels;
+    std::shared_ptr<const WorldCoast> coast;
+    uint64_t revision{}, sceneRevision{};
+    // The map and material grid always cover the complete page. Only
+    // publish camera crops whose texels (including the filter border)
+    // have been lit at this frame's sun, weather and particle phase.
+    SDL_Rect lit{};
+    bool contains(SDL_Rect r) const { return page && inside(lit,r,0,0); }
+    SDL_Rect pixelsFor(SDL_Rect r,int scale) const
+    {
+        const auto& b=page->bounds;
+        // One logical pixel keeps the strip aligned to the 2x2 light grid
+        // and includes the one texel sampled by the presenter's filter.
+        const int x=std::max(b.x,r.x-1), y=std::max(b.y,r.y-1);
+        const int right=std::min(b.x+b.w,r.x+r.w+1), bottom=std::min(b.y+b.h,r.y+r.h+1);
+        return {(x-b.x)*scale,(y-b.y)*scale,(right-x)*scale,(bottom-y)*scale};
+    }
 };
 }
 
-struct WorldScroll::Impl
+struct MapScroll::Impl
 {
-    Raster background, patch;
-    std::shared_ptr<const Layout> prepared;
-    Frame front, next;
-    int scale;
-    uint64_t submitted{};
-    std::future<void> pending;
+    Raster background,patch;
+    Underlay underlays[2];
+    int back{};
+    bool relight{},publishedTerrain{};
+    Frame front, next, parkedWorld;
+    MapKind kind{};
+    uint64_t layout{};
+    int scale{}, parkedScale{};
+    uint64_t submitted{}, lastDraw{}, lastMove{}, motion{};
+    SDL_Rect lastView{};
+    enum class Stage { Queue, Color, Material, Filter, Light };
+    Stage stage{};
+    int row{};
+    std::atomic<bool> obsolete{};
+    int reserve=4;
+    PageTurns walk;
+    uint64_t finished{};
+    uint64_t foreground=4'000'000;
 
-    Impl(const Environment& kit, int scale) : scale(scale)
+    // Budget up to ten walking strides. Measure the completed
+    // pass, excluding the time a finished prediction waits for the camera.
+    void setReserve(bool fixed)
     {
-        background.light.shareKit(kit);
+        const auto ms=finished-submitted;
+        if (fixed) reserve=4;
+        else if (ms>=(reserve==10 ? 170 : 200)) reserve=10;
+        else if (ms>=(reserve>=8 ? 100 : 120)) reserve=8;
+        else reserve=ms>=(reserve>=6 ? 45 : 65) ? 6 : 4;
+    }
+    HdPack::Lookahead lookahead;
+    int plannedX=-1, plannedY=-1;
+    RasterJob pending; // Join before destroying any buffers used by bake().
+
+    void select(const Source& source,const Environment& kit,int density,SDL_Rect view)
+    {
+        const auto mode=source.scene ? MapKind::Scene : MapKind::World;
+        const auto revision=source.scene ? source.scene->layoutRevision() : 0;
+        const auto fits=[&](const Frame& frame,int k) {
+            return k==density && frame.view.w==view.w && frame.view.h==view.h;
+        };
+        if (mode==kind && layout==revision && fits(front,scale)) return;
+        if (next.page)
+        {
+            obsolete.store(true,std::memory_order_relaxed);
+            pending.advance(true,true,[](bool) { return true; });
+            next.page.reset();
+            next.coast.reset();
+        }
+        // Save just the last lit world page for the return trip. There is
+        // still only one active raster job and one lookahead decoder.
+        if (kind==MapKind::World && mode==MapKind::Scene)
+        {
+            parkedWorld=std::move(front);
+            parkedScale=scale;
+        }
+        front={};
+        if (mode==MapKind::World)
+        {
+            if (fits(parkedWorld,parkedScale)) front=std::move(parkedWorld);
+            parkedWorld={};
+        }
+        kind=mode;
+        layout=revision;
+        scale=density;
+        reserve=4;
+        walk={};
+        submitted=lastDraw=lastMove=0;
+        motion=front.settings.motionTime.value_or(0);
+        lastView=view;
+        plannedX=plannedY=-1;
+        back=0;
         patch.light.shareKit(kit);
+        publishedTerrain=false;
+        background.prepared.reset();
+        background.light.shareKit(kit,kind);
+        if (kind==MapKind::World) std::vector<int16_t>{}.swap(background.blocks);
+        for (auto& underlay : underlays)
+        {
+            underlay.bounds={};
+            underlay.light.shareKit(kit);
+            if (kind==MapKind::World) std::vector<int16_t>{}.swap(underlay.blocks);
+        }
     }
 
-    // The single in-flight job owns the back buffer. It never touches the
-    // front frame, the game, the SDL renderer/window, or the HD file cache.
-    void bake()
+    void publish()
+    {
+        std::swap(front,next);
+        if (!relight) back=1-back;
+        publishedTerrain=true;
+        next.page.reset();
+        next.coast.reset();
+    }
+
+    // Only the owner of the matching unlit raster can grow a frame.
+    // Complete newly visible strips at the original clock, never mixing
+    // pixels from another prediction, sun bearing or scene animation.
+    void extend(SDL_Rect view)
+    {
+        if (!front.page || !publishedTerrain || front.contains(view) || !front.page->contains(view)) return;
+        SDL_Rect joined;
+        SDL_GetRectUnion(&front.lit,&view,&joined);
+        const auto a=front.pixelsFor(front.lit,scale), b=front.pixelsFor(joined,scale);
+        const auto shade=[&](SDL_Rect clip) {
+            if (!clip.w || !clip.h) return;
+            SDL_SetSurfaceClipRect(front.pixels,&clip);
+            background.light.shadeMap(front.pixels,scale,front.view,front.page->bounds,
+                                      front.settings,background.surface);
+        };
+        shade({b.x,b.y,b.w,a.y-b.y});
+        shade({b.x,a.y+a.h,b.w,b.y+b.h-a.y-a.h});
+        shade({b.x,a.y,a.x-b.x,a.h});
+        shade({a.x+a.w,a.y,b.x+b.w-a.x-a.w,a.h});
+        SDL_SetSurfaceClipRect(front.pixels,nullptr);
+        front.lit=joined;
+    }
+
+    // The in-flight job can read the published terrain, never the game,
+    // the SDL renderer/window or the HD file cache. Only it writes the back.
+    bool bake(bool drain,uint64_t frameStart=0)
     {
         const auto& page=*next.page;
-        if (prepared!=next.page || !background.light.reusableWorld(next.settings))
+        // Bound time on the calling thread. A worker drains the same stages
+        // in one go. No partial grid or incomplete lighting is published.
+        const auto elapsed=[&] { return SDL_GetTicksNS()-frameStart; };
+        // On one thread leave time for the measured actor pass, SDL
+        // upload and input. A worker never reads the foreground estimate.
+        const uint64_t budget=drain ? 0 : 14'000'000-std::clamp<uint64_t>(foreground,2'000'000,10'000'000);
+        const auto yield=[&](uint64_t margin=0) { return !drain && elapsed()+margin>=budget; };
+        // A previous slice may have finished or new art may have been
+        // decoded during this same frame. Share one budget across both.
+        if (stage==Stage::Queue && yield(3'000'000)) return false;
+        if (obsolete.load(std::memory_order_relaxed)) return true;
+        if (stage==Stage::Queue)
         {
-            background.build(page,page.bounds,scale,next.settings);
-            prepared=next.page;
+            // A change of sun direction can rebuild the very same layout.
+            // A cancelled rebuild may have finished filtering, but its new
+            // shadow receivers do not belong to the published actor crop.
+            relight=publishedTerrain && background.prepared==next.page && background.light.reusableMap(next.settings);
+            if (!relight)
+            {
+                publishedTerrain=false;
+                background.build(page,page.bounds,scale,next.settings,kind);
+                // The overlap has already moved. A reversal during Color
+                // must reuse its new origin and replay unfinished clips.
+                background.prepared=next.page;
+                stage=Stage::Color;
+            }
+            else stage=Stage::Light;
+        }
+        if (stage==Stage::Color)
+        {
+            const int height=background.surface->h;
+            while (row<height)
+            {
+                if (obsolete.load(std::memory_order_relaxed)) return true;
+                if (yield()) return false;
+                const int end=drain ? height : std::min(row+64,height);
+                background.batch.flushRows(float(scale),float(scale),row,end);
+                row=end;
+                background.painted=end;
+            }
+            row=0;
+            stage=Stage::Material;
+            if (yield(1'000'000)) return false;
+        }
+        if (stage==Stage::Material)
+        {
+            while (!background.light.rasterMapRows(drain ? 160 : 32))
+            {
+                if (obsolete.load(std::memory_order_relaxed)) return true;
+                if (yield(1'000'000)) return false;
+            }
+            stage=Stage::Filter;
+            if (yield(1'000'000)) return false;
+        }
+        if (stage==Stage::Filter)
+        {
+            if (obsolete.load(std::memory_order_relaxed)) return true;
+            while (!background.light.finishMap(nullptr,drain ? 0 : 96))
+            {
+                if (obsolete.load(std::memory_order_relaxed)) return true;
+                if (yield()) return false;
+            }
+            stage=Stage::Light;
+            if (yield(500'000)) return false;
+        }
+        if (!row)
+        {
+            if (obsolete.load(std::memory_order_relaxed)) return true;
+            background.light.beginView(0,0);
+            if (!relight) underlays[back].copy(background,page.bounds,scale,kind);
+            if (kind==MapKind::World) next.coast=background.light.worldCoast();
         }
         auto* src=background.surface.get();
         allocate(next.pixels,src->w,src->h);
-        rasterBands(src->h,48,[&](int first,int last) {
-            for (int y=first; y<last; ++y)
-                std::memcpy(static_cast<uint8_t*>(next.pixels->pixels)+y*next.pixels->pitch,
-                            static_cast<const uint8_t*>(src->pixels)+y*src->pitch,src->w*4);
-        });
-        next.weather=background.light.shadeWorld(next.pixels,scale,next.view,page.bounds,next.settings);
-    }
-
-    void receive(SDL_Rect view)
-    {
-        pending.get();
-        // Reversing can take the camera back outside a predicted page.
-        // Keep the current one if the newly finished page would clip it.
-        if (next.page->contains(view)) std::swap(front,next);
-    }
-
-    bool prepare(const GameContent& content, const SpriteGroup& sprites, HdPack& art,
-                 const EnvironmentOptions& settings, SDL_Rect view, int cx, int cy)
-    {
-        const auto now=SDL_GetTicks();
-        if (pending.valid() && (pending.wait_for(std::chrono::seconds(0))==std::future_status::ready ||
-            !front.page->contains(view))) receive(view);
-        if (pending.valid()) return true;
-        const bool visible=front.page && front.page->contains(view);
-        const bool preload=!visible || !front.page->contains(view,padX*2/3,padY*2/3);
-        if (!preload && (settings.fixedTime || now-submitted<32)) return true;
-        if (visible && preload)
+        const SDL_Rect area=next.pixelsFor(next.lit,scale);
+        if (!row) SDL_SetSurfaceClipRect(next.pixels,&area);
+        do
         {
-            const int dx=cx-front.page->x, dy=cy-front.page->y;
-            if (std::abs(dx)>std::abs(dy)) cx=std::clamp(cx+(dx<0 ? -1 : 1),0,479);
-            else if (dy) cy=std::clamp(cy+(dy<0 ? -1 : 1),0,479);
-        }
-        next.page=preload ? collect(content,sprites,art,cx,cy,view.w,view.h) : front.page;
-        if (!next.page) return false;
-        next.view=view;
-        next.settings=settings;
-        next.settings.fixedTime=settings.fixedTime.value_or(now);
-        // The texture can sit frozen throughout a scene visit and a
-        // dissolve. Resume its waves one tick later instead of jumping
-        // ahead by the whole absence. Keep daylight and fixed captures
-        // independent of this presentation-only pause.
-        if (visible && !settings.fixedTime)
-        {
-            const auto& last=front.settings;
-            const auto elapsed=now-submitted;
-            next.settings.motionTime=last.motionTime.value_or(*last.fixedTime)+(elapsed>=150 ? 33 : elapsed);
-        }
-        submitted=now;
-        if (!visible)
-        {
-            bake();
-            std::swap(front,next);
-        }
-        else pending=std::async(std::launch::async,[this] {
-            BackgroundRaster budget;
-            bake();
-        });
+            // Check between strips on every job. A reversal can invalidate
+            // a terrain shift just as easily as an in-place relight.
+            if (obsolete.load(std::memory_order_relaxed)) return true;
+            const int rows=drain ? 256 : 32;
+            const SDL_Rect clip{area.x,area.y+row,area.w,std::min(rows,area.h-row)};
+            // Resolve automatic weather once for this page. Every later
+            // slice and the foreground use the very same weather.
+            next.settings.weather=background.light.shadeMap(next.pixels,scale,next.view,page.bounds,next.settings,src,&clip);
+            row+=clip.h;
+        } while (row<area.h && !yield(350'000));
+        if (row<area.h) return false;
+        SDL_SetSurfaceClipRect(next.pixels,nullptr);
+        finished=SDL_GetTicks();
         return true;
     }
 
-    bool draw(Presenter& presenter, SDL_Rect view, HdDraw actor)
+    bool prepare(const Source& source,const EnvironmentOptions& settings, SDL_Rect view, int cx, int cy,
+                 bool backgroundJobs)
     {
-        // Keep the complete patch on the same lighting clock as the page.
-        // The guard provides the coast metric, shadows and reflected taps
-        // outside the part actually copied to the screen.
-        const auto& h=actor.hd;
-        const int w=h.source.w/h.scale, height=h.source.h/h.scale;
-        const int rx=std::max(std::abs(h.x),std::abs(w-h.x))+height+8;
-        const int ry=std::max(std::abs(h.y),std::abs(2*height-h.y))+8;
-        // The texture upload copies whole rows, including the reflection.
-        // A custom pivot must never address pixels outside a close view.
-        if (rx>view.w/2 || ry>view.h/2) return false;
+        const auto frameStart=SDL_GetTicksNS(), now=frameStart/1'000'000;
+        // A sliced bake spans several draw calls. Only a gap between actual
+        // draws (such as a scene visit) should pause waves and particles.
+        const auto elapsed=now-lastDraw;
+        if (!front.page) motion=now;
+        else motion+=elapsed>=150 ? 33 : elapsed;
+        lastDraw=now;
+        const auto render=[this,frameStart](bool drain) { return bake(drain,frameStart); };
+        const int vx=view.x-lastView.x, vy=view.y-lastView.y;
+        lastView=view;
+        if (vx || vy) lastMove=now;
+        // Interpolation can land on the same integer pixel twice. Keep
+        // the prediction across that gap, but release it on a real stop.
+        const bool moving=now-lastMove<100 && lastMove;
+        const auto anchor=settings.fixedTime ? std::nullopt : walk.step(cx,cy,padX/18);
+        const auto centered=[&](const Layout& page) {
+            return anchor && page.x==anchor->x && page.y==anchor->y;
+        };
+        const auto leaving=[&] {
+            if (!front.page) return true;
+            if (anchor && !centered(*front.page)) return true;
+            if (!anchor && reserve==4) return !front.page->contains(view,padX*2/3,padY*2/3);
+            const auto& b=front.page->bounds;
+            const int dx=view.x-b.x-padX, dy=view.y-b.y-padY;
+            // We can keep the same centre for a short walk. Once close
+            // to either edge, be ready to walk beyond the previous turn.
+            // Let in-place work finish first, or repeated turns on slow
+            // machines can prevent every lighting update from completing.
+            if (anchor && next.page && centered(*next.page)) return !front.page->contains(view);
+            const int steps=anchor ? 3 : reserve;
+            return !front.page->contains(view) || (vx && (vx>0 ? dx : -dx)>=padX-18*steps) ||
+                   (vy && (vy>0 ? dy : -dy)>=padY-9*steps);
+        };
+        if (next.page)
+        {
+            const bool needed=!front.contains(view);
+            // A direction reversal can put a predicted page behind us
+            // while both pages still overlap. Keep the better margin.
+            const auto& to=next.page->bounds;
+            const auto& from=front.page->bounds;
+            const bool reversed=(to.x-from.x)*vx+4*(to.y-from.y)*vy<0;
+            const bool covered=next.contains(view);
+            // A prediction may begin up to two strides beyond the current
+            // view. Never present it early or wait for it after a turn.
+            const auto approaching=[&](int delta,int velocity,int margin) {
+                return std::abs(delta)<=margin || delta*velocity<0 || (moving && !velocity);
+            };
+            const bool ahead=!needed && approaching(view.x-to.x-padX,vx,padX) &&
+                             approaching(view.y-to.y-padY,vy,padY);
+            const auto offset=[&](SDL_Rect b) {
+                return std::max(std::abs(view.x-b.x-padX),2*std::abs(view.y-b.y-padY));
+            };
+            // Publishing too soon leaves no room to turn back. If the
+            // traveller stops on this side, relight the current page.
+            // A long prediction only leaves two strides of overlap. Keep
+            // the current page through the last covered position so an
+            // immediate turn can still use it without a synchronous bake.
+            const bool hold=reserve==10 && !needed && moving && !SDL_RectsEqual(&to,&from);
+            // Hold a speculative extension until we actually leave the
+            // shared page. A turn within its bounds keeps the same centre.
+            const bool extending=!needed && centered(*front.page) && !centered(*next.page);
+            const bool early=extending ||
+                (!needed && !anchor && (hold || offset(to)>offset(from)) && !settings.fixedTime);
+            // Ambient scene animation can replace the layout object while
+            // covering the same area. It still cannot extend a pan.
+            if ((!covered && !ahead) || (SDL_RectsEqual(&to,&from) && leaving()) ||
+                (!needed && (anchor && !extending ? !centered(*next.page) : reversed)) ||
+                (early && !moving && now-submitted>=150))
+                obsolete.store(true,std::memory_order_relaxed);
+            const bool discard=obsolete.load(std::memory_order_relaxed);
+            if (!pending.advance(needed,discard,render)) return true;
+            if (!discard && (!covered || early)) return true;
+            if (!discard)
+            {
+                if (next.page!=front.page) setReserve(settings.fixedTime.has_value());
+                publish();
+            }
+            else
+            {
+                next.page.reset();
+                next.coast.reset();
+            }
+        }
+        extend(view);
+        const bool visible=front.contains(view);
+        const bool preload=!visible || leaving();
+        const auto sceneRevision=source.scene ? source.scene->revision() : 0;
+        const bool animated=source.scene && front.page && front.sceneRevision!=sceneRevision;
+        const bool wait=settings.fixedTime || now<submitted+32 || now<=finished;
+        if (!preload && !animated && wait) return true;
+        if (anchor && preload && visible && !centered(*front.page))
+        {
+            cx=anchor->x;
+            cy=anchor->y;
+        }
+        else if (visible && preload)
+        {
+            const int dx=anchor || reserve>4 ? 2*vy-vx : cx-front.page->x;
+            const int dy=anchor || reserve>4 ? 2*vy+vx : cy-front.page->y;
+            const int lead=reserve==10 ? 10 : reserve==8 ? 7 : reserve==6 ? 4 : 1;
+            // On long, straight runs schedule from the page centre so
+            // starting early does not also shorten every subsequent step.
+            if (reserve==10 && (cx==front.page->x || cy==front.page->y))
+            {
+                cx=front.page->x;
+                cy=front.page->y;
+            }
+            const int last=source.scene ? 63 : 479;
+            if (std::abs(dx)>std::abs(dy)) cx=std::clamp(cx+(dx<0 ? -lead : lead),0,last);
+            else if (dy) cy=std::clamp(cy+(dy<0 ? -lead : lead),0,last);
+        }
+        else if (animated && !preload)
+        {
+            cx=front.page->x;
+            cy=front.page->y;
+        }
+        next.page=preload || animated ? collect(source,cx,cy,view.w,view.h) : front.page;
+        if (!next.page) return false;
+        // Do not give the unlit raster to a prediction while the path to
+        // it still has a hole. A long prediction starts ten steps ahead,
+        // so its first valid crop can be beyond the initial two-step margin.
+        if (visible && preload && !SDL_RectsEqual(&front.lit,&front.page->bounds))
+        {
+            const auto& from=front.page->bounds;
+            const auto& to=next.page->bounds;
+            extend({std::clamp(to.x+padX,from.x,from.x+2*padX),
+                    std::clamp(to.y+padY,from.y,from.y+2*padY),view.w,view.h});
+        }
+        next.sceneRevision=sceneRevision;
+        if (animated && !preload && !next.page->usesLegacy && !front.page->usesLegacy &&
+            std::ranges::equal(front.page->draws,next.page->draws,sameTile))
+        {
+            // Only an off-page event advanced. Keep the published color,
+            // depth and material grid and follow the normal lighting clock.
+            front.sceneRevision=sceneRevision;
+            if (wait) { next.page.reset(); return true; }
+            next.page=front.page;
+        }
+        if (source.world && preload && !settings.fixedTime &&
+            (plannedX<0 || std::abs(plannedX-cx)+std::abs(plannedY-cy)>=6))
+        {
+            // An extra twelve strides gives file reads and image decoding
+            // a head start. This list never participates in depth sorting
+            // of the visible page or changes its set of draw commands.
+            plannedX=cx;
+            plannedY=cy;
+            lookahead.plan(source.art,source.sprites,worldPlacements(*source.world,source.sprites,cx,cy,view.w,view.h,
+                           -1,true,3+(padX+35)/36+6,3+padY/9+12));
+        }
+        // A surface address is not a cache key. Both back buffers and
+        // entire MapScroll instances can be recycled between presents.
+        static std::atomic<uint64_t> revision{};
+        next.revision=++revision;
+        next.view=view;
+        next.lit=next.page->bounds;
+        if (!settings.fixedTime && !moving && (!preload || !visible))
+        {
+            // Show the first crop promptly, then use the measured cost
+            // to leave enough headroom for the next walking prediction.
+            const int steps=visible ? std::min(reserve,padX/18) : 2;
+            const int x=steps*18,y=steps*9;
+            const SDL_Rect close{view.x-x,view.y-y,view.w+2*x,view.h+2*y};
+            SDL_GetRectIntersection(&next.page->bounds,&close,&next.lit);
+        }
+        next.settings=settings;
+        next.settings.fixedTime=settings.fixedTime.value_or(now);
+        if (!settings.fixedTime && !settings.motionTime) next.settings.motionTime=motion;
+        submitted=now;
+        stage=Stage::Queue;
+        row=0;
+        obsolete.store(false,std::memory_order_relaxed);
+        if (visible)
+        {
+            pending.start(backgroundJobs,render);
+            return true;
+        }
+        bake(true);
+        setReserve(settings.fixedTime.has_value());
+        publish();
+        return true;
+    }
+
+    SDL_Surface* worldPatch(const HdDraw& actor,SDL_Rect visible,SDL_Rect& clip,
+                            const EnvironmentOptions& settings,SDL_Surface*& landscape)
+    {
+        const auto& terrain=underlays[1-back];
         // Open water uses up to 119 material samples of shoreline distance
         // with a |dx| + 2|dy| metric at two samples per logical pixel.
-        constexpr int guardX=64, guardY=32;
-        const SDL_Rect area{actor.x-rx-guardX,actor.y-ry-guardY,2*(rx+guardX),2*(ry+guardY)};
-        auto settings=front.settings;
-        settings.weather=front.weather;
-        patch.build(*front.page,area,scale,settings,&actor);
-        const SDL_Rect clip{guardX*scale,guardY*scale,2*rx*scale,2*ry*scale};
-        SDL_SetSurfaceClipRect(patch.surface,&clip);
+        // People and boats leave the shoreline unchanged. Reuse its
+        // distances and keep six pixels for shadows and refracted taps.
+        // A mod using another material needs the full distance guard.
+        const SDL_Rect small{visible.x-6,visible.y-6,visible.w+12,visible.h+12};
+        const auto* coast=front.coast.get();
+        if (coast && !patch.light.canReuseCoast(*coast,actor,small)) coast=nullptr;
+        if (!coast) landscape=nullptr;
+        const int guardX=coast ? 6 : 64, guardY=coast ? 6 : 32;
+        const SDL_Rect area{visible.x-guardX,visible.y-guardY,visible.w+2*guardX,visible.h+2*guardY};
+        clip={guardX*scale,guardY*scale,visible.w*scale,visible.h*scale};
+        // If no foreground stamp can reach the actor, the published
+        // raster is the exact underlay. Otherwise replay in original
+        // depth order, including translucent trees and their reflections.
+        const auto& page=*front.page;
+        const bool over=coast && terrain.contains(area) && !page.foreground(actor.depth,area);
+        if (over)
+        {
+            allocate(patch.surface,area.w*scale,area.h*scale);
+            const SDL_Rect src{(area.x-terrain.bounds.x)*scale,(area.y-terrain.bounds.y)*scale,
+                               patch.surface->w,patch.surface->h};
+            if (!SDL_BlitSurface(terrain.surface,&src,patch.surface,nullptr)) return nullptr;
+            SpriteDraw draw;
+            static_cast<HdDraw&>(draw)=actor;
+            draw.x-=area.x;
+            draw.y-=area.y;
+            draw.clip={0,0,area.w,area.h};
+            draw.terrain=true;
+            executeSprite(draw,patch.surface,float(scale),float(scale));
+            patch.light.beginWorldPatch(terrain.light,area,settings,draw);
+        }
+        else
+        {
+            patch.build(*front.page,area,scale,settings,kind,&actor,clip);
+            patch.batch.flush(float(scale),float(scale));
+        }
+        patch.light.finishMap(coast);
+        return patch.surface;
+    }
+
+    SDL_Surface* scenePatch(const HdDraw& actor,SDL_Rect visible,SDL_Rect& clip)
+    {
+        const auto& terrain=underlays[1-back];
+        if (!terrain.contains(visible,8)) return nullptr;
+        const auto& b=terrain.bounds;
+        const int x=visible.x-b.x, y=visible.y-b.y;
+        clip={0,0,visible.w*scale,visible.h*scale};
+        allocate(patch.surface,clip.w,clip.h);
+        const SDL_Rect src{x*scale,y*scale,clip.w,clip.h};
+        if (!SDL_BlitSurface(terrain.surface,&src,patch.surface,nullptr)) return nullptr;
+        SpriteDraw draw;
+        static_cast<HdDraw&>(draw)=actor;
+        draw.x-=visible.x;
+        draw.y-=visible.y;
+        draw.clip={0,0,visible.w,visible.h};
+        draw.blocks=terrain.blocks.data();
+        draw.blockX=x;
+        draw.blockY=y;
+        draw.blockWidth=terrain.surface->w;
+        draw.blockHeight=terrain.surface->h;
+        draw.blockScale=scale;
+        draw.alpha=sceneActorAlpha(draw.x+x,draw.y+y,draw.depth,draw.blocks,
+                                   draw.blockWidth,draw.blockHeight,scale);
+        executeSprite(draw,patch.surface,float(scale),float(scale));
+        patch.light.beginScenePatch(terrain.light,{x,y,visible.w,visible.h},draw);
+        return patch.surface;
+    }
+
+    bool draw(Presenter& presenter, SDL_Rect view, const HdDraw& actor)
+    {
+        // Use the page's exact weather, lighting clock and particle origin.
+        // Include the shadow on the sun's far side, the mirror below the
+        // feet, and a little space for the blur and refracted taps.
+        const auto& h=actor.hd;
+        const int w=h.source.w/h.scale, height=h.source.h/h.scale;
+        const int shadow=Environment::shadowReach(front.settings,height,kind);
+        const SDL_Rect dirty{actor.x-h.x+std::min(0,shadow)-8,actor.y-h.y-8,
+                             w+std::abs(shadow)+16,2*height+16};
+        SDL_Rect visible,clip;
+        if (!SDL_GetRectIntersection(&dirty,&view,&visible)) return false;
+        const auto& settings=front.settings;
+        auto* landscape=front.pixels.get();
+        auto* pixels=kind==MapKind::World ? worldPatch(actor,visible,clip,settings,landscape) :
+                                         scenePatch(actor,visible,clip);
+        if (!pixels) return false;
         const auto& b=front.page->bounds;
-        patch.light.shadeWorld(patch.surface,scale,front.view,b,settings);
-        SDL_SetSurfaceClipRect(patch.surface,nullptr);
+        auto& light=patch.light;
+        SDL_SetSurfaceClipRect(pixels,&clip);
+        light.shadePatch(pixels,scale,front.view,b,settings,landscape,actor);
+        SDL_SetSurfaceClipRect(pixels,nullptr);
         const SDL_Rect src{(view.x-b.x)*scale,(view.y-b.y)*scale,view.w*scale,view.h*scale};
-        const SDL_Rect dst{(view.w/2-rx)*scale,(view.h/2-ry)*scale,clip.w,clip.h};
-        presenter.world(front.pixels,src,patch.surface,clip,dst);
+        const SDL_Rect dst{(visible.x-view.x)*scale,(visible.y-view.y)*scale,clip.w,clip.h};
+        presenter.mapPage(front.pixels,src,pixels,clip,dst,front.revision);
+        return true;
+    }
+
+    bool render(const Source& source,const Environment& environment,const EnvironmentOptions& settings,
+                Presenter& presenter,int cx,int cy,int actor,int depth,int elevation,TPosition shift,
+                int width,int height,int density,bool backgroundJobs)
+    {
+        if (!environment.active() || size_t(actor)>=source.sprites.size() || width<512 || height<288)
+            return false;
+        HdDraw player;
+        player.sprite=&source.sprites[actor];
+        player.hd=source.art.sample(*player.sprite,cx,cy,source.world!=nullptr);
+        if (!player.hd.image) return false;
+        if (source.world && (player.hd.source.w/player.hd.scale>80 || player.hd.source.h/player.hd.scale>60 ||
+            player.hd.x < -16 || player.hd.x>80 || player.hd.y < -16 || player.hd.y>80)) return false;
+        player.x=(cy-cx)*18-shift.x;
+        player.y=(cx+cy)*9-shift.y;
+        player.depth=depth;
+        const SDL_Rect view{player.x-width/2,player.y-height/2,width,height};
+        player.y-=elevation;
+        select(source,environment,density,view);
+        const auto start=SDL_GetTicksNS();
+        if (!prepare(source,settings,view,cx,cy,backgroundJobs)) return false;
+        const auto beforeActor=SDL_GetTicksNS();
+        if (!draw(presenter,view,player)) return false;
+        foreground=(foreground*3+std::min<uint64_t>(SDL_GetTicksNS()-beforeActor,16'000'000))/4;
+        if (source.world) lookahead.advance(source.art,backgroundJobs,SDL_GetTicksNS()-start<4'000'000);
         return true;
     }
 };
-#else
-struct WorldScroll::Impl {};
-#endif
 
-WorldScroll::WorldScroll() = default;
-WorldScroll::~WorldScroll() = default;
-void WorldScroll::reset() { impl.reset(); }
-Weather WorldScroll::weather() const
+MapScroll::MapScroll(bool backgroundJobs) : backgroundJobs(backgroundJobs) {}
+MapScroll::~MapScroll() = default;
+void MapScroll::reset() { impl.reset(); }
+Weather MapScroll::weather() const
 {
-#ifndef __EMSCRIPTEN__
-    if (impl && impl->front.page) return impl->front.weather;
-#endif
+    if (impl && impl->front.page) return impl->front.settings.weather;
     return Weather::Auto;
 }
 
-bool WorldScroll::draw(const GameContent& content, const SpriteGroup& sprites, HdPack& art,
-                       const Environment& environment, const EnvironmentOptions& settings,
-                       Presenter& presenter, int cx, int cy, int actor, TPosition shift, int width, int height, int scale)
+bool MapScroll::drawWorld(const GameContent& content,const SpriteGroup& sprites,HdPack& art,
+                          const Environment& environment,const EnvironmentOptions& settings,
+                          Presenter& presenter,int cx,int cy,int actor,TPosition shift,int width,int height,int scale)
 {
-#ifndef __EMSCRIPTEN__
-    if (!environment.active() || size_t(actor)>=sprites.size() || unsigned(cx)>=480 || unsigned(cy)>=480 ||
-        content.building[cx][cy]>0 || width<512 || height<288) return false;
-    HdDraw player;
-    player.sprite=&sprites[actor];
-    player.hd=art.sample(*player.sprite,cx,cy,true);
-    if (!player.hd.image || player.hd.source.w/player.hd.scale>80 || player.hd.source.h/player.hd.scale>60 ||
-        player.hd.x < -16 || player.hd.x>80 || player.hd.y < -16 || player.hd.y>80) return false;
-    player.x=(cy-cx)*18-shift.x;
-    player.y=(cx+cy)*9-shift.y;
-    player.depth=actorDepth(cx,cy);
-    const SDL_Rect view{player.x-width/2,player.y-height/2,width,height};
-    // An outstanding page may still cover a narrower view, but its
-    // lighting, weather and prefetch margins belong to the old camera.
-    if (!impl || impl->scale!=scale || impl->front.view.w!=width || impl->front.view.h!=height)
-        impl=std::make_unique<Impl>(environment,scale);
-    if (!impl->prepare(content,sprites,art,settings,view,cx,cy)) return false;
-    return impl->draw(presenter,view,std::move(player));
-#else
-    return false;
-#endif
+    if (unsigned(cx)>=480 || unsigned(cy)>=480 || content.building[cx][cy]>0) return false;
+    if (!impl) impl=std::make_unique<Impl>();
+    return impl->render({art,sprites,&content},environment,settings,presenter,cx,cy,actor,actorDepth(cx,cy),0,
+                        shift,width,height,scale,backgroundJobs);
+}
+
+bool MapScroll::drawScene(HdMapCache& terrain,const SpriteGroup& sprites,HdPack& art,
+                          const Environment& environment,const EnvironmentOptions& settings,
+                          Presenter& presenter,TPosition origin,const uint8_t* palette,
+                          int cx,int cy,int actor,int depth,int elevation,TPosition shift,
+                          int width,int height,int scale)
+{
+    if (unsigned(cx)>=64 || unsigned(cy)>=64 || actor==1941) return false;
+    if (!impl) impl=std::make_unique<Impl>();
+    return impl->render({art,sprites,nullptr,&terrain,origin,palette},environment,settings,presenter,
+                        cx,cy,actor,depth,elevation,shift,width,height,scale,backgroundJobs);
+}
+
+int sceneActorAlpha(int x,int foot,int depth,const int16_t* blocks,int w,int h,int scale)
+{
+    // A sill can cover the feet. Reveal just the obstructed pixels of
+    // the traveller when the torso would also vanish behind a wall.
+    const int px=x*scale, py=(foot-27)*scale;
+    return unsigned(px)<unsigned(w) && unsigned(py)<unsigned(h) && blocks[py*w+px]>depth ? 42 : 100;
 }
 } // namespace kysppc

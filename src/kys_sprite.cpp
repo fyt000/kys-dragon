@@ -225,7 +225,7 @@ void executeHd(const HdDraw& d, SDL_Surface* target, float sx, float sy, SDL_Rec
                 const int opacity=color>>24;
                 if (!opacity) continue;
                 if (d.blocks && x<d.blockWidth && y<d.blockHeight && (mask ? int(mask[u]&255) : opacity)>=128)
-                    const_cast<int16_t*>(d.blocks)[x*d.blockHeight+y]=int16_t(d.depth);
+                    const_cast<int16_t*>(d.blocks)[y*d.blockWidth+x]=int16_t(d.depth);
                 if (!d.depthOnly) dst[x]=opacity==255 ? color : over(color,dst[x],opacity);
             }
         }
@@ -251,7 +251,7 @@ void executeHd(const HdDraw& d, SDL_Surface* target, float sx, float sy, SDL_Rec
             if (!opacity) continue;
             const int blockX = d.terrain ? x : int((x + .5f) * bx) + d.blockX * d.blockScale;
             const auto* block = d.blocks && blockX >= 0 && blockX < d.blockWidth && blockY >= 0 && blockY < d.blockHeight
-                ? d.blocks + blockX * d.blockHeight + blockY : nullptr;
+                ? d.blocks + blockY * d.blockWidth + blockX : nullptr;
             if (d.terrain)
             {
                 const int mu = std::min(int(uExact + .5f), h.source.w - 1);
@@ -346,7 +346,7 @@ struct TileBatch::Cache
             const auto& h=d.hd;
             if (h.scale!=(scale==1.6f ? 2 : 4) ||
                 (!d.terrain && (d.blocks || d.alpha || d.shadow || d.mixAlpha))) continue;
-            const int left=d.x-h.x, top=d.y-h.y, period=scale==3.f ? 1 : 5;
+            const int left=d.x-h.x, top=d.y-h.y, period=(scale==3.f || scale==6.f) ? 1 : 5;
             const auto& s=h.source;
             const int right=left+s.w/h.scale, bottom=top+s.h/h.scale;
             // Stay below the precision limit of the 8-bit tap weights.
@@ -403,29 +403,35 @@ void TileBatch::flush(float sx, float sy)
     if (tiles.size()<24)
     {
         for (const auto& t : tiles) executeHd(t.draw,t.target,sx,sy,t.bounds);
+        tiles.clear();
+        return;
     }
-    else
+    flushRows(sx,sy,0,tiles.front().target->h);
+}
+
+void TileBatch::flushRows(float sx,float sy,int first,int end)
+{
+    if (tiles.empty()) return;
+    // UHD uses 24/5 for Wide and an integer 6 for Standard.
+    if (!first && sx==sy && (sx==3.f || sx==6.f || sx==2.4f || sx==3.2f || sx==1.6f || sx==4.8f))
     {
-        // 3840 x 2160 scales the 800 x 450 viewport by 24/5. The same
-        // five tap phases apply when upscaling the 4x artwork.
-        if (sx==sy && (sx==3.f || sx==2.4f || sx==3.2f || sx==1.6f || sx==4.8f))
-        {
-            if (!cache) cache=std::make_unique<Cache>();
-            cache->prepare(tiles,sx);
-        }
-        rasterBands(tiles.front().target->h,24,[&](int first, int end) {
-            for (const auto& t : tiles)
-            {
-                auto r=t.bounds;
-                if (r.y>=end || r.y+r.h<=first) continue;
-                const int bottom=std::min(end,r.y+r.h);
-                r.y=std::max(first,r.y);
-                r.h=bottom-r.y;
-                executeHd(t.draw,t.target,sx,sy,r,t.filtered);
-            }
-        });
+        if (!cache) cache=std::make_unique<Cache>();
+        cache->prepare(tiles,sx);
     }
-    tiles.clear();
+    rasterBands(end-first,24,[&](int top, int bottom) {
+        top+=first;
+        bottom+=first;
+        for (const auto& t : tiles)
+        {
+            auto r=t.bounds;
+            if (r.y>=bottom || r.y+r.h<=top) continue;
+            const int limit=std::min(bottom,r.y+r.h);
+            r.y=std::max(top,r.y);
+            r.h=limit-r.y;
+            executeHd(t.draw,t.target,sx,sy,r,t.filtered);
+        }
+    });
+    if (end>=tiles.front().target->h) tiles.clear();
 }
 
 std::shared_ptr<SDL_Surface> halfSizeArgb(SDL_Surface* image)
@@ -476,7 +482,7 @@ static void paintAccent(const SpriteDraw& d, SDL_Surface* target, SDL_Rect clip,
                 const float falloff=1.f-(du*du+dv*dv)*inv;
                 if (falloff<=0) continue;
                 int u=int((x+.5f)*bx)+d.blockX*d.blockScale;
-                if (unsigned(u)>=unsigned(d.blockWidth) || d.blocks[u*d.blockHeight+v]>d.depth) continue;
+                if (unsigned(u)>=unsigned(d.blockWidth) || d.blocks[v*d.blockWidth+u]>d.depth) continue;
                 const int strength=int(power*falloff*falloff*falloff);
                 auto pixel=row[x];
                 for (int shift : {0,8,16})
@@ -566,7 +572,7 @@ void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float 
                 const int by = (y + draw.blockY) * draw.blockScale + draw.blockScale / 2;
                 if (bx >= 0 && bx < draw.blockWidth && by >= 0 && by < draw.blockHeight)
                 {
-                    depth = draw.blocks[bx * draw.blockHeight + by];
+                    depth = draw.blocks[by * draw.blockWidth + bx];
                 }
             }
             if (!draw.terrain && draw.alpha >= 100 && depth > draw.depth)
@@ -615,9 +621,9 @@ void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float 
             }
             if (draw.terrain && draw.blocks && x >= 0 && y >= 0)
             {
-                for (int dx = 0; dx < draw.blockScale && x * draw.blockScale + dx < draw.blockWidth; ++dx)
-                    for (int dy = 0; dy < draw.blockScale && y * draw.blockScale + dy < draw.blockHeight; ++dy)
-                        const_cast<int16_t*>(draw.blocks)[(x * draw.blockScale + dx) * draw.blockHeight + y * draw.blockScale + dy] = draw.depth;
+                for (int dy = 0; dy < draw.blockScale && y * draw.blockScale + dy < draw.blockHeight; ++dy)
+                    for (int dx = 0; dx < draw.blockScale && x * draw.blockScale + dx < draw.blockWidth; ++dx)
+                        const_cast<int16_t*>(draw.blocks)[(y * draw.blockScale + dy) * draw.blockWidth + x * draw.blockScale + dx] = draw.depth;
             }
             if (draw.totalPixels > 0 && ++total >= draw.totalPixels)
             {

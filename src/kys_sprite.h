@@ -39,6 +39,8 @@ struct HdDraw
     SDL_Rect clip{ };
     int x = 0, y = 0, shadow = 0, alpha = 0, depth = 0, mixAlpha = 0, totalPixels = 0;
     uint32_t mixColor = 0;
+    // Row-major renderer scratch, same scan direction as the color pass.
+    // Original map records and the external capture CRC keep their layout.
     const int16_t* blocks = nullptr;
     int blockX = 0, blockY = 0, blockWidth = 0, blockHeight = 0;
     int blockScale = 1;
@@ -60,6 +62,10 @@ public:
     ~TileBatch();
     void add(const HdDraw& draw, SDL_Surface* target, SDL_Rect clip, float sx, float sy);
     void flush(float sx, float sy);
+    // Consecutive row ranges of one batch preserve the full draw order.
+    // A cancelled map job can drop its remaining rows without painting.
+    void flushRows(float sx,float sy,int first,int end);
+    void discard() { tiles.clear(); }
 private:
     struct Tile
     {

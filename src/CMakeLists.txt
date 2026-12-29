@@ -9,6 +9,10 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(EMSCRIPTEN AND WASM_DEPS_DIR)
+    option(KYS_WEB_THREADS "Schedule raster jobs on Emscripten pthread workers" OFF)
+    if(KYS_WEB_THREADS)
+        add_compile_options(-pthread)
+    endif()
     list(PREPEND CMAKE_PREFIX_PATH "${WASM_DEPS_DIR}")
     list(PREPEND CMAKE_FIND_ROOT_PATH "${WASM_DEPS_DIR}")
     # Use the prebuilt dependency exports, including WebP's static targets.
@@ -142,6 +146,14 @@ if(KYS_BUILD_GUI)
     endif()
     if(EMSCRIPTEN)
         target_sources(kys PRIVATE kys_web.cpp)
+        set(web_name kys-dragon)
+        if(KYS_WEB_THREADS)
+            set(web_name kys-dragon-mt)
+            target_sources(kys_gui PRIVATE kys_worker_bands.cpp)
+            target_link_options(kys PRIVATE -pthread "-sPTHREAD_POOL_SIZE=Math.min(navigator.hardwareConcurrency||2,8)")
+        else()
+            target_compile_definitions(kys_gui PRIVATE KYS_SINGLE_THREADED)
+        endif()
         target_link_libraries(kys_gui PUBLIC bz2 brotlidec brotlicommon)
         target_link_directories(kys PRIVATE "${WASM_DEPS_DIR}/lib")
         target_compile_options(kys_backend PRIVATE -O3 -fexceptions)
@@ -154,7 +166,7 @@ if(KYS_BUILD_GUI)
             -sNO_DISABLE_EXCEPTION_CATCHING -sASSERTIONS=1
             "-sEXPORTED_RUNTIME_METHODS=['FS','IDBFS','ccall','UTF8ToString','stringToUTF8']"
             --pre-js "${CMAKE_CURRENT_SOURCE_DIR}/../web/runtime.js")
-        set_target_properties(kys PROPERTIES OUTPUT_NAME kys-dragon SUFFIX .js
+        set_target_properties(kys PROPERTIES OUTPUT_NAME ${web_name} SUFFIX .js
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../web/dist"
             LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../web/runtime.js")
     endif()

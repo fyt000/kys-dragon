@@ -2,6 +2,7 @@
 #include "kys_hd_pack.h"
 #include "kys_sprite.h"
 #include "kys_travel_camera.h"
+#include "kys_map_overlap.h"
 #include "kys_content_io.h"
 #include "mods/dragon_fighters.h"
 #include "mods/mod.h"
@@ -85,7 +86,7 @@ void reference(std::span<const uint8_t> bytes, SDL_Surface* target, const Sprite
                         int bx = x + draw.blockX, by = y + draw.blockY;
                         if (bx >= 0 && bx < draw.blockWidth && by >= 0 && by < draw.blockHeight)
                         {
-                            pixelDepth = draw.blocks[bx * draw.blockHeight + by];
+                            pixelDepth = draw.blocks[by * draw.blockWidth + bx];
                             currentDepth = draw.depth;
                             occluded = pixelDepth >= currentDepth;
                         }
@@ -162,7 +163,7 @@ void pixelTests()
     {
         for (int y = 0; y < 12; ++y)
         {
-            blocks[x * 12 + y] = x % 3 == 0 ? 100 : 0;
+            blocks[y * 72 + x] = x % 3 == 0 ? 100 : 0;
         }
     }
     for (int alpha : { 0, 25, 75, 100, 75 + (30 << 8) })
@@ -293,8 +294,8 @@ void replacementPixels()
     SDL_Rect clip{2,3,1,1};
     SDL_SetSurfaceClipRect(target, &clip);
     executeSprite(draw,target,2,2);
-    check(blocks[2*8+3] == 51 && std::count(blocks.begin(), blocks.end(), 51) == 1,
-          "HD occlusion must respect physical clip coordinates and column-major depth");
+    check(blocks[3*8+2] == 51 && std::count(blocks.begin(), blocks.end(), 51) == 1,
+          "HD occlusion must respect physical clip coordinates and row-major depth");
 }
 
 void worldViewportTests()
@@ -319,7 +320,7 @@ void worldViewportTests()
     for (int pass=0; pass<3; ++pass)
     {
         if (pass==0) presenter.fill(screen,nullptr,0xff000000);
-        else presenter.world(page,{0,0,128,72},page,{0,0,8,8},{0,0,8,8});
+        else presenter.mapPage(page,{0,0,128,72},page,{0,0,8,8},{0,0,8,8});
         presenter.sprite(cursor,screen,extent);
         const SDL_Rect hud{68,40,2,2};
         if (pass!=2) presenter.fill(screen,&hud,0xff00ffff);
@@ -332,6 +333,177 @@ void worldViewportTests()
                   "A zoomed world must leave the UI at native scale");
     }
     presenter.shutdown();
+}
+
+void worldUploadTests()
+{
+    // Compare a moving crop against the source after every upload. Both
+    // axes reverse, the actor changes size, and the same page is relit.
+    auto screen=surface(32,18), output=surface(32,18), page=surface(80,48), patch=surface(14,12);
+    RendererHandle renderer;
+    renderer=SDL_CreateSoftwareRenderer(output);
+    check(bool(renderer),"World upload software renderer");
+    Presenter presenter;
+    presenter.bindTarget(screen);
+    for (int y=0;y<page->h;++y)
+        for (int x=0;x<page->w;++x)
+            static_cast<Uint32*>(page->pixels)[y*page->pitch/4+x]=0xff001100u|(x<<16)|y;
+    int frame=0;
+    for (SDL_Point p : {SDL_Point{0,0}, {7,4}, {13,1}, {11,10}, {2,3}, {48,30}, {44,28}, {44,28}})
+    {
+        ++frame;
+        const SDL_Rect view{p.x,p.y,32,18};
+        const SDL_Rect dest{12-frame%3,5,5+frame%4,7};
+        const SDL_Rect src{2,3,dest.w,dest.h};
+        SDL_FillSurfaceRect(patch,nullptr,0xff008800u+frame);
+        if (frame==7) SDL_FillSurfaceRect(page,nullptr,0xff224455);
+        presenter.mapPage(page,view,patch,src,dest,frame<7 ? 1 : 2);
+        check(presenter.present(renderer) && SDL_RenderPresent(renderer),"Present moving crop");
+        const auto compare=[&] {
+            for (int y=0;y<view.h;++y)
+                for (int x=0;x<view.w;++x)
+                {
+                    SDL_Point at{x,y};
+                    const auto expected=SDL_PointInRect(&at,&dest) ?
+                        pixel(patch,src.x+x-dest.x,src.y+y-dest.y) : pixel(page,x+p.x,y+p.y);
+                    check(pixel(output,x,y)==expected,"New strips, relight, or old actor restoration differ");
+                }
+        };
+        compare();
+        SDL_FillSurfaceRect(output,nullptr,0);
+        check(presenter.repeatFrame(renderer) && SDL_RenderPresent(renderer),"Repeat the exact world crop");
+        compare();
+        if (frame==4)
+        {
+            check(presenter.holdFrame(),"Hold a cropped page for travel");
+            presenter.fill(screen,nullptr,0xff443322);
+            check(presenter.present(renderer),"Show a room behind a held crop");
+            presenter.blendHeldFrame(renderer,255);
+            check(SDL_RenderPresent(renderer),"Blend the exact crop");
+            compare();
+            presenter.releaseFrame();
+        }
+    }
+    presenter.shutdown();
+}
+
+void damageTests()
+{
+    MapDamage damage;
+    damage.add({0,0,8,6});
+    damage.add({50,45,9,12});
+    damage.add({2,3,8,5});
+    check(damage.clips().size()==2,"Distant events must retain separate color and depth clips");
+    const SDL_Point between{31,20};
+    for (const auto& r : damage.clips())
+        check(!SDL_PointInRect(&between,&r),"Independent events repainted the gap between them");
+
+    // The first union reaches a third clip only via its new corner.
+    MapDamage corner({2,0,3,2});
+    corner.add({0,0,1,1});
+    corner.add({0,1,3,2});
+    check(corner.clips().size()==1,"A union cannot intersect an earlier clip");
+
+    MapDamage partial({7,3,10,12});
+    partial.add({30,0,5,4});
+    MapDamage next;
+    next.inherit(partial,8,{3,5,30,15},6,-2);
+    const SDL_Rect expected{3,10,8,7};
+    check(next.clips().size()==1 && SDL_RectsEqual(&next.clips()[0],&expected),
+          "A turn must translate and crop only the unpainted rows");
+
+    // More events than available clip slots may cover extra pixels,
+    // but each dirty pixel still has to be redrawn exactly once.
+    for (int i=0;i<29;++i) damage.add({i*13,(i%4)*12,7,7});
+    const auto all=damage.clips();
+    for (size_t i=0;i<all.size();++i)
+        for (size_t j=0;j<i;++j)
+            check(!SDL_HasRectIntersection(&all[i],&all[j]),"A translucent tile would be blended twice");
+    for (int i=0;i<29;++i)
+        for (int offset : {0,6})
+        {
+            const SDL_Point pt{i*13+offset,(i%4)*12+offset};
+            check(std::ranges::any_of(all,[&](const SDL_Rect& r) { return SDL_PointInRect(&pt,&r); }),
+                  "A full set of clips dropped an animated event");
+        }
+}
+
+void widePageTests()
+{
+    // At 4x the view is 3200 texels wide. The full margin can cross a
+    // 4096-wide texture on either side without resizing the visible crop.
+    // With 3202 pixels including the filter border, a 1 Mi-pixel upload
+    // ends at row 327. Place the cropped actor across that boundary.
+    auto screen=surface(800,85),output=surface(3200,340),page=surface(4208,342),actor=surface(12,10);
+    RendererHandle renderer;
+    renderer=SDL_CreateSoftwareRenderer(output);
+    check(bool(renderer),"Wide page software renderer");
+    check(SDL_SetNumberProperty(SDL_GetRendererProperties(renderer),SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER,4096),
+          "Simulate a 4096-texel renderer limit");
+    Presenter p;
+    p.bindTarget(screen);
+    SDL_FillSurfaceRect(actor,nullptr,0xff0000ff);
+    const SDL_Rect crop{2,3,8,6};
+    SDL_FillSurfaceRect(actor,&crop,0xffdd6633);
+    for (int y=0;y<page->h;++y)
+        for (int x=0;x<page->w;++x)
+            static_cast<Uint32*>(page->pixels)[y*page->pitch/4+x]=0xff000000u|(y<<16)|x;
+    for (int x : {504,894,896,1008,880,112,110,0,950})
+    {
+        const SDL_Rect view{x,1,3200,340},dst{1596,323,8,6};
+        p.mapPage(page,view,actor,crop,dst,42);
+        check(p.present(renderer) && SDL_RenderPresent(renderer),"Rebase a scrolling texture");
+        for (int v=0;v<view.h;++v)
+            for (int u=0;u<view.w;++u)
+            {
+                const SDL_Point pt{u,v};
+                const Uint32 expected=SDL_PointInRect(&pt,&dst) ? 0xffdd6633 : pixel(page,x+u,1+v);
+                check(pixel(output,u,v)==expected,"A texture rebase lost the map origin or actor");
+            }
+    }
+    p.shutdown();
+}
+
+void mapLabelTests()
+{
+    auto screen=surface(80,45),page=surface(160,90),output=surface(197,111),reference=surface(197,111);
+    SDL_FillSurfaceRect(page,nullptr,0xff366999);
+    SDL_SetSurfaceBlendMode(page,SDL_BLENDMODE_NONE);
+    RendererHandle renderer;
+    renderer=SDL_CreateSoftwareRenderer(output);
+    check(bool(renderer),"Map label software renderer");
+    Presenter p;
+    p.bindTarget(screen);
+    const auto labels=[&] {
+        p.mapPage(page,{0,0,160,90},page,{0,0,2,2},{0,0,2,2},1);
+        p.rectangle({-7,5,35,25},0,0xffdcd0ae,50,true);
+        p.rectangle({42,29,48,22},0x563421,0xffbfa184,75,true);
+    };
+    labels();
+    p.execute(reference);
+    const auto compare=[&] {
+        check(SDL_RenderPresent(renderer),"Present labelled map");
+        for (int y=0;y<output->h;++y)
+            for (int x=0;x<output->w;++x)
+                for (int shift : {0,8,16})
+                    check(std::abs(int(pixel(output,x,y)>>shift&255)-int(pixel(reference,x,y)>>shift&255))<=2,
+                          "Clipped label, corner or opacity differs from the software compositor");
+    };
+    labels();
+    check(p.present(renderer),"Map with clipped labels");
+    compare();
+    SDL_FillSurfaceRect(output,nullptr,0);
+    check(p.repeatFrame(renderer),"Repeat labels with their map");
+    compare();
+    check(p.holdFrame(),"Hold labelled map");
+    p.fill(screen,nullptr,0xffdd0033);
+    check(p.present(renderer),"Draw the destination beneath the labels");
+    p.blendHeldFrame(renderer,255);
+    compare();
+    p.releaseFrame();
+    check(p.repeatFrame(renderer) && SDL_RenderPresent(renderer) && pixel(output,10,23)==0xffdd0033,
+          "Releasing a map must also release its labels");
+    p.shutdown();
 }
 
 void transitionTests()
@@ -370,7 +542,7 @@ void transitionTests()
     check(previous==0 && p.holdFrame(),"the next trip uses the new room");
     auto world=surface(64,48);
     SDL_FillSurfaceRect(world,nullptr,0xff00ff00);
-    p.world(world,{0,0,64,48},world,{0,0,4,4},{0,0,4,4});
+    p.mapPage(world,{0,0,64,48},world,{0,0,4,4},{0,0,4,4});
     check(p.present(renderer),"world map destination");
     p.blendHeldFrame(renderer,255);
     check(read()==0xff,"the scene stays visible over the world");
@@ -414,7 +586,7 @@ void fadeTests()
 void tileBatchTests()
 {
     TileBatch batch;
-    for (float scale : {1.6f,2.f,2.4f,3.f,3.2f,4.f,4.8f,1.71f})
+    for (float scale : {1.6f,2.f,2.4f,3.f,3.2f,4.f,4.8f,6.f,1.71f})
     {
         const int density=scale<=2 ? 2 : 4;
         const int w=int(800*scale), h=int(126*scale);
@@ -442,7 +614,7 @@ void tileBatchTests()
         d.blockHeight=h;
         d.clip={1,0,796,126};
         // Exercise the warmed cache, shifted phase, cropped edges, alternate
-        // atlas cells, soft alpha and independent column-major depth writes.
+        // atlas cells, soft alpha and independent row-major depth writes.
         for (int pass=0;pass<3;++pass)
         {
             for (SDL_Surface* s : {serial.get(),striped.get()})
@@ -464,7 +636,9 @@ void tileBatchTests()
                 d.blocks=b.data();
                 batch.add(d,striped,clip,scale,scale);
             }
-            batch.flush(scale,scale);
+            if (pass==1)
+                for (int start=0;start<h;start+=47) batch.flushRows(scale,scale,start,std::min(h,start+47));
+            else batch.flush(scale,scale);
             check(!std::memcmp(serial->pixels,striped->pixels,h*serial->pitch),"Ordered bands changed HD colors");
             check(a==b,"Ordered bands changed occlusion");
         }
@@ -483,7 +657,7 @@ void accentTests()
     draw.blockWidth=draw.blockHeight=64;
     draw.blockScale=2;
     std::array<int16_t,4096> blocks{};
-    std::fill_n(blocks.begin(),32*64,2);
+    for (int y=0;y<64;++y) std::fill_n(blocks.begin()+y*64,32,2);
     draw.blocks=blocks.data();
     draw.depth=1;
     const auto before=blocks;
@@ -562,6 +736,25 @@ void packTests()
         return pixel(ground,src.x+4,src.y+4);
     };
     check(run(1) == 0xff20aa60, "Use the connected picture on the correct layer");
+    cache.begin(false);
+    cache.add({&group[1],2,18,12,false,true,1});
+    cache.addEvent(4,2,18,15);
+    cache.selectTiles(std::span{&sheet,1},group,tiles,2,0,true);
+    cache.finish();
+    const auto layout=cache.layoutRevision();
+    int16_t objects[200][11]{};
+    auto eventFrame=[&](int word) {
+        objects[4][5]=int16_t(word);
+        cache.updateEvents(group,objects);
+        const auto src=cache.render(pack,ground,nullptr,depth.data(),palette.data(),{0,16,8,8},2,0);
+        return pixel(ground,src.x+4,src.y+4);
+    };
+    check(eventFrame(0)==0xff20aa60,"Hidden event leaves the connected base visible");
+    check(eventFrame(2)==0xff804020,"Appearing event keeps its diagonal layer");
+    const auto frame=cache.revision();
+    check(eventFrame(3)==0xff804020 && frame==cache.revision(),"Same picture needs no animation rebuild");
+    check(eventFrame(-1)==0xff20aa60 && frame!=cache.revision(),"Hidden event restores the connected picture");
+    check(eventFrame(30000)==0xff20aa60 && layout==cache.layoutRevision(),"Invalid frame leaves terrain intact");
     check(run(-1) == 0xff804020, "Dynamic events do not inherit a scenery replacement");
     tiles[4][0][1] = 1;
     check(run(1) == 0xff804020, "Ignore elevated neighbors");
@@ -763,6 +956,59 @@ void travelCameraTests()
                     check(tile.x==235+i && tile.y==358+j,"Panning must preserve world picks in all quadrants");
                 }
     }
+    // One step of jitter at a turn should not discard a page that
+    // covers the complete walk. Exercise both directions and axes.
+    for (int sign : {-1,1}) for (bool horizontal : {false,true})
+    {
+        PageTurns turns;
+        const auto step=[&](int i) {
+            return horizontal ? turns.step(20+i*sign,33,6) : turns.step(33,20+i*sign,6);
+        };
+        step(0);
+        for (int i=1;i<=11;++i) step(i);
+        const auto entry=step(9); // two steps before the next presentation
+        check(entry && (horizontal ? entry->x : entry->y)==20+6*sign,
+              "The initial turn keeps an extra step beyond the first leg");
+        for (int i=8;i>=0;i-=2) check(step(i).has_value(),"Late frames keep the route");
+        check(!step(10),"Teleport resets the entry leg");
+        step(11);
+        for (int i=10;i>=0;--i) step(i);
+        for (int end : {12,11,12})
+        {
+            for (int i=1;i<=end;++i)
+            {
+                const auto center=step(i);
+                check(center && (horizontal ? center->x : center->y)==20+6*sign,
+                      "The same page covers both turns even if a leg is one tile shorter");
+            }
+            for (int i=end-1;i>=0;--i) check(step(i).has_value(),"Return trip must keep the page");
+        }
+        check(!step(-1),"Leave a short route when the camera crosses its margin");
+        check(!step(10),"A jump forgets previous turns");
+    }
+    // A walk can outgrow its first estimate. Use both observed turns
+    // to cover a wider stretch, then retain its centre through late frames.
+    PageTurns turns;
+    for (int y=9;y<=21;++y) turns.step(31,y,7);
+    for (int y=20;y>=7;--y) turns.step(31,y,7);
+    for (int y : {8,11,13,17,21,20,18,13,8,7,9,12,15,19,20,17,14,11,8})
+    {
+        const auto center=turns.step(31,y,7);
+        check(center && center->x==31 && center->y==14,
+              "A longer return leg must establish the new shared centre");
+    }
+    check(!turns.step(31,6,7),"Walking past a shared route releases the centre");
+
+    PageTurns corner;
+    for (int x=20;x<=30;++x) corner.step(x,20,7);
+    const auto pivot=corner.step(29,21,7);
+    check(pivot && pivot->x==25 && pivot->y==20,"A late frame around a corner still counts as a turn");
+    for (auto [x,y] : std::array<TPosition,4>{{{27,23},{25,24},{23,24},{22,24}}})
+    {
+        const auto same=corner.step(x,y,7);
+        check(same && same->x==25 && same->y==20,"Keep a working centre across a diagonal presentation");
+    }
+    check(!corner.step(21,24,7),"A diagonal beyond the isometric margin must release the centre");
     TravelCamera c;
     check(!c.advance(400), "A stationary camera must not request extra frames");
     c.step(0,1,0,20,false);
@@ -791,6 +1037,10 @@ int main()
         fadeTests();
         transitionTests();
         worldViewportTests();
+        worldUploadTests();
+        damageTests();
+        widePageTests();
+        mapLabelTests();
         tileBatchTests();
         travelCameraTests();
         packTests();

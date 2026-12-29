@@ -691,7 +691,7 @@ void GuiRenderer::refreshPalette()
 void GuiRenderer::invalidateMap()
 {
     gui->environment.invalidate();
-    gui->world.reset();
+    gui->map.reset();
     gui->scrolling=false;
     gui->presenter.clear(gui->surfaces().screen);
     gui->mapDirty = true;
@@ -886,7 +886,7 @@ void GuiRenderer::updateEnvironment(std::string notice)
 {
     const bool active = gui->environment.active();
     gui->environment.setOptions(preferences.environment);
-    gui->world.reset();
+    gui->map.reset();
     gui->scrolling=false;
     if (active != gui->environment.active()) invalidateMap();
     if (!notice.empty())
@@ -899,7 +899,7 @@ void GuiRenderer::updateEnvironment(std::string notice)
 
 Weather GuiRenderer::currentWeather() const
 {
-    return gui->scrolling && view.state.control.location==0 ? gui->world.weather() : gui->environment.weather();
+    return gui->scrolling && view.state.control.location<2 ? gui->map.weather() : gui->environment.weather();
 }
 
 void GuiRenderer::loadVirtualKeys()
@@ -1490,6 +1490,13 @@ void GuiRenderer::drawWorldSprite(int num, TPosition position, int alpha)
         nullptr,nullptr,0,alpha,nullptr,nullptr,0,0,4096,0,0,0,{extent.width,extent.height});
 }
 
+// Match the 2x material grid to a whole number of art pixels on both
+// maps. SDL scales the composited crop just once at the display boundary.
+static int mapScale(int width,int height,int w,int h)
+{
+    return width>2*w || height>2*h ? 4 : 2;
+}
+
 void GuiRenderer::drawMMap()
 {
     ensureMapTiles(MapTiles::World);
@@ -1501,10 +1508,10 @@ void GuiRenderer::drawMMap()
     int width=preferences.resolutionX, height=preferences.resolutionY;
     if (gui->renderer) SDL_GetRenderOutputSize(gui->renderer,&width,&height);
     // The zoomed map may need a sharper mip than menus or scene terrain.
-    const int density=width>2*w || height>2*h ? 4 : 2;
+    const int density=mapScale(width,height,w,h);
     if (gui->hd.hasBase()) gui->hd.setDensity(density);
     gui->scrolling=gui->renderer && !preferences.bigPngTile && gui->environment.active() &&
-        gui->world.draw(view.content,gui->mSprites,gui->hd,gui->environment,preferences.environment,
+        gui->map.drawWorld(view.content,gui->mSprites,gui->hd,gui->environment,preferences.environment,
                         gui->presenter,pos.worldX,pos.worldY,worldActorPicture(),pan,
                         w,h,density);
     if (!gui->scrolling)
@@ -1516,7 +1523,7 @@ void GuiRenderer::drawMMap()
             gui->presenter.blitScaled(cached,nullptr,gui->surfaces().screen,&viewport);
         }
         else drawWorldTiles();
-        gui->environment.endWorld();
+        gui->environment.finishMap();
         gui->presenter.environment(gui->environment,{w,h});
     }
     if (gui->hd.hasBase()) gui->hd.setDensity(gui->terrain.density);
@@ -1531,8 +1538,10 @@ void GuiRenderer::drawWorldTiles()
     const auto& pos=view.state.exploration;
     const int cx=pos.worldX, cy=pos.worldY;
     const auto extent=worldView();
-    for (const auto& tile : worldPlacements(view.content,gui->mSprites,cx,cy,extent.width,extent.height,
-                                            worldActorPicture(),preferences.bigPngTile==0))
+    const auto tiles=worldPlacements(view.content,gui->mSprites,cx,cy,extent.width,extent.height,
+                                     worldActorPicture(),preferences.bigPngTile==0);
+    gui->hd.prefetchWorld(gui->mSprites,tiles);
+    for (const auto& tile : tiles)
     {
         const auto p=getPositionOnScreen(tile.x,tile.y,cx,cy);
         drawWorldSprite(tile.b,p);
@@ -1610,7 +1619,18 @@ void GuiRenderer::drawSceneView(const SceneImage& image)
 
 uint32_t GuiRenderer::sceneDepthCrc() const
 {
-    return SDL_crc32(0, gui->blockImg.data(), gui->blockImg.size()*sizeof(gui->blockImg[0]));
+    // Captures have always serialized depth by column. Keep that contract
+    // while the hot color and depth loops both walk consecutive rows.
+    const auto& map=gui->surfaces().mapGround;
+    if (!map) return 0;
+    std::vector<int16_t> column(map->h);
+    uint32_t crc=0;
+    for (int x=0;x<map->w;++x)
+    {
+        for (int y=0;y<map->h;++y) column[y]=gui->blockImg[y*map->w+x];
+        crc=SDL_crc32(crc,column.data(),column.size()*sizeof(int16_t));
+    }
+    return crc;
 }
 
 void GuiRenderer::drawScene(const SceneImage& image)
@@ -1624,9 +1644,30 @@ void GuiRenderer::drawScene(const SceneImage& image)
         initialScene(image, 1);
     }
 
+    gui->scrolling=false;
     if (image.event < 0)
     {
         const auto pan = cameraShift();
+        if (gui->renderer && !preferences.bigPngTile && gui->hd.hasBase() && gui->environment.active())
+        {
+            const int w=screenWidth(), h=screenHeight();
+            int width=preferences.resolutionX, height=preferences.resolutionY;
+            SDL_GetRenderOutputSize(gui->renderer,&width,&height);
+            const int density=mapScale(width,height,w,h);
+            const int pic=view.content.beginWalkPic+image.face*7+image.step;
+            const int rise=image.tiles[4][image.x][image.y]-animation.camera.heightOffset();
+            gui->presenter.clear(gui->surfaces().screen);
+            gui->hd.setDensity(density);
+            gui->scrolling=gui->map.drawScene(gui->terrain,gui->sSprites,gui->hd,gui->environment,
+                preferences.environment,gui->presenter,{gui->imageWidth/2,preferences.centerY+9},gui->aCol,
+                image.x,image.y,pic,calBlock(image.x,image.y),rise,pan,w,h,density);
+            gui->hd.setDensity(gui->terrain.density);
+            if (gui->scrolling)
+            {
+                drawVirtualKey();
+                return;
+            }
+        }
         const auto lt = calLtPosOnImageByCenter(image.x, image.y);
         loadScenePart(lt.x-pan.x, lt.y-pan.y);
         drawRoleOnScene(image, image.x, image.y);
@@ -1692,14 +1733,9 @@ void GuiRenderer::drawRoleOnScene(const SceneImage& image, int cx, int cy)
     int alpha = 100;
     if (gui->hd.hasBase() && image.event < 0 && size_t(pic) < gui->sSprites.size() && gui->sSprites[pic].hd)
     {
-        // A foreground sill can cover the feet. If the torso also disappears
-        // behind a wall, reveal just the obstructed part of the moving actor.
-        const auto& map = gui->surfaces().mapGround;
-        const int k = gui->terrain.density;
-        const int px = (pos.x + gui->blockScreen.x) * k;
-        const int py = (foot - 27 + gui->blockScreen.y) * k;
-        if (px >= 0 && px < map->w && py >= 0 && py < map->h && gui->blockImg[px * map->h + py] > depth)
-            alpha = 42;
+        const auto& map=gui->surfaces().mapGround;
+        alpha=sceneActorAlpha(pos.x+gui->blockScreen.x,foot+gui->blockScreen.y,depth,
+                              gui->blockImg.data(),map->w,map->h,gui->terrain.density);
     }
     drawSPic(pic, pos.x, foot, 0, alpha, depth, 0, 0);
 }
@@ -1722,16 +1758,32 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
         return;
     }
 
+    ensureMapTiles(MapTiles::Scene);
     SDL_LockMutex(gui->mutex);
     preferences.loadingScene = true;
 
-    // A pending full invalidation also applies to callers requesting a region.
-    if (gui->mapDirty || gui->activeScene != image.scene) onlyvisible = 0;
+    // The travel fade, entry caption and walk loop can all request the
+    // same scene. Compare the actual tiles, including heights and event
+    // locations, before reusing the connected layout across those requests.
+    const bool valid=image.scene>=0 && !gui->mapDirty && gui->activeScene==image.scene;
+    const bool reuse=gui->hd.hasBase() && valid &&
+        gui->sceneExpansion==preferences.expandGround && gui->sceneAnimationMode==preferences.sceneAnimationMode &&
+        std::memcmp(gui->sceneTiles,image.tiles,sizeof(image.tiles))==0;
+    if (!valid || gui->hd.hasBase()) onlyvisible=0;
     gui->activeScene = image.scene;
     gui->displayedBattleMap = -1;
     gui->mapDirty = false;
     gui->sceneAnimationDirty = false;
     gui->battleSnapshotPrepared = false;
+    if (reuse)
+    {
+        // Ambient animation and scripted picture sequences change event
+        // frames only. The connected terrain and its elevations are intact.
+        gui->terrain.updateEvents(gui->sSprites,image.objects);
+        preferences.loadingScene = false;
+        SDL_UnlockMutex(gui->mutex);
+        return;
+    }
     int x1 = 0, y1 = 0, w = gui->imageWidth, h = gui->imageHeight;
 
     if (onlyvisible != 0)
@@ -1755,13 +1807,13 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
     // depth. Repainting over the previous object leaves ghosts when it moves.
     SDL_Rect bounds{ 0, 0, gui->imageWidth, gui->imageHeight }, region{ x1, y1, w, h };
     SDL_GetRectIntersection(&bounds, &region, &region);
-    if (gui->hd.hasBase()) gui->terrain.begin(onlyvisible != 0);
+    if (gui->hd.hasBase()) gui->terrain.begin(false);
     else
     {
         SDL_SetSurfaceClipRect(gui->surfaces().mapGround, &region);
         gui->presenter.fill(gui->surfaces().mapGround, &region, 0xff000000);
-        for (int x = region.x; x < region.x + region.w; ++x)
-            std::fill_n(gui->blockImg.begin() + x * gui->imageHeight + region.y, region.h, 0);
+        for (int y=region.y; y<region.y+region.h; ++y)
+            std::fill_n(gui->blockImg.begin()+y*gui->imageWidth+region.x,region.w,0);
     }
     expandGroundOnImg(gui->surfaces().mapGround, image.tiles, true);
 
@@ -1797,10 +1849,14 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
 
     if (gui->hd.hasBase())
     {
+        std::memcpy(gui->sceneTiles,image.tiles,sizeof(image.tiles));
+        gui->sceneExpansion=preferences.expandGround;
+        gui->sceneAnimationMode=preferences.sceneAnimationMode;
         gui->terrain.selectTiles(gui->hd.tilesets("scene"), gui->sSprites, image.tiles,
                                  gui->imageWidth / 2, preferences.centerY + 9, true);
         gui->environment.layout(image.tiles, gui->sSprites);
         gui->terrain.finish();
+        gui->terrain.updateEvents(gui->sSprites,image.objects);
     }
     else SDL_SetSurfaceClipRect(gui->surfaces().mapGround, nullptr);
     preferences.loadingScene = false;
@@ -1845,17 +1901,12 @@ void GuiRenderer::initialSceneOnePosition(const SceneImage& image, int x, int y,
     }
 
     // 事件图 (偏移 SData[4])
-    if (image.tiles[3][x][y] >= 0 && image.tiles[3][x][y] < 200)
+    if (preferences.sceneAnimationMode==2 && image.tiles[3][x][y] >= 0 && image.tiles[3][x][y] < 200)
     {
-        int eventIdx = image.tiles[3][x][y];
-        int num = image.objects[eventIdx][5] / 2;
-        if (num > 0)
-        {
-            if (preferences.sceneAnimationMode == 2)
-            {
-                initialSPic(num, pos.x, pos.y - image.tiles[4][x][y], x1, y1, w, h, 1, depth, -1);
-            }
-        }
+        const int event=image.tiles[3][x][y], py=pos.y-image.tiles[4][x][y];
+        if (gui->hd.hasBase()) gui->terrain.addEvent(event,pos.x,py,depth);
+        else if (const int num=image.objects[event][5]/2; num>0)
+            initialSPic(num,pos.x,py,x1,y1,w,h,1,depth,-1);
     }
 }
 

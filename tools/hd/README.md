@@ -32,7 +32,7 @@ second [biome and lighting kit](BIOMES.md) at runtime. The kit supplies
 per-picture materials, light points and masks, repeating surface textures
 and optional detail sprites. It contains no campaign layout or scene rules.
 Install it beside the native HD pack at `work/game/biomes/biome.json`.
-Desktop play and capture then enable it automatically on all map types.
+Desktop play, the web build and capture then enable it automatically on all map types.
 Use `--biomes PATH` to try a separate directory or `--no-biomes` to inspect
 the static images alone. A missing kit leaves the baseline intact.
 

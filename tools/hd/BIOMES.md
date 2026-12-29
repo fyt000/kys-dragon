@@ -8,7 +8,7 @@ coordinates, original game archives, event scripts or saves in the kit.
 ## Play
 
 Install the native pack in `work/game/hd` and extract the kit beside it
-at `work/game/biomes/biome.json`. The desktop game and native CLI load
+at `work/game/biomes/biome.json`. Desktop, web and native capture load
 that kit automatically for this mod, including battle maps. If the kit
 is absent, HD art still works. Run from the Dragon repository root.
 
@@ -23,7 +23,7 @@ Use `--hd PATH` if the native pack is elsewhere. `--biomes PATH` selects
 an explicit kit in place of the installed one. `--no-battle-biomes` keeps
 the layer in exploration only. `--battle-biomes` is still accepted.
 `--classic` bypasses installed art. Environment controls require an active
-kit. Shortcuts are available only in the running desktop game with a kit.
+kit. Shortcuts apply in the running game with a kit and keyboard focus.
 When exploring the world or a subscene, the selected setting appears briefly
 above the map. Changing individual settings with the layer off keeps them
 ready for the next time you press F6.
@@ -54,16 +54,19 @@ and UI. The battle draw order is scenery, environment,
 then actors, effects and interface. Calibrated fighters can add floor contacts,
 cast shadows and reflections. The fighter and EFT pictures remain separate.
 
-## Scrolling the world
+## Scrolling the world and scenes
 
-The desktop world renderer uses the original map IDs, variant coordinates
-and depth keys. For a full HD biome pack it keeps a margin of 108 logical
-pixels horizontally and 54 vertically on each side of the camera. Scroll
-or press `+` / `-` on the world map to change the visible extent. Press
-`0` to return to Standard with HD art or Wide with classic art.
-The renderer culls to the visible extent and keeps
-map clicks, the cursor and entrance labels aligned with the camera.
-SDL filters the finished view once to the window.
+Desktop and WebAssembly use the same C++ travel renderer. The world uses
+the original tile IDs, variant coordinates and depth sort. A scene uses
+the map's connected tiles, elevations, diagonal draw order and pixel depth
+mask. Both produce an ordered list of pinned images before raster work
+starts. The scene keeps event slots in that order, including hidden frames.
+Changing an event picture leaves the connected terrain selection intact.
+
+World travel uses the following camera distances. Scroll or press
+`+` / `-` to change distance. Press `0` to restore Standard with HD art or
+Wide with classic art. Clicks, the cursor and entrance labels follow the
+displayed camera. Scenes keep their 800 × 450 logical view.
 
 | `--world-view` | Logical area | Output limit for 2× art | Visible 4× source at 4K |
 | --- | --- | --- | --- |
@@ -71,28 +74,77 @@ SDL filters the finished view once to the window.
 | `standard` (HD default) | 640 × 360 | 1280 × 720 | 2560 × 1440 |
 | `close` | 512 × 288 | 1024 × 576 | 2048 × 1152 |
 
-The foreground scrolls the latest finished image. One background job at a
-time lights a second buffer. As the camera moves beyond two steps into the
-six-step margin, the job prepares terrain centered one tile ahead. On a
-reversal the new buffer must cover the entire view before it can replace
-the visible one. Static tiles survive lighting updates.
-On MSVC the background pass uses up to half the hardware threads so
-the traveller and display upload can run concurrently. A large jump, a
-lighting setting change or running past the margin can require a fresh
-frame before travel continues.
+Both maps use 2× art when the output fits within twice the logical width
+and height. Larger outputs use 4× art. The light calculation uses a 2×
+material grid. At 4×, the four source pixels in each material sample keep
+their own colors. SDL filters the composed crop once at the display boundary.
 
-The traveller and boat are recomposed with nearby foreground objects
-in the original drawing order. This area uses the same weather, texture
-coordinates and clock as the background. Its extra shoreline samples keep
-foam and shallow-water color continuous. Movement changes the presentation
-between accepted tiles only. Scripted cameras and native CLI captures
-retain exact positions. Base-only, legacy and mixed-palette views keep
-the direct path. CLI route timings include full-resolution CPU drawing
-and exclude SDL display presentation, so measure live movement separately.
+### Preparing a moving view
 
-On an active kit, waves, shoreline foam and reflections move even while
-the player stands still. F9 removes reflections and keeps water moving.
-F6 disables the whole layer. The numbered tiles themselves are static.
+The terrain extends seven walking steps past each edge of the camera
+(126 logical pixels horizontally and 63 vertically). A new map can show
+its first view after lighting just the camera and two steps on each side.
+Stationary updates choose a wider margin based on recent work. Before a
+predicted move reuses the unlit raster, the renderer fills the path to
+that prediction at the original lighting time. A moving page retains all
+seven steps so the player can turn back. The visible area and the
+world-space weather pattern stay fixed.
+
+One job at a time prepares a second page. The time to finish recent pages
+determines how early to start the next one. Brief pauses between interpolated
+steps keep the prediction alive. On short walks back and forth, the renderer can
+center a page between the two turns. A prediction may be discarded without
+replacing the displayed image. A jump or a walk past the remaining margin
+can still require a synchronous update.
+
+Both maps slide one unlit terrain raster in place. Replay newly exposed
+strips and changed stamps in the overlap, comparing the actual image,
+position and draw order before reusing a region. Distant changes keep
+separate clips. Merge overlapping clips before drawing so transparent
+edges blend only once. If a turn interrupts a slide, carry the unpainted
+parts of those clips into the next pass, including shadow and reflection
+receivers. A changing flame can reuse the surrounding light when its
+position, offsets, radius, power, mounting and draw order all match.
+Windows, lanterns and pond edges retain their full affected area.
+Daylight, weather and particles use one clock for the complete page. Water
+and glints can advance while the player stands still. The camera and
+actor can update more often than lighting.
+
+Each completed page keeps a small immutable crop of the unlit color,
+materials and any scene depth around the player. The next terrain job can
+move the full raster without changing the displayed crop. The world reuses
+shoreline distances for people and boats. It replays nearby tiles in depth
+order when foreground scenery can overlap the player or a mod needs a
+larger area. In scenes the depth mask controls visibility, including the
+partial reveal behind a wall. Both paths use the page's weather, clock and
+projected coordinates.
+
+The SDL texture stays resident. On a pan, upload the newly visible strips
+and the old and new actor footprints. When a new lighting pass finishes,
+upload the visible crop with a one-texel margin for filtering. Stage at
+most 4 MiB of map pixels per upload, including any intersecting part of
+the actor. Where the padded page exceeds SDL's maximum texture size,
+keep a window around the crop and upload it again only when it reaches
+a window edge.
+Entrance labels and scene captions use the same font sizes and frame geometry
+as the software compositor. SDL draws them over the resident page.
+
+### Scheduling and capture
+
+On MSVC the background pass uses up to half the hardware threads. Browsers
+with shared memory use a bounded Web Worker pool. A single-threaded build
+advances the same tile, material, filter and lighting passes in slices,
+leaving time for the actor and display. No incomplete pass is displayed.
+The render job reads pinned assets and a snapshot of the scene layout.
+File access, input and SDL presentation stay on the calling thread.
+
+Movement interpolates between accepted tiles. Scripted cameras and native
+CLI captures keep exact positions. The direct path supports these views,
+standalone art and palette-backed mods. CLI route timings include CPU
+drawing and exclude SDL presentation. Measure live walking separately.
+
+F9 removes reflections and keeps water moving. F6 disables the entire
+layer. The numbered tiles themselves are static.
 
 ### Map changes
 

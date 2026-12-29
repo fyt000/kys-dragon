@@ -38,12 +38,12 @@ show its original bytes. No R or save conversion is needed.
 
 ## HD artwork
 
-The desktop game and native capture look for `hd/pack.json` in the local
+The game and native capture look for `hd/pack.json` in the local
 game directory. Extract an existing native pack beside `resource/`, or pass
 `--hd path/to/pack` to try one without installing it. Use `--classic` to
 force the original art. A missing or mismatched picture falls back to its
 original. The interface, subscenes and battles keep their 800 × 450 logical view.
-The web packager leaves desktop HD files and personal saves out of the bundle.
+The web build packages installed HD art by its runtime index and excludes personal saves.
 
 The HD world map starts at **Standard (1.25×)**, with or without biomes.
 Classic art starts at **Wide (1×)**. Scroll or press `+` / `-` during world
@@ -59,8 +59,9 @@ Both the desktop game and native capture accept `--world-view`.
 
 While walking or sailing, the camera pans between adjacent tiles. The
 player stays centered, clicks follow the displayed map and scripts still
-receive whole steps. Desktop HD travel with biomes prepares the next
-lit [world view](tools/hd/BIOMES.md#scrolling-the-world) in the background.
+receive whole steps. HD travel with biomes uses the same
+[scrolling renderer](tools/hd/BIOMES.md#scrolling-the-world-and-scenes)
+for the world and scenes. It prepares the next lit view in a second buffer.
 At any given zoom, 3840 × 2160 covers the same area as 1280 × 720. SDL scales
 the finished map once. Menus and text retain the display resolution.
 
@@ -85,8 +86,8 @@ lookups without changing maps, scripts or player saves.
 ### Light, weather and biome details
 
 Extract the [biome kit](tools/hd/BIOMES.md) beside `hd/` so the game can
-find `work/game/biomes/biome.json`. With an HD base installed, desktop play
-and native capture automatically light the world, rooms, caves and battles.
+find `work/game/biomes/biome.json`. With an HD base installed, desktop,
+web and native capture automatically light the world, rooms, caves and battles.
 Without a kit the original-ID pack works on its own. Use `--biomes PATH`
 to select another kit, `--no-biomes` for plain HD or `--no-battle-biomes`
 to disable the layer only in combat.
@@ -107,7 +108,7 @@ to disable the layer only in combat.
 
 Light follows the materials and neighboring tiles. Windows project across
 room floors until a partition, and cave openings follow clear ground between
-rock faces. The web build packages original artwork only. The presentation
+rock faces. The presentation
 clock, weather and shortcuts stay out of game state, saves and replay input.
 
 ### Optional combat art
@@ -239,10 +240,115 @@ Install the Emscripten SDK, supply `EMSDK` and `VCPKG_ROOT`, and run
 ```powershell
 python -m pip install -r web/requirements.txt
 ./web/build.ps1 -GameData work/game
-node --test web/save-backup.test.cjs
+node --test web/asset-store.test.cjs web/save-backup.test.cjs
+python -B -m unittest discover -s tests -p test_web_package.py
+python -B web/serve.py
 ```
 
-The ignored `web/dist/` contains the locally supplied game assets. Keep it
+The last command serves only `web/dist/` on the loopback interface. Open
+[the local game](http://127.0.0.1:8765/) and keep the origin, port and browser
+profile consistent to retain saves and downloaded resources. For other hosts
+serve the build over HTTPS with the headers in `web/_headers`. Serve the
+`.gz` files as ordinary binary data without a `Content-Encoding` header.
+The loader checks the compressed bytes and decompresses them itself.
+
+The build creates two memory configurations of the same C++ game.
+Cross-origin isolated browsers with shared memory and multiple logical cores
+run raster jobs on Web Workers. Other hosts load just the single-threaded
+module. Both use the same C++ renderer as desktop, including actor depth,
+lighting and weather. They share the pack manifest, camera and saves.
+The single-threaded module advances the same work over several frames.
+The local server sets `Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`. A plain static server without
+those headers selects the slower fallback. Inspect `crossOriginIsolated`
+and the loaded `kys-dragon-mt.js` script to check the worker configuration.
+The two dependency builds are cached separately. Use `-PackageOnly`
+after changing game data without changing the engine or its JavaScript runtime.
+
+By default the MIDI instrument bank stays in its original SF2 format in
+a separate compressed bundle. FluidSynth can switch tracks without decoding
+all the Vorbis samples again. Use `-CompressSoundFont` for a smaller SF3
+bundle if download size matters more than first playback and track changes.
+
+Install the same `hd/`, `portraits/` and `biomes/` folders under `-GameData`
+as for desktop play. The web packager preserves indexed images, variant
+atlases, occlusion masks, portrait alternatives and kit textures byte for
+byte. It groups artwork by category and nearby IDs. The first title input
+starts loading common play data unless the browser requests Data Saver.
+The visible terrain and its margins determine which HD bundles to request
+in parallel for the world, scenes and battles.
+Keep authoring files outside the game directory.
+
+### Measure WebGL walking
+
+Run `python -B web/serve.py` after a full build. With Node.js 20 or newer,
+Playwright and its Chromium browser installed, use a local browser backup
+saved on a clear stretch of road or in a room with space to walk. Keep
+the backup outside the repository. These examples use the first save slot.
+
+```powershell
+node web/bench-walk.cjs D:\private\dragon.json --cores 4 --throttle 2 --width 1920 --key Right --leg-ms 500
+node web/bench-walk.cjs D:\private\dragon.json --cores 1 --slot 1 --seconds 15
+```
+
+The script opens a temporary browser profile on loopback, imports the
+specified slot, loads it, then holds the chosen arrow key and reverses
+direction every `--leg-ms` milliseconds. Use `--key Up`, `Right`, `Left` or
+`Down`. Pick a leg short enough to avoid doors and walls. The profile and
+its saves disappear on exit. To use a preinstalled Chromium binary, set
+`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to its path.
+
+The first round trip warms the cache. Its separate `firstRoundTrip` entry
+reports the delay from pressing the key to the next SDL presentation and
+the frame intervals during departure. The main measurements start after
+that trip. Results include the selected module, GPU, SDL presentations
+per second, frame-interval percentiles, browser animation-frame cadence,
+texture traffic and resource requests. A horizontal
+texture strip indicates a pan. Full page uploads also occur during travel,
+so strip count is only a movement check. A low count can indicate blocked
+movement. The benchmark rejects runs with multiple pan widths, such as a
+walk through a door between a Standard world view and a full-width scene.
+Transitions between equal-width maps cannot be detected this way.
+
+`--cores` changes the concurrency reported to the launcher. Use `--cores 1`
+for the single-threaded module. `--throttle` asks Chromium to slow script
+execution after loading. These approximate lower-end hardware and do
+not constrain the physical CPU, worker pool scheduling or GPU. Use
+`--software` for a separate SwiftShader stress run. The
+[renderer handoff](docs/webgl-renderer-handoff.md) records the measured
+routes, reference checks and the remaining town reversal hitch.
+
+### Local resources and offline play
+
+- A normal launch downloads resources on demand and keeps verified compressed
+  bundles in Cache Storage when available. A later visit reuses identical
+  bundles. The game still needs the site to launch until an offline install.
+- Open **资源管理** (the box next to the save button) and choose **下载并缓存全部资源**
+  to install every bundle and the launcher. **暂停下载** lets the current requests
+  finish. Choosing download again checks the saved bundles and fills any gaps.
+- The web build also creates `output/KYS-Dragon-assets.zip` outside the served
+  folder. Choose **从本地 ZIP 安装**, or open [the ZIP launcher](http://127.0.0.1:8765/?local)
+  to select it before any game bundle downloads. The browser reads the ZIP
+  locally. It never uploads it. Keep the ZIP intact and use the matching
+  asset version. The site supplies the page, manifest and both engine builds.
+  An engine-only update with identical packed resources can reuse the ZIP.
+- After the offline confirmation, reopen the same game URL. The offline
+  launcher is a service worker scoped to the game folder. An online launch
+  can use a newer build. Run the install again to update the offline copy,
+  then close all tabs for this game to activate a pending replacement.
+  The old offline version remains usable during an incomplete update.
+- **清除资源缓存（保留存档）** removes game bundles and leaves saves and the
+  original ZIP alone. Playing offline again requires a fresh install.
+  If persistent storage is unavailable or full, a valid local ZIP can supply
+  resources for the current tab. Browser storage can be evicted. Clearing
+  all site data also deletes IDBFS saves, so export backups from **存档管理**.
+
+The archive stores only the current manifest's compressed bundles. Its
+`KYS1` comment follows the Chess offset convention, with a separate Dragon
+manifest. The browser checks the package fingerprint, byte ranges, sizes
+and SHA-256 hashes. It never executes files or takes extraction paths from a ZIP.
+
+The ignored `web/dist/` and player ZIP contain the locally supplied game assets. Keep them
 private. The original project's noncommercial resource notice applies to the
 original materials. Keep provenance and redistribution permissions separate
 for the engine, supplied data and new artwork.

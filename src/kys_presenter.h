@@ -19,7 +19,10 @@ public:
     void rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed);
     void sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport = {});
     void environment(Environment& effect, SDL_Point viewport = {});
-    void world(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination);
+    // A nonzero revision identifies immutable lit pixels, even when the
+    // same surface is reused after a page swap. Zero always refreshes.
+    void mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination,
+               uint64_t revision = 0);
     void glyph(TTF_Font* font, const char* text, int x, int y, SDL_Color color);
     void clear(SDL_Surface* target);
     void shutdown();

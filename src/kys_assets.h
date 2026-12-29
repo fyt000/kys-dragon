@@ -6,4 +6,10 @@ namespace kysppc
 enum class MapTiles { World, Scene, Battle };
 SDL_Surface* loadSurfaceFromFile(const std::string& filename);
 SDL_Surface* loadSurfaceFromMem(const char* bytes, int length);
+// Scheduling hints only. A normal open remains authoritative and retries
+// files even if a speculative bundle request has failed.
+bool usesAssetBundles();
+bool canReadAhead();
+bool assetReady(const std::string& path);
+void requestAssetFiles(const std::string& paths);
 }

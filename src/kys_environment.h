@@ -7,6 +7,7 @@
 
 namespace kysppc
 {
+enum class MapKind { World, Scene };
 enum class Weather { Auto, Clear, Rain, Snow, Mist, Dust };
 enum class Sunlight { Golden, Day, Night, Cycle };
 
@@ -32,6 +33,8 @@ struct EnvironmentOptions
 std::string_view weatherName(Weather weather);
 std::string_view sunlightName(Sunlight light);
 
+struct WorldCoast;
+
 // Pure presentation state. Fields follow the original ordered placements in
 // the padded scene cache or in the current world viewport. They never own
 // gameplay collision, sprite order, or the campaign's random number generator.
@@ -47,20 +50,39 @@ public:
     void beginWorld(int width, int height, int cx, int cy, int actor, int shiftX=0, int shiftY=0);
     // The scrolling renderer shares read-only art, with a separate material
     // grid and raster scratch space for the terrain and traveller passes.
-    void shareKit(const Environment& source);
-    void beginWorldArea(SDL_Rect bounds, const EnvironmentOptions& settings);
-    bool reusableWorld(const EnvironmentOptions& settings) const;
-    Weather shadeWorld(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas, const EnvironmentOptions& settings);
+    void shareKit(const Environment& source, MapKind kind=MapKind::World);
+    void beginMapArea(SDL_Rect bounds, const EnvironmentOptions& settings, MapKind kind, bool scrolling=false);
+    void copyMapArea(const Environment& landscape, SDL_Rect bounds);
+    // Copy the material under a moving actor so a worker can read the
+    // displayed landscape at the same time, including during a reversal.
+    void beginScenePatch(const Environment& landscape, SDL_Rect area, SpriteDraw draw);
+    void beginWorldPatch(const Environment& landscape, SDL_Rect area,
+                         const EnvironmentOptions& settings, const HdDraw& actor);
+    // Advance the same material raster in logical row ranges when sharing
+    // the frame budget. With no line limit finishMap drains all passes.
+    bool rasterMapRows(int rows);
+    bool reusableMap(const EnvironmentOptions& settings) const;
+    std::shared_ptr<const WorldCoast> worldCoast() const;
+    bool canReuseCoast(const WorldCoast& coast, const HdDraw& actor, SDL_Rect area) const;
+    static int shadowReach(const EnvironmentOptions& settings, int height, MapKind kind);
+    // Supply an unlit surface of the same size to shade into a back
+    // buffer without first copying the whole map. Strips span the active
+    // surface clip and deposit its particles once, after the last strip.
+    Weather shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas,
+                     const EnvironmentOptions& settings, SDL_Surface* source=nullptr, const SDL_Rect* strip=nullptr);
+    void shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
+                    const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor);
     void paletteChanged();
     SDL_Surface* worldBackdrop(int width, int height) const;
-    void endWorld();
+    bool finishMap(const WorldCoast* coast=nullptr,int lines=0);
     bool collectingWorld() const;
     void layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle=false);
     void beginScene(int width, int height, int originX, int originY);
     bool hasScene() const;
     void beginView(int x, int y);
     // A returned replacement affects color only. The original draw still owns depth.
-    HdSample place(const HdDraw& draw, int tileX = -1, int tileY = -1, int layer = -1);
+    HdSample place(const HdDraw& draw, int tileX=-1, int tileY=-1, int layer=-1, int order=-1);
+    SDL_Rect sceneColorBounds(const CachedSprite& sprite,const HdSample& image,int x,int y,int layer) const;
     void player(const SpriteDraw& draw);
     void fighter(SpriteDraw& draw);
     void paint(SDL_Surface* target, float sx, float sy);

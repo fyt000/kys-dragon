@@ -16,7 +16,7 @@ Module.preRun.push(function () {
 
         const foregroundPacks = new Set();
         const loadedPacks = new Set();
-        const labels = {scenes:'场景资源',world:'大地图资源',battle:'战斗资源',fonts:'字体',heads:'头像',portraits:'头像',events:'剧情',dialogue:'对话',save:'游戏数据',effects:'招式特效','text-conversion':'文字数据'};
+        const labels = {hd:'高清画面',biomes:'光影资源',scenes:'场景资源',world:'大地图资源',battle:'战斗资源',fonts:'字体',heads:'头像',portraits:'头像',events:'剧情',dialogue:'对话',save:'游戏数据',effects:'招式特效','text-conversion':'文字数据'};
 
         function packLabel(name) {
             return Object.entries(labels).find(([prefix])=>name.startsWith(prefix+'-'))?.[1] || '游戏资源';
@@ -31,7 +31,7 @@ Module.preRun.push(function () {
             }
             if (!packs.has(name)) {
                 packs.set(name, (async function () {
-                    const bytes = await (Module.startupPacks.get(name) || Module.fetchBinary('assets/' + name, manifest.sizes[name],foreground));
+                    const bytes = await (Module.startupPacks.get(name) || Module.readPack(name,foreground));
                     if (foregroundPacks.has(name)) Module.assetDecoding(label);
                     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
                     const data = new Uint8Array(await new Response(stream).arrayBuffer());
@@ -44,12 +44,25 @@ Module.preRun.push(function () {
                     loadedPacks.add(name);
                     if (foregroundPacks.delete(name)) Module.assetFinished(name,label);
                 })().catch(error => {
-                    Module.onAbort(error);
+                    // An optional look-ahead request may fail off screen.
+                    // Allow an actual file open to retry it.
+                    packs.delete(name);
+                    if (foregroundPacks.has(name)) Module.onAbort(error);
                     throw error;
                 }));
             }
             return packs.get(name);
         }
+
+        Module.prefetchArtwork = function (paths) {
+            for (const path of paths.split('\n')) {
+                if (!path) continue;
+                let node;
+                try { node = FS.lookupPath(path).node; } catch (_) { continue; }
+                if (node.dragonBundle && !node.dragonLoaded && !packs.has(node.dragonBundle))
+                    loadPack(node.dragonBundle, false).catch(()=>{});
+            }
+        };
 
         Module.prepareMusic = function (track) {
             if (!Module.hasInteracted) return false;
@@ -82,6 +95,21 @@ Module.preRun.push(function () {
             }
             return open.call(this, path, flags, mode);
         };
+
+        // These are normal first-open requests, started together. Do not
+        // block the game or make optional art mandatory if a request fails.
+        for (const name of manifest.preload) loadPack(name,false).catch(()=>{});
+
+        // Wait for actual title input. Merely viewing the title or opening
+        // the ZIP manager should not download either map.
+        function preparePlay() {
+            Module.canvas.removeEventListener('keydown',preparePlay,true);
+            Module.canvas.removeEventListener('pointerdown',preparePlay,true);
+            if (navigator.connection?.saveData) return;
+            for (const name of manifest.play) loadPack(name,false).catch(()=>{});
+        }
+        Module.canvas.addEventListener('keydown',preparePlay,true);
+        Module.canvas.addEventListener('pointerdown',preparePlay,true);
 
         // Keep player data separate from the packaged fresh-game templates.
         FS.mkdirTree('/persist');

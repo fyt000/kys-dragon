@@ -25,6 +25,16 @@ WOOD_WINDOW = {849,850,893,894,905,906,912,913,943,951,952,1102,1103,1127,
                1570,1571,1585,1586,1607}
 WRITING = {896,897,898,899,900,901,908,915,2237,2240,*range(2351,2365)}
 
+# Registered turns have a cap, a vertical face and a projecting foot.
+# The two silhouettes are on different planes. Projecting brick courses
+# between the two outlines makes a W-shaped fold at a convex corner.
+WALL_TURNS = {
+    **dict.fromkeys((817,845,931,1080,1108,1563),"inside"),
+    **dict.fromkeys((820,848,934,1083,1111,1566,1581,1599),"outside"),
+    **dict.fromkeys((818,846,932,1081,1109,1565,1580,1597),"left"),
+    **dict.fromkeys((819,847,933,1082,1110,1561,1576,1598),"right"),
+}
+
 
 def mix(a,b,weight):
     t = np.clip(weight,0,1)[...,None]
@@ -81,6 +91,62 @@ def wall_line(solid):
             best=score,float(slope),round(a*2)/2,round(b*2)/2
     return best and best[1:]
 
+
+def corner_planes(sid,x,pivot_y):
+    """Continue both neighbouring planes in logical, pivot-relative space."""
+    turn = WALL_TURNS[sid]
+    if turn in ("inside","outside"):
+        normal = np.where(x<.5,-1.,1.) * (1 if turn=="inside" else -1)
+    else:
+        normal = np.full_like(x,1. if turn=="left" else -1.)
+    # Intercepts from the matched straight runs. A translation by (18,±9)
+    # changes neither depth nor texture phase. Keep the cap's outline and
+    # depth mask independent from these two projected material coordinates.
+    plus = normal>0
+    start = -63.25
+    stop = np.where(plus,-6.25,-5.25)
+    if 817<=sid<=820:
+        start = np.where(plus,-63.25,-62.75)
+        stop = np.where(plus,-6.25,-5.75)
+    elif 1080<=sid<=1083:
+        start = np.where(plus,-63.75,-63.25)
+        stop = np.where(plus,-5.75,-5.25)
+    elif 1557<=sid<=1586:
+        shift = .5 if sid>=1572 else 0.
+        start = np.where(plus,-63.25-shift,-63.25)
+        stop = np.where(plus,-7.25+shift,-6.25)
+    center = pivot_y+.5+normal*x*.5
+    top,end = center+start,center+stop
+    if turn in ("inside","outside"):
+        # The registration differs by up to one DOS pixel between sides.
+        # Meet at the same height at the fold, leaving both joins exact.
+        seam = np.maximum(0.,1.-np.abs(x-.5)/7.)
+        top += seam*(np.mean(np.broadcast_to(start,x.shape),axis=1,keepdims=True)-start-normal*.25)
+        end += seam*(np.mean(stop,axis=1,keepdims=True)-stop-normal*.25)
+    return top,end,normal
+
+
+def vault_planes(sid,x,pivot_y):
+    """Continue the straight 50-unit wall runs around the dungeon turns."""
+    # The tall return tiles have a 7.5-unit offset from the anchor.
+    hinge = {2216:-7.5,2217:8.5}.get(sid,.5)
+    normal = np.where(x<hinge,1.,-1.)
+    if sid==2212:
+        normal = -normal
+    foot = pivot_y-6.25 + normal*(x-hinge)/2
+    if sid in (2216,2217):
+        foot += 4
+    return foot-50,foot,normal
+
+
+def vault_ceiling(raw):
+    """Identify only the original dark ceiling above each exposed face."""
+    r,g,b,a = raw.transpose(2,0,1)
+    dark = (r==40)&(g==12)&(b==0)
+    solid = a>0
+    return solid & dark & ~np.logical_or.accumulate(solid & ~dark,axis=0)
+
+
 def family(sid):
     if sid<=740:
         return "lattice" if sid<=721 else "joinery"
@@ -126,7 +192,7 @@ def family(sid):
 
 
 class Elevations:
-    def __init__(self,masters):
+    def __init__(self,masters,kits):
         self.faces = swatches(masters / "dragon-walls.png",4)
         self.crags = swatches(masters / "dragon-caverns.png",2)
         self.materials = swatches(masters / "dragon-materials.png",4)
@@ -135,6 +201,12 @@ class Elevations:
         self.snow = np.array([218,228,235],np.float32)
         self.stone = repeatable(self.materials[8])
         self.wood = repeatable(self.materials[14])
+        # The published kit also has full-cell blocks. Only the flat faces
+        # fit the DOS turns, window bays and partially black cave cutouts.
+        self.lattice = kits.face("palace-estate",240,(128,200))
+        self.masonry = kits.face("mountain-sect",406,(128,200))
+        self.basalt = kits.face("mountain-cave",48,(128,208))
+        self.cap = kits.face("mountain-cave",49,(128,128))
 
     def cavern(self,sp,kind,k=4):
         # The void is intentional. Intrusions from a new material into the
@@ -156,6 +228,12 @@ class Elevations:
         tex = .81*tex+.19*mineral
         if ice:
             tex = tex*[.70,.76,.79]+[4,5,6]
+            # Basalt joints rise from the original rock's footing. Keep
+            # part of the old facet to vary consecutive sections of wall.
+            basalt = sample_clamped(self.basalt,(xx/37+facet)%1,1+yy/58)
+            tex = .47*tex+.53*basalt*[1.,1.07,1.18]
+            cap = sample(self.cap,(xx+2*yy)/37,(2*yy-xx)/37)
+            tex = mix(tex,cap*1.45,np.clip((-yy-48)/16,0,1))
         # The original painting carries key relief, dark crevices and the
         # tapered feet of the rocks. The high frequencies are the new crag.
         rgb = tone(tex,np.clip(.44+light/(175 if ice else 145),.26,1.28))
@@ -173,19 +251,29 @@ class Elevations:
         snow = (r>=182)&(g>=182)&(b>=182)&(np.abs(b-r)<12)&solid
         snowy = (1572<=sid<=1619 or 1942<=sid<=1952 or 1998<=sid<=2027 or sid in (1960,2307))
         shape = solid & ~snow if snowy else solid
+        vault = 2204<=sid<=2219
+        if vault:
+            # One original palette entry fills the ceiling, including the
+            # upper part of a wall. Ignore matching flecks below the lip.
+            ceiling = vault_ceiling(raw)
+            shape = solid & ~ceiling
         mask,light,lit = contour(sp,k)
         xx,yy = coordinates(w,h,k)
+        x = xx-sp.x-.5
+        y = yy-sp.y-.5
         face = family(sid)
-        line = wall_line(shape) if face in ("terracotta","chalk","brick","lime","foundation",
+        line = wall_line(shape) if vault or face in ("terracotta","chalk","brick","lime","foundation",
                                            "lattice","boards","stakes","eaves","ochre") else None
-        if line is None:
+        if sid in (2212,2216,2217,2219):
+            top,end,normal = vault_planes(sid,x,sp.y)
+        elif sid in WALL_TURNS:
+            top,end,normal = corner_planes(sid,x,sp.y)
+        elif line is None:
             top,end,normal = edges(shape,xx)
         else:
             slope,start,stop = line
             top,end = start+slope*xx,stop+slope*xx
             normal = np.full_like(top,2*slope)
-        x = xx-sp.x-.5
-        y = yy-sp.y-.5
         span = np.maximum(1.,end-top)
         # Use a single unbroken vertical axis per wall run. At junctions
         # use the fitted local plane. One step along a face is (18, +/-9).
@@ -196,7 +284,7 @@ class Elevations:
         row = np.clip(.9+.14*normal,.67,1.1)
         relief = np.clip(.75+.25*light/max(30,np.median(lit)),.54,1.25)
 
-        if line:
+        if line or sid in WALL_TURNS or vault:
             # The upper and lower bevels of overlapping pieces are on a
             # different plane. Keep them from imprinting ribs on straight runs.
             relief = .98 + .07*(relief-.96)
@@ -234,6 +322,16 @@ class Elevations:
             elif face=="brick":
                 roof = 990<=sid<=1018
                 rgb = plane(7 if roof else 6,.32,.051)
+                if 922<=sid<=938 or 962<=sid<=971:
+                    # A dressed-stone wall with one repeat per bay. Only
+                    # the actual grille IDs use the carved upper opening.
+                    t = .46+((v-.065)*2.22%1)*.36
+                    t = np.where(v>.94,.85+(v-.94)*2.5,t)
+                    if 936<=sid<=938:
+                        t = np.where(v<.45,v*1.07,t)
+                    stone = sample_clamped(self.masonry,u%1,t)
+                    ashlar = (stone-147)*.91 + [99,106,116]
+                    rgb = mix(rgb,ashlar,.89*np.clip((v-.064)*100,0,1))
             else:
                 rgb = plane(9 if sid>=1092 else 3,.33,.29)*[.84,.79,.76]
             if face=="eaves" or 990<=sid<=1018:
@@ -302,20 +400,35 @@ class Elevations:
             # Frames sit entirely above the sill. Palette tests by themselves
             # also select scattered brown pixels in the plaster and brick.
             above = np.clip((.422-v)*128,0,1)
-            lattice = plane(12,.5,0,np.clip(v*1.36,.0,.55))
+            lattice = sample_clamped(self.lattice,u%1,np.clip(v*1.75,0,.742))
             rgb = mix(rgb,lattice,above)
             relief = np.ones_like(light)
-        if sid in WINDOW:
+        if sid in WINDOW and not 936<=sid<=938:
             # The window or grille can span more than one physical ID.
             # Preserve all openings and use the painted surround for detail.
             opening = (g<45)&(r<59)&(b<57)
             metal = color(opening)
             rgb = mix(rgb,granite*.42,metal)
-            if sid in (706,835,936,937,938,1004,1005,1084,1085,1086,1112):
+            if sid in (706,835,1004,1005,1084,1085,1086,1112):
                 inside = (v>.145)&(v<.52)
                 trim = color((r>g+27)|(r<58))
                 rgb = mix(rgb,plane(15,.5,0,(v-.145)*1.75),trim*inside)
         rgb = tone(rgb,relief*row)
+        if vault:
+            cap = sample(self.cap,(x+2*y)/36,(2*y-x)/36)*[1.16,.84,.61]
+            if h>=32:
+                # A narrow worn edge below the cap follows the wall plane.
+                rgb = tone(rgb,1.+.22*np.clip(1.1-np.abs(depth-1.1),0,1))
+            coverage = soften(ceiling,size,.33)/np.maximum(.01,soften(solid,size,.33))
+            rgb = mix(rgb,cap,coverage)
+        if sid in WALL_TURNS:
+            # At a side return the cap can be several pixels deep. Give it
+            # its own horizontal stone surface instead of stretching the
+            # top row of the facade over the entire exposed triangle.
+            cap = sample(self.stone,(x+2*y)/18,(x-2*y)/18)
+            tint = [1.,.66,.48] if face=="terracotta" else [1.,.96,.91]
+            cap = .3*rgb+.7*cap*tint
+            rgb = mix(rgb,cap,np.clip(.5-depth,0,1))
         if sid in WRITING:
             script = ink()
             if sid>=2351:
@@ -331,8 +444,8 @@ class Elevations:
         return rgba(rgb,mask*255)
 
 
-def bake_walls(data,out,masters):
-    painter = Elevations(masters)
+def bake_walls(data,out,masters,kits):
+    painter = Elevations(masters,kits)
     for ranges in (CAVES,WALL_RANGES):
         for start,stop,*kind in ranges:
             for sid in range(start,stop+1):

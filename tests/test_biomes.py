@@ -15,7 +15,10 @@ try:
 except ImportError as exc:
     raise unittest.SkipTest("Install tools/hd/requirements.txt for art tests") from exc
 
-from tools.hd.biome_kit import KINDS, WINDOWS, MaskSheet, bake_kit, binding, classify_ground, relief_field, rim_sheet
+from tools.hd.architecture import WALL_TURNS, corner_planes, vault_ceiling
+from tools.hd.biome import Kits
+from tools.hd.biome_kit import (KINDS, WINDOWS, MaskSheet, bake_kit, binding, classify_ground,
+                                interior_binding, relief_field, rim_sheet)
 from tools.hd.environment_review import check_environment, identity
 from tools.hd.legacy import Sprite
 from tools.hd.pack import Pack, Writer
@@ -116,6 +119,56 @@ class BiomeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Stale"):
                 binding(data, None, bank, sid, entry)
 
+    def test_indoor_materials_match_the_registered_kind(self):
+        data = Sources()
+        for sid,kind,finish in ((587,"floor","hearth"),(694,"floor","hearth"),(579,"floor","carpet"),
+                                (578,"floor","wood"),(591,"floor","stone"),(675,"cave","ochre"),
+                                (686,"cave","slate"),(2114,"cave","ochreFace"),(1867,"cave","slateFace"),
+                                (531,"cave",None),(587,"object",None),(1702,"none",None)):
+            record = dict(id=sid,kind=KINDS.index(kind),source=data.crc("scene",sid))
+            item = interior_binding(data,record)
+            self.assertEqual(item and item["finish"],finish)
+            if item:
+                self.assertEqual((item["id"],item["source"]),(sid,record["source"]))
+
+        class Panels:
+            def sprite(self,bank,sid):
+                panel = Image.new("RGBA",(24,64))
+                for x in range(24):
+                    top = (x if sid==893 else 23-x)//2
+                    panel.paste("white",(x,top,x+1,top+52))
+                return Sprite(panel,11,66)
+        for sid,slope in ((893,1),(894,-1)):
+            b = dict(id=sid,kind=KINDS.index("wall"),source=4,window=True)
+            self.assertEqual(interior_binding(Panels(),b),
+                             dict(id=sid,source=4,finish="paper",slope=slope))
+            self.assertIsNone(interior_binding(data,b))
+
+    def test_turns_preserve_the_two_straight_runs_and_their_common_fold(self):
+        x = np.arange(-12,13,.25)[None,:]
+        for sid,turn in WALL_TURNS.items():
+            top,foot,normal = corner_planes(sid,x,66)
+            for edge in (x<-7.5,x>8.5):
+                for plane in (top,foot):
+                    np.testing.assert_allclose(np.diff(plane[edge]),normal[edge][1:]*.125,atol=1e-5)
+            if turn in ("inside","outside"):
+                mid = (x[0]>=0)&(x[0]<=1)
+                self.assertEqual(len(np.unique(normal)),2)
+                for line in (top,foot):
+                    self.assertLess(np.max(np.abs(np.diff(line[0,mid]))),.16)
+        top,foot,side = corner_planes(934,x,66)
+        for a in (-10.,10.):
+            p = np.where(x[0]==a)[0][0]
+            direction = 1 if a<0 else -1
+            self.assertEqual(side[0,p],direction)
+            self.assertAlmostEqual(top[0,p],66.5+direction*a*.5-63.25)
+            self.assertAlmostEqual(foot[0,p],66.5+direction*a*.5-(6.25 if a<0 else 5.25))
+
+    def test_ceiling_ends_at_the_first_exposed_stone_in_each_column(self):
+        blank,cap,wall = (0,0,0,0),(40,12,0,255),(148,83,36,255)
+        pixels = np.uint8([[blank,cap],[cap,cap],[cap,wall],[wall,cap],[cap,wall]])
+        np.testing.assert_array_equal(vault_ceiling(pixels),[[0,1],[1,1],[1,0],[0,0],[0,0]])
+
     def test_settlement_light_registration(self):
         data = Sources()
         with tempfile.TemporaryDirectory() as folder:
@@ -187,7 +240,8 @@ class BiomeTests(unittest.TestCase):
     def test_reusable_zip_has_no_private_inputs(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            for name in ("guide-fields", "guide-light", "guide-weather-details", "dragon-materials"):
+            for name in ("guide-fields", "guide-light", "guide-weather-details", "guide-cavern-fields",
+                         "dragon-materials"):
                 Image.new("RGB", (144, 144), (92, 127, 136)).save(root / (name+".png"))
             sheet = Image.new("RGBA", (1254, 1254))
             draw = ImageDraw.Draw(sheet)
@@ -212,13 +266,14 @@ class BiomeTests(unittest.TestCase):
             self.assertEqual((result["world"], result["scene"], result["masks"], result["relief"]), (3, 2, 1, 1))
             expected = {"biomes/"+name+".png" for name in
                         ("accents canopy cloud dunes glints lotus masks meadow mist powder rims waves "
-                         "ridges frost foam puddles relief").split()}
-            expected.update(("biomes/BIOMES.md", "biomes/biome.json"))
+                         "ridges frost foam puddles relief crag slate ochre embers").split()}
+            expected.update(("biomes/BIOMES.md", "biomes/biome.json", "biomes/interiors.json"))
             with ZipFile(root/"kit.zip") as z:
                 self.assertEqual(Counter(z.namelist()), Counter(expected))
                 for name in z.namelist():
                     self.assertEqual(z.read(name), (target / Path(name).name).read_bytes())
                 index = json.loads(z.read("biomes/biome.json"))
+                self.assertEqual(json.loads(z.read("biomes/interiors.json")),dict(version=1,scene=[]))
             self.assertEqual(index["world"][0]["mask"], index["world"][1]["mask"])
             self.assertEqual(index["world"][2]["relief"], [0, 0, 72, 36])
             self.assertTrue(index["scene"][0]["pond"])
@@ -229,3 +284,18 @@ class BiomeTests(unittest.TestCase):
             before = (root/"kit.zip").read_bytes()
             bake_kit(data, pack, root, target, archive=True)
             self.assertEqual(before, (root/"kit.zip").read_bytes())
+            # The optional donor is a flat four-bay surface. A premade
+            # isometric block or a partial outline would change coverage.
+            folder = root/"assets/resource"
+            folder.mkdir(parents=True)
+            with ZipFile(folder/"kit-mountain-cave.zip","w") as z:
+                z.writestr("kit_schema.txt","biome-kit-v5")
+                z.writestr("index.txt","50:0,0")
+                with z.open("50.webp","w") as f:
+                    Image.new("RGB",(512,208),"sienna").save(f,"WEBP",lossless=True)
+            with self.assertRaises(ValueError):
+                Kits(root).face("mountain-cave",50,(128,208))
+            bake_kit(data,pack,root,target,archive=True,kits=root)
+            with ZipFile(root/"kit.zip") as z:
+                self.assertEqual(set(z.namelist()),expected|{"biomes/basalt.png"})
+                self.assertTrue(json.loads(z.read("biomes/interiors.json"))["basalt"])

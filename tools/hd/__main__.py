@@ -100,6 +100,7 @@ def parser():
     kit.add_argument("pack",type=Path)
     kit.add_argument("destination",type=Path)
     kit.add_argument("--masters",type=Path,default=Path("assets/masters"))
+    kit.add_argument("--kits",type=Path,help="use the published Reimagined basalt elevation for hot cave walls")
     kit.add_argument("--zip",action="store_true")
     tour = commands.add_parser("review-biomes",help="compare native lighting, weather and scene depth offline")
     tour.add_argument("kit", type=Path)
@@ -155,7 +156,7 @@ def bake(data, opts):
         bake_overworld(data,out,opts.masters)
         bake_world_surface(data,out,opts.masters)
         bake_travelers(data,out,opts.masters)
-        bake_walls(data,out,opts.masters)
+        bake_walls(data,out,opts.masters,kits)
         bake_inventory(data,out,opts.masters,opts.font)
         bake_cast(data,out,opts.masters)
         bake_standards(data,out,opts.masters,opts.font)
@@ -237,7 +238,7 @@ def run(opts):
         return review(GameData(opts.game),opts.kit,pack,opts.destination,opts.cli,opts.existing)
     if cmd == "biomes":
         from .biome_kit import bake_kit
-        return bake_kit(GameData(opts.game),pack,opts.masters,opts.destination,opts.zip)
+        return bake_kit(GameData(opts.game),pack,opts.masters,opts.destination,opts.zip,kits=opts.kits)
     if cmd == "compare-items":
         from .inventory import comparison
         return comparison(GameData(opts.game),pack,opts.destination,historical=opts.original_kys,

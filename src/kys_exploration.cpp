@@ -101,7 +101,7 @@ bool Exploration::checkEntrance()
         {
             return false;
         }
-        events_->emplace_back(ScreenFadeEvent{true});
+        events_->emplace_back(ScreenFadeEvent{.out=true, .travel=true});
         data_->currentScene = data_->entrance[x][y];
         data_->sceneFacing = data_->worldFacing;
         data_->worldFacing = 3 - data_->worldFacing;
@@ -123,7 +123,7 @@ bool Exploration::resolveTransition()
     {
         if (data_->sceneX == scene.ExitX[i] && data_->sceneY == scene.ExitY[i])
         {
-            events_->emplace_back(ScreenFadeEvent{true});
+            events_->emplace_back(ScreenFadeEvent{.out=true, .travel=true});
             transfer_.location = 0;
             if (data_->exitSceneMusicNum > 0) events_->emplace_back(MusicEvent{data_->exitSceneMusicNum});
             return true;
@@ -134,7 +134,7 @@ bool Exploration::resolveTransition()
     if (data_->sceneJumpGuardX >= 0 || data_->sceneX != scene.JumpX1 || data_->sceneY != scene.JumpY1 || scene.JumpScene < 0)
         return false;
     if (scene.JumpScene >= inputs().state.campaign.sceneAmount) throw std::runtime_error("Invalid jump scene");
-    events_->emplace_back(ScreenFadeEvent{true});
+    events_->emplace_back(ScreenFadeEvent{.out=true, .travel=true});
     bool worldEntrance = scene.MainEntranceX1 != 0;
     data_->currentScene = scene.JumpScene;
     const auto& to = inputs().state.campaign.scenes[data_->currentScene];
@@ -250,7 +250,7 @@ ActionResult Exploration::teleport(const TeleportAction& action)
     data_->sceneStep = 0;
     data_->sceneX = scene.EntranceX; data_->sceneY = scene.EntranceY;
     data_->sceneJumpGuardX = data_->sceneJumpGuardY = -1;
-    events_->emplace_back(ScreenFadeEvent{true});
+    events_->emplace_back(ScreenFadeEvent{.out=true, .travel=true});
     beginEntry();
     return {};
 }

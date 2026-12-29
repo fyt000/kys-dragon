@@ -13,7 +13,7 @@ from .legacy import drawable, layer_ids
 from .pack import Pack, write_changed, write_json
 
 PRESETS = {
-    "classic": ["--classic"], "base": [],
+    "classic": ["--classic"], "base": ["--no-biomes"],
     "golden": ["--battle-biomes", "--light", "golden", "--weather", "auto", "--at-ms", "2300"],
     "night": ["--battle-biomes", "--light", "night", "--weather", "rain", "--at-ms", "1250"],
 }

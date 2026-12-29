@@ -52,7 +52,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
             else throw std::runtime_error(std::string("Usage: kys-dragon [--mod DIRECTORY] [--touch] [--hd DIRECTORY | --classic] ")
                                           + combat.usage + " " + environment.usage);
         }
-        environment.validate();
         combat.validate(artwork);
         if (artwork && artwork->empty() && !environment.directory.empty())
             throw std::runtime_error("--classic and --biomes cannot be combined");

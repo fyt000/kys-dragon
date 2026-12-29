@@ -7,6 +7,8 @@
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
 #include <SDL3/SDL.h>
+#include <algorithm>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -288,6 +290,36 @@ UiTask<void> discardPresentationInput(GuiInput& input)
     check(!co_await input.nextEvent(1ms), "zero-duration presentation shows a frame and discards animation input");
 }
 
+UiTask<void> idleMove(GuiInput& input, uint32_t type)
+{
+    co_await input.waitWhileIdle(1h);
+    check(co_await input.nextEvent(1ms), "idle wakeup retained the movement command");
+    check(input.event().type == type, "movement reaches exploration unchanged");
+}
+
+void idleMovement()
+{
+    InputFixture fixture;
+    auto& input = fixture.input;
+    auto& ui = input.tasks();
+    for (auto type : {SDL_EVENT_KEY_DOWN, SDL_EVENT_MOUSE_BUTTON_UP})
+    {
+        ui.start(idleMove(input, type));
+        check(ui.iterate(), "idle exploration suspends");
+        SDL_Event event{};
+        event.type = type;
+        if (type == SDL_EVENT_KEY_DOWN) event.key.key = SDLK_DOWN;
+        else event.button.button = SDL_BUTTON_LEFT;
+        input.enqueueEvent(event);
+        check(!ui.iterate(), "first step or click wakes exploration on the next SDL iteration");
+    }
+    ui.start(input.waitForInput(1h));
+    check(ui.iterate(), "movement tick suspends");
+    enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_RIGHT);
+    check(ui.iterate(), "a held direction cannot shorten the moving tick");
+    ui.stop();
+}
+
 void inputWaits()
 {
     InputFixture fixture;
@@ -375,6 +407,61 @@ UiTask<void> environmentKeys(InputFixture& fixture)
 UiTask<void> menuResult(UiTask<int> task, int& result)
 {
     result = co_await std::move(task);
+}
+
+void sceneHandoff()
+{
+    const auto* path = std::getenv("KYS_GAME");
+    if (!path || !*path) return;
+    InputFixture fixture{Game(path)};
+    auto& game = fixture.game;
+    check(game.submitAndDrain(BeginNewGameAction{9173}).accepted, "begin Dragon campaign");
+    const auto name = std::get<CharacterNameDecision>(game.pendingDecision());
+    check(game.submitAndDrain(AnswerCharacterName{name.id, name.initial, false}).accepted, "accept name");
+    const auto stats = std::get<StartingStatsDecision>(game.pendingDecision());
+    check(game.submitAndDrain(AnswerStartingStats{stats.id, true}).accepted, "accept stats");
+    const auto events = game.advanceAutomatic({0}).events;
+    check(std::ranges::count_if(events, [](const auto& e) { return std::holds_alternative<SceneEnteredEvent>(e); }) == 1,
+        "the opening already supplies a scene caption");
+    check(game.navigate(31, 40).reached, "stand at the village gate");
+    // Leave the fade out of this test so a pending wait after the exit
+    // unambiguously belongs to the input loop. No wall-clock threshold.
+    fixture.callbacks.driveGuiGameOperation = []() -> UiTask<void> { co_return; };
+    int transitions = 0;
+    fixture.callbacks.playGuiGameEvents = [&]() -> UiTask<void> {
+        const auto step = game.advanceAutomatic({0});
+        for (const auto& cue : step.events)
+            if (const auto* fade = std::get_if<ScreenFadeEvent>(&cue))
+            {
+                check(fade->out && fade->travel, "a gate changes maps without a scripted blackout");
+                ++transitions;
+            }
+        co_return;
+    };
+    GuiExplorationInput exploration{game, fixture.render, fixture.input, fixture.menus,
+        fixture.preferences, fixture.animation, fixture.audio, fixture.callbacks};
+    auto& ui = fixture.input.tasks();
+    int result = -1;
+    ui.start(menuResult(exploration.walkInScene(), result));
+    const bool started = ui.iterate();
+    const auto layers = fixture.display.layers.size();
+    enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_RIGHT);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RIGHT);
+    bool running = started;
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (running && layers == 1 && game.state().control.location == 1 &&
+        std::chrono::steady_clock::now() < deadline)
+    {
+        running = ui.iterate();
+        if (game.state().control.location == 1) SDL_Delay(1);
+    }
+    ui.stop();
+    check(started && layers == 1, "scene input adds only its cursor, never a second name and music cue");
+    check(!running && result == 0 && game.state().control.location == 0,
+        "the world receives control as soon as the scene exit finishes");
+    check(fixture.display.layers.empty(), "scene cursor removed on exit");
+    check(transitions == 1, "walking out should request a single map transition");
+    check(!ScreenFadeEvent{true}.travel && !ScreenFadeEvent{false}.travel, "script fades still use black");
 }
 
 void menuInput()
@@ -524,6 +611,8 @@ int main()
         actionTranslation();
         callbackLifecycle();
         inputWaits();
+        idleMovement();
+        sceneHandoff();
         {
             InputFixture fixture;
             runUi(fixture.input.tasks(),environmentKeys(fixture));

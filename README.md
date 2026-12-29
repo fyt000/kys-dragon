@@ -45,6 +45,17 @@ force the original art. A missing or mismatched picture falls back to its
 original. The 800 × 450 logical view stays the same at higher resolutions.
 The web packager leaves desktop HD files and personal saves out of the bundle.
 
+While walking or sailing, the camera pans between adjacent tiles. The
+player stays centered, clicks follow the displayed map and scripts still
+receive whole steps. Desktop HD travel with biomes prepares the next
+lit [world view](tools/hd/BIOMES.md#scrolling-the-world) in the background.
+At 3840 × 2160 the 4× art covers the same area as at 1280 × 720. SDL scales
+the finished map once. Menus and text retain the display resolution.
+
+At gates and room changes the game keeps the departing view on screen
+until the next map is ready. The two views then dissolve over 200 ms.
+Scripted fades to and from black keep their original behavior.
+
 [Building and checking artwork](tools/hd/README.md) covers private authoring
 inputs, original-ID exports and replay comparisons. For use in another mod,
 start with the [numbered PNG format](tools/hd/NUMBERED.md).
@@ -59,15 +70,19 @@ R497–515 can show a ninja while R93 keeps the 李沅芷 portrait.
 Use `--portrait-sheets` with native capture to inspect H, R and dialogue
 lookups without changing maps, scripts or player saves.
 
-### Optional light, weather and biome details
+### Light, weather and biome details
 
-Extract the [biome kit](tools/hd/BIOMES.md) under `output/biomes` and use
-the native HD pack above. The original-ID pack also works on its own.
-Both options use the same camera, scripts, collision data and save format.
+Extract the [biome kit](tools/hd/BIOMES.md) beside `hd/` so the game can
+find `work/game/biomes/biome.json`. With an HD base installed, desktop play
+and native capture automatically light the world, rooms, caves and battles.
+Without a kit the original-ID pack works on its own. Use `--biomes PATH`
+to select another kit, `--no-biomes` for plain HD or `--no-battle-biomes`
+to disable the layer only in combat.
 
 ```powershell
-./build/Release/kys-dragon.exe --mod work/game --biomes output/biomes
-./build/Release/kys-dragon.exe --mod work/game --biomes output/biomes --light night --weather rain
+./build/Release/kys-dragon.exe --mod work/game
+./build/Release/kys-dragon.exe --mod work/game --light night --weather rain
+./build/Release/kys-dragon.exe --mod work/game --no-biomes
 ```
 
 | Key | With a kit loaded |
@@ -76,12 +91,12 @@ Both options use the same camera, scripts, collision data and save format.
 | F7 | Cycle local weather, clear, rain, snow, mist and dust |
 | F8 | Cycle golden hour, day, night and a 12-minute daylight loop |
 | F9 | Toggle reflections |
-| F10 | Toggle added plants, lanterns, pond edging and lotus variants |
+| F10 | Toggle plants, lanterns, pond edging, cave textures, hot rock and dust motes |
 
-The desktop renderer lights the world and subscenes before drawing labels
-and menus. Add `--battle-biomes` to light battle maps too. The web build
-packages original artwork only. The presentation clock, weather and shortcut
-choices stay out of game state, saved games and replay input.
+Light follows the materials and neighboring tiles. Windows project across
+room floors until a partition, and cave openings follow clear ground between
+rock faces. The web build packages original artwork only. The presentation
+clock, weather and shortcuts stay out of game state, saves and replay input.
 
 ### Optional combat art
 
@@ -92,7 +107,7 @@ numbered frames. Add `--vfx-extras` for dynamic light and sparks.
 
 ```powershell
 ./build/Release/kys-dragon.exe --mod work/game --fighters output/fighters
-./build/Release/kys-dragon.exe --mod work/game --fighters output/fighters --vfx output/vfx --vfx-extras --biomes output/biomes --battle-biomes --light golden
+./build/Release/kys-dragon.exe --mod work/game --fighters output/fighters --vfx output/vfx --vfx-extras --biomes output/biomes --light golden
 ```
 
 The first command also works without a terrain pack. The second needs the
@@ -166,8 +181,10 @@ command. `--motion` also saves each attack pose and effect frame, including
 target delays. The renderer uses the same SDL draw paths as the desktop game
 and runs without a window or audio device. The default is 1600×900. Choose a
 16:9 size up to 7680×4320. These are gameplay snapshots with a fixed ambient
-clock and clouds disabled. Transient UI menus, fades, and intermediate walking
-steps are outside this capture. Ordinary CLI and MCP runs need no artwork.
+clock and clouds disabled. The CLI uses a synchronous redraw at the requested
+resolution and exact tile center. Transient UI menus, fades, camera smoothing
+and intermediate walking steps are outside this capture. Ordinary CLI and MCP
+runs need no artwork.
 
 For a silent movie, use `--battle-playback` on the desktop CLI. It records
 timed battle events, including movement, skill captions, effects, damage
@@ -183,12 +200,14 @@ python -B -m tools.battle_video tmp/training-film output/training.mp4
 See [record a fight](tools/hd/COMBAT.md#record-a-fight) for the HD switches,
 slow playback and a reproducible 北冥神功 example.
 
-To capture lighting in motion, give the native command the same kit and
-settings as the desktop application. The first frame uses `--at-ms` or zero.
-Each subsequent frame advances only the presentation clock.
+Native capture discovers the same installed kit as desktop play. The
+first frame uses `--at-ms` or zero. Each subsequent ambient frame advances
+only the presentation clock. Select specific scene and WMP layout IDs
+with comma-separated lists, or omit the lists to sweep every camera.
 
 ```powershell
-./build/Release/kys_cli.exe --mod work/game --run examples/village.jsonl --capture tmp/night --steps 14 --biomes output/biomes --weather rain --light night --at-ms 2300 --ambient-frames 50 --interval-ms 40
+./build/Release/kys_cli.exe --mod work/game --run examples/village.jsonl --capture tmp/night --steps 14 --weather rain --light night --at-ms 2300 --ambient-frames 50 --interval-ms 40
+./build/Release/kys_cli.exe --mod work/game --run examples/village.jsonl --capture tmp/rooms --steps 3 --scene-views=1,14,16,65,72 --battle-views=28
 python -B -m tools.hd review-biomes output/biomes output/environment --movies
 ```
 

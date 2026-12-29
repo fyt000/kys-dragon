@@ -74,7 +74,9 @@ struct SceneRefreshEvent {};
 struct SceneEnteredEvent { int scene; };
 struct IntroductionEvent { std::string text; };
 struct ItemChangeEvent { int item, amount; std::string name; bool inBattle; };
-struct ScreenFadeEvent { bool out; };
+// Travel already points at the destination when the GUI receives the cue.
+// Script opcodes still request their explicit fade to or from black.
+struct ScreenFadeEvent { bool out; bool travel = false; };
 struct MusicEvent { int track; };
 struct GameOverEvent {};
 struct SoundEvent { int sound; };

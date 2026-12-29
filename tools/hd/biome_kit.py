@@ -1,4 +1,4 @@
-"""Build a standalone, opt-in environment layer for original-ID Dragon packs."""
+"""Build a standalone environment layer for original-ID Dragon packs."""
 from __future__ import annotations
 
 from collections import Counter
@@ -9,7 +9,7 @@ from zipfile import ZipFile, ZipInfo
 import numpy as np
 from PIL import Image, ImageFilter
 
-from .architecture import WINDOW, WOOD_WINDOW
+from .architecture import CAVES, WINDOW, WOOD_WINDOW, vault_ceiling, wall_line
 from .landscape import shore_cases
 from .overworld import LANDMARKS
 from .pack import Pack, checked_path, write_changed, write_json
@@ -23,6 +23,7 @@ KINDS = ("none", "grass", "sand", "snow", "water", "soil", "paving", "floor",
 FIELDS = ("meadow", "dunes", "powder", "waves")
 LIGHT = ("canopy", "cloud", "glints", "mist")
 WEATHER = ("ridges", "frost", "foam", "puddles")
+CAVERN = ("embers", "slate", "ochre", "crag")
 SIZE = 512
 DUNES = {*LANDMARKS["dunelands"], 1244, 1245}
 
@@ -81,7 +82,8 @@ WINDOWS = {
 
 def texture_fields(masters):
     """Make continuous map-space fields. Retain gradients across tile edges."""
-    for group,names in (("fields",FIELDS),("light",LIGHT),("weather-details",WEATHER)):
+    for group,names in (("fields",FIELDS),("light",LIGHT),("weather-details",WEATHER),
+                        ("cavern-fields",CAVERN)):
         for name,swatch in zip(names,quadrants(masters/f"guide-{group}.png"),strict=True):
             field = repeatable(swatch)
             img = Image.fromarray(np.uint8(np.clip(field,0,255)))
@@ -199,8 +201,17 @@ def classify_ground(data,bank,sid,size):
 def classify(data,pack,bank,sid,entry):
     folder = entry["image"].split("/")[1]
     if bank=="scene":
-        if sid==0 or sid==1941:
+        # Opaque black void fillers must stay black, including at night.
+        if sid in (0,1702,1941,2115,3529):
             return "none"
+        if 2204<=sid<=2219:
+            raw = np.asarray(data.sprite(bank,sid).image)
+            cover = vault_ceiling(raw)
+            if np.array_equal(cover,raw[:,:,3]>0):
+                return "none"
+            size = entry["width"],entry["height"]
+            cap = soften(cover,size,.33)/np.maximum(.01,soften(raw[:,:,3]>0,size,.33))
+            return np.where(cap>.5,0,KINDS.index("wall")).astype(np.uint8)
         if folder=="paving" or sid in (571,578):
             if (531<=sid<=543 or 675<=sid<=678 or 683<=sid<=686 or 690<=sid<=693):
                 return "cave"
@@ -306,6 +317,44 @@ def binding(data,pack,bank,sid,entry):
                     raise ValueError(f"Unregistered light on MMAP {sid} at {u},{v}")
                 result["lights"].append([x-entry["x"], y-entry["y"]])
     return result,mask
+
+
+def interior_binding(data,record):
+    """Register a finish on a matching SMP record, independent of its map."""
+    sid = record["id"]
+    kind = KINDS[record["kind"]]
+    item = dict(id=sid,source=record["source"])
+    if kind=="floor":
+        if sid in (587,694):
+            # These are ordinary carpets too. Only a connected patch
+            # bounded by slate and void can show hot rock at runtime.
+            finish = "hearth"
+        elif 306<=sid<=313 or sid==330 or 544<=sid<=551 or 579<=sid<=586:
+            finish = "carpet"
+        elif 576<=sid<=578 or 588<=sid<=590 or 621<=sid<=623:
+            finish = "wood"
+        else:
+            finish = "stone"
+    elif kind=="cave":
+        if 675<=sid<=678 or 690<=sid<=693:
+            finish = "ochre"
+        elif 683<=sid<=686:
+            finish = "slate"
+        else:
+            family = next((f for a,b,f in CAVES if a<=sid<=b),None)
+            if family is None:
+                return None  # The light brown paving also appears outdoors.
+            finish = "slateFace" if family==1 else "ochreFace"
+    elif kind=="wall" and record.get("window"):
+        # Short bamboo posts hold lanterns but do not project a whole pane.
+        plane = wall_line(np.asarray(data.sprite("scene",sid).image)[:,:,3]>0)
+        if not plane:
+            return None
+        item["slope"] = 1 if plane[0]>0 else -1
+        finish = "paper" if sid in WOOD_WINDOW or sid<=787 or sid==835 else "grille"
+    else:
+        return None
+    return dict(item,finish=finish)
 
 
 def relief_field(image,scale,sid,tree=False):
@@ -448,7 +497,8 @@ class MaskSheet:
         return image.convert("RGB")
 
 
-def bake_kit(data,pack: Pack,masters: Path,destination: Path,archive=False):
+def bake_kit(data,pack: Pack,masters: Path,destination: Path,archive=False,*,kits=None):
+    from .biome import Kits
     from .surfaces import swatches
     art = dict(texture_fields(masters))
     codes,art["rims.png"] = rim_sheet(repeatable(swatches(masters/"dragon-materials.png",4)[1]))
@@ -456,6 +506,13 @@ def bake_kit(data,pack: Pack,masters: Path,destination: Path,archive=False):
     art["lotus.png"] = lotuses(cells)
     index = dict(version=1,tile=[36,18],materials=list(KINDS),rims=codes,
                  lotusPivot=[19,25],world=[],scene=[])
+    # Leave the strict version-1 manifest usable by earlier renderers.
+    interiors = dict(version=1,scene=[])
+    if kits:
+        # The four bays are already continuous. Wrap only along the wall.
+        basalt = Kits(kits).face("mountain-cave",50,(512,208))
+        art["basalt.png"] = Image.fromarray(np.uint8(basalt))
+        interiors["basalt"] = True
     masks = MaskSheet()
     relief = MaskSheet(relief=True)
     counts = Counter()
@@ -463,6 +520,8 @@ def bake_kit(data,pack: Pack,masters: Path,destination: Path,archive=False):
         if bank not in ("scene","world") or (bank=="world" and entry["image"].startswith("art/inventory/")):
             continue
         record,mask = binding(data,pack,bank,sid,entry)
+        if bank=="scene" and (finish:=interior_binding(data,record)):
+            interiors["scene"].append(finish)
         if mask is not None:
             record["mask"] = masks.place(mask)
         folder = entry["image"].split("/")[1]
@@ -483,13 +542,15 @@ def bake_kit(data,pack: Pack,masters: Path,destination: Path,archive=False):
         im.save(blob,"PNG")
         write_changed(destination/name,blob.getvalue())
     write_json(destination/"biome.json",index)
+    write_json(destination/"interiors.json",interiors)
     readme = Path(__file__).with_name("BIOMES.md")
     write_changed(destination/readme.name,readme.read_bytes())
-    files = sorted([*art,"biome.json",readme.name])
+    files = sorted([*art,"biome.json","interiors.json",readme.name])
     if archive:
         target = destination.with_name(destination.name+".zip")
         with ZipFile(target,"w") as z:
             for name in files:
                 z.writestr(ZipInfo("biomes/"+name),checked_path(destination,name).read_bytes())
-    return dict(world=len(index["world"]),scene=len(index["scene"]),masks=len(masks.images),
+    return dict(world=len(index["world"]),scene=len(index["scene"]),interiors=len(interiors["scene"]),
+                masks=len(masks.images),
                 relief=len(relief.images),terrain=counts,rims=len(codes),files=files)

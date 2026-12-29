@@ -8,6 +8,7 @@
 #include "kys_presenter.h"
 #include "kys_records.h"
 #include "kys_text.h"
+#include "kys_travel_camera.h"
 #include "kys_view.h"
 #include <span>
 namespace kysppc
@@ -18,6 +19,7 @@ struct GuiAnimationState
     int mainMapStep = 0, mainMapStill = 0, mainMapStillCount = 0;
     bool sceneIdle = false;
     unsigned ambientFrame = 0;
+    TravelCamera camera;
 };
 class GuiRenderer
 {
@@ -57,6 +59,7 @@ public:
     void repaint();
     void paintScriptOverlays();
     int worldActorPicture() const;
+    TPosition cameraShift() const { return animation.camera.shift(); }
     void drawMMap();
     void drawScene();
     void drawScene(const SceneImage& image);
@@ -71,7 +74,7 @@ public:
     void initialScene(int onlyvisible);
     void initialScene(const SceneImage& image, int onlyvisible);
     void expandGroundOnImg(SDL_Surface* img);
-    void expandGroundOnImg(SDL_Surface* img, const int16_t (&ground)[64][64], bool sceneMode);
+    void expandGroundOnImg(SDL_Surface* img, const int16_t (*tiles)[64][64], bool sceneMode);
     void loadScenePart(int cx, int cy);
     TPosition calPosOnImage(int x, int y);
     TPosition calLtPosOnImageByCenter(int cx, int cy);
@@ -134,6 +137,9 @@ public:
     void switchFullscreen();
     void requestFrame() { if (!display.painting) display.frameRequested = true; }
     void presentFrame();
+    bool beginMapTransition();
+    bool mapTransitionActive() const;
+    void endMapTransition();
     void applyRenderScale();
     void transBlackScreen();
     int screenWidth();

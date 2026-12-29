@@ -9,7 +9,7 @@ original GRP and IDX files in place.
 ```powershell
 ./build/Release/kys-dragon.exe --mod work/game --fighters output/fighters
 ./build/Release/kys-dragon.exe --mod work/game --vfx output/vfx --vfx-extras
-./build/Release/kys-dragon.exe --mod work/game --fighters output/fighters --vfx output/vfx --vfx-extras --biomes output/biomes --battle-biomes --light golden
+./build/Release/kys-dragon.exe --mod work/game --fighters output/fighters --vfx output/vfx --vfx-extras --biomes output/biomes --light golden
 ```
 
 | Switch | Scope |
@@ -18,7 +18,9 @@ original GRP and IDX files in place.
 | `--portraits PATH` | Numbered heads and optional [role and dialogue portraits](../../docs/dragon-r-portraits.md). |
 | `--vfx PATH` | Absolute Dragon EFT picture IDs. Can be mounted alone. |
 | `--vfx-extras` | Light and particles on frames that include accent metadata. Requires an EFT bank. |
-| `--biomes PATH --battle-biomes` | Extend the [biome kit](BIOMES.md) to WMP. Needs an HD base. Includes contact shadows and reflections for registered fighters. |
+| `--biomes PATH` | Override the [biome kit](BIOMES.md) discovered at `<mod>/biomes`. With an HD base the kit lights WMP terrain, including contacts and reflections for registered fighters. |
+| `--no-battle-biomes` | Leave combat unlit while keeping exploration lighting. The older `--battle-biomes` switch still explicitly enables the default. |
+| `--no-biomes` | Use HD art with the whole environment layer off. Fighter and EFT switches still work. |
 | `--classic` | Bypass installed HD art. Omit all combat and biome options. |
 
 Every binding checks the raw picture CRC32. A valid combat entry takes
@@ -287,7 +289,7 @@ same journal with a fixed clock. `--motion` includes every action pose and
 effect tick. The atlas links the four views at the same frame number.
 
 ```powershell
-$common = @('--mod','work/game','--verify','tmp/training.replay.jsonl','--steps','11,12','--motion','--size','1600x900','--biomes','output/biomes','--battle-biomes','--weather','clear','--light','golden','--at-ms','1250')
+$common = @('--mod','work/game','--verify','tmp/training.replay.jsonl','--steps','11,12','--motion','--size','1600x900','--biomes','output/biomes','--weather','clear','--light','golden','--at-ms','1250')
 ./build/Release/kys_cli.exe @common --capture tmp/combat-source
 ./build/Release/kys_cli.exe @common --capture tmp/combat-fg --fighters output/fighters
 ./build/Release/kys_cli.exe @common --capture tmp/combat-vfx --fighters output/fighters --vfx output/vfx
@@ -307,7 +309,7 @@ desktop CLI and FFmpeg encoder below. Use fresh directories and MP4
 filenames. FFmpeg needs libx264. The encoder expects even dimensions.
 
 ```powershell
-$art = @('--fighters','output/fighters','--vfx','output/vfx','--vfx-extras','--biomes','output/biomes','--battle-biomes','--weather','clear','--at-ms','1250')
+$art = @('--fighters','output/fighters','--vfx','output/vfx','--vfx-extras','--biomes','output/biomes','--weather','clear','--at-ms','1250')
 ./build/Release/kys_cli.exe --mod work/game --verify tmp/training.replay.jsonl --capture tmp/native-film --steps 11,12,13,14,15,16 --battle-playback --size 1920x1080 --light golden @art
 python -B -m tools.battle_video tmp/native-film output/training.mp4
 python -B -m tools.battle_video tmp/native-film output/training-slow.mp4 --slow 4

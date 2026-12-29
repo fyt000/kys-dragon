@@ -10,14 +10,13 @@ public:
         GuiPreferences& settings, GuiAnimationState& clock, AudioPlayer& player, const GuiSessionCallbacks& callbacks)
         : view(game.view()), owner(game), render(renderer), input(events), menus(menu), preferences(settings),
           animation(clock), audio(player), session(callbacks) {}
-    void reset() { navigation->currentStep = 0; animation.ambientFrame = 0; animation.sceneIdle = false; }
+    void reset() { navigation->currentStep = 0; animation.ambientFrame = 0; animation.sceneIdle = false; animation.camera.reset(); }
     UiTask<void> walk();
     UiTask<int> walkInScene();
     UiTask<void> showSceneName(int snum);
-    UiTask<void> sceneName(int snum);
 private:
     void drawCursor();
-    UiTask<StepResult> stepGuiGame(int direction, StepMode mode = StepMode::Keyboard);
+    UiTask<StepResult> stepGuiGame(int direction, StepMode mode = StepMode::Keyboard, bool first = false);
     UiTask<InteractionReport> interactGuiGame();
     void findWay(int x1, int y1);
     void moveman(int x1, int y1, int x2, int y2);

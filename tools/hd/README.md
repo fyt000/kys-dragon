@@ -25,13 +25,16 @@ overwrite an existing installation. Pass `--classic` to bypass HD art. Binding c
 picture ID and original record CRC32. Keep the pack's scale, pivot and
 depth information even if your engine uses different texture pages.
 
-## Optional biome kit
+## Installed biome kit
 
 The original-ID baseline is the reusable static layer. Dragon can load a
 second [biome and lighting kit](BIOMES.md) at runtime. The kit supplies
 per-picture materials, light points and masks, repeating surface textures
 and optional detail sprites. It contains no campaign layout or scene rules.
-Use the native pack and the kit together without changing any map IDs.
+Install it beside the native HD pack at `work/game/biomes/biome.json`.
+Desktop play and capture then enable it automatically on all map types.
+Use `--biomes PATH` to try a separate directory or `--no-biomes` to inspect
+the static images alone. A missing kit leaves the baseline intact.
 
 ```powershell
 ./build/Release/kys-dragon.exe --mod work/game --hd build/original-ids --biomes output/biomes --light cycle
@@ -46,13 +49,15 @@ subscene against its baseline depth digest and RNG. The optional movie
 encoder needs FFmpeg with libx264. Allow several GB of temporary space.
 The gallery, captures and clips are private inspection material.
 
-The authoring export below needs the local ImageGen studies, transparent
+The authoring export below uses the local ImageGen studies, transparent
 accent atlas and material originals in `assets/masters`. It reads the cooked
-baseline and original DOS records to register each binding. The ZIP uses a
-fixed file list and excludes authoring inputs and unrelated working files.
+baseline and original DOS records to register each binding. Supply
+`--kits` to include the painted basalt strip beside hot rock. Omitting
+that option keeps a procedural warm glow. The ZIP uses a fixed file list
+and excludes authoring inputs and unrelated working files.
 
 ```powershell
-python -B -m tools.hd biomes build/original-ids output/biomes --zip
+python -B -m tools.hd biomes build/original-ids output/biomes --kits path/to/kys-reimagined --zip
 ```
 
 For integration tests with a different kit directory, set `KYS_BIOMES`.
@@ -63,7 +68,8 @@ light coordinates, picture registration and bank-specific lookups.
 
 [Combat art and review](COMBAT.md) covers the name-matched fighter import,
 the separate Dragon EFT bake, the private issue queue and the native replay
-comparison. Add `--battle-biomes` with a biome kit to light WMP terrain.
+comparison. A loaded kit lights WMP terrain by default. Use
+`--no-battle-biomes` for a comparison with the same exploration lighting.
 The full fighter bake below uses pre-HD evidence and the [local SVN
 drawings](DRAGON-ART.md). For a published-kits-only comparison, omit
 `--pixel-kits` and `--redraws` and use a separate output directory.
@@ -93,7 +99,7 @@ galleries in an art distribution. Check usage rights for every source.
 
 ```powershell
 python -B -m tools.hd verify-scenes output/numbered output/scenes --density 2
-./build/Release/kys_cli.exe --mod work/game --hd build/original-ids --run examples/world.jsonl --capture tmp/world --size 3200x1800
+./build/Release/kys_cli.exe --mod work/game --hd build/original-ids --no-biomes --run examples/world.jsonl --capture tmp/world --size 3200x1800
 python -B -m tools.hd verify-world output/numbered output/world --native tmp/world
 python -B -m tools.hd world-atlas output/numbered output/world/atlas
 python -B -m unittest discover -s tests -v
@@ -129,6 +135,15 @@ bake expects the matching set of paintings in `assets/masters`, the published
 runtime assets under the Reimagined checkout and a local Chinese brush font
 (`--font`). A source-only checkout can test the synthetic fixtures, consume an
 existing pack or create new bindings using `Writer` in `pack.py`.
+
+The wall baker takes opaque elevations from the published Reimagined v5
+ZIPs under `assets/resource`. It fits `mountain-sect` 406 to dressed stone
+and `palace-estate` 240 to wooden lattice bays. `mountain-cave` 48 and 49
+supply cliff faces and caps. The separate biome export uses 50 for the
+heated wall. Only the color samples transfer. Dragon supplies the original
+bank, picture ID, cutout, pivot and wall direction. At a turn the two runs
+meet at the same course height. The underground vault uses its original
+top-connected ceiling color to separate the lid from the vertical wall.
 
 ```powershell
 python -B -m tools.hd bake build/original-ids --kits path/to/kys-reimagined

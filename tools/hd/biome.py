@@ -37,6 +37,13 @@ class Kits:
         # pivots with up to 2 pixels of transparent leading padding.
         return registered(im, x*2-4, y*2-4)
 
+    def face(self, kit, sid, size):
+        """An unprojected elevation. Never reuse a donor's footprint as a mask."""
+        image = self.raw(kit,sid)
+        if image.size!=size or image.getchannel("A").getextrema()!=(255,255):
+            raise ValueError(f"Unexpected wall face in {kit} {sid}")
+        return np.asarray(image.convert("RGB"),np.float32)
+
     def swatch(self, kit, start, period=4):
         """Unproject a whole run of painted 2:1 diamonds into map space."""
         n = 96

@@ -31,6 +31,7 @@ public:
     // Exploration retains input received between movement ticks. Presentation
     // delays deliberately discard it so it cannot dismiss a subsequent modal.
     UiTask<void> waitForInput(std::chrono::milliseconds duration);
+    UiTask<void> waitWhileIdle(std::chrono::milliseconds duration);
     void setEventType(uint32_t type) { event_.type = type; }
     void setKey(SDL_Keycode key) { event_.key.key = key; }
     void setButton(uint8_t button) { event_.button.button = button; }
@@ -60,7 +61,8 @@ private:
     AudioPlayer& audio;
     std::function<UiTask<void>()> quitHandler;
     UiTask<void> confirmQuit();
-    UiTask<void> waitUntil(std::chrono::steady_clock::time_point deadline, bool retainInput);
+    enum class Wait { Presentation, Movement, Idle };
+    UiTask<void> waitUntil(std::chrono::steady_clock::time_point deadline, Wait mode);
     bool quitRequested = false;
     std::deque<UiLoop::Event> pendingInput;
     std::string inputText;

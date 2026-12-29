@@ -91,17 +91,22 @@ UiTask<void> GuiInput::delay(std::chrono::milliseconds duration)
 {
     const auto deadline = std::chrono::steady_clock::now() + duration;
     co_await ui.nextFrame();
-    co_await waitUntil(deadline, false);
+    co_await waitUntil(deadline, Wait::Presentation);
 }
 
 UiTask<void> GuiInput::waitForInput(std::chrono::milliseconds duration)
 {
     // Zero-speed ticks use a frame interval instead of a scheduling-only wait.
     if (duration <= std::chrono::milliseconds::zero()) duration = UiLoop::frameInterval;
-    co_await waitUntil(std::chrono::steady_clock::now() + duration, true);
+    co_await waitUntil(std::chrono::steady_clock::now() + duration, Wait::Movement);
 }
 
-UiTask<void> GuiInput::waitUntil(std::chrono::steady_clock::time_point deadline, bool retainInput)
+UiTask<void> GuiInput::waitWhileIdle(std::chrono::milliseconds duration)
+{
+    co_await waitUntil(std::chrono::steady_clock::now() + duration, Wait::Idle);
+}
+
+UiTask<void> GuiInput::waitUntil(std::chrono::steady_clock::time_point deadline, Wait mode)
 {
     for (;;)
     {
@@ -109,8 +114,17 @@ UiTask<void> GuiInput::waitUntil(std::chrono::steady_clock::time_point deadline,
         const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
         if (remaining <= std::chrono::milliseconds::zero()) co_return;
         auto event = co_await ui.nextEvent(remaining);
-        if (retainInput && event && !quitRequested && pendingInput.size() < 128)
+        if (mode != Wait::Presentation && event && !quitRequested && pendingInput.size() < 128)
+        {
             pendingInput.push_back(std::move(*event));
+            // A first step or click should not wait for the idle repaint.
+            // Keep held movement paced by its normal walking deadline.
+            const auto& e = pendingInput.back().value;
+            if (mode == Wait::Idle && ((e.type == SDL_EVENT_KEY_DOWN &&
+                translateUiAction(e).kind == UiActionKind::Navigate) ||
+                (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT)))
+                co_return;
+        }
     }
 }
 
@@ -137,8 +151,9 @@ void GuiInput::getMapPositionFromScreen(int& x, int& y, float px, float py, int 
 
 void GuiInput::getMapPositionFromPoint(int& x, int& y, float px, float py, int x0, int y0, int yp)
 {
-    int x1 = (int)(px + 0.5f);
-    int y1 = (int)(py + 0.5f);
+    const auto pan = render.cameraShift();
+    int x1 = (int)(px + 0.5f) - pan.x;
+    int y1 = (int)(py + 0.5f) - pan.y;
     x = (-x1 + preferences.centerX + 2 * (y1 + yp) - 2 * preferences.centerY + 18) / 36 + x0;
     y = (x1 - preferences.centerX + 2 * (y1 + yp) - 2 * preferences.centerY + 18) / 36 + y0;
 }

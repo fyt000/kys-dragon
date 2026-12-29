@@ -406,7 +406,9 @@ void TileBatch::flush(float sx, float sy)
     }
     else
     {
-        if (sx==sy && (sx==3.f || sx==2.4f || sx==3.2f || sx==1.6f))
+        // 3840 x 2160 scales the 800 x 450 viewport by 24/5. The same
+        // five tap phases apply when upscaling the 4x artwork.
+        if (sx==sy && (sx==3.f || sx==2.4f || sx==3.2f || sx==1.6f || sx==4.8f))
         {
             if (!cache) cache=std::make_unique<Cache>();
             cache->prepare(tiles,sx);

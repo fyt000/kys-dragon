@@ -267,8 +267,8 @@ class ReplayTests(unittest.TestCase):
     def test_world_backdrop_and_battle_isolation(self):
         with_kit, plain = self.root/"weather", self.root/"plain"
         opts = ["--steps", "6,11", "--size", "1600x900"]
-        baseline, _ = self.invoke("--capture", plain, *opts, commands=self.actions)
-        weather, _ = self.invoke("--capture", with_kit, *opts, "--biomes", BIOMES,
+        baseline, _ = self.invoke("--capture", plain, *opts, "--no-biomes", commands=self.actions)
+        weather, _ = self.invoke("--capture", with_kit, *opts, "--biomes", BIOMES, "--no-battle-biomes",
                                  "--ambient-frames", "2", "--interval-ms", "86400000",
                                  "--at-ms", "333", "--light", "cycle", commands=self.actions)
         self.assertEqual(baseline, weather)
@@ -278,15 +278,85 @@ class ReplayTests(unittest.TestCase):
         frames = list(map(json.loads, (with_kit/"frames.jsonl").read_text().splitlines()))
         self.assertEqual(len(frames), 3)
         self.assertNotIn("environment", frames[-1])
-        for args in (["--classic", "--biomes", BIOMES], ["--light", "night"],
-                     ["--weather", "sun"], ["--ambient-frames", "3"],
-                     ["--biomes", BIOMES, "--at-ms", "-1"]):
-            self.invoke("--capture", self.root/"bad-options", *args, expected=1)
+        for i,args in enumerate((["--classic", "--biomes", BIOMES], ["--no-biomes", "--light", "night"],
+                                 ["--weather", "sun"], ["--no-biomes", "--ambient-frames", "3"],
+                                 ["--biomes", BIOMES, "--at-ms", "-1"])):
+            self.invoke("--capture",self.root/f"bad-{i}",*args,commands=self.actions[:3],expected=1)
+
+    @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
+                         and (GAME/"biomes/biome.json").is_file(), "Install Dragon terrain and biomes")
+    def test_installed_kit_covers_all_maps_and_defaults_to_the_replay_clock(self):
+        opts = ["--steps","3,6,11","--size","640x360"]
+        for tag,flags in (("auto",[]),("explicit",["--biomes",GAME/"biomes","--battle-biomes","--at-ms","0"]),
+                          ("plain",["--no-biomes"]),("classic",["--classic"])):
+            folder = self.root/tag
+            self.invoke("--capture",folder,*opts,*flags,commands=self.actions)
+            rows = list(map(json.loads,(folder/"frames.jsonl").read_text().splitlines()))
+            self.assertEqual([r["location"] for r in rows],[1,0,2])
+            for r in rows:
+                if tag in ("plain","classic"):
+                    self.assertNotIn("environment",r)
+                else:
+                    self.assertEqual(r["environment"]["timeMs"],0)
+                    self.assertEqual(r["environment"]["light"],"golden")
+                if tag=="explicit" or tag=="plain":
+                    same = (folder/r["file"]).read_bytes()==(self.root/"auto"/r["file"]).read_bytes()
+                    self.assertEqual(same,tag=="explicit",r["file"])
+        self.assertEqual((self.root/"auto/frames.jsonl").read_bytes(),(self.root/"explicit/frames.jsonl").read_bytes())
+        self.invoke("--capture",self.root/"night",*opts,"--light","night","--ambient-frames","2",
+                    "--interval-ms","70",commands=self.actions)
+        frames = list(map(json.loads,(self.root/"night/frames.jsonl").read_text().splitlines()))
+        self.assertEqual([r["environment"]["timeMs"] for r in frames],[0,70]*3)
+        self.assertTrue(all(r["environment"]["light"]=="night" for r in frames))
+
+    @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file(), "Desktop rendering required")
+    def test_filtered_map_cameras_are_read_only(self):
+        expected,_ = self.invoke(commands=self.actions[:6])
+        opts = ["--steps","3,6","--size","640x360","--scene-views=65,16,16","--battle-views=28,0"]
+        for tag,flags in (("auto",[]),("plain",["--no-biomes"])):
+            folder = self.root/tag
+            result,_ = self.invoke("--capture",folder,*opts,*flags,commands=self.actions[:6])
+            self.assertEqual(result,expected)
+            frames = list(map(json.loads,(folder/"frames.jsonl").read_text().splitlines()))
+            self.assertEqual([r["file"] for r in frames],[
+                "0003.png","0003-scene-016.png","0003-scene-065.png",
+                "0003-battle-000.png","0003-battle-028.png","0006.png"])
+            self.assertEqual({r["rng"] for r in frames[:-1]},{expected[2]["state"]["rng_state"]})
+            cameras = [r.get("sceneView",r.get("battleView")) for r in frames[1:-1]]
+            self.assertEqual([c["id"] for c in cameras],[16,65,0,28])
+            if tag=="auto":
+                baseline = cameras
+            else:
+                self.assertEqual(cameras,baseline)
+                self.assertTrue(all("environment" not in r for r in frames))
+        for i,option in enumerate(("--scene-views=","--scene-views=16,","--battle-views=-1",
+                                   "--battle-views=0,a","--scene-views=106","--battle-views=33")):
+            with self.subTest(option=option):
+                self.invoke("--capture",self.root/f"bad-{i}","--steps","3","--size","640x360",
+                            option,commands=self.actions[:3],expected=1)
+
+    @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
+                         and (GAME/"biomes/interiors.json").is_file(), "Install Dragon terrain and interiors")
+    def test_cave_cutaways_keep_their_corners_in_plain_hd(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Install Pillow to check native cave pixels")
+        for tag,flags in (("plain",["--no-biomes"]),("lit",[]),("lighting",["--no-details"])):
+            folder=self.root/tag
+            self.invoke("--capture",folder,"--steps","3","--size","960x540","--scene-views=13",
+                        "--battle-views=28",*flags,commands=self.actions[:3])
+            for camera,corner in (("scene-013",(0,0,135,76)),("battle-028",(0,440,180,540))):
+                with Image.open(folder/f"0003-{camera}.png") as frame:
+                    rgb=frame.convert("RGB")
+                    self.assertIsNone(rgb.crop(corner).getbbox(),(camera,tag))
+                    self.assertIsNotNone(rgb.crop((340,185,620,350)).getbbox(),(camera,tag))
 
     @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file(), "Desktop rendering required")
     def test_incompatible_capture_options(self):
         for i,args in enumerate((["--classic","--fighters","missing"],["--vfx","--motion"],
-                                 ["--fighters","a","--fighters","b"],["--battle-biomes"],
+                                 ["--fighters","a","--fighters","b"],["--no-biomes","--biomes","folder"],
+                                 ["--battle-biomes","--no-battle-biomes"],["--biomes","--light","cycle"],
                                  ["--benchmark-route","--motion"],["--benchmark-route","--battle-views"],
                                  ["--classic","--vfx-extras"])):
             self.invoke("--capture",self.root/str(i),*args,commands=self.actions[:1],expected=1)
@@ -329,12 +399,12 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual([r["step"] for r in timed],[8,9,10])
         self.assertTrue(all(r["drawMs"]>=0 for r in timed))
         sweeps = []
-        for name,opts in (("base",[]),("biomes",["--biomes",BIOMES,"--battle-biomes","--light","night"])):
+        for name,opts in (("base",["--no-biomes"]),("biomes",["--biomes",BIOMES,"--light","night"])):
             root = self.root/name
             self.invoke("--steps","11","--size","640x360","--capture",root,"--battle-views",*opts,commands=self.actions)
             rows = list(map(json.loads,(root/"frames.jsonl").read_text().splitlines()))
             self.assertEqual(len(rows),34)
-            self.assertTrue(all(("environment" in r)==bool(opts) for r in rows))
+            self.assertTrue(all(("environment" in r)==(name=="biomes") for r in rows))
             views = [r["battleView"] for r in rows[1:]]
             self.assertEqual([v["id"] for v in views],list(range(33)))
             sweeps.append(views)

@@ -19,11 +19,16 @@ public:
     void rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed);
     void sprite(SpriteDraw draw, SDL_Surface* target);
     void environment(Environment& effect);
+    void world(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination);
     void glyph(TTF_Font* font, const char* text, int x, int y, SDL_Color color);
     void clear(SDL_Surface* target);
     void shutdown();
     void execute(SDL_Surface* target);
     bool present(SDL_Renderer* renderer);
+    bool holdFrame();
+    bool repeatFrame(SDL_Renderer* renderer);
+    void blendHeldFrame(SDL_Renderer* renderer, Uint8 opacity);
+    void releaseFrame();
     size_t commandCount() const;
     void setScaleMode(SDL_ScaleMode mode);
 

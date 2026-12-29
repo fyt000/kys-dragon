@@ -33,6 +33,25 @@ static int positive(std::string_view value)
     return n;
 }
 
+static void viewIds(std::string_view option, std::set<int>& ids)
+{
+    const auto equal=option.find('=');
+    if (equal==option.npos) return;
+    auto list=option.substr(equal+1);
+    for (;;)
+    {
+        const auto comma=list.find(',');
+        auto value=list.substr(0,comma);
+        int id{};
+        const auto [end,error]=std::from_chars(value.data(),value.data()+value.size(),id);
+        if (error!=std::errc{} || end!=value.data()+value.size() || id<0)
+            throw std::runtime_error("Expected a comma-separated list of nonnegative map IDs");
+        ids.insert(id);
+        if (comma==list.npos) break;
+        list.remove_prefix(comma+1);
+    }
+}
+
 // Pick a populated view without invoking any travel, entrance or event code.
 // The camera may be over an obstacle. There is deliberately no extra actor.
 static SceneImage sceneView(const CampaignData& campaign, int scene)
@@ -122,7 +141,7 @@ class NativeCapture final : public CommandObserver
 {
 public:
     fs::path output;
-    std::set<int> steps;
+    std::set<int> steps, sceneIds, battleIds;
     int width = 1600, height = 900;
     bool motion = false, playback = false, bmp = false;
     bool itemSheets = false, portraitSheets = false, sceneViews = false, battleViews = false, route = false;
@@ -162,14 +181,12 @@ public:
             report.open(output / "frames.jsonl", std::ios::binary);
             if (!report) throw std::runtime_error("Cannot create capture index");
         }
-        auto sky = environment;
-        if (!sky.directory.empty()) sky.fixedTime = sky.fixedTime.value_or(0);
         if (!gui)
         {
             gui = std::make_unique<GuiSession>(game);
             if (playback) gui->input.tasks().setFrameHandler({});
             gui->setArtwork(artwork, combat);
-            gui->setEnvironment(sky);
+            gui->setEnvironment(environment);
             gui->preferences.resolutionX = width;
             gui->preferences.resolutionY = height;
             gui->menus.readFiles();
@@ -181,6 +198,16 @@ public:
             if (!surface) throw std::runtime_error(SDL_GetError());
         }
         auto& renderer = gui->render;
+        // readFiles mounts the same game-local kit as the desktop. Freeze
+        // its clock before the first draw, including after a route step.
+        auto sky = gui->preferences.environment;
+        if (!sky.directory.empty())
+        {
+            sky.fixedTime = environment.fixedTime.value_or(0);
+            gui->setEnvironment(sky);
+            renderer.updateEnvironment();
+        }
+        else if (ambientFrames > 1) throw std::runtime_error("Ambient frames require a biome kit");
         std::srand(step); // Presentation-only flashes use visualRandom().
         std::string timing;
         auto capture = [&](const std::string& suffix, const SceneImage* scene = nullptr,
@@ -212,7 +239,7 @@ public:
             const bool gameplay=suffix.empty() || suffix.starts_with("-ambient");
             const bool combat=playback || battle || (gameplay && state.control.location==2) ||
                               suffix.contains("-fight-") || suffix.contains("-eft");
-            if (!sky.directory.empty() && (scene || (combat && sky.battles) ||
+            if (!sky.directory.empty() && (scene || (combat && sky.battles()) ||
                 (gameplay && (state.control.location==0 || state.control.location==1))))
                 report << std::format(",\"environment\":{{\"timeMs\":{},\"weather\":\"{}\",\"light\":\"{}\",\"reflections\":{},\"details\":{}}}",
                                       *sky.fixedTime,weatherName(renderer.currentWeather()),sunlightName(sky.light),sky.reflections,sky.details);
@@ -240,7 +267,7 @@ public:
                 int frame = 0;
                 gui->recordBattleFrame = [&](int delay) {
                     if (delay <= 0) delay = static_cast<int>(UiLoop::frameInterval.count());
-                    if (!sky.directory.empty() && sky.battles)
+                    if (sky.battles())
                     {
                         sky.fixedTime = (environment.fixedTime.value_or(0) + elapsedMs) % 86400000;
                         gui->setEnvironment(sky);
@@ -349,7 +376,7 @@ public:
                 }
                 if (!timings) throw std::runtime_error("Cannot write capture timings");
             }
-            for (int n=1; (state.control.location!=2 || sky.battles) && n<ambientFrames; ++n)
+            for (int n=1; (state.control.location!=2 || sky.battles()) && n<ambientFrames; ++n)
             {
                 sky.fixedTime = (*sky.fixedTime + interval) % 86400000;
                 gui->setEnvironment(sky);
@@ -359,11 +386,14 @@ public:
         }
         if (sceneViews && state.control.campaignStarted)
         {
+            if (!sceneIds.empty() && *sceneIds.rbegin()>=state.campaign.sceneAmount)
+                throw std::runtime_error("Scene view ID outside the active campaign");
             sky.fixedTime = environment.fixedTime.value_or(0);
             gui->setEnvironment(sky);
             renderer.updateEnvironment();
             for (int id=0; id<state.campaign.sceneAmount; ++id)
             {
+                if (!sceneIds.empty() && !sceneIds.contains(id)) continue;
                 const auto image=sceneView(state.campaign,id);
                 auto layer=renderer.background([&] { renderer.drawSceneView(image); });
                 capture(std::format("-scene-{:03}",id),&image);
@@ -377,9 +407,12 @@ public:
             renderer.updateEnvironment();
             if (view.content.battleFieldOffsets.empty())
                 throw std::runtime_error("No battle layouts to capture");
+            if (!battleIds.empty() && size_t(*battleIds.rbegin())>=view.content.battleFieldOffsets.size())
+                throw std::runtime_error("Battle view ID outside the active layouts");
             renderer.invalidateMap();
             for (int id=0; id<int(view.content.battleFieldOffsets.size()); ++id)
             {
+                if (!battleIds.empty() && !battleIds.contains(id)) continue;
                 const auto image=battleView(view.content,id);
                 auto layer=renderer.background([&] {
                     renderer.prepareBattleMap(image);
@@ -543,8 +576,16 @@ int runDesktopCli(int argc, char** argv)
             }
             else if (key == "--item-sheets") observer.itemSheets = options = true;
             else if (key == "--portrait-sheets") observer.portraitSheets = options = true;
-            else if (key == "--scene-views") observer.sceneViews = options = true;
-            else if (key == "--battle-views") observer.battleViews = options = true;
+            else if (key == "--scene-views" || key.starts_with("--scene-views="))
+            {
+                viewIds(key,observer.sceneIds);
+                observer.sceneViews = options = true;
+            }
+            else if (key == "--battle-views" || key.starts_with("--battle-views="))
+            {
+                viewIds(key,observer.battleIds);
+                observer.battleViews = options = true;
+            }
             else if (key == "--benchmark-route") observer.route = options = true;
             else if (key == "--benchmark-frames" && i + 1 < argc)
             {
@@ -557,12 +598,11 @@ int runDesktopCli(int argc, char** argv)
                 if (key == "--help")
                     std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion | --battle-playback [--bmp]] [--item-sheets] [--portrait-sheets] [--hd DIRECTORY | --classic] "
                               << CombatArtwork::usage << " " << EnvironmentOptions::usage
-                              << " [--ambient-frames N --interval-ms N] [--scene-views] [--battle-views] [--benchmark-frames N | --benchmark-route]\n";
+                              << " [--ambient-frames N --interval-ms N] [--scene-views[=0,16]] [--battle-views[=0,28]] [--benchmark-frames N | --benchmark-route]\n";
                 argv[kept++] = argv[i];
             }
         }
         if (options && observer.output.empty()) throw std::runtime_error("Capture options require --capture NEW_DIRECTORY");
-        observer.environment.validate();
         observer.combat.validate(observer.artwork);
         if (observer.bmp && !observer.playback)
             throw std::runtime_error("--bmp requires --battle-playback");
@@ -574,9 +614,8 @@ int runDesktopCli(int argc, char** argv)
             throw std::runtime_error("Use --benchmark-route with one gameplay frame per selected step");
         if (observer.artwork && observer.artwork->empty() && !observer.environment.directory.empty())
             throw std::runtime_error("--classic and --biomes cannot be combined");
-        if (observer.ambientFrames > 600 || observer.interval > 86400000 ||
-            (observer.ambientFrames > 1 && observer.environment.directory.empty()))
-            throw std::runtime_error("Use --biomes for 1 to 600 ambient frames, intervals up to 86400000 ms");
+        if (observer.ambientFrames > 600 || observer.interval > 86400000)
+            throw std::runtime_error("Use 1 to 600 ambient frames, intervals up to 86400000 ms");
         if (!observer.output.empty() && fs::exists(observer.output))
             throw std::runtime_error("--capture needs a new output directory");
         return runCommands(CommandProtocol::Cli, kept, argv, observer.output.empty() ? nullptr : &observer);

@@ -2,6 +2,8 @@
 #include "kys_environment.h"
 #include "kys_hd_pack.h"
 #include "kys_presenter.h"
+#include "kys_world.h"
+#include "kys_content.h"
 #include <SDL3_image/SDL_image.h>
 #include <algorithm>
 #include <array>
@@ -99,7 +101,12 @@ struct Kit
             {"id":15,"kind":11,"source":15,"flat":true}])";
         const std::string scene=records.substr(0,records.size()-1)+R"(,
             {"id":10,"kind":11,"source":10,"radius":30,"power":118},
-            {"id":11,"kind":11,"source":11,"radius":30,"sconce":true}])";
+            {"id":11,"kind":11,"source":11,"radius":30,"sconce":true},
+            {"id":0,"kind":0,"source":0},{"id":16,"kind":8,"source":16},
+            {"id":17,"kind":8,"source":17},{"id":18,"kind":7,"source":18},
+            {"id":19,"kind":8,"source":19},
+            {"id":20,"kind":9,"source":20,"window":true},
+            {"id":21,"kind":9,"source":21,"window":true}])";
         manifest=R"({"version":1,"tile":[36,18],"lotusPivot":[19,25],"materials":["none","grass","sand",
           "snow","water","soil","paving","floor","cave","wall","tree","object","person","rock","road","lily"],
           "rims":[)"+codes+R"(],"world":)"+world+R"(,"scene":)"+scene+"}";
@@ -165,6 +172,31 @@ void parser()
     }
     int i=0;
     rejects([&] { options.parse(i,1,argv.data()); });
+}
+
+void discovery(const Kit& kit)
+{
+    EnvironmentOptions options;
+    const auto game=kit.root.string();
+    options.discover(game,true);
+    require(options.directory.empty() && !options.battles(),"A game without a kit must still load");
+    const auto installed=kit.root/"biomes";
+    fs::create_directory(installed);
+    std::ofstream(installed/"biome.json")<<kit.manifest;
+    options.discover(game,false);
+    require(options.directory.empty(),"Classic and missing base packs must bypass a staged kit");
+    options.discover(game,true);
+    require(options.battles() && fs::path(options.directory)==installed,"Installed kit covers battles");
+    options.battleLighting=false;
+    require(!options.battles(),"Battle opt-out");
+    options=kit.options;
+    options.discover(game,true);
+    require(options.directory==game && options.battles(),"Explicit kit takes priority");
+    rejects([&]{ options.discover(game,false); });
+    options={};
+    options.enabled=false;
+    options.discover(game,true);
+    require(options.directory.empty(),"Plain HD must bypass a staged kit");
 }
 
 void invalidKits(Kit& kit)
@@ -237,6 +269,132 @@ void reflectionsAndTime(Kit& kit)
     options.enabled=false;
     env.setOptions(options);
     require(paint(env)==std::vector<uint32_t>(160*90,base),"Switching the layer off changes no pixels");
+}
+
+void scrollingWater(Kit& kit)
+{
+    auto waves=image(512,512,base);
+    for (int y=0; y<512; ++y)
+        for (int x=0; x<512; ++x)
+            pixel(waves.get(),x,y)=0xff000000u+((x*13+y*19)%144+65)*256;
+    kit.save("waves",waves);
+    auto options=kit.options;
+    options.weather=Weather::Clear;
+    options.light=Sunlight::Night;
+    Environment page, patch;
+    page.open(options);
+    patch.shareKit(page);
+    const SDL_Rect canvas{-112,290,144,94}, view{-80,315,80,45}, area{-71,320,50,30};
+    Picture sea(1,0,0,144,94);
+    auto paintArea=[&](Environment& env,SDL_Rect bounds) {
+        env.beginWorldArea(bounds,options);
+        sea.draw.x=canvas.x-bounds.x;
+        sea.draw.y=canvas.y-bounds.y;
+        env.place(sea.draw);
+        env.endWorld();
+        auto out=image(bounds.w*2,bounds.h*2,base);
+        require(env.shadeWorld(out.get(),2,view,canvas,options)==options.weather,"Explicit world weather");
+        return pixels(out.get());
+    };
+    const auto original=paintArea(page,canvas);
+    auto comparePatch=[&] {
+        const auto full=paintArea(page,canvas), part=paintArea(patch,area);
+        for (int y=0; y<area.h*2; ++y)
+            for (int x=0; x<area.w*2; ++x)
+                require(part[y*area.w*2+x]==full[(y+2*(area.y-canvas.y))*canvas.w*2+x+2*(area.x-canvas.x)],
+                        "A cropped water pass must have the same waves and moon path as its background");
+        return full;
+    };
+    require(comparePatch()==original,"Frozen clock reproduces the world scroll");
+    const auto waveTime=options.fixedTime;
+    options.fixedTime=3100;
+    require(comparePatch()!=original,"Water must move even with clear weather and a stationary camera");
+    options.motionTime=waveTime;
+    require(comparePatch()==original,"A paused map must resume at its visible wave phase");
+    options.motionTime.reset();
+    require(page.reusableWorld(options),"The same terrain can be relit without loading more art");
+    options.light=Sunlight::Day;
+    require(!page.reusableWorld(options),"Changing the sun bearing invalidates the shadow layout");
+    kit.save("waves",image(512,512,0xff758193));
+}
+
+void worldTravel(Kit& kit)
+{
+#ifndef __EMSCRIPTEN__
+    std::ofstream(kit.root/"pack.json")<<R"({"version":1,"logicalTile":[36,18],"banks":{"world":3}})";
+    fs::create_directories(kit.root/"art"/"travel");
+    HdPack art;
+    art.open("",kit.root.string());
+    Picture sea(1,0,0,36,18,base), person(2,0,0,20,32,0xffdc2929), wall(6,0,0,4,36,0xff1e52df);
+    SpriteGroup sprites(3);
+    auto make=[&](int slot,Picture& p,int x,int y) {
+        auto& s=sprites[slot];
+        s.hd=&p.record;
+        s.anchorX=p.record.x=x;
+        s.anchorY=p.record.y=y;
+        s.surface=SDL_CreateSurface(p.record.width/2,p.record.height/2,SDL_PIXELFORMAT_ARGB8888);
+        const auto name="art/travel/"+std::to_string(slot);
+        p.record.image=name+".png";
+        kit.save(name,p.draw.hd.image);
+    };
+    make(0,sea,18,9);
+    make(1,person,10,30);
+    make(2,wall,2,36);
+    auto content=std::make_unique<GameContent>();
+    content->building[101][101]=4;
+    auto settings=kit.options;
+    settings.weather=Weather::Clear;
+    Environment env;
+    env.open(settings);
+    Presenter presenter;
+    SurfaceHandle screen;
+    screen=SDL_CreateSurface(512,320,SDL_PIXELFORMAT_ARGB8888);
+    presenter.bindTarget(screen);
+    WorldScroll scroll;
+    auto draw=[&](int x,int y,TPosition shift) {
+        auto surface=image(1024,640,0);
+        require(scroll.draw(*content,sprites,art,env,settings,presenter,x,y,1,shift,512,320,2),"Padded map render");
+        presenter.execute(surface.get());
+        return surface;
+    };
+    auto first=draw(100,100,{});
+    require(scroll.weather()==Weather::Clear,"Weather is available from the displayed frame");
+    // Blue foreground covers the middle of the red traveller, whose
+    // shoulder is still visible. Replay the entire map for a pixel oracle.
+    auto full=image(1024,640,0);
+    env.beginWorld(512,320,100,100,1);
+    for (const auto& tile : worldPlacements(*content,sprites,100,100,512,320,1,true))
+    {
+        SpriteDraw d;
+        d.sprite=&sprites[tile.b];
+        d.hd=art.sample(*d.sprite,tile.x,tile.y,true);
+        d.x=256+(tile.y-tile.x)*18;
+        d.y=160+(tile.x+tile.y-200)*9;
+        d.clip={0,0,512,320};
+        env.place(d);
+        executeSprite(d,full.get(),2,2);
+    }
+    env.endWorld();
+    env.paint(full.get(),2,2);
+    require(pixels(first.get())==pixels(full.get()),"Cached actor, wall, shadow, and shore must match a full redraw");
+    auto red=[](uint32_t c) { return (c>>16 & 255)>(c&255); };
+    require(red(pixel(first.get(),500,300)) && !red(pixel(first.get(),512,300)),"Foreground depth at the traveller");
+    auto mid=draw(100,101,{9,5});
+    require(red(pixel(mid.get(),512,300)),"The wall must move away from the centered traveller");
+    draw(100,104,{}); // Schedule another page while the old one still covers the viewport.
+    auto reverse=draw(100,96,{});
+    auto returned=draw(100,100,{});
+    require(pixels(returned.get())==pixels(first.get()),"Returning across a pending page must restore the full scene");
+    scroll.reset();
+    auto reference=draw(100,96,{});
+    require(pixels(reference.get())==pixels(reverse.get()),"A direction reversal cannot reveal a clipped page");
+    draw(100,100,{});
+    draw(80,90,{});   // A jump must never display the pending page.
+    scroll.reset();
+    sprites[0].hd=nullptr;
+    require(!scroll.draw(*content,sprites,art,env,settings,presenter,100,100,1,{},512,320,2),
+            "A missing replacement must use the ordinary fallback renderer");
+#endif
 }
 
 void ownership(Kit& kit)
@@ -443,6 +601,141 @@ void wallLighting(Kit& kit)
     require(candles[front]==dark[front],"An opaque foreground wall must block an interior flame");
     require(mounted[front]!=dark[front],"Mounted torch must illuminate adjoining wall pieces");
 }
+
+void interiors(Kit& kit)
+{
+    Environment env;
+    auto options=kit.options;
+    const auto path=kit.root/"interiors.json";
+    auto manifest=[&](std::string_view list) {
+        std::ofstream(path)<<R"({"version":1,"scene":[)"<<list<<"]}";
+    };
+    manifest(R"({"id":3,"source":3,"finish":"stone"})");
+    rejects([&] { env.open(options); });
+    kit.save("embers",image(512,512,0xff962023));
+    for (const auto* name : {"slate","ochre","crag"}) kit.save(name,image(512,512,0xff454d56));
+    for (std::string_view bad : {
+            R"({"id":16,"source":15,"finish":"slate"})",
+            R"({"id":16,"source":16,"finish":"stone"})",
+            R"({"id":16,"source":16,"finish":"unknown"})",
+            R"({"id":16,"source":16,"finish":"hotRock"})",
+            R"({"id":20,"source":20,"finish":"paper","slope":0})",
+            R"({"id":6,"source":6,"finish":"paper","slope":1})",
+            R"({"id":3,"source":3,"finish":"wood"},{"id":3,"source":3,"finish":"carpet"})"})
+    {
+        manifest(bad);
+        rejects([&] { env.open(options); });
+    }
+    manifest(R"({"id":3,"source":3,"finish":"stone"},
+                {"id":16,"source":16,"finish":"slate"},
+                {"id":17,"source":17,"finish":"slateFace"},
+                {"id":18,"source":18,"finish":"hearth"},
+                {"id":19,"source":19,"finish":"ochre"},
+                {"id":20,"source":20,"finish":"paper","slope":1},
+                {"id":21,"source":21,"finish":"paper","slope":-1})");
+    env.open(options);
+    Picture zero(0,0,0,1,1), room(3,0,0,80,45), slate(16,0,0,88,45), face(17,40,0,40,45),
+            rug(18,0,0,40,45), amber(19,0,0,80,45), left(20,40,10,1,1), right(21,40,10,1,1),
+            black(17,45,0,6,45,0xff000000), partition(6,0,0,1,1);
+    SpriteGroup sprites(22);
+    for (auto* p : {&zero,&room,&slate,&face,&rug,&amber,&left,&right,&partition})
+        sprites[p->record.id].hd=&p->record;
+    int16_t tiles[6][64][64]{};
+    tiles[0][1][1]=32;
+    tiles[0][2][1]=tiles[0][2][2]=36;
+    tiles[1][0][1]=34;
+    auto render=[&](int layer=0,bool battle=false) {
+        env.layout(tiles,sprites,battle);
+        env.beginScene(80,45,0,0);
+        env.place(rug.draw,2,1,layer);
+        env.place(face.draw,0,1,1);
+        env.place(black.draw,0,1,1);
+        env.beginView(0,0);
+        return paint(env);
+    };
+    const auto hot=render();
+    const int center=160*45+40, rim=160*45+85;
+    require(hot==paint(env),"Static clock and occlusion must be deterministic");
+    require(hot==render(0,true),"A matching WMP record must reuse the SMP treatment");
+    require(hot[center]!=render(-1)[center],"An event cannot become a thermal patch");
+    require(hot[160*45+94]==base,"A black ceiling must not catch thermal light");
+    tiles[0][2][3]=6;
+    const auto carpet=render();
+    require(hot[center]!=carpet[center] && hot[rim]!=carpet[rim],"Mixed edge must disable heat on the entire patch");
+    tiles[0][2][3]=0;
+    tiles[4][2][1]=4;
+    require(render()[center]==carpet[center],"An elevated floor cannot become hot rock");
+    require(render(0,true)==hot,"WMP must never read the SMP height layer");
+    tiles[4][2][1]=0;
+    slate.record.source=25;
+    require(render()[center]==carpet[center],"A stale slate record must not start a fire");
+    slate.record.source=16;
+    options.fixedTime=700;
+    env.setOptions(options);
+    require(render()!=hot,"The crust and its spill must respond to presentation time");
+    options.details=false;
+    options.fixedTime=kit.options.fixedTime;
+    env.setOptions(options);
+    require(render()[center]==carpet[center],"Details off must restore the original floor");
+
+    // A square of open cave centered at (32,32) projects to (0,569).
+    // The original map stays fixed as the cached viewport is translated.
+    for (auto& layer : tiles)
+        for (auto& line : layer) std::fill_n(line,64,0);
+    for (int i=29; i<=35; ++i)
+        for (int j=29; j<=35; ++j) tiles[0][i][j]=32;
+    auto chamber=[&](bool exposed,int dx,bool divider=false) {
+        tiles[1][28][32]=exposed ? 34 : 12;
+        env.layout(tiles,sprites);
+        env.beginScene(80+dx,45,-40-dx,547);
+        // The uniform floor fills both cache sizes. Exposing an empty
+        // strip on the left would introduce an unrelated contact shadow.
+        black.draw.x=dx+45;
+        require(!env.place(slate.draw,32,32,0).image,"A real cave floor must survive void clipping");
+        env.place(black.draw,32,32,1);
+        Picture ceiling(17,0,12,88,3,0xff000000);
+        if (divider) env.place(ceiling.draw,32,32,1);
+        env.beginView(dx,0);
+        return paint(env);
+    };
+    const auto closed=chamber(false,0), open=chamber(true,0);
+    require(open!=closed,"A natural cave opening must light the chamber");
+    require(open==chamber(true,8),"A cache translation must not move a cave opening");
+    for (int y=0; y<90; ++y)
+        for (int x=90; x<102; ++x)
+            require(open[y*160+x]==base,"A shaft must not touch the black part of a cliff");
+    const auto divided=chamber(true,0,true), dark=chamber(false,0,true);
+    require(std::equal(divided.begin(),divided.begin()+160*24,dark.begin()),
+            "A hidden shaft must not reappear in a passage beyond the ceiling");
+    require(divided!=dark,"A ceiling beyond the opening must leave the local light intact");
+    options.details=true;
+    env.setOptions(options);
+    require(chamber(true,0)==chamber(true,8),"Texture and motes must stay anchored to the chamber");
+
+    for (auto& line : tiles[0]) std::fill_n(line,64,6);
+    auto project=[&](Picture& panel,bool blocked) {
+        tiles[1][1][1]=int16_t(panel.record.id*2);
+        tiles[1][2][1]=tiles[1][1][2]=blocked ? 12 : 0;
+        env.layout(tiles,sprites);
+        env.beginScene(80,45,-40,8);
+        env.place(room.draw,1,1,0);
+        env.place(panel.draw,1,1,1);
+        env.beginView(0,0);
+        return paint(env);
+    };
+    for (auto* panel : {&left,&right})
+    {
+        const auto open=project(*panel,false), closed=project(*panel,true);
+        int changes=0;
+        for (int n=0; n<int(open.size()); ++n)
+            if (open[n]!=closed[n])
+            {
+                require(panel==&left ? n%160<94 : n%160>=66,"Window cast through the wrong wall plane");
+                ++changes;
+            }
+        require(changes>100,"A partition must block the beam from a registered window");
+    }
+}
 }
 
 int main()
@@ -451,14 +744,18 @@ int main()
     {
         parser();
         Kit kit;
+        discovery(kit);
         invalidKits(kit);
         reflectionsAndTime(kit);
+        scrollingWater(kit);
+        worldTravel(kit);
         ownership(kit);
         detailsAndWorld(kit);
         toggleCachedLotus(kit);
         worldRelief(kit);
         bridgeShadow(kit);
         wallLighting(kit);
+        interiors(kit);
         return 0;
     }
     catch (const std::exception& e)

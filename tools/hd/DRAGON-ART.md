@@ -43,6 +43,18 @@ See [combat setup](COMBAT.md) for build requirements, R repair and playback.
 The game reads the native pack. A mod can load the independently
 registered, [numbered PNGs](NUMBERED.md) directly.
 
+## Wall and cave materials
+
+Dragon revision 420 contains the private lighting study
+`guide-cave-interior.png`, the four material swatches in
+`guide-cavern-fields.png` and their recipe in `guide-cavern-fields.json`.
+The recipe records the ordered native captures, prompts, output hashes
+and five published Reimagined v5 faces by archive, entry and digest.
+The captures are local review files. The study guides the lighting.
+Only the swatches feed the [biome bake](README.md#installed-biome-kit).
+The [baseline bake](README.md#rebuild-from-local-sources) reads its wall
+faces from the published ZIPs. Keep the two working copies separate.
+
 ## Portrait originals
 
 The private `dragon-portraits/` directory at revision 396 stores 22 transparent 2 × 2

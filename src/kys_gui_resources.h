@@ -4,6 +4,7 @@
 #include "kys_presentation_events.h"
 #include "kys_presenter.h"
 #include "kys_hd_pack.h"
+#include "kys_world.h"
 #include <SDL3/SDL.h>
 #include "kys_audio.h"
 #include "kys_resource_handle.h"
@@ -102,6 +103,11 @@ public:
     HdMapCache terrain;
     SpriteGroup mSprites, sSprites, wSprites, eSprites, hSprites, cSprites, titleSprites;
     SpriteGroup fSprites[1000];
+    // Release pending terrain work before its bound sprite groups.
+    WorldScroll world;
+    bool drawingWorld = false, scrolling = false;
+    size_t travelLayer{};
+    std::optional<uint64_t> travelStart;
 
     bool packedNinja = false, looseYouJu = false, packedInnkeeper = false;
     std::vector<std::pair<int, std::string>> progressHeads;

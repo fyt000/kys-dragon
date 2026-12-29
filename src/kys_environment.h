@@ -15,12 +15,18 @@ struct EnvironmentOptions
     std::string directory;
     Weather weather = Weather::Auto;
     Sunlight light = Sunlight::Golden;
-    bool enabled = true, reflections = true, details = true, battles = false;
+    bool enabled = true, reflections = true, details = true;
+    std::optional<bool> battleLighting;
     std::optional<uint64_t> fixedTime;
+    // The scrolling renderer may pause waves and particles while its
+    // map is hidden. Sun position still follows the presentation clock.
+    std::optional<uint64_t> motionTime;
     bool parse(int& index, int argc, char** argv);
+    void discover(const std::string& mod, bool hasBase);
+    bool battles() const { return !directory.empty() && battleLighting.value_or(true); }
     void validate() const;
-    static constexpr const char* usage = "[--biomes DIRECTORY [--weather auto|clear|rain|snow|mist|dust] "
-        "[--light golden|day|night|cycle] [--no-reflections] [--no-details] [--battle-biomes] [--at-ms N]]";
+    static constexpr const char* usage = "[--biomes DIRECTORY | --no-biomes] [--weather auto|clear|rain|snow|mist|dust] "
+        "[--light golden|day|night|cycle] [--no-reflections] [--no-details] [--battle-biomes | --no-battle-biomes] [--at-ms N]";
 };
 
 std::string_view weatherName(Weather weather);
@@ -38,7 +44,13 @@ public:
     bool active() const;
     void invalidate();
     void setOptions(const EnvironmentOptions& options);
-    void beginWorld(int width, int height, int cx, int cy, int actor);
+    void beginWorld(int width, int height, int cx, int cy, int actor, int shiftX=0, int shiftY=0);
+    // The scrolling renderer shares read-only art, with a separate material
+    // grid and raster scratch space for the terrain and traveller passes.
+    void shareKit(const Environment& source);
+    void beginWorldArea(SDL_Rect bounds, const EnvironmentOptions& settings);
+    bool reusableWorld(const EnvironmentOptions& settings) const;
+    Weather shadeWorld(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas, const EnvironmentOptions& settings);
     void paletteChanged();
     SDL_Surface* worldBackdrop(int width, int height) const;
     void endWorld();
@@ -48,7 +60,7 @@ public:
     bool hasScene() const;
     void beginView(int x, int y);
     // A returned replacement affects color only. The original draw still owns depth.
-    HdSample place(const SpriteDraw& draw, int tileX = -1, int tileY = -1, int layer = -1);
+    HdSample place(const HdDraw& draw, int tileX = -1, int tileY = -1, int layer = -1);
     void player(const SpriteDraw& draw);
     void fighter(SpriteDraw& draw);
     void paint(SDL_Surface* target, float sx, float sy);

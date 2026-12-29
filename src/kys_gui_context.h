@@ -61,6 +61,7 @@ private:
     UiTask<void> playIntroduction(std::string text);
     UiTask<void> playExtendedDialogue(const ExtendedDialogueEvent& dialogue);
     UiTask<void> playScreenFade(bool out);
+    UiTask<void> changeMap();
     void selectModeColor(int mode, uint32_t& color1, uint32_t& color2, std::string& str);
     UiTask<void> playItemChange(const ItemChangeEvent& change);
     UiTask<void> playBattleStarted(const BattleStartedEvent& started);

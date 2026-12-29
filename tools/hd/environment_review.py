@@ -71,6 +71,8 @@ def captures(cli, game, kit, work, movies):
                 "--steps", ",".join(map(str, steps)), "--size", "960x540" if scenes else "1600x900"]
         if preset != "original":
             args.extend(["--biomes", kit, "--at-ms", str(time), *flags_for(preset)])
+        else:
+            args.append("--no-biomes")
         if scenes:
             args.append("--scene-views")
         if frames > 1:

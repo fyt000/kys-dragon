@@ -7,30 +7,34 @@ coordinates, original game archives, event scripts or saves in the kit.
 
 ## Play
 
-Extract the kit so that the selected directory contains `biome.json`.
-With the native pack in `work/game/hd`, run from the Dragon repository root.
+Install the native pack in `work/game/hd` and extract the kit beside it
+at `work/game/biomes/biome.json`. The desktop game and native CLI load
+that kit automatically for this mod, including battle maps. If the kit
+is absent, HD art still works. Run from the Dragon repository root.
 
 ```powershell
-./build/Release/kys-dragon.exe --mod work/game --biomes output/biomes
-./build/Release/kys-dragon.exe --mod work/game --biomes output/biomes --light night --weather rain
-./build/Release/kys-dragon.exe --mod work/game --biomes output/biomes --battle-biomes --fighters output/fighters
+./build/Release/kys-dragon.exe --mod work/game
+./build/Release/kys-dragon.exe --mod work/game --light night --weather rain
+./build/Release/kys-dragon.exe --mod work/game --no-biomes
+./build/Release/kys-dragon.exe --mod work/game --biomes output/biomes --fighters output/fighters
 ```
 
-Use `--hd PATH` if the native pack is elsewhere. Omitting `--biomes` leaves
-the normal HD path active. `--classic` selects original game art and cannot
-be combined with the kit. Launch settings apply to desktop and native
-capture. Shortcuts are available only in the running desktop game with a kit.
+Use `--hd PATH` if the native pack is elsewhere. `--biomes PATH` selects
+an explicit kit in place of the installed one. `--no-battle-biomes` keeps
+the layer in exploration only. `--battle-biomes` is still accepted.
+`--classic` bypasses installed art. Environment controls require an active
+kit. Shortcuts are available only in the running desktop game with a kit.
 When exploring the world or a subscene, the selected setting appears briefly
 above the map. Changing individual settings with the layer off keeps them
 ready for the next time you press F6.
 
 | Key | Command option | Effect |
 | --- | --- | --- |
-| F6 | Omit the kit to start without effects | Toggle the entire layer |
+| F6 | `--no-biomes` | Toggle the entire installed layer, or start without loading it from the CLI |
 | F7 | `--weather auto\|clear\|rain\|snow\|mist\|dust` | Cycle weather |
 | F8 | `--light golden\|day\|night\|cycle` | Cycle sun and moon lighting |
-| F9 | `--no-reflections` | Disable reflected scenery, actors, lamplight and polished floors |
-| F10 | `--no-details` | Restore base pond, plant and fixture artwork |
+| F9 | `--no-reflections` | Toggle reflected scenery, actors, lamplight, polished floors and wet cave glints |
+| F10 | `--no-details` | Toggle pond edging, plants, fixtures, rock textures, hot crust and motes. Keep lighting and shelter |
 
 Golden hour and automatic weather are the defaults. Automatic weather
 samples the visible terrain near the camera. More than one fifth snow
@@ -46,9 +50,52 @@ pivots and visible surfaces. Sky color, foam, small glints and precipitation
 remain when reflected objects are switched off. Shelter follows material
 and placement information. It cannot infer every roof or enclosed space in
 a custom map. The layer applies to world and subscene views, before labels
-and UI. With `--battle-biomes` the battle draw order is scenery, environment,
+and UI. The battle draw order is scenery, environment,
 then actors, effects and interface. Calibrated fighters can add floor contacts,
 cast shadows and reflections. The fighter and EFT pictures remain separate.
+
+## Scrolling the world
+
+The desktop world renderer uses the original map IDs, variant coordinates
+and depth keys. For a full HD biome pack it keeps a margin of 108 logical
+pixels horizontally and 54 vertically on each side of the camera. At 4K
+the visible map uses 3200 × 1800 source pixels. SDL filters that image once
+to the window. The smaller 2× level serves windows up to 1600 × 900.
+
+The foreground scrolls the latest finished image. One background job at a
+time lights a second buffer. As the camera moves beyond two steps into the
+six-step margin, the job prepares terrain centered one tile ahead. On a
+reversal the new buffer must cover the entire view before it can replace
+the visible one. Static tiles survive lighting updates.
+On MSVC the background pass uses up to half the hardware threads so
+the traveller and display upload can run concurrently. A large jump, a
+lighting setting change or running past the margin can require a fresh
+frame before travel continues.
+
+The traveller and boat are recomposed with nearby foreground objects
+in the original drawing order. This area uses the same weather, texture
+coordinates and clock as the background. Its extra shoreline samples keep
+foam and shallow-water color continuous. Movement changes the presentation
+between accepted tiles only. Scripted cameras and native CLI captures
+retain exact positions. Base-only, legacy and mixed-palette views keep
+the direct path. CLI route timings include full-resolution CPU drawing
+and exclude SDL display presentation, so measure live movement separately.
+
+On an active kit, waves, shoreline foam and reflections move even while
+the player stands still. F9 removes reflections and keeps water moving.
+F6 disables the whole layer. The numbered tiles themselves are static.
+
+### Map changes
+
+For an ordinary entrance, exit, jump or teleport, the GUI keeps the last
+presented map texture. It draws the destination once, then fades the old
+texture over it using a 200 ms smoothstep curve. Loading time comes before
+the blend clock starts. This avoids a glimpse of the destination followed by
+black. When a cached world view returns, waves and particles resume from
+their last visible phase. The daylight cycle retains its own time.
+A resize or modal dialog ends the transition. Explicit script fades,
+battle fades and title screens follow their own cues. This works with the
+original graphics and with the biome layer turned off.
 
 ## Use the data in another renderer
 
@@ -87,9 +134,49 @@ Material codes in order are `none`, `grass`, `sand`, `snow`, `water`, `soil`,
 interiors from rain and snow. An actor takes shelter from the surface at
 its feet.
 
+## Rooms and caves
+
+An optional `interiors.json` adds finishes to the version 1 manifest.
+An older kit can omit the file. A renderer supporting only `biome.json`
+can ignore the extra files. All placements come from the active layout.
+
+* The object has `version` 1, a `scene` array, an optional `battle` array
+  and an optional boolean `basalt`. Each row contains `id`, `source` and
+  `finish`. Match the same bank and source CRC as the corresponding
+  uniform material in `biome.json`. Window rows also need `slope`. Fail
+  validation on duplicates, wrong materials, stale registrations or
+  missing required fields. Dragon's shared WMP art uses the checked SMP
+  fallback described above.
+* A `floor` can be `stone`, `wood`, `carpet` or `hearth`. Distance to
+  furniture and walls darkens the contact area. Polished stone and wood
+  take reflections. Cloth stays matte. A `wall` flagged as a window can
+  be `paper` or `grille`. Its `slope` of +1 or −1 selects the two 1:2
+  isometric directions. Trace up to six cells inward along +X or +Y
+  respectively. Stop at a partition, missing floor or map edge. Light
+  falls on the floor and bounces onto sheltered objects.
+* A `cave` can have ground finishes `ochre` and `slate` or cliff finishes
+  `ochreFace` and `slateFace`. Use clearance from obstructions across the
+  original layout to space openings. A natural rock face is required.
+  Sealed masonry vaults rely on their lamps. Mask the black ceiling and
+  foreground before projecting light. Keep texture coordinates and light
+  origins fixed to the map when panning. Suppress copied floor beyond the
+  boundary of an enclosed cavern.
+* A `hearth` is ordinary carpet unless a four-connected, level patch
+  touches registered slate and its remaining perimeter contains only
+  slate or registered void. A mixed or unknown neighbor disqualifies the
+  patch. Only real ground cells qualify. Do not promote raised tiles,
+  events or copies made to fill the view. Apply connected ember texture
+  to the patch, then let the glow fade over visible slate. Dragon uses
+  this rule for SMP 587 and 694 without changing either source picture.
+* With this file present, supply four repeating RGB textures at 512 × 512.
+  `embers.png` holds the warm fissures, `slate.png` and `ochre.png` describe
+  damp floors, and `crag.png` supplies wall relief. When `basalt` is true,
+  include `basalt.png` at 512 × 208. Its four bays wrap horizontally.
+  Place the warm bottom row nearest the hot edge.
+
 ## Image fields
 
-The twelve continuous textures wrap on both axes at 512 × 512. Anchor
+The twelve base textures wrap on both axes at 512 × 512. Anchor
 them to projected map coordinates, before camera translation. Vary offset
 and time independently for moving fields.
 
@@ -166,9 +253,10 @@ A route is a sequence of actual game commands. For repeatable capture the
 presentation clock defaults to zero, independent of the machine clock.
 
 ```powershell
-./build/Release/kys_cli.exe --mod work/game --run examples/village.jsonl --capture tmp/pond-rain --steps 14 --size 1600x900 --biomes output/biomes --light night --weather rain --at-ms 2300 --ambient-frames 125 --interval-ms 40
-./build/Release/kys_cli.exe --mod work/game --run examples/village.jsonl --capture tmp/scene-tour --steps 3 --size 960x540 --biomes output/biomes --scene-views
-./build/Release/kys_cli.exe --mod work/game --run examples/world.jsonl --capture tmp/timings --steps 33,50 --biomes output/biomes --benchmark-frames 20
+./build/Release/kys_cli.exe --mod work/game --run examples/village.jsonl --capture tmp/pond-rain --steps 14 --size 1600x900 --light night --weather rain --at-ms 2300 --ambient-frames 125 --interval-ms 40
+./build/Release/kys_cli.exe --mod work/game --run examples/village.jsonl --capture tmp/scene-tour --steps 3 --size 960x540 --scene-views
+./build/Release/kys_cli.exe --mod work/game --run examples/village.jsonl --capture tmp/interiors --steps 3 --scene-views=1,14,16,65,72 --battle-views=28 --at-ms 2100
+./build/Release/kys_cli.exe --mod work/game --run examples/world.jsonl --capture tmp/timings --steps 33,50 --benchmark-frames 20
 ```
 
 * `--ambient-frames` counts the initial PNG and up to 599 following frames.
@@ -182,6 +270,11 @@ presentation clock defaults to zero, independent of the machine clock.
 * `--battle-views` captures a read-only camera per WMP layout and records
   `battleView.depthCrc`. Compare HD with and without battle lighting at
   the same resolution. The source guide `tools/hd/COMBAT.md` covers the gallery.
+* Append `=ID,ID` to either view option to select zero-based IDs. Use
+  WMP layout IDs for battle views. For instance, battle 151 uses layout 28.
+  The CLI captures each selected camera once in numeric order. Repeat the
+  command with `--no-biomes` in a fresh directory to check the HD baseline.
+  Omit environment controls such as `--at-ms` for that baseline run.
 * `--benchmark-route` keeps a renderer alive while walking a route and writes
   `drawMs` in each `frames.jsonl` row. Use this mode alone, without camera
   sweeps, motion or the repeated-frame benchmark. For example, use

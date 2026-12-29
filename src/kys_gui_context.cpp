@@ -43,7 +43,7 @@ void GuiSession::frame()
     const int location = view.state.control.location;
     // Decorative time keeps moving while gameplay waits in a modal. Scripted
     // backgrounds own their snapshots and must retain control of their frames.
-    if ((location == 0 || location == 1 || (location==2 && preferences.environment.battles)) && !display.background)
+    if ((location == 0 || location == 1 || (location==2 && preferences.environment.battles())) && !display.background)
     {
         if (location!=2 && now >= nextPalette)
         {
@@ -163,7 +163,13 @@ UiTask<void> GuiSession::start()
                 if (co_await menus.menuLoadAtBeginning() >= 0)
                 {
                     titleLayer.hide();
-                    if (view.state.control.location == 1) co_await exploration.walkInScene();
+                    if (view.state.control.location == 1)
+                    {
+                        // Restoring a save refreshes the map without running
+                        // the scene entry script or emitting SceneEnteredEvent.
+                        co_await exploration.showSceneName(view.state.exploration.currentScene);
+                        co_await exploration.walkInScene();
+                    }
                     co_await exploration.walk();
                 }
                 break;
@@ -301,6 +307,17 @@ UiTask<void> GuiSession::playScreenFade(bool out)
 {
     co_await fade(out);
     co_return;
+}
+
+UiTask<void> GuiSession::changeMap()
+{
+    // The temporary layer owns the transition. A new modal or a resize
+    // can interrupt it. Allow a bounded wait if the window stops drawing.
+    auto transition=render.layer([] {});
+    if (!render.beginMapTransition()) co_return;
+    for (int i=0; i<24 && render.mapTransitionActive(); ++i)
+        co_await input.tasks().nextFrame();
+    render.endMapTransition();
 }
 
 UiTask<void> GuiSession::fade(bool out)
@@ -732,7 +749,11 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
                 }
             }
             else if constexpr (std::is_same_v<T, ItemChangeEvent>) co_await playItemChange(cue);
-            else if constexpr (std::is_same_v<T, ScreenFadeEvent>) co_await fade(cue.out);
+            else if constexpr (std::is_same_v<T, ScreenFadeEvent>)
+            {
+                if (cue.travel) co_await changeMap();
+                else co_await fade(cue.out);
+            }
             else if constexpr (std::is_same_v<T, MusicEvent>) audio.playMusic(cue.track, -1);
             else if constexpr (std::is_same_v<T, SoundEvent>) audio.playAttackSound(cue.sound, 0);
             else if constexpr (std::is_same_v<T, DelayEvent>) co_await delay(std::chrono::milliseconds(std::max(0, cue.milliseconds)));
@@ -775,7 +796,7 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
             }
             else if constexpr (std::is_same_v<T, SceneEnteredEvent>)
             {
-                render.initialScene(); render.requestFrame(); co_await exploration.sceneName(cue.scene);
+                render.initialScene(); render.requestFrame(); co_await exploration.showSceneName(cue.scene);
             }
             else if constexpr (std::is_same_v<T, IntroductionEvent>) co_await playIntroduction(cue.text);
             else if constexpr (std::is_same_v<T, BattleMovementEvent>) co_await playBattleMovement(cue);

@@ -19,7 +19,7 @@ static int signof(int x)
                                    0;
 }
 
-UiTask<StepResult> GuiExplorationInput::stepGuiGame(int direction, StepMode mode)
+UiTask<StepResult> GuiExplorationInput::stepGuiGame(int direction, StepMode mode, bool first)
 {
     const int x = view.state.control.location == 0 ? view.state.exploration.worldX : view.state.exploration.sceneX;
     const int y = view.state.control.location == 0 ? view.state.exploration.worldY : view.state.exploration.sceneY;
@@ -28,6 +28,20 @@ UiTask<StepResult> GuiExplorationInput::stepGuiGame(int direction, StepMode mode
     StepResult result{view.state.control.location == 0 ? (x != view.state.exploration.worldX || y != view.state.exploration.worldY) : (x != view.state.exploration.sceneX || y != view.state.exploration.sceneY),
         hasAutomaticWork(view.state) || needsGameInput(view.state), where != view.state.control.location || scene != view.state.exploration.currentScene, outcome};
     animation.sceneIdle = false;
+    if (result.transition || result.event)
+        animation.camera.reset();
+    else if (result.moved && result.outcome.accepted)
+    {
+        const auto& pos = view.state.exploration;
+        if (where == 0)
+            animation.camera.step(pos.worldX-x, pos.worldY-y, 0, preferences.walkSpeed, first);
+        else if (where == 1)
+        {
+            const auto& height = view.state.campaign.sceneTiles[scene][4];
+            animation.camera.step(pos.sceneX-x, pos.sceneY-y, height[pos.sceneX][pos.sceneY]-height[x][y],
+                                  preferences.walkSpeed2, first);
+        }
+    }
     if (result.outcome.accepted) co_await session.driveGuiGameOperation();
     result.transition = result.transition || where != view.state.control.location || scene != view.state.exploration.currentScene;
     co_await session.playGuiGameEvents();
@@ -35,6 +49,7 @@ UiTask<StepResult> GuiExplorationInput::stepGuiGame(int direction, StepMode mode
 }
 UiTask<InteractionReport> GuiExplorationInput::interactGuiGame()
 {
+    animation.camera.reset();
     auto result = owner.interact();
     if (result.outcome.accepted) co_await session.driveGuiGameOperation();
     co_await session.playGuiGameEvents();
@@ -44,7 +59,7 @@ UiTask<InteractionReport> GuiExplorationInput::interactGuiGame()
 
 void GuiExplorationInput::drawCursor()
 {
-    if (hasAutomaticWork(view.state) || needsGameInput(view.state)) return;
+    if (render.mapTransitionActive() || hasAutomaticWork(view.state) || needsGameInput(view.state)) return;
     const bool world = view.state.control.location == 0;
     const int x = world ? view.state.exploration.worldX : view.state.exploration.sceneX;
     const int y = world ? view.state.exploration.worldY : view.state.exploration.sceneY;
@@ -55,7 +70,8 @@ void GuiExplorationInput::drawCursor()
     if (!world && (tileX < 0 || tileX >= 64 || tileY < 0 || tileY >= 64)) return;
     const auto position = render.getPositionOnScreen(tileX, tileY, x, y);
     const int tileHeight = world ? 0 : view.state.campaign.sceneTiles[scene][4][tileX][tileY];
-    render.drawMPic(1, position.x, position.y - tileHeight, 0, 50, 0, 0);
+    const auto pan = render.cameraShift();
+    render.drawMPic(1, position.x + pan.x, position.y + pan.y - tileHeight, 0, 50, 0, 0);
 }
 
 UiTask<void> GuiExplorationInput::walk()
@@ -263,7 +279,7 @@ UiTask<void> GuiExplorationInput::walk()
                     {
                         animation.mainMapStep = 1;
                     }
-                    co_await stepGuiGame(view.state.exploration.worldFacing);
+                    co_await stepGuiGame(view.state.exploration.worldFacing, StepMode::Keyboard, speed == 1);
                 }
                 break;
             }
@@ -345,7 +361,7 @@ UiTask<void> GuiExplorationInput::walk()
             {
                 render.requestFrame();
             }
-            co_await input.waitForInput(std::chrono::milliseconds(40));
+            co_await input.waitWhileIdle(std::chrono::milliseconds(40));
         }
         else
         {
@@ -371,9 +387,10 @@ UiTask<int> GuiExplorationInput::walkInScene()
             drawCursor();
     });
 
+    // SceneEnteredEvent and save restoration have already presented the
+    // entrance. A second caption here would also restart the entrance music.
     render.initialScene();
     render.requestFrame();
-    co_await showSceneName(view.state.exploration.currentScene);
 
     const UiBindings controls{.navigation = UiNavigation::Movement,
         .enter = UiActionKind::Interact, .space = UiActionKind::Interact,
@@ -554,7 +571,7 @@ UiTask<int> GuiExplorationInput::walkInScene()
                 localStillcount = 0;
                 if (speed == 1 || speed >= 5)
                 {
-                    auto step = co_await stepGuiGame(view.state.exploration.sceneFacing);
+                    auto step = co_await stepGuiGame(view.state.exploration.sceneFacing, StepMode::Keyboard, speed == 1);
                     if (step.event || step.transition) walking = speed = 0;
                 }
                 break;
@@ -613,13 +630,16 @@ UiTask<int> GuiExplorationInput::walkInScene()
         input.setKey(0);
         input.setButton(0);
 
+        // Hand control back as soon as the exit fade is done. Waiting for
+        // the next idle scene tick delays the world input loop as well.
+        if (view.state.control.location != 1) break;
         if ((walking | speed) == 0)
         {
             if (preferences.sceneAnimationMode > 0)
             {
                 render.requestFrame();
             }
-            co_await input.waitForInput(std::chrono::milliseconds(40));
+            co_await input.waitWhileIdle(std::chrono::milliseconds(40));
         }
         else
         {
@@ -631,12 +651,6 @@ UiTask<int> GuiExplorationInput::walkInScene()
 }
 
 UiTask<void> GuiExplorationInput::showSceneName(int snum)
-{
-    co_await sceneName(snum);
-    co_return;
-}
-
-UiTask<void> GuiExplorationInput::sceneName(int snum)
 {
     if (snum < 0 || snum >= 201)
     {

@@ -1,6 +1,7 @@
 #include "kys_presenter.h"
 #include "kys_hd_pack.h"
 #include "kys_sprite.h"
+#include "kys_travel_camera.h"
 #include "kys_content_io.h"
 #include "mods/dragon_fighters.h"
 #include "mods/mod.h"
@@ -296,10 +297,87 @@ void replacementPixels()
           "HD occlusion must respect physical clip coordinates and column-major depth");
 }
 
+void transitionTests()
+{
+    auto screen=surface(32,24), output=surface(64,48);
+    RendererHandle renderer;
+    renderer=SDL_CreateSoftwareRenderer(output);
+    check(bool(renderer), "software renderer for travel transitions");
+    Presenter p;
+    p.bindTarget(screen);
+    check(!p.holdFrame() && !p.repeatFrame(renderer), "no stale frame on first draw");
+    auto submit=[&](Uint32 color) {
+        p.fill(screen,nullptr,color);
+        check(p.present(renderer), "upload a new map");
+    };
+    const auto read=[&]() {
+        check(SDL_RenderPresent(renderer), "present map transition");
+        return pixel(output,32,24)&0xffffffu;
+    };
+    submit(0xffff0000);
+    check(read()==0xff0000 && p.holdFrame() && !p.holdFrame(), "hold the last visible scene only once");
+    submit(0xff0000ff);
+    p.blendHeldFrame(renderer,255);
+    check(read()==0xff0000,"destination stays hidden until the first blended frame");
+    unsigned previous=255;
+    for (Uint8 opacity : {248,220,172,128,84,35,8,0})
+    {
+        check(p.repeatFrame(renderer), "reuse the destination without redrawing terrain");
+        p.blendHeldFrame(renderer,opacity);
+        const unsigned color=read(), red=color>>16, blue=color&255;
+        check(red<previous && std::abs(int(red)-opacity)<=2 && red+blue>=252 && !(color&0xff00),
+              "room-to-room transition is monotonic without flashes or dark frames");
+        previous=red;
+    }
+    p.releaseFrame();
+    check(previous==0 && p.holdFrame(),"the next trip uses the new room");
+    auto world=surface(64,48);
+    SDL_FillSurfaceRect(world,nullptr,0xff00ff00);
+    p.world(world,{0,0,64,48},world,{0,0,4,4},{0,0,4,4});
+    check(p.present(renderer),"world map destination");
+    p.blendHeldFrame(renderer,255);
+    check(read()==0xff,"the scene stays visible over the world");
+    p.releaseFrame();
+    check(p.repeatFrame(renderer) && read()==0xff00 && p.holdFrame(),"world stays visible after release");
+    submit(0xffff0000);
+    p.blendHeldFrame(renderer,255);
+    check(read()==0xff00,"the world stays visible on entering a scene");
+    p.releaseFrame();
+    check(p.repeatFrame(renderer) && read()==0xff0000, "no residual modulation on return");
+    p.shutdown();
+    check(!p.holdFrame(), "shutdown forgets the last frame");
+}
+
+void fadeTests()
+{
+    Presenter presenter;
+    auto screen = surface(202, 81);
+    presenter.bindTarget(screen);
+    auto output = surface(404, 162);
+    const SDL_Rect clip{13, 3, 176, 73};
+    SDL_SetSurfaceClipRect(screen, &clip);
+    for (int opacity : {0, 20, 40, 50, 60, 80, 100})
+    {
+        SDL_FillSurfaceRect(output, nullptr, 0x685379bdu);
+        presenter.rectangle({0, 0, 202, 81}, 0, 0, opacity, false);
+        presenter.execute(output);
+        const unsigned keep = 255 - opacity * 255 / 100;
+        const auto expected = 0xff000000u | ((0x53 * keep / 255) << 16) |
+                              ((0x79 * keep / 255) << 8) | (0xbd * keep / 255);
+        for (int y = 0; y < output->h; ++y)
+            for (int x = 0; x < output->w; ++x)
+            {
+                const bool covered = x >= 26 && x < 378 && y >= 6 && y < 152;
+                check(pixel(output, x, y) == (covered ? expected : 0x685379bdu),
+                      "Black fade must preserve scaling, clipping, opacity and rounding");
+            }
+    }
+}
+
 void tileBatchTests()
 {
     TileBatch batch;
-    for (float scale : {1.6f,2.f,2.4f,3.f,3.2f,4.f,1.71f})
+    for (float scale : {1.6f,2.f,2.4f,3.f,3.2f,4.f,4.8f,1.71f})
     {
         const int density=scale<=2 ? 2 : 4;
         const int w=int(800*scale), h=int(126*scale);
@@ -620,6 +698,26 @@ void dragonFootPivots()
           "Swordsman stance needs a one-based RLE ground point");
 }
 
+void travelCameraTests()
+{
+    TravelCamera c;
+    check(!c.advance(400), "A stationary camera must not request extra frames");
+    c.step(0,1,0,20,false);
+    check(c.advance(500) && c.shift().x==9 && c.shift().y==5, "First presented frame advances half a stride");
+    check(c.advance(516) && c.shift().x==0 && c.shift().y==0, "Camera settles on the exact tile");
+    check(!c.advance(533), "No drift at the end of a stride");
+    c.step(1,0,6,20,true);
+    check(c.advance(600) && c.shift().x<0 && c.shift().x>-18 && c.heightOffset()>0, "Stairs and camera move together");
+    const auto before=c.shift();
+    c.step(-1,0,-6,20,false);
+    check(c.advance(616) && c.shift().x==std::lround((before.x+18)*.5), "Reversing starts at the displayed position");
+    check(c.advance(1000) && !c.shift().x && !c.shift().y && !c.heightOffset(), "A late frame settles all axes");
+    c.step(0,1,0,20,false);
+    c.advance(1016);
+    c.step(4,0,0,20,false);
+    check(!c.advance(1033) && !c.shift().x && !c.shift().y, "Teleports do not scroll through the map");
+}
+
 int main()
 {
     try
@@ -627,7 +725,10 @@ int main()
         pixelTests();
         replacementPixels();
         accentTests();
+        fadeTests();
+        transitionTests();
         tileBatchTests();
+        travelCameraTests();
         packTests();
         dragonHiddenWeapon();
         dragonFootPivots();

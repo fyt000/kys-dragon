@@ -16,6 +16,7 @@ public:
         preferences.combat = std::move(combat);
     }
     void setEnvironment(EnvironmentOptions options) { preferences.environment = std::move(options); }
+    void setWorldZoom(std::optional<WorldZoom> zoom) { preferences.worldZoom = zoom; }
     ~GuiSession() { input.tasks().stop(); }
     void initialize(bool phoneMode = false);
     void start(bool phoneMode);

@@ -3,9 +3,62 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <stdexcept>
+#include <string_view>
 
 namespace kysppc
 {
+enum class WorldZoom { Wide, Standard, Close };
+
+inline constexpr WorldZoom defaultWorldZoom(bool hd)
+{
+    return hd ? WorldZoom::Standard : WorldZoom::Wide;
+}
+
+inline WorldZoom adjustWorldZoom(WorldZoom current, int direction, WorldZoom initial)
+{
+    if (direction == 0) return initial;
+    return WorldZoom(std::clamp(int(current) + direction, int(WorldZoom::Wide), int(WorldZoom::Close)));
+}
+
+inline WorldZoom parseWorldZoom(std::string_view name)
+{
+    if (name=="wide") return WorldZoom::Wide;
+    if (name=="standard") return WorldZoom::Standard;
+    if (name=="close") return WorldZoom::Close;
+    throw std::runtime_error("Use --world-view wide|standard|close");
+}
+
+// Shrink the visible map by 4/5 at each step. Keep the UI, saved tile
+// coordinates and isometric projection in their original units.
+struct WorldView
+{
+    int width, height;
+    TPosition center;
+
+    WorldView(WorldZoom zoom, int centerX, int centerY) : center{centerX,centerY}
+    {
+        const int units=zoom==WorldZoom::Wide ? 25 : zoom==WorldZoom::Standard ? 20 : 16;
+        width=2*(centerX*units/25);
+        height=2*(centerY*units/25);
+    }
+
+    TPosition onScreen(TPosition p) const
+    {
+        return {center.x+int(std::lround((p.x-center.x)*2.*center.x/width)),
+                center.y+int(std::lround((p.y-center.y)*2.*center.y/height))};
+    }
+
+    TPosition tileAt(float px, float py, TPosition pan, int x, int y) const
+    {
+        const double dx=(px-center.x)*width/(2.*center.x)-pan.x;
+        const double dy=(py-center.y)*height/(2.*center.y)-pan.y;
+        // Round both axes symmetrically. Truncating a negative numerator
+        // after adding half a tile selects the neighbour above the player.
+        return {x+int(std::floor((2*dy-dx+18)/36)),y+int(std::floor((2*dy+dx+18)/36))};
+    }
+};
+
 // The simulation has already arrived at the next tile. Shift the terrain
 // back toward the last painted position, leaving the traveller at the pivot.
 // Discrete steps, including reversals, can arrive mid-pan.

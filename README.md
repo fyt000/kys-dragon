@@ -42,14 +42,26 @@ The desktop game and native capture look for `hd/pack.json` in the local
 game directory. Extract an existing native pack beside `resource/`, or pass
 `--hd path/to/pack` to try one without installing it. Use `--classic` to
 force the original art. A missing or mismatched picture falls back to its
-original. The 800 × 450 logical view stays the same at higher resolutions.
+original. The interface, subscenes and battles keep their 800 × 450 logical view.
 The web packager leaves desktop HD files and personal saves out of the bundle.
+
+The HD world map starts at **Standard (1.25×)**, with or without biomes.
+Classic art starts at **Wide (1×)**. Scroll or press `+` / `-` during world
+travel to change the camera distance. Press `0` to restore the default for
+the loaded art. The choice lasts for the session and leaves saves unchanged.
+Both the desktop game and native capture accept `--world-view`.
+
+| Option | Logical map size | Zoom |
+| --- | --- | --- |
+| `--world-view wide` (classic default) | 800 × 450 | 1× |
+| `--world-view standard` (HD default) | 640 × 360 | 1.25× |
+| `--world-view close` | 512 × 288 | 1.56× |
 
 While walking or sailing, the camera pans between adjacent tiles. The
 player stays centered, clicks follow the displayed map and scripts still
 receive whole steps. Desktop HD travel with biomes prepares the next
 lit [world view](tools/hd/BIOMES.md#scrolling-the-world) in the background.
-At 3840 × 2160 the 4× art covers the same area as at 1280 × 720. SDL scales
+At any given zoom, 3840 × 2160 covers the same area as 1280 × 720. SDL scales
 the finished map once. Menus and text retain the display resolution.
 
 At gates and room changes the game keeps the departing view on screen
@@ -183,8 +195,10 @@ and runs without a window or audio device. The default is 1600×900. Choose a
 16:9 size up to 7680×4320. These are gameplay snapshots with a fixed ambient
 clock and clouds disabled. The CLI uses a synchronous redraw at the requested
 resolution and exact tile center. Transient UI menus, fades, camera smoothing
-and intermediate walking steps are outside this capture. Ordinary CLI and MCP
-runs need no artwork.
+and intermediate walking steps are outside this capture. The `worldView`
+field records the logical width and height on world frames. Use
+`--world-view wide` to match the extent of older captures. Ordinary CLI
+and MCP runs need no artwork.
 
 For a silent movie, use `--battle-playback` on the desktop CLI. It records
 timed battle events, including movement, skill captions, effects, damage

@@ -33,8 +33,13 @@ def captured(directory):
         row = json.loads(line)
         if row["location"]!=0:
             continue
-        if (row["width"],row["height"])!=(3200,1800) or "world" not in row:
-            raise ValueError("Use the desktop world capture with --size 3200x1800")
+        # Captures made before world zoom always used the full grid.
+        size = tuple(row.get("worldView", (800,450)))
+        if size not in ((800,450), (640,360), (512,288)) or "world" not in row:
+            raise ValueError("Expected a desktop world capture with a known viewport")
+        width, height = (n*4 for n in size)
+        if (row["width"],row["height"])!=(width,height) or "environment" in row:
+            raise ValueError(f"Use --no-biomes --size {width}x{height} for a 4× comparison at this zoom")
         info = row["world"]
         step = row["step"]
         if type(step)!=int or step<1 or row["file"]!=f"{step:04}.png":
@@ -42,7 +47,7 @@ def captured(directory):
         at = info["x"],info["y"]
         if not label or row["tool"]=="navigate":
             label = ROUTES.get(at,f"Map {at[0]}, {at[1]}")
-        frames.append((step,label,at,info["player"],checked_path(directory,row["file"])))
+        frames.append((step,label,at,info["player"],checked_path(directory,row["file"]),size))
     if not frames:
         raise ValueError("No world frames in the capture index")
     return frames
@@ -51,7 +56,7 @@ def captured(directory):
 def checkpoints():
     # A short local tour when no native CLI recording is available.
     for i,(at,label) in enumerate(ROUTES.items(),1):
-        yield i,label,at,2508,None
+        yield i,label,at,2508,None,(800,450)
 
 
 def compare_native(rgb,path):
@@ -68,8 +73,8 @@ def review(data,world,destination,native,audit_only):
         return {}
     frames = captured(native) if native else list(checkpoints())
     cards = []
-    for step,label,at,actor,path in frames:
-        full = world.render(at,density=4,player=actor).convert("RGB")
+    for step,label,at,actor,path,size in frames:
+        full = world.render(at,size=size,density=4,player=actor).convert("RGB")
         if path:
             compare_native(full,path)
         if audit_only:
@@ -77,7 +82,7 @@ def review(data,world,destination,native,audit_only):
         tag = f"{step:04}"
         hd = full.resize((1600,900),Image.Resampling.LANCZOS)
         hd.save(destination/f"{tag}-hd.png",compress_level=3)
-        old = render(data,"world",at=at,size=(800,450),scale=1,player=actor)
+        old = render(data,"world",at=at,size=size,scale=1,player=actor)
         old.convert("RGB").save(destination/f"{tag}-dos.png",compress_level=3)
         cards.append(f'<figure hidden data-name="{escape(label)}" data-id="{actor}" data-step="{step}" '
                      f'data-x="{at[0]}" data-y="{at[1]}">'
@@ -85,7 +90,7 @@ def review(data,world,destination,native,audit_only):
                      f'<img loading="lazy" class="dos" src="{tag}-dos.png" alt="DOS picture IDs"></figure>')
     if cards:
         template = Path(__file__).with_name("world_review.html").read_text("utf-8")
-        subtitle = (f"{len(frames)} native frames verified at 3200 × 1800"
+        subtitle = (f"{len(frames)} native frames verified at 4× their recorded viewport"
                     if native else "Standalone PNGs on the original grid")
         html = template.replace("{{frames}}","\n".join(cards)).replace("{{subtitle}}",subtitle)
         write_changed(destination/"index.html",html.encode("utf-8"))

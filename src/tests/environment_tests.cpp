@@ -318,6 +318,29 @@ void scrollingWater(Kit& kit)
     kit.save("waves",image(512,512,0xff758193));
 }
 
+void worldDepthTies()
+{
+    auto content=std::make_unique<GameContent>();
+    SpriteGroup sprites(5);
+    for (int id=1; id<=4; ++id)
+    {
+        sprites[id].surface=SDL_CreateSurface(id*36,18,SDL_PIXELFORMAT_ARGB8888);
+        sprites[id].anchorY=17;
+    }
+    // These two objects have the same depth. The distant marker changes
+    // their partition order even when the camera cannot see its pixels.
+    content->building[88][88]=2;
+    content->building[101][100]=4;
+    content->building[102][100]=6;
+    for (int width : {800,640,512})
+    {
+        const auto draws=worldPlacements(*content,sprites,100,100,width,width*9/16,4,false);
+        const size_t start=width==800 ? 1 : 0;
+        require(draws.size()==start+3 && draws[start].b==2 && draws[start+1].b==3 && draws[start+2].b==4,
+                "Culling must preserve the original depth tie order");
+    }
+}
+
 void worldTravel(Kit& kit)
 {
 #ifndef __EMSCRIPTEN__
@@ -385,6 +408,20 @@ void worldTravel(Kit& kit)
     auto reverse=draw(100,96,{});
     auto returned=draw(100,100,{});
     require(pixels(returned.get())==pixels(first.get()),"Returning across a pending page must restore the full scene");
+    auto changeView=[&](int w,int h) {
+        auto frame=image(2*w,2*h,0);
+        require(scroll.draw(*content,sprites,art,env,settings,presenter,100,100,1,{},w,h,2),
+                "Keep the fast renderer at every world zoom");
+        presenter.execute(frame.get());
+        return frame;
+    };
+    auto wide=changeView(800,450);
+    auto close=changeView(512,288);
+    for (int y=0; y<close->h; ++y)
+        for (int x=0; x<close->w; ++x)
+            require(pixel(close.get(),x,y)==pixel(wide.get(),x+288,y+162),
+                    "Zoom must preserve map-space texture, occlusion and pivot");
+    require(pixels(draw(100,100,{}).get())==pixels(first.get()),"Restore the old camera after zooming");
     scroll.reset();
     auto reference=draw(100,96,{});
     require(pixels(reference.get())==pixels(reverse.get()),"A direction reversal cannot reveal a clipped page");
@@ -748,6 +785,7 @@ int main()
         invalidKits(kit);
         reflectionsAndTime(kit);
         scrollingWater(kit);
+        worldDepthTies();
         worldTravel(kit);
         ownership(kit);
         detailsAndWorld(kit);

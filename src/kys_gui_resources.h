@@ -105,7 +105,7 @@ public:
     SpriteGroup fSprites[1000];
     // Release pending terrain work before its bound sprite groups.
     WorldScroll world;
-    bool drawingWorld = false, scrolling = false;
+    bool scrolling = false;
     size_t travelLayer{};
     std::optional<uint64_t> travelStart;
 

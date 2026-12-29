@@ -21,22 +21,27 @@ int actorDepth(int x,int y) { return (x+y)*1024+y; }
 }
 
 std::vector<TBuildInfo> worldPlacements(const GameContent& content, const SpriteGroup& sprites,
-    int cx, int cy, int width, int height, int actor, bool ground, int margin)
+    int cx, int cy, int width, int height, int actor, bool ground, int marginX, int marginY)
 {
     std::vector<TBuildInfo> result, buildings;
-    const int across=width/2/36+3+margin;
-    const int rows=height/2/9+2+margin;
+    const int across=width/72+3+marginX, rows=height/18+2+marginY;
+    // Equal depth keys swap in the original partition. A shorter input
+    // can reverse two visible trees. Retain the wide camera's sort keys
+    // but omit offscreen ground, decoding and draw calls at closer zooms.
+    const int sortAcross=std::max(width,800)/72+3+marginX;
+    const int sortRows=std::max(height,450)/18+2+marginY;
     result.reserve((2*rows+16)*(2*across+1));
-    for (int sum=-rows; sum<=rows+15; ++sum)
-        for (int i=-across; i<=across; ++i)
+    for (int sum=-sortRows; sum<=sortRows+15; ++sum)
+        for (int i=-sortAcross; i<=sortAcross; ++i)
         {
+            const bool visible=sum>=-rows && sum<=rows+15 && std::abs(i)<=across;
             const int x=cx+i+sum/2, y=cy-i+(sum-sum/2);
             if (unsigned(x)>=480 || unsigned(y)>=480)
             {
-                result.push_back({groundDepth,0,x,y});
+                if (visible) result.push_back({groundDepth,0,x,y});
                 continue;
             }
-            if (ground)
+            if (visible && ground)
             {
                 result.push_back({groundDepth,content.earth[x][y]/2,x,y});
                 if (content.surface[x][y]>0)
@@ -48,10 +53,11 @@ std::vector<TBuildInfo> worldPlacements(const GameContent& content, const Sprite
             const auto& sprite=sprites[id];
             const int depth=player ? actorDepth(x,y) :
                 (x+y-(sprite.surface->w+35)/36-(sprite.anchorY-sprite.surface->h+1)/9)*1024+y;
-            buildings.push_back({depth,id,x,y});
+            buildings.push_back({depth,visible ? id : 0,x,y});
         }
     quickSortB(buildings.data(),0,int(buildings.size())-1);
-    result.insert(result.end(),buildings.begin(),buildings.end());
+    for (const auto& building : buildings)
+        if (building.b) result.push_back(building);
     return result;
 }
 
@@ -85,7 +91,7 @@ std::shared_ptr<const Layout> collect(const GameContent& content, const SpriteGr
     b.h=height+padY*2;
     b.x=(cy-cx)*18-b.w/2;
     b.y=(cx+cy)*9-b.h/2;
-    const auto list=worldPlacements(content,sprites,cx,cy,b.w,b.h,-1,true,3);
+    const auto list=worldPlacements(content,sprites,cx,cy,width,height,-1,true,3+padX/36,3+padY/9);
     page->draws.reserve(list.size());
     for (const auto& [depth,id,x,y] : list)
     {
@@ -269,7 +275,7 @@ struct WorldScroll::Impl
         return true;
     }
 
-    void draw(Presenter& presenter, SDL_Rect view, HdDraw actor)
+    bool draw(Presenter& presenter, SDL_Rect view, HdDraw actor)
     {
         // Keep the complete patch on the same lighting clock as the page.
         // The guard provides the coast metric, shadows and reflected taps
@@ -278,6 +284,9 @@ struct WorldScroll::Impl
         const int w=h.source.w/h.scale, height=h.source.h/h.scale;
         const int rx=std::max(std::abs(h.x),std::abs(w-h.x))+height+8;
         const int ry=std::max(std::abs(h.y),std::abs(2*height-h.y))+8;
+        // The texture upload copies whole rows, including the reflection.
+        // A custom pivot must never address pixels outside a close view.
+        if (rx>view.w/2 || ry>view.h/2) return false;
         // Open water uses up to 119 material samples of shoreline distance
         // with a |dx| + 2|dy| metric at two samples per logical pixel.
         constexpr int guardX=64, guardY=32;
@@ -293,6 +302,7 @@ struct WorldScroll::Impl
         const SDL_Rect src{(view.x-b.x)*scale,(view.y-b.y)*scale,view.w*scale,view.h*scale};
         const SDL_Rect dst{(view.w/2-rx)*scale,(view.h/2-ry)*scale,clip.w,clip.h};
         presenter.world(front.pixels,src,patch.surface,clip,dst);
+        return true;
     }
 };
 #else
@@ -316,7 +326,7 @@ bool WorldScroll::draw(const GameContent& content, const SpriteGroup& sprites, H
 {
 #ifndef __EMSCRIPTEN__
     if (!environment.active() || size_t(actor)>=sprites.size() || unsigned(cx)>=480 || unsigned(cy)>=480 ||
-        content.building[cx][cy]>0 || width<512 || height<320) return false;
+        content.building[cx][cy]>0 || width<512 || height<288) return false;
     HdDraw player;
     player.sprite=&sprites[actor];
     player.hd=art.sample(*player.sprite,cx,cy,true);
@@ -326,10 +336,12 @@ bool WorldScroll::draw(const GameContent& content, const SpriteGroup& sprites, H
     player.y=(cx+cy)*9-shift.y;
     player.depth=actorDepth(cx,cy);
     const SDL_Rect view{player.x-width/2,player.y-height/2,width,height};
-    if (!impl || impl->scale!=scale) impl=std::make_unique<Impl>(environment,scale);
+    // An outstanding page may still cover a narrower view, but its
+    // lighting, weather and prefetch margins belong to the old camera.
+    if (!impl || impl->scale!=scale || impl->front.view.w!=width || impl->front.view.h!=height)
+        impl=std::make_unique<Impl>(environment,scale);
     if (!impl->prepare(content,sprites,art,settings,view,cx,cy)) return false;
-    impl->draw(presenter,view,std::move(player));
-    return true;
+    return impl->draw(presenter,view,std::move(player));
 #else
     return false;
 #endif

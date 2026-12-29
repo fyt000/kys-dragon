@@ -39,6 +39,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
         std::optional<std::string> artwork;
         kysppc::CombatArtwork combat;
         kysppc::EnvironmentOptions environment;
+        std::optional<kysppc::WorldZoom> zoom;
         const char* data = nullptr;
         for (int i = 1; i < argc; ++i)
         {
@@ -46,11 +47,12 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
             if (option == "--mod" && i + 1 < argc) data = argv[++i];
             else if (option == "--hd" && i + 1 < argc && !artwork) artwork = argv[++i];
             else if (option == "--classic" && !artwork) artwork = "";
+            else if (option == "--world-view" && i + 1 < argc && !zoom) zoom = kysppc::parseWorldZoom(argv[++i]);
             else if (combat.parse(i, argc, argv)) continue;
             else if (environment.parse(i, argc, argv)) continue;
             else if (option == "--touch" || option == "phone") phoneMode = true;
             else throw std::runtime_error(std::string("Usage: kys-dragon [--mod DIRECTORY] [--touch] [--hd DIRECTORY | --classic] ")
-                                          + combat.usage + " " + environment.usage);
+                                          + "[--world-view wide|standard|close] " + combat.usage + " " + environment.usage);
         }
         combat.validate(artwork);
         if (artwork && artwork->empty() && !environment.directory.empty())
@@ -59,6 +61,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
         *appstate = app;
         app->ui.setArtwork(artwork, combat);
         app->ui.setEnvironment(environment);
+        app->ui.setWorldZoom(zoom);
         app->ui.start(phoneMode);
         return SDL_APP_CONTINUE;
     });

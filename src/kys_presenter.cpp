@@ -47,6 +47,7 @@ struct Presenter::Impl
     {
         SDL_Rect destination, clip;
         std::variant<Blit, Glyph, Rectangle, Uint32, SpriteDraw, Environment*, World> operation;
+        SDL_Point viewport{}; // Zoomed map extent. Empty uses the UI dimensions.
     };
     std::vector<Command> commands;
     TileBatch tiles;
@@ -124,7 +125,9 @@ struct Presenter::Impl
         if (!SDL_RenderTexture(renderer,worldTexture,nullptr,nullptr)) return false;
         if (!cursor) return true;
         const auto& h=cursor->hd;
-        const float sx=float(width)/frame.w, sy=float(height)/frame.h;
+        const auto extent=commands.back().viewport;
+        const float sx=float(width)/(extent.x ? extent.x : frame.w);
+        const float sy=float(height)/(extent.y ? extent.y : frame.h);
         const SDL_FRect src{float(h.source.x),float(h.source.y),float(h.source.w),float(h.source.h)};
         const SDL_FRect dst{(cursor->x-h.x)*sx,(cursor->y-h.y)*sy,src.w*sx/h.scale,src.h*sy/h.scale};
         return SDL_RenderTexture(renderer,cursorTexture,&src,&dst);
@@ -142,10 +145,21 @@ struct Presenter::Impl
     }
     void execute(SDL_Surface* target)
     {
-        const float sx = float(target->w) / screen->get()->w, sy = float(target->h) / screen->get()->h;
+        const float uiX = float(target->w) / screen->get()->w, uiY = float(target->h) / screen->get()->h;
+        float sx=uiX, sy=uiY;
+        SDL_Point extent{};
         for (const auto& command : commands)
         {
-            SDL_Rect clip = scaled(command.clip, sx, sy);
+            // A frame can contain map tiles, a fade, UI and a world cursor.
+            // The clip always belongs to the screen, even for a zoomed map.
+            if (extent.x!=command.viewport.x || extent.y!=command.viewport.y)
+            {
+                tiles.flush(sx,sy);
+                extent=command.viewport;
+                sx=extent.x ? float(target->w)/extent.x : uiX;
+                sy=extent.y ? float(target->h)/extent.y : uiY;
+            }
+            SDL_Rect clip = scaled(command.clip, uiX, uiY);
             if (const auto* draw=std::get_if<SpriteDraw>(&command.operation);
                 draw && draw->hd.image && !draw->totalPixels && !draw->accent)
             {
@@ -323,23 +337,23 @@ bool Presenter::fill(SDL_Surface* target, const SDL_Rect* rect, Uint32 color)
 }
 void Presenter::rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed)
 { impl_->commands.push_back({ rect, impl_->bounds(), Impl::Rectangle{ inside, frame, alpha, framed } }); }
-void Presenter::environment(Environment& effect)
+void Presenter::environment(Environment& effect, SDL_Point viewport)
 {
-    if (effect.active()) impl_->commands.push_back({ {}, impl_->bounds(), &effect });
+    if (effect.active()) impl_->commands.push_back({ {}, impl_->bounds(), &effect, viewport });
 }
 void Presenter::world(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination)
 {
     const SDL_Rect screen{0,0,impl_->screen->get()->w,impl_->screen->get()->h};
     impl_->commands.push_back({screen,impl_->bounds(),Impl::World{page,view,patch,source,destination}});
 }
-void Presenter::sprite(SpriteDraw draw, SDL_Surface* target)
+void Presenter::sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport)
 {
     if (!impl_->screen || target != impl_->screen->get())
     {
         executeSprite(draw, target);
         return;
     }
-    impl_->commands.push_back({ { }, impl_->bounds(), std::move(draw) });
+    impl_->commands.push_back({ { }, impl_->bounds(), std::move(draw), viewport });
 }
 void Presenter::glyph(TTF_Font* font, const char* text, int x, int y, SDL_Color color)
 { impl_->commands.push_back({ { x, y, 0, 0 }, impl_->bounds(), Impl::Glyph{ font, text, color } }); }

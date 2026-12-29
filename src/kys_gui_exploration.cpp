@@ -69,7 +69,8 @@ void GuiExplorationInput::drawCursor()
     input.getMousePosition(tileX, tileY, x, y, height);
     if (!world && (tileX < 0 || tileX >= 64 || tileY < 0 || tileY >= 64)) return;
     const auto position = render.getPositionOnScreen(tileX, tileY, x, y);
-    const int tileHeight = world ? 0 : view.state.campaign.sceneTiles[scene][4][tileX][tileY];
+    if (world) return render.drawWorldSprite(1,position,50);
+    const int tileHeight = view.state.campaign.sceneTiles[scene][4][tileX][tileY];
     const auto pan = render.cameraShift();
     render.drawMPic(1, position.x + pan.x, position.y + pan.y - tileHeight, 0, 50, 0, 0);
 }
@@ -96,7 +97,7 @@ UiTask<void> GuiExplorationInput::walk()
 
     const UiBindings controls{.navigation = UiNavigation::Movement,
         .enter = UiActionKind::Interact, .space = UiActionKind::Interact,
-        .primary = UiActionKind::Point, .middle = UiActionKind::Interact};
+        .primary = UiActionKind::Point, .middle = UiActionKind::Interact, .worldZoom = true};
 
     while (true)
     {
@@ -136,6 +137,9 @@ UiTask<void> GuiExplorationInput::walk()
         {
             switch (action->kind)
             {
+            case UiActionKind::Zoom:
+                render.zoomWorld(action->dy);
+                break;
             case UiActionKind::Navigate:
                 owner.beginAction(FaceAction{action->dx < 0 ? 2 : action->dx > 0 ? 1 : action->dy < 0 ? 0 : 3});
                 walking = 1;

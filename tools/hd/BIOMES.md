@@ -58,9 +58,18 @@ cast shadows and reflections. The fighter and EFT pictures remain separate.
 
 The desktop world renderer uses the original map IDs, variant coordinates
 and depth keys. For a full HD biome pack it keeps a margin of 108 logical
-pixels horizontally and 54 vertically on each side of the camera. At 4K
-the visible map uses 3200 × 1800 source pixels. SDL filters that image once
-to the window. The smaller 2× level serves windows up to 1600 × 900.
+pixels horizontally and 54 vertically on each side of the camera. Scroll
+or press `+` / `-` on the world map to change the visible extent. Press
+`0` to return to Standard with HD art or Wide with classic art.
+The renderer culls to the visible extent and keeps
+map clicks, the cursor and entrance labels aligned with the camera.
+SDL filters the finished view once to the window.
+
+| `--world-view` | Logical area | Output limit for 2× art | Visible 4× source at 4K |
+| --- | --- | --- | --- |
+| `wide` (classic default) | 800 × 450 | 1600 × 900 | 3200 × 1800 |
+| `standard` (HD default) | 640 × 360 | 1280 × 720 | 2560 × 1440 |
+| `close` | 512 × 288 | 1024 × 576 | 2048 × 1152 |
 
 The foreground scrolls the latest finished image. One background job at a
 time lights a second buffer. As the camera moves beyond two steps into the
@@ -186,6 +195,13 @@ and time independently for moving fields.
 | `ridges.png`, `frost.png` | Sand corrugations and snow texture |
 | `canopy.png`, `cloud.png`, `mist.png` | Monochrome leaf shadows, cloud cover and drifting haze |
 | `glints.png`, `foam.png`, `puddles.png` | Monochrome highlights, surf and wet ground |
+
+For grass, blend two stationary samples of `meadow.png` at slightly
+different scales, with one reflected horizontally. Use a fixed cloud
+sample to vary the blend. Keep the blades upright. Sample moving canopy
+and cloud shadows separately, without a diagonal shear. Apply this
+lighting to the grass under landmark edges as well. The meadow field
+can be replaced independently of the numbered terrain and relief masks.
 
 `relief` selects a rectangle in the optional `relief.png` atlas. It has two
 samples per logical pixel along each axis. Red is directional moonlight

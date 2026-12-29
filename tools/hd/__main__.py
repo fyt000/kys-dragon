@@ -27,7 +27,7 @@ def parser():
     world = commands.add_parser("verify-world",help="check MMAP geometry, road joins and player occlusion")
     world.add_argument("numbered",type=Path)
     world.add_argument("destination",type=Path)
-    world.add_argument("--native",type=Path,help="compare 3200x1800 desktop world frames from a replay")
+    world.add_argument("--native",type=Path,help="compare desktop world frames at 4× the recorded viewport")
     world.add_argument("--audit-only",action="store_true",help="write the report without neighborhood previews")
     atlas = commands.add_parser("world-atlas",help="inspect every used MMAP picture in its surroundings")
     atlas.add_argument("numbered",type=Path)

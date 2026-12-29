@@ -99,7 +99,7 @@ galleries in an art distribution. Check usage rights for every source.
 
 ```powershell
 python -B -m tools.hd verify-scenes output/numbered output/scenes --density 2
-./build/Release/kys_cli.exe --mod work/game --hd build/original-ids --no-biomes --run examples/world.jsonl --capture tmp/world --size 3200x1800
+./build/Release/kys_cli.exe --mod work/game --hd build/original-ids --no-biomes --run examples/world.jsonl --capture tmp/world --world-view standard --size 2560x1440
 python -B -m tools.hd verify-world output/numbered output/world --native tmp/world
 python -B -m tools.hd world-atlas output/numbered output/world/atlas
 python -B -m unittest discover -s tests -v
@@ -114,8 +114,11 @@ python -B -m unittest discover -s tests -v
   directions. Different painted silhouettes can change that area even when
   the depth calculation agrees.
 * The optional native check compares every supplied world frame against
-  `world_map.py` pixel for pixel at 4×. Other output sizes can use different
-  resampling filters. Use the base pack with decorative effects disabled.
+  `world_map.py` pixel for pixel at 4×. Use `--no-biomes` with
+  `--world-view wide --size 3200x1800`, `--world-view standard --size 2560x1440`
+  or `--world-view close --size 2048x1152`. HD defaults to Standard.
+  Captures without a `worldView` field use the original Wide extent.
+  Other output sizes can use different resampling filters.
   The route includes walking, sailing and close crossings. For a room and
   pond route use `examples/village.jsonl`.
 * Open the generated `index.html` files locally. The atlas shows one actual

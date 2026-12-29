@@ -268,7 +268,7 @@ void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
 void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
     const SpriteGroup& pictures, const char* area, SDL_Surface* target, int shadow, int alpha,
     char* blocks, const char* position, int widthW, int heightW,
-    int depth, uint32_t mixColor, int mixAlpha, int totalPixels)
+    int depth, uint32_t mixColor, int mixAlpha, int totalPixels, SDL_Point viewport)
 {
     if (num < 0 || num >= int(pictures.size()))
     {
@@ -292,11 +292,15 @@ void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
     draw.sprite = &pictures[num];
     draw.x = px;
     draw.y = py;
-    if (gui->drawingWorld && !(px==preferences.centerX && py==preferences.centerY && num==worldActorPicture()))
+    if (viewport.x)
     {
-        const auto pan=cameraShift();
-        draw.x+=pan.x;
-        draw.y+=pan.y;
+        // Keep px/py in the original projection for selecting map variants.
+        // The actor stays at the pivot while the ground and cursor pan.
+        const bool actor=px==preferences.centerX && py==preferences.centerY &&
+            &pictures==&gui->mSprites && num==worldActorPicture();
+        const auto pan=actor ? TPosition{} : cameraShift();
+        draw.x+=viewport.x/2-preferences.centerX+pan.x;
+        draw.y+=viewport.y/2-preferences.centerY+pan.y;
     }
     draw.clip = area ? *reinterpret_cast<const SDL_Rect*>(area) : SDL_Rect{ 0, 0, target->w, target->h };
     draw.shadow = shadow;
@@ -347,7 +351,7 @@ void GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
         if (!base || (base->format==SDL_PIXELFORMAT_INDEX8 && base->w<=1 && base->h<=1)) return;
         std::memcpy(draw.palette.data(), palette, draw.palette.size());
     }
-    gui->presenter.sprite(std::move(draw), target);
+    gui->presenter.sprite(std::move(draw), target, viewport);
 }
 
 TPosition GuiRenderer::getPositionOnScreen(int x, int y, int centerX, int centerY)
@@ -1341,9 +1345,10 @@ void GuiRenderer::drawCPic(int num, int px, int py, int shadow, int alpha, uint3
     {
         return;
     }
+    const auto extent=worldView();
     drawSprite((const char*)gui->aCol, num, px, py, gui->cSprites,
         nullptr, nullptr, shadow, alpha,
-        nullptr, nullptr, 0, 0, 0, mixColor, mixAlpha);
+        nullptr, nullptr, 0, 0, 0, mixColor, mixAlpha,0,{extent.width,extent.height});
 }
 
 // ---- 主绘制调度 ----
@@ -1461,22 +1466,50 @@ int GuiRenderer::worldActorPicture() const
     return 2501 + travel.worldFacing * 7 + animation.mainMapStep;
 }
 
+WorldView GuiRenderer::worldView() const
+{
+    const auto zoom=preferences.worldZoom.value_or(defaultWorldZoom(gui->hd.hasBase()));
+    return {zoom,preferences.centerX,preferences.centerY};
+}
+
+void GuiRenderer::zoomWorld(int direction)
+{
+    if (view.state.control.location!=0 || mapTransitionActive()) return;
+    const auto initial=defaultWorldZoom(gui->hd.hasBase());
+    const auto current=preferences.worldZoom.value_or(initial);
+    const auto next=adjustWorldZoom(current,direction,initial);
+    if (next==current) return;
+    preferences.worldZoom=next;
+    requestFrame();
+}
+
+void GuiRenderer::drawWorldSprite(int num, TPosition position, int alpha)
+{
+    const auto extent=worldView();
+    drawSprite((const char*)gui->aCol,num,position.x,position.y,gui->mSprites,
+        nullptr,nullptr,0,alpha,nullptr,nullptr,0,0,4096,0,0,0,{extent.width,extent.height});
+}
+
 void GuiRenderer::drawMMap()
 {
     ensureMapTiles(MapTiles::World);
     if (!gui->surfaces().screen) return;
     const auto& pos=view.state.exploration;
     const auto pan=cameraShift();
+    const auto extent=worldView();
+    const int w=extent.width, h=extent.height;
+    int width=preferences.resolutionX, height=preferences.resolutionY;
+    if (gui->renderer) SDL_GetRenderOutputSize(gui->renderer,&width,&height);
+    // The zoomed map may need a sharper mip than menus or scene terrain.
+    const int density=width>2*w || height>2*h ? 4 : 2;
+    if (gui->hd.hasBase()) gui->hd.setDensity(density);
     gui->scrolling=gui->renderer && !preferences.bigPngTile && gui->environment.active() &&
         gui->world.draw(view.content,gui->mSprites,gui->hd,gui->environment,preferences.environment,
                         gui->presenter,pos.worldX,pos.worldY,worldActorPicture(),pan,
-                        screenWidth(),screenHeight(),gui->terrain.density<=2 ? 2 : 4);
+                        w,h,density);
     if (!gui->scrolling)
     {
-        gui->environment.beginWorld(screenWidth(),screenHeight(),pos.worldX,pos.worldY,worldActorPicture(),pan.x,pan.y);
-        int width=preferences.resolutionX, height=preferences.resolutionY;
-        if (gui->environment.active() && gui->renderer)
-            SDL_GetRenderOutputSize(gui->renderer,&width,&height);
+        gui->environment.beginWorld(w,h,pos.worldX,pos.worldY,worldActorPicture(),pan.x,pan.y);
         if (auto* cached=gui->environment.worldBackdrop(width,height))
         {
             const SDL_Rect viewport{0,0,screenWidth(),screenHeight()};
@@ -1484,8 +1517,9 @@ void GuiRenderer::drawMMap()
         }
         else drawWorldTiles();
         gui->environment.endWorld();
-        gui->presenter.environment(gui->environment);
+        gui->presenter.environment(gui->environment,{w,h});
     }
+    if (gui->hd.hasBase()) gui->hd.setDensity(gui->terrain.density);
     drawWorldLabels();
     if (!gui->environment.active()) drawClouds();
     drawVirtualKey();
@@ -1496,14 +1530,13 @@ void GuiRenderer::drawWorldTiles()
     gui->presenter.fill(gui->surfaces().screen,nullptr,0);
     const auto& pos=view.state.exploration;
     const int cx=pos.worldX, cy=pos.worldY;
-    gui->drawingWorld=true;
-    for (const auto& tile : worldPlacements(view.content,gui->mSprites,cx,cy,screenWidth(),screenHeight(),
+    const auto extent=worldView();
+    for (const auto& tile : worldPlacements(view.content,gui->mSprites,cx,cy,extent.width,extent.height,
                                             worldActorPicture(),preferences.bigPngTile==0))
     {
         const auto p=getPositionOnScreen(tile.x,tile.y,cx,cy);
-        drawMPic(tile.b,p.x,p.y);
+        drawWorldSprite(tile.b,p);
     }
-    gui->drawingWorld=false;
 }
 
 void GuiRenderer::drawWorldLabels()
@@ -1527,8 +1560,9 @@ void GuiRenderer::drawWorldLabels()
             }
             int nameWidth = drawLength(name) * 10 + 7;
             const auto pan = cameraShift();
-            int nameX = pos.x - nameWidth / 2 + 18 + pan.x;
-            int nameY = pos.y - 26 + pan.y;
+            const auto anchor=worldView().onScreen({pos.x+18+pan.x,pos.y+pan.y});
+            int nameX = anchor.x - nameWidth / 2;
+            int nameY = anchor.y - 26;
 
             if (nameX + nameWidth < 0 || nameX >= preferences.centerX * 2 || nameY + 28 < 0 || nameY >= preferences.centerY * 2)
             {
@@ -2252,8 +2286,7 @@ void GuiRenderer::drawClouds()
         {
             int x = gui->cloud[i].Positionx - (-view.state.exploration.worldX * 18 + view.state.exploration.worldY * 18 + 8640 - preferences.centerX);
             int y = gui->cloud[i].Positiony - (view.state.exploration.worldX * 9 + view.state.exploration.worldY * 9 + 9 - preferences.centerY);
-            const auto pan=cameraShift();
-            drawCPic(gui->cloud[i].Picnum, x+pan.x, y+pan.y, gui->cloud[i].Shadow, gui->cloud[i].Alpha,
+            drawCPic(gui->cloud[i].Picnum, x, y, gui->cloud[i].Shadow, gui->cloud[i].Alpha,
                 gui->cloud[i].mixColor, gui->cloud[i].mixAlpha);
         }
     }

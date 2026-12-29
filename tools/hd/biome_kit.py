@@ -85,6 +85,12 @@ def texture_fields(masters):
     for group,names in (("fields",FIELDS),("light",LIGHT),("weather-details",WEATHER),
                         ("cavern-fields",CAVERN)):
         for name,swatch in zip(names,quadrants(masters/f"guide-{group}.png"),strict=True):
+            if name=="meadow" and (masters/"guide-meadow.png").is_file():
+                # The dedicated painting supplies short upright blades. Keep
+                # the green midpoint of the v1 field for existing renderers.
+                with Image.open(masters/"guide-meadow.png") as meadow:
+                    swatch = np.asarray(meadow.convert("RGB"),np.float32)
+                swatch = (swatch-swatch.mean(axis=(0,1)))*1.35+[92,151,86]
             field = repeatable(swatch)
             img = Image.fromarray(np.uint8(np.clip(field,0,255)))
             img = img.resize((SIZE,SIZE),Image.Resampling.LANCZOS)

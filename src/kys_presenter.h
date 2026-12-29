@@ -17,8 +17,8 @@ public:
                     bool filterArt = false);
     bool fill(SDL_Surface* target, const SDL_Rect* rect, Uint32 color);
     void rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed);
-    void sprite(SpriteDraw draw, SDL_Surface* target);
-    void environment(Environment& effect);
+    void sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport = {});
+    void environment(Environment& effect, SDL_Point viewport = {});
     void world(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination);
     void glyph(TTF_Font* font, const char* text, int x, int y, SDL_Color color);
     void clear(SDL_Surface* target);

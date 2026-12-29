@@ -285,6 +285,51 @@ class ReplayTests(unittest.TestCase):
 
     @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
                          and (GAME/"biomes/biome.json").is_file(), "Install Dragon terrain and biomes")
+    def test_world_zoom_keeps_simulation_and_non_world_frames(self):
+        opts = ["--steps","3,6,11","--size","640x360","--at-ms","2300"]
+        self.invoke("--record",self.record,commands=self.actions)
+        frames = {}
+        for label, size in [("auto",[640,360]), ("wide",[800,450]), ("standard",[640,360]), ("close",[512,288])]:
+            folder = self.root/label
+            flags = [] if label == "auto" else ["--world-view",label]
+            result, _ = self.invoke("--verify",self.record,"--capture",folder,*opts,*flags)
+            self.assertEqual(result,[{"verified":True,"steps":len(self.actions)}])
+            rows = [json.loads(row) for row in (folder/"frames.jsonl").read_text().splitlines()]
+            self.assertEqual([r.get("worldView") for r in rows],[None,size,None])
+            frames[label] = [(folder/r["file"]).read_bytes() for r in rows]
+            self.assertEqual(frames[label][::2],frames["auto"][::2])
+        self.assertEqual(frames["standard"],frames["auto"])
+        self.assertEqual(len({f[1] for f in frames.values()}),3)
+        self.invoke("--capture",self.root/"bad","--world-view","invalid",commands=self.actions[:3],expected=1)
+
+    @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
+                         and (GAME/"biomes/biome.json").is_file(), "Install Dragon terrain and biomes")
+    def test_world_zoom_preserves_lit_terrain_at_equal_density(self):
+        try:
+            from PIL import Image, ImageChops
+        except ImportError:
+            self.skipTest("Install Pillow to compare native world pixels")
+        # The same two samples per logical pixel make lighting, depth ties,
+        # edge filters and weather comparable without resampling the image.
+        tour = self.actions[:6] + [{"tool":"navigate","arguments":{"x":x,"y":y}}
+                                   for x,y in [(267,220),(333,225),(60,58),(330,83)]]
+        for zoom,size in [("wide","1600x900"),("standard","1280x720"),("close","1024x576")]:
+            folder=self.root/zoom
+            self.invoke("--capture",folder,"--steps","6,7,8,9,10","--world-view",zoom,
+                        "--size",size,"--at-ms","2300","--benchmark-route",commands=tour)
+            if zoom=="wide":
+                continue
+            for step in range(6,11):
+                name=f"{step:04}.png"
+                with Image.open(self.root/"wide"/name) as wide, Image.open(folder/name) as frame:
+                    x=(wide.width-frame.width)//2
+                    y=(wide.height-frame.height)//2
+                    center=wide.crop((x,y,x+frame.width,y+frame.height)).convert("RGB")
+                    diff=ImageChops.difference(center,frame.convert("RGB"))
+                    self.assertIsNone(diff.getbbox(),(step,zoom))
+
+    @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
+                         and (GAME/"biomes/biome.json").is_file(), "Install Dragon terrain and biomes")
     def test_installed_kit_covers_all_maps_and_defaults_to_the_replay_clock(self):
         opts = ["--steps","3,6,11","--size","640x360"]
         for tag,flags in (("auto",[]),("explicit",["--biomes",GAME/"biomes","--battle-biomes","--at-ms","0"]),
@@ -293,6 +338,7 @@ class ReplayTests(unittest.TestCase):
             self.invoke("--capture",folder,*opts,*flags,commands=self.actions)
             rows = list(map(json.loads,(folder/"frames.jsonl").read_text().splitlines()))
             self.assertEqual([r["location"] for r in rows],[1,0,2])
+            self.assertEqual(rows[1]["worldView"],[800,450] if tag=="classic" else [640,360])
             for r in rows:
                 if tag in ("plain","classic"):
                     self.assertNotIn("environment",r)

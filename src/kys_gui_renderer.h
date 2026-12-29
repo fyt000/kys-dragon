@@ -59,6 +59,10 @@ public:
     void repaint();
     void paintScriptOverlays();
     int worldActorPicture() const;
+    WorldView worldView() const;
+    void zoomWorld(int direction);
+    bool onWorldMap() const { return view.state.control.location==0; }
+    void drawWorldSprite(int num, TPosition position, int alpha = 0);
     TPosition cameraShift() const { return animation.camera.shift(); }
     void drawMMap();
     void drawScene();
@@ -124,7 +128,7 @@ public:
         char* blockImageW, const char* blockPosition,
         int widthW, int heightW,
         int depth, uint32_t mixColor, int mixAlpha,
-        int totalpix = 0);
+        int totalpix = 0, SDL_Point viewport = {});
     TPosition getPositionOnScreen(int x, int y, int centerX, int centerY);
     void drawText(const std::string& word, int xPos, int yPos, uint32_t color);
     void drawEngText(const std::string& word, int xPos, int yPos, uint32_t color);

@@ -152,6 +152,13 @@ void GuiInput::getMapPositionFromScreen(int& x, int& y, float px, float py, int 
 void GuiInput::getMapPositionFromPoint(int& x, int& y, float px, float py, int x0, int y0, int yp)
 {
     const auto pan = render.cameraShift();
+    if (render.onWorldMap())
+    {
+        const auto tile=render.worldView().tileAt(px,py,pan,x0,y0);
+        x=tile.x;
+        y=tile.y;
+        return;
+    }
     int x1 = (int)(px + 0.5f) - pan.x;
     int y1 = (int)(py + 0.5f) - pan.y;
     x = (-x1 + preferences.centerX + 2 * (y1 + yp) - 2 * preferences.centerY + 18) / 36 + x0;
@@ -305,7 +312,6 @@ uint32_t GuiInput::checkBasicEvent()
     }
 
     // 刷掉无用事件
-    SDL_FlushEvent(SDL_EVENT_MOUSE_WHEEL);
     SDL_FlushEvent(SDL_EVENT_JOYSTICK_AXIS_MOTION);
     SDL_FlushEvent(SDL_EVENT_FINGER_MOTION);
     if (preferences.cellPhone == 1)

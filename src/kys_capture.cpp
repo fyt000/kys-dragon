@@ -148,6 +148,7 @@ public:
     std::optional<std::string> artwork;
     CombatArtwork combat;
     EnvironmentOptions environment;
+    std::optional<WorldZoom> zoom;
     int ambientFrames = 1, interval = 80, benchmarkFrames = 0;
 
     bool selected(int n) const { return steps.empty() || steps.contains(n); }
@@ -187,6 +188,7 @@ public:
             if (playback) gui->input.tasks().setFrameHandler({});
             gui->setArtwork(artwork, combat);
             gui->setEnvironment(environment);
+            gui->setWorldZoom(zoom);
             gui->preferences.resolutionX = width;
             gui->preferences.resolutionY = height;
             gui->menus.readFiles();
@@ -234,8 +236,12 @@ public:
                 report << std::format(",\"battleView\":{{\"id\":{},\"x\":{},\"y\":{},\"depthCrc\":{}}}",
                                       battle->map,battle->cameraX,battle->cameraY,renderer.sceneDepthCrc());
             else if (state.control.location == 0 && (suffix.empty() || suffix.starts_with("-ambient")))
+            {
+                const auto viewport=renderer.worldView();
                 report << std::format(",\"world\":{{\"x\":{},\"y\":{},\"player\":{}}}",
                                       state.exploration.worldX, state.exploration.worldY, renderer.worldActorPicture());
+                report << std::format(",\"worldView\":[{},{}]",viewport.width,viewport.height);
+            }
             const bool gameplay=suffix.empty() || suffix.starts_with("-ambient");
             const bool combat=playback || battle || (gameplay && state.control.location==2) ||
                               suffix.contains("-fight-") || suffix.contains("-eft");
@@ -548,6 +554,11 @@ int runDesktopCli(int argc, char** argv)
                     list.remove_prefix(comma + 1);
                 }
             }
+            else if (key == "--world-view" && i + 1 < argc && !observer.zoom)
+            {
+                observer.zoom = parseWorldZoom(argv[++i]);
+                options = true;
+            }
             else if (key == "--size" && i + 1 < argc)
             {
                 options = true;
@@ -597,7 +608,7 @@ int runDesktopCli(int argc, char** argv)
             {
                 if (key == "--help")
                     std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion | --battle-playback [--bmp]] [--item-sheets] [--portrait-sheets] [--hd DIRECTORY | --classic] "
-                              << CombatArtwork::usage << " " << EnvironmentOptions::usage
+                              << "[--world-view wide|standard|close] " << CombatArtwork::usage << " " << EnvironmentOptions::usage
                               << " [--ambient-frames N --interval-ms N] [--scene-views[=0,16]] [--battle-views[=0,28]] [--benchmark-frames N | --benchmark-route]\n";
                 argv[kept++] = argv[i];
             }

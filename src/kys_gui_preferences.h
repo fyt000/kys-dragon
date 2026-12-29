@@ -2,6 +2,7 @@
 #include "kys_records.h"
 #include "kys_environment.h"
 #include "kys_hd_pack.h"
+#include "kys_travel_camera.h"
 #include <string>
 #include <optional>
 namespace kysppc
@@ -12,6 +13,7 @@ struct GuiPreferences
     std::optional<std::string> artwork;
     CombatArtwork combat;
     EnvironmentOptions environment;
+    std::optional<WorldZoom> worldZoom; // Resolve the default after discovering the local artwork.
     std::string title = "All Heros in Kam Yung's Stories";
     std::string version = "";
     const char* chineseFontPath = "resource/chinese.ttf";

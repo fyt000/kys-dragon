@@ -1636,14 +1636,21 @@ void Environment::beginWorld(int width, int height, int cx, int cy, int actor, i
 {
     if (!active()) return;
     auto& m = impl->map;
-    const int ox = (cy-cx)*18-width/2-shiftX, oy = (cx+cy)*9-height/2-shiftY;
+    // The direct renderer has no padded scroll page. Include material
+    // outside the visible edge for the 7 × 5 shadow filter (K = 2).
+    constexpr int guard=2;
+    const int ox = (cy-cx)*18-width/2-shiftX-guard, oy = (cx+cy)*9-height/2-shiftY-guard;
+    impl->worldView={ox+guard,oy+guard,width,height};
+    impl->worldCanvas={};
+    width+=2*guard;
+    height+=2*guard;
     impl->collecting = !impl->ready || !m.world || impl->lastActor!=actor ||
         m.bearing!=shadowBearing(impl->options,true) ||
         m.width!=width*K || m.height!=height*K || m.originX!=ox*K || m.originY!=oy*K;
     impl->lastActor = actor;
     impl->combat=false;
     impl->fighters.clear();
-    impl->viewX=impl->viewY=0;
+    impl->viewX=impl->viewY=guard*K;
     impl->player.draw={};
     if (impl->collecting)
     {
@@ -1701,6 +1708,7 @@ void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& spri
 void Environment::beginScene(int width, int height, int originX, int originY)
 {
     if (!active()) return;
+    impl->worldView=impl->worldCanvas={};
     impl->ready=false;
     impl->collecting=false;
     impl->backdrop.reset();
@@ -1727,12 +1735,14 @@ HdSample Environment::place(const HdDraw& draw, int x, int y, int layer)
 {
     if (!active() || !draw.sprite) return {};
     auto& region = impl->map;
+    const int px=draw.x+(region.world ? impl->viewX/K : 0);
+    const int py=draw.y+(region.world ? impl->viewY/K : 0);
     if (!draw.hd.image)
     {
         const auto* base=draw.sprite->surface.get();
         if (region.world && base && base->format==SDL_PIXELFORMAT_INDEX8 && (base->w>1 || base->h>1))
             impl->usesPalette=true;
-        region.queue({{},draw.x,draw.y,None,0,nullptr,draw.sprite},impl->kit);
+        region.queue({{},px,py,None,0,nullptr,draw.sprite},impl->kit);
         return {};
     }
     const auto& kit = impl->kit;
@@ -1746,7 +1756,7 @@ HdSample Environment::place(const HdDraw& draw, int x, int y, int layer)
         return flowers;
     }
     const int rim=region.details && b && b->pond && b==earth && layer==0 ? impl->rimSlot(x,y) : 0;
-    Imprint item{draw.hd,draw.x,draw.y,b ? b->kind : None,rim,b};
+    Imprint item{draw.hd,px,py,b ? b->kind : None,rim,b};
     if (b && !region.world)
     {
         const auto& layout=region.interiors;
@@ -1980,10 +1990,17 @@ void Environment::Impl::render(SDL_Surface* target, float sx, float sy, Weather 
                 base=rgb(red(soil)*value>>8,green(soil)*value>>8,blue(soil)*value>>8);
             }
             if (apron) base=blend(base,map.terrain[iy*map.width+ix],apron);
+            const int surface=apron ? int(p.substrate) : k;
+            const bool meadow=surface==Grass;
             const int cloud = f.cloud[Fields::at((u+drift)>>1,v+drift/7)];
-            const int leaf = f.canopy[Fields::at(u+v/3+sway,2*v+(u>>1)+breeze/6)];
-            const int band = f.cloud[Fields::at(u/3+v,2*v-(u>>1)+sway)];
-            int exposure = map.world ? (cloud+band+leaf+80)>>2 : (112*leaf+144*band)>>8;
+            // On open grass keep the pools of sunlight round. The diagonal
+            // projection used for roofs and trees reads as long ridges here.
+            const int leaf = meadow ? f.canopy[Fields::at(u+sway,v+breeze/6)] :
+                f.canopy[Fields::at(u+v/3+sway,2*v+(u>>1)+breeze/6)];
+            const int band = meadow ? f.cloud[Fields::at(v+drift/5,117-((3*u+drift)>>2))] :
+                f.cloud[Fields::at(u/3+v,2*v-(u>>1)+sway)];
+            const int exposure = meadow ? 9+((cloud+band+leaf)*5>>4) :
+                map.world ? (cloud+band+leaf+80)>>2 : (112*leaf+144*band)>>8;
             int r=red(base), g=green(base), b=blue(base), lampReflection=0, moonGlint=0;
             const bool cavern=k==Cave && p.finish!=Finish::Plain;
             if (cavern)
@@ -2067,17 +2084,20 @@ void Environment::Impl::render(SDL_Surface* target, float sx, float sy, Weather 
             }
             else
             {
-                const int surface=apron ? int(p.substrate) : k;
                 const int coverage=apron ? apron : 256;
-                if (surface==Grass)
+                if (meadow)
                 {
-                    const auto m=f.meadow[Fields::at(u,v+v/2)];
-                    const auto other=f.meadow[Fields::at((u+v)/2,v-u/3)];
-                    const int texture = (2*green(m)+green(other)-451)/4;
-                    const int amount=coverage*95>>8;
-                    r=lerp8(r,red(m)-8,amount)+(texture*coverage>>8);
-                    g=lerp8(g,green(m)-15,amount)+(texture*coverage>>8);
-                    b=lerp8(b,blue(m)-17,amount)+(texture*coverage>>9);
+                    // Cross two scales of upright tufts in map space. Only
+                    // the light moves, including on grass inside landmarks.
+                    const int patch=f.cloud[Fields::at((u*3)>>2,(v*5)>>2)];
+                    const auto m=f.meadow[Fields::at(u,v)];
+                    const auto other=f.meadow[Fields::at(157-((u*5)>>2),v+v/2)];
+                    const auto grass=blend(m,other,patch);
+                    const int texture=green(grass)-151;
+                    const int amount=coverage*115>>8;
+                    r=lerp8(r,red(grass)-12,amount)+(texture*coverage>>9);
+                    g=lerp8(g,green(grass)-5,amount)+(texture*coverage>>9);
+                    b=lerp8(b,blue(grass)-14,amount)+(texture*coverage>>10);
                 }
                 else if (surface==Sand)
                 {
@@ -2170,8 +2190,8 @@ void Environment::Impl::render(SDL_Surface* target, float sx, float sy, Weather 
                 }
                 else if (k==Grass)
                 {
-                    ambient=148+(cloud>>3);
-                    highlight=((exposure+9)*sun)>>8;
+                    ambient=154;
+                    highlight=(exposure*sun)>>8;
                 }
                 else
                 {
@@ -2180,8 +2200,8 @@ void Environment::Impl::render(SDL_Surface* target, float sx, float sy, Weather 
                 }
                 if (apron)
                 {
-                    const int floor=surface==Grass ? 148+(cloud>>3) : surface==Snow ? 213 : 196;
-                    const int direct=surface==Grass ? exposure+9 : exposure/(surface==Snow ? 4 : 2)+10;
+                    const int floor=meadow ? 154 : surface==Snow ? 213 : 196;
+                    const int direct=meadow ? exposure : exposure/(surface==Snow ? 4 : 2)+10;
                     ambient=lerp8(ambient,floor,apron);
                     highlight=lerp8(highlight,direct*sun>>8,apron);
                 }
@@ -2192,7 +2212,8 @@ void Environment::Impl::render(SDL_Surface* target, float sx, float sy, Weather 
                     highlight=highlight*(256-std::min(255,shade))>>8;
                 }
                 const int value = ambient+highlight;
-                const int gold = (warm*highlight)>>(map.world ? 9 : 8);
+                int gold = (warm*highlight)>>(map.world ? 9 : 8);
+                if (meadow && !map.world) gold=lerp8(gold,gold/2,coverage);
                 const int cool = std::max(0,238-value);
                 r=(r*(value+gold/2)>>8)+gold/8;
                 g=(g*(value+gold/8)>>8)+gold/12;
@@ -2403,12 +2424,14 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
     const int radiusX=std::max(1,int(std::lround(sx*.56f)));
     const int radiusY=std::max(1,int(std::lround(sy*.56f)));
     auto deposit = [&](float fx,float fy,int amount,uint32_t color,bool waterOnly=false) {
-        const int x=int(fx*sx), y=int(fy*sy);
+        // A sample just left of the viewport belongs to pixel -1. Rounding
+        // toward zero would deposit an extra snowflake on the first column.
+        const int x=int(std::floor(fx*sx)), y=int(std::floor(fy*sy));
         // A stroke may begin outside a cropped traveller pass and still
         // contribute to its first row or column. Clip the entire footprint.
-        if (x<0 || y<0 || x+radiusX<=clip.x || y+radiusY<=clip.y ||
+        if (x+radiusX<=clip.x || y+radiusY<=clip.y ||
             x>=clip.x+clip.w || y>=clip.y+clip.h) return;
-        const int a=viewX+int(fx*K), b=viewY+int(fy*K);
+        const int a=viewX+int(std::floor(fx*K)), b=viewY+int(std::floor(fy*K));
         if (!map.inside(a,b)) return;
         const auto& p=map.pixel(a,b);
         if (p.shelter || p.kind==None || (waterOnly && p.kind!=Water)) return;
@@ -2420,7 +2443,13 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
                 line[xx]=blend(line[xx],color,clamp8(amount));
         }
     };
-    const int spanX=(worldCanvas.w ? worldCanvas.w : w)+48, spanY=(worldCanvas.h ? worldCanvas.h : h)+48;
+    // Zoom crops the same field of drifting pollen, rain or snow. Keeping
+    // its period avoids respawning or packing more particles into a close
+    // view. Include the scroll page's offscreen margins for both passes.
+    const int extraX=map.world ? std::max(0,800-worldView.w) : 0;
+    const int extraY=map.world ? std::max(0,450-worldView.h) : 0;
+    const int spanX=(worldCanvas.w ? worldCanvas.w : w)+extraX+48;
+    const int spanY=(worldCanvas.h ? worldCanvas.h : h)+extraY+48;
     const int originX=(map.originX+viewX)/K, originY=(map.originY+viewY)/K;
     const double t=double(light.tick)*.001;
     const auto wrap=[](double n,int span,int shift=0) {

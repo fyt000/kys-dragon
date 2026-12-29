@@ -22,7 +22,7 @@ from tools.hd.palette import INDICES, histogram, report
 from tools.hd.verify_world import ground_coverage, potential_offsets, touching
 from tools.hd.world_atlas import candidates, neighborhood
 from tools.hd.world_map import SIDE, World, depth_offset, placements, sort_buildings
-from tools.hd.world_review import compare_native
+from tools.hd.world_review import captured, compare_native
 
 
 class Source:
@@ -103,6 +103,33 @@ class ArtTests(unittest.TestCase):
 
 
 class WorldTests(unittest.TestCase):
+    def test_viewport_capture_density_and_legacy_index(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            index = root / "frames.jsonl"
+            row = dict(step=6, file="0006.png", tool="navigate", location=0,
+                       world=dict(x=235, y=358, player=2508), width=3200, height=1800)
+            (root/row["file"]).touch()
+            index.write_text(json.dumps(row))
+            self.assertEqual(captured(root)[0][-1], (800,450))
+            for w,h in [(640,360), (512,288)]:
+                row["worldView"] = [w,h]
+                index.write_text(json.dumps(row))
+                with self.assertRaisesRegex(ValueError, f"--size {4*w}x{4*h}"):
+                    captured(root)
+                row.update(width=4*w, height=4*h)
+                index.write_text(json.dumps(row))
+                self.assertEqual(captured(root)[0][-1], (w,h))
+
+    def test_zoom_keeps_offscreen_sort_keys_without_drawing_them(self):
+        raw = np.zeros((3, SIDE, SIDE), dtype="<i2")
+        raw[2,88,88], raw[2,101,100], raw[2,102,100] = 2, 4, 6
+        def objects(size):
+            return [n for n,_,_,z in placements(raw, (100,100), size, lambda sid: -sid, 2501) if z>=2]
+        self.assertEqual(objects((800,450)), [1,2,3,2501])
+        self.assertEqual(objects((640,360)), [2,3,2501])
+        self.assertEqual(objects((512,288)), [2,3,2501])
+
     def test_ground_gap_and_blank_overlay(self):
         class Sample:
             empty = {478}

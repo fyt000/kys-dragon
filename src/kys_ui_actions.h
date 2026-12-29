@@ -8,7 +8,7 @@ namespace kysppc
 enum class UiActionKind
 {
     None, Navigate, StopMoving, PageSelection, Confirm, Cancel, Interact,
-    ToggleSelection, Reroll, Point, PointerMove, Key, Text, Backspace, FocusLost
+    ToggleSelection, Reroll, Point, PointerMove, Key, Text, Backspace, FocusLost, Zoom
 };
 enum class UiNavigation { Press, Release, Movement };
 enum class UiActionSource { Keyboard, Pointer, System };
@@ -24,6 +24,7 @@ struct UiBindings
     UiActionKind secondary = UiActionKind::Cancel;
     UiActionKind middle = UiActionKind::None;
     bool leftCancels = false;
+    bool worldZoom = false;
 };
 struct UiAction
 {
@@ -69,6 +70,18 @@ inline UiAction translateUiAction(const SDL_Event& event, UiBindings bindings = 
                 action.kind = UiActionKind::PageSelection;
                 action.dy = event.key.key == SDLK_PAGEUP ? -1 : 1;
             }
+            else if (bindings.worldZoom && !action.repeat)
+            {
+                switch (event.key.key)
+                {
+                case SDLK_PLUS: case SDLK_EQUALS: case SDLK_KP_PLUS:
+                    action.kind=UiActionKind::Zoom; action.dy=1; break;
+                case SDLK_MINUS: case SDLK_KP_MINUS:
+                    action.kind=UiActionKind::Zoom; action.dy=-1; break;
+                case SDLK_0: case SDLK_KP_0:
+                    action.kind=UiActionKind::Zoom; break;
+                }
+            }
             return action;
         }
         switch (event.key.key)
@@ -78,6 +91,16 @@ inline UiAction translateUiAction(const SDL_Event& event, UiBindings bindings = 
         case SDLK_ESCAPE: action.kind = UiActionKind::Cancel; break;
         case SDLK_BACKSPACE: action.kind = UiActionKind::Backspace; break;
         default: action.kind = UiActionKind::Key; break;
+        }
+    }
+    else if (event.type == SDL_EVENT_MOUSE_WHEEL && bindings.worldZoom)
+    {
+        const int ticks=event.wheel.integer_y;
+        if (ticks)
+        {
+            action.kind=UiActionKind::Zoom;
+            action.source=UiActionSource::Pointer;
+            action.dy=(ticks>0 ? 1 : -1)*(event.wheel.direction==SDL_MOUSEWHEEL_FLIPPED ? -1 : 1);
         }
     }
     else if (event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_BUTTON_UP)

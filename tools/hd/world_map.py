@@ -59,19 +59,24 @@ def placements(raw,at,size,offset,player=None):
     cx,cy = at
     radius = size[0]//72+3
     rows = size[1]//18+2
+    # Sorting only the visible buildings can reverse overlapping sprites
+    # with identical keys. Include the original wide camera's sort inputs.
+    sort_radius = max(800, size[0])//72+3
+    sort_rows = max(450, size[1])//18+2
     buildings = []
-    for diagonal in range(-rows,rows+16):
+    for diagonal in range(-sort_rows,sort_rows+16):
         half = int(diagonal/2)
-        for i in range(-radius,radius+1):
-            if len(buildings)>=2001:  # Same capacity as drawMMap's BuildArray.
-                break
+        for i in range(-sort_radius,sort_radius+1):
+            visible = -rows<=diagonal<=rows+15 and abs(i)<=radius
             x,y = cx+i+half,cy-i+diagonal-half
             if not (0<=x<SIDE and 0<=y<SIDE):
-                yield 0,x,y,0
+                if visible:
+                    yield 0,x,y,0
                 continue
-            yield int(raw[0][x][y])//2,x,y,0
-            if raw[1][x][y]>0:
-                yield int(raw[1][x][y])//2,x,y,1
+            if visible:
+                yield int(raw[0][x][y])//2,x,y,0
+                if raw[1][x][y]>0:
+                    yield int(raw[1][x][y])//2,x,y,1
             sid = int(raw[2][x][y])//2
             actor = x==cx and y==cy and player is not None
             if actor:
@@ -80,10 +85,11 @@ def placements(raw,at,size,offset,player=None):
                 continue
             bias = 0 if actor else offset(sid)
             if bias is not None:
-                buildings.append(((x+y+bias)*1024+y,sid,x,y,3 if actor else 2))
+                buildings.append(((x+y+bias)*1024+y,sid if visible else 0,x,y,3 if actor else 2))
     sort_buildings(buildings)
     for key,sid,x,y,layer in buildings:
-        yield sid,x,y,layer
+        if sid:
+            yield sid,x,y,layer
 
 
 class World:
@@ -155,9 +161,11 @@ def main():
     parser.add_argument("--at",type=int,nargs=2,required=True,metavar=("X","Y"))
     parser.add_argument("--player",type=int,help="MMAP player picture, such as 2501")
     parser.add_argument("--density",type=int,choices=(1,2,4),default=2)
+    views = {"wide": (800,450), "standard": (640,360), "close": (512,288)}
+    parser.add_argument("--world-view", choices=views, default="wide")
     args = parser.parse_args()
     world = World(args.tiles,args.resource)
-    world.render(tuple(args.at),density=args.density,player=args.player).save(args.output)
+    world.render(tuple(args.at),size=views[args.world_view],density=args.density,player=args.player).save(args.output)
 
 
 if __name__=="__main__":

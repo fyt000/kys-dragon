@@ -132,6 +132,7 @@ The examples use engine X,Y (row, column). Omit `--player` to see just the map.
 python world_map.py pass.png --resource path/to/resource --at 337 224 --player 2515
 python world_map.py coast.png --resource path/to/resource --at 244 387 --player 3719
 python world_map.py ice.png --resource path/to/resource --at 60 62 --density 4
+python world_map.py village.png --resource path/to/resource --at 235 358 --player 2508 --world-view standard
 ```
 
 * Draw ground and surface in diagonal traversal order. The next ground
@@ -150,13 +151,18 @@ python world_map.py ice.png --resource path/to/resource --at 60 62 --density 4
 * Keep the entries in `sortOnly` in the list of buildings during sorting,
   using the supplied offsets. Skip them at draw time. Dragon's MMAP 478
   and 2500 are 1 × 1 records. Removing an invisible record too early can
-  reverse two overlapping trees with equal depth.
+  reverse two overlapping trees with equal depth. When zooming in, keep
+  the wide camera's building candidates until after the sort for the
+  same reason. Only rasterize the visible part of the map.
 * Leave old collision data alone. The original `buildx.002` and `buildy.002`
   are footprint references, independent of the painted silhouettes.
   Dragon uses `buildx` for the anchor column and `buildy` for the row.
 * Assemble at the original image density before filtering a smaller
   viewport. Independently filtering transparent diamond edges can leave
-  seams. The sample renders an 800 × 450 logical camera at 1×, 2× or 4×.
+  seams. The standalone reader and classic game default to `--world-view wide`
+  (800 × 450). Use `--world-view standard` (640 × 360) to match the HD game
+  default, or `close` (512 × 288) to zoom in further. Choose `--density`
+  1, 2 or 4 independently of the camera.
 
 ## Optional Dragon extensions
 

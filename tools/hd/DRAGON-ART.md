@@ -43,6 +43,15 @@ See [combat setup](COMBAT.md) for build requirements, R repair and playback.
 The game reads the native pack. A mod can load the independently
 registered, [numbered PNGs](NUMBERED.md) directly.
 
+## Meadow material
+
+Dragon revision 427 adds the upright turf painting `guide-meadow.png` and
+the generation prompt, hashes and bake settings in `guide-meadow.json`.
+The [biome bake](README.md#installed-biome-kit) uses this painting for
+`meadow.png` when available. Older checkouts use the first quadrant of
+`guide-fields.png`. Both versions share the same bindings, masks and
+numbered terrain pack. Keep the painting and recipe in local SVN.
+
 ## Wall and cave materials
 
 Dragon revision 420 contains the private lighting study

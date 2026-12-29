@@ -18,7 +18,7 @@ except ImportError as exc:
 from tools.hd.architecture import WALL_TURNS, corner_planes, vault_ceiling
 from tools.hd.biome import Kits
 from tools.hd.biome_kit import (KINDS, WINDOWS, MaskSheet, bake_kit, binding, classify_ground,
-                                interior_binding, relief_field, rim_sheet)
+                                interior_binding, relief_field, rim_sheet, texture_fields)
 from tools.hd.environment_review import check_environment, identity
 from tools.hd.legacy import Sprite
 from tools.hd.pack import Pack, Writer
@@ -236,6 +236,23 @@ class BiomeTests(unittest.TestCase):
         np.testing.assert_array_equal(np.asarray(atlas.image())[:, :120, :], field)
         with self.assertRaises(ValueError):
             atlas.place(tree[:, :, 0])
+
+    def test_meadow_can_be_replaced_without_changing_other_fields(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("fields", "light", "weather-details", "cavern-fields"):
+                Image.new("RGB", (144, 144), (92, 127, 136)).save(root / f"guide-{name}.png")
+            before = dict(texture_fields(root))
+            grass = Image.new("RGB", (144, 144), (80, 110, 48))
+            ImageDraw.Draw(grass).rectangle((18, 37, 105, 72), fill=(110, 152, 57))
+            grass.save(root / "guide-meadow.png")
+            after = dict(texture_fields(root))
+            self.assertEqual(before.keys(), after.keys())
+            self.assertEqual([k for k in before if before[k].tobytes() != after[k].tobytes()], ["meadow.png"])
+            field = after["meadow.png"]
+            self.assertEqual(field.size, (512, 512))
+            self.assertEqual(field.mode, "RGB")
+            self.assertGreater(np.asarray(field)[:, :, 1].std(), 5)
 
     def test_reusable_zip_has_no_private_inputs(self):
         with tempfile.TemporaryDirectory() as folder:

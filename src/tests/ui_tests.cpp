@@ -86,6 +86,30 @@ void actionTranslation()
     check(translateUiAction(event, {}, 0.5f, 0.5f).x == 300, "pointer motion uses the same UI space");
     event = {}; event.type = SDL_EVENT_WINDOW_FOCUS_LOST;
     check(translateUiAction(event).kind == UiActionKind::FocusLost, "focus loss reaches movement controls");
+
+    const UiBindings map{.navigation=UiNavigation::Movement,.worldZoom=true};
+    event = {};
+    event.type = SDL_EVENT_KEY_DOWN;
+    for (auto key : {SDLK_EQUALS,SDLK_PLUS,SDLK_KP_PLUS,SDLK_MINUS,SDLK_KP_MINUS,SDLK_0,SDLK_KP_0})
+    {
+        event.key.key=key;
+        const auto zoom=translateUiAction(event,map);
+        const int step=key==SDLK_0 || key==SDLK_KP_0 ? 0 : key==SDLK_MINUS || key==SDLK_KP_MINUS ? -1 : 1;
+        check(zoom.kind==UiActionKind::Zoom && zoom.dy==step, "Zoom in, zoom out and reset are distinct");
+        check(translateUiAction(event).kind==UiActionKind::None, "Zoom keys are scoped to world travel");
+    }
+    event.key.repeat=true;
+    check(translateUiAction(event,map).kind==UiActionKind::None, "Holding a key cannot skip a zoom level");
+    event = {};
+    event.type=SDL_EVENT_MOUSE_WHEEL;
+    event.wheel.integer_y=1;
+    check(translateUiAction(event,map).kind==UiActionKind::Zoom && translateUiAction(event,map).dy==1,
+          "Mouse wheel zooms in");
+    check(translateUiAction(event).kind==UiActionKind::None,"Menus ignore wheel zoom");
+    event.wheel.direction=SDL_MOUSEWHEEL_FLIPPED;
+    check(translateUiAction(event,map).dy==-1,"Respect reversed wheel direction");
+    event.wheel.integer_y=0;
+    check(translateUiAction(event,map).kind==UiActionKind::None,"An incomplete wheel tick cannot reset the view");
 }
 
 UiTask<int> sequentialFlow(UiLoop& ui, bool& backgroundFinished, std::thread::id main)

@@ -297,6 +297,43 @@ void replacementPixels()
           "HD occlusion must respect physical clip coordinates and column-major depth");
 }
 
+void worldViewportTests()
+{
+    // Same physical frame on the direct renderer, the cached page path
+    // with overlays, and SDL's single-texture path with just the cursor.
+    auto screen=surface(80,45), output=surface(160,90), page=surface(128,72);
+    RendererHandle renderer;
+    renderer=SDL_CreateSoftwareRenderer(output);
+    check(bool(renderer),"World view software renderer");
+    Presenter presenter;
+    presenter.bindTarget(screen);
+    SDL_FillSurfaceRect(page,nullptr,0xff000000);
+    const SDL_Point extent{64,36};
+    SpriteDraw cursor;
+    cursor.clip={0,0,80,45};
+    cursor.hd.image.reset(SDL_CreateSurface(8,8,SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+    SDL_FillSurfaceRect(cursor.hd.image.get(),nullptr,0xffffffff);
+    cursor.hd.scale=2;
+    cursor.hd.source={0,0,8,8};
+    cursor.x=40; cursor.y=24; cursor.alpha=50;
+    for (int pass=0; pass<3; ++pass)
+    {
+        if (pass==0) presenter.fill(screen,nullptr,0xff000000);
+        else presenter.world(page,{0,0,128,72},page,{0,0,8,8},{0,0,8,8});
+        presenter.sprite(cursor,screen,extent);
+        const SDL_Rect hud{68,40,2,2};
+        if (pass!=2) presenter.fill(screen,&hud,0xff00ffff);
+        check(presenter.present(renderer) && SDL_RenderPresent(renderer),"Show world cursor");
+        check((pixel(output,100,60)&255)>96 && (pixel(output,109,69)&255)>96 &&
+              !(pixel(output,99,60)&255) && !(pixel(output,110,69)&255),
+              "Map cursor should scale with the visible tiles");
+        if (pass!=2)
+            check(pixel(output,136,80)==0xff00ffff && pixel(output,140,80)==0xff000000,
+                  "A zoomed world must leave the UI at native scale");
+    }
+    presenter.shutdown();
+}
+
 void transitionTests()
 {
     auto screen=surface(32,24), output=surface(64,48);
@@ -700,6 +737,32 @@ void dragonFootPivots()
 
 void travelCameraTests()
 {
+    for (bool hd : {false,true})
+    {
+        const auto initial=defaultWorldZoom(hd);
+        check(initial==(hd ? WorldZoom::Standard : WorldZoom::Wide), "Only HD starts at Standard");
+        check(adjustWorldZoom(WorldZoom::Wide,-1,initial)==WorldZoom::Wide &&
+              adjustWorldZoom(WorldZoom::Wide,1,initial)==WorldZoom::Standard &&
+              adjustWorldZoom(WorldZoom::Standard,1,initial)==WorldZoom::Close &&
+              adjustWorldZoom(WorldZoom::Close,1,initial)==WorldZoom::Close,
+              "World zoom advances one preset and stops at either end");
+        for (auto zoom : {WorldZoom::Wide,WorldZoom::Standard,WorldZoom::Close})
+            check(adjustWorldZoom(zoom,0,initial)==initial, "Reset restores the default for the loaded artwork");
+    }
+    for (auto zoom : {WorldZoom::Wide,WorldZoom::Standard,WorldZoom::Close})
+    {
+        WorldView view(zoom,400,225);
+        const int w=zoom==WorldZoom::Wide ? 800 : zoom==WorldZoom::Standard ? 640 : 512;
+        check(view.width==w && view.height*16==w*9, "World view changes independently of output resolution");
+        for (TPosition pan : {TPosition{},TPosition{-11,5},TPosition{14,-7}})
+            for (int i=-12; i<=12; ++i)
+                for (int j=-12; j<=12; ++j)
+                {
+                    auto p=view.onScreen({400+(j-i)*18+pan.x,225+(i+j)*9+pan.y});
+                    auto tile=view.tileAt(float(p.x),float(p.y),pan,235,358);
+                    check(tile.x==235+i && tile.y==358+j,"Panning must preserve world picks in all quadrants");
+                }
+    }
     TravelCamera c;
     check(!c.advance(400), "A stationary camera must not request extra frames");
     c.step(0,1,0,20,false);
@@ -727,6 +790,7 @@ int main()
         accentTests();
         fadeTests();
         transitionTests();
+        worldViewportTests();
         tileBatchTests();
         travelCameraTests();
         packTests();

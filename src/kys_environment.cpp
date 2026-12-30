@@ -1272,12 +1272,15 @@ struct Region : Grid
     // Keep both sides until the vertical sweep resolves the nearest joint.
     struct Turf
     {
-        uint8_t grass, other, bank;
-        void extend(Turf from)
+        // Bank low bit distinguishes open water from pond rims. Track
+        // natural shore separately so surf fades continuously past a pier.
+        uint8_t grass, other, bank, natural=255;
+        void extend(Turf from,int cost=1)
         {
             grass=uint8_t(std::min(int(grass),from.grass+16));
             other=uint8_t(std::min(int(other),from.other+16));
-            bank=uint8_t(std::min(int(bank),from.bank+1));
+            bank=uint8_t(std::min(int(bank),from.bank+2));
+            natural=uint8_t(std::min(int(natural),from.natural+cost));
         }
     };
     std::vector<Turf> turf;
@@ -1804,7 +1807,11 @@ struct Region : Grid
                     for (int x=0;x<width;++x)
                     {
                         const auto k=src[x].kind;
-                        Turf seed=k==Grass ? Turf{Grass,255,255} : Turf{255,k,uint8_t(k==Water || src[x].stone ? 0 : 255)};
+                        const bool lake=k==Water && !src[x].pond;
+                        Turf seed=k==Grass ? Turf{Grass,255,255} :
+                            Turf{255,k,uint8_t(lake ? 0 : k==Water || src[x].stone ? 1 : 255)};
+                        if (!carriesSurf(k) && k!=Person && k!=Floor && k!=Paving && k!=Wall && k!=Object)
+                            seed.natural=0;
                         seed.extend(nearest);
                         row[x]=nearest=seed;
                     }
@@ -1833,10 +1840,10 @@ struct Region : Grid
             {
                 for (int y=1;y<height;++y)
                     for (int x=first;x<last;++x)
-                        turf[y*width+x].extend(turf[(y-1)*width+x]);
+                        turf[y*width+x].extend(turf[(y-1)*width+x],2);
                 for (int y=height-2;y>=0;--y)
                     for (int x=first;x<last;++x)
-                        turf[y*width+x].extend(turf[(y+1)*width+x]);
+                        turf[y*width+x].extend(turf[(y+1)*width+x],2);
             }
         })) return false;
         return sweep(height+width,height,16,[&](int first,int last) {
@@ -1880,14 +1887,40 @@ struct Region : Grid
                     for (int x=0;x<width;++x)
                     {
                         const int i=y*width+x, k=dst[x].kind;
-                        if (k==Water) continue;
-                        const auto joint=k==Grass ? turf[i].other : turf[i].grass;
                         auto& code=filtered.empty() ? dst[x].distance : filtered[i].distance;
+                        if (k==Water)
+                        {
+                            if (!dst[x].pond && code<turf[i].natural)
+                            {
+                                // Deposit contact in the filtered shadow, never the
+                                // retained stamp. Limit it at mixed bank corners.
+                                if (code<8*K)
+                                {
+                                    auto& shadow=filtered.empty() ? dst[x].shadow : filtered[i].shadow;
+                                    const int contact=std::min(8*K-code,turf[i].natural-code);
+                                    shadow=uint8_t(clamp8(shadow+contact*15));
+                                }
+                                code=turf[i].natural;
+                            }
+                            continue;
+                        }
+                        const int bank=turf[i].bank>>1;
+                        if ((k==Floor || k==Paving) && !(turf[i].bank&1) && bank<=2*K)
+                        {
+                            code=uint8_t(bank*16+Water);
+                            if (rooms && k==Floor)
+                            {
+                                auto& gap=filtered.empty() ? dst[x].clearance : clearance[i];
+                                gap=std::max(gap,uint8_t(12*(2*K+1-bank)));
+                            }
+                            continue;
+                        }
+                        const auto joint=k==Grass ? turf[i].other : turf[i].grass;
                         // Mixed water masks include a narrow painted earth lip.
                         const int near=joint&15;
                         const bool lawn=k==Grass && (near==Sand || near==Soil || near==Wall || near==Floor);
                         code=(lawn || k==Sand || k==Soil || k==Paving) &&
-                             turf[i].bank>3*K && joint<7*16 ? joint : 0;
+                             bank>3*K && joint<7*16 ? joint : 0;
                     }
             }
         });
@@ -3429,13 +3462,18 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
                 // Static map-space noise keeps the joint fixed as light moves.
                 // Work on each art texel before lighting, including grouped 4x.
                 const int joint=filter ? filter[ix].distance : p.distance;
-                if (!map.world && joint && !p.stone && (meadow || k==Paving || k==Sand || k==Soil))
+                if (!map.world && joint && !p.stone && (meadow || k==Paving || k==Floor || k==Sand || k==Soil))
                 {
                     const int neighbor=joint&15, d=joint>>4;
                     const int noise=f.canopy[Fields::at(u,v)]+f.cloud[Fields::at(u>>1,v)]-256;
                     int contact=0, amount=0;
                     uint32_t tint=0;
-                    if (k==Paving)
+                    if (neighbor==Water)
+                    {
+                        tint=0xff144a60;
+                        amount=18*(2*K+1-d);
+                    }
+                    else if (k==Paving)
                     {
                         tint=f.meadow[Fields::at(u,v)];
                         amount=std::clamp(157-31*d+noise/3,0,168);

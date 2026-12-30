@@ -20,6 +20,7 @@ from tools.hd.legacy import HEADER, Sprite, decode, drawable, header
 from tools.hd.numbered import archive_numbered, grouped_parts, numbered
 from tools.hd.pack import Pack, Writer
 from tools.hd.palette import INDICES, histogram, report
+from tools.hd.surfaces import coordinates, slab_mask
 from tools.hd.verify_world import ground_coverage, potential_offsets, touching
 from tools.hd.world_atlas import candidates, neighborhood
 from tools.hd.world_map import SIDE, World, depth_offset, placements, sort_buildings
@@ -67,6 +68,21 @@ class WallKit:
 
 
 class ArtTests(unittest.TestCase):
+    def test_slab_fascia(self):
+        for w,h in ((36,19),(37,22)):
+            inset = np.array([9,8,8,7,7,6,6,5,5,4,4,3,3,2,2,1,1,0])
+            inset = np.r_[inset,inset[::-1],9][:w]
+            row = np.arange(h)[:,None]
+            solid = (row>=inset)&(row<h-inset)
+            x,y = coordinates(w,h,4)
+            mask = slab_mask(solid,x-18,y-9,4)
+            bottom = h*4-np.argmax(mask[::-1,:144]>0,axis=0)
+            np.testing.assert_array_equal(np.diff(bottom[:72:2]),1)
+            np.testing.assert_array_equal(bottom,bottom[::-1])
+            self.assertTrue(np.all(((mask>0)&(mask<1)).sum(axis=0)<=2))
+            solid[:,18:] = False
+            self.assertIsNone(slab_mask(solid,x-18,y-9,4))
+
     def test_structure_masks_banks_and_garden(self):
         with tempfile.TemporaryDirectory() as temp:
             writer = Writer(Source(), Path(temp))

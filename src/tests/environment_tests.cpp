@@ -1821,6 +1821,20 @@ void courtyardMaterials()
     const int edge=40*160+54;
     auto red=[&](Picture& tile) { return int(render(tile)[edge]>>16&255); };
     const int coast=red(water), stone=red(pool);
+    for (int id : {3,26,6,10})
+    {
+        Picture pier(id,0,0,20,45);
+        Environment lake;
+        lake.open(options);
+        lake.beginScene(80,45,0,0);
+        lake.place(pier.draw);
+        lake.place(water.draw);
+        lake.beginView(0,0);
+        const auto frame=paint(lake);
+        require(int(frame[edge]>>16&255)<coast-12,"Building received beach surf");
+        auto blue=[&](int x) { return int(frame[40*160+x]&255); };
+        require(blue(41)<blue(55) && blue(55)<=blue(70),"Lake contact shadow must taper away from pier");
+    }
     auto cloud=image(512,512,0xff758193);
     pixel(cloud.get(),27,40)=0xffffffff;
     kit.save("cloud",cloud);

@@ -94,6 +94,26 @@ def carpets(sid,x,y,cloth,brocade):
     return rgb
 
 
+def slab_mask(solid, x, y, k):
+    """Extrude only complete DOS diamonds with a uniform 1–4 pixel drop."""
+    h,w = solid.shape
+    if w not in (36,37) or not 19<=h<=22:
+        return None
+    # Column 37 duplicates the right tip. Allow one stray painted pixel
+    # (snow on a flagstone), but keep cuts, half slabs and risers intact.
+    inset = np.abs(np.minimum(np.arange(w),35)-17.5).astype(int)
+    inset = (inset+1)//2
+    row = np.arange(h)[:,None]
+    expected = (row>=inset)&(row<h-inset)
+    if np.count_nonzero(solid!=expected)>1:
+        return None
+    # Keep the top overlap at tile joins. The exposed lower edge ends
+    # exactly at the projected foot, with one output pixel of coverage.
+    side = np.abs(x)*.5
+    inside = np.minimum(9.4+y-side, h-9-y-side)
+    return np.clip(inside*k+.5,0,1)*(x<18)
+
+
 class Ground:
     """Single-picture materials. All translations by one cell preserve phase."""
     def __init__(self,masters):
@@ -172,9 +192,13 @@ class Ground:
                 rgb = rgb*(1-white[...,None])+[226,231,237]*white[...,None]
             elif 695<=sid<=698:
                 rgb = tone(rgb,np.clip(luma/110,.28,1.27))
-            if h<=24:
+            slab = slab_mask(src[...,3]>0,x,y,k)
+            if slab is not None:
+                mask = slab
+            elif h<=24:
                 mask = np.maximum(mask,diamond<=9.4)
-            rgb = tone(rgb,np.where(diamond<=9.25,.97,np.where(x>0,.53,.67)))
+            fascia = np.where(x>0,.68,.76) if slab is not None else np.where(x>0,.53,.67)
+            rgb = tone(rgb,np.where(diamond<=9.25,.97,fascia))
         return rgba(rgb,mask*255)
 
 

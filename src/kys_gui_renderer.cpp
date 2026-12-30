@@ -126,6 +126,8 @@ void GuiRenderer::presentFrame()
     }
 #ifdef __EMSCRIPTEN__
     const double frameStart = emscripten_get_now();
+    // Wake stationary UI once on a source change or after a failed read's cooldown.
+    if (EM_ASM_INT({ return Module.artworkRefreshDue() ? 1 : 0; })) requestFrame();
 #endif
     audio.poll();
     if (mapTransitionActive())
@@ -620,14 +622,18 @@ void GuiRenderer::ensureMapTiles(MapTiles tiles)
 
 void GuiRenderer::prefetchPortraits(int head)
 {
-    if (!usesAssetBundles() || !canReadAhead()) return;
+    if (usesAssetBundles() && canReadAhead()) preparePortraits(head);
+}
+
+ArtworkStatus GuiRenderer::preparePortraits(int head)
+{
     gui->hd.prefetchPortrait(head);
-    if (gui->headIndexLoaded) return;
+    if (gui->headIndexLoaded) return ArtworkStatus::Ready;
     // The first portrait checks the archive plus three loose overrides.
     // Fetch those packs together while the player chooses a command.
     const auto& root = view.content.appPath;
-    requestAssetFiles(root + "resource/hdgrp.idx\n" + root + "head/93.png\n" +
-                      root + "head/111.png\n" + root + "head/140.png");
+    return requestAssetFiles(root + "resource/hdgrp.idx\n" + root + "resource/hdgrp.grp\n" +
+                             root + "head/93.png\n" + root + "head/111.png\n" + root + "head/140.png");
 }
 
 void GuiRenderer::prefetchInventory(std::span<const int> slots)
@@ -1287,11 +1293,37 @@ void GuiRenderer::portrait(int num, SDL_Rect box, std::string_view variant)
     gui->hd.setDensity(density);
 }
 
+void GuiRenderer::artworkIndicator(SDL_Rect box, ArtworkStatus status)
+{
+    const int x = box.x + box.w / 2, y = box.y + box.h / 2;
+    if (status == ArtworkStatus::Failed)
+    {
+        fill({x - 5, y - 1, 10, 2}, ui::muted);
+        return;
+    }
+    const int radius = std::clamp(std::min(box.w, box.h) / 5, 6, 13);
+    const int dot = radius / 4 + 1;
+    const int phase = int(SDL_GetTicks() / 70 % 12);
+    for (int i = 0; i < 12; ++i)
+    {
+        const double angle = (phase - i) * std::numbers::pi / 6;
+        fill({x + int(std::lround(radius * std::cos(angle))) - dot / 2,
+              y + int(std::lround(radius * std::sin(angle))) - dot / 2, dot, dot}, ui::light, 100 - 7 * i);
+    }
+    // A stationary menu or dialogue otherwise repaints only on input.
+    display.frameRequested = true;
+}
+
 void GuiRenderer::headPicture(int num, int px, int py, std::string_view variant, const SDL_Rect* box)
 {
     SDL_Surface* target = gui->surfaces().screen;
     if (num < 0 || !target) return;
-    if (!gui->headIndexLoaded) prefetchPortraits(num);
+    const SDL_Rect bounds = box ? *box : SDL_Rect{px, py - 60, 60, 60};
+    if (usesAssetBundles() && !gui->headIndexLoaded)
+    {
+        const auto status = preparePortraits(num);
+        if (status != ArtworkStatus::Ready) return artworkIndicator(bounds, status);
+    }
     auto* sprite = num < ensurePortraits() ? &gui->hSprites[num] : nullptr;
     auto packed = [&] {
         if (!sprite) return false;
@@ -1333,6 +1365,16 @@ void GuiRenderer::headPicture(int num, int px, int py, std::string_view variant,
         gui->presenter.sprite(std::move(command), target);
     };
     auto blitLoose = [&](int id) {
+        if (usesAssetBundles() && !gui->surfaces().headSurface.contains(id))
+        {
+            const auto status = requestAssetFiles(std::format("{}head/{}.png", view.content.appPath, id));
+            if (status == ArtworkStatus::Failed) return false;
+            if (status == ArtworkStatus::Loading)
+            {
+                artworkIndicator(bounds, status);
+                return true;
+            }
+        }
         const auto& image = looseImage(gui->surfaces().headSurface, view.content.appPath, "head", id);
         if (!image) return false;
         const SDL_Rect dest = box ? *box : SDL_Rect{px, py - 60, image->w, image->h};
@@ -1340,13 +1382,23 @@ void GuiRenderer::headPicture(int num, int px, int py, std::string_view variant,
         return true;
     };
 
+    auto drawHd = [&](std::string_view key) {
+        if (!sprite || !sprite->hd) return false;
+        const auto status = gui->hd.prepareUiImage(*sprite->hd, key);
+        if (status == ArtworkStatus::Failed) return false;
+        if (status == ArtworkStatus::Loading)
+        {
+            artworkIndicator(bounds, status);
+            return true;
+        }
+        auto hd = gui->hd.sample(*sprite->hd, 0, 0, false, key);
+        if (!hd.image) return false;
+        draw(std::move(hd));
+        return true;
+    };
     if (!variant.empty())
     {
-        if (sprite && sprite->hd)
-        {
-            auto hd = gui->hd.sample(*sprite->hd, 0, 0, false, variant);
-            if (hd.image) return draw(std::move(hd));
-        }
+        if (drawHd(variant)) return;
         // DOS 93 is a ninja. The loose 93.png depicts 李沅芷. Conversely
         // only the loose 111.png depicts 游駒, the packed 111 is an innkeeper.
         if (variant == "ninja" && num == 93 && gui->packedNinja && packed())
@@ -1354,11 +1406,7 @@ void GuiRenderer::headPicture(int num, int px, int py, std::string_view variant,
         if (variant == "you-ju" && num == 140 && gui->looseYouJu && blitLoose(111)) return;
     }
     // Literal script requests and unmatched roles retain numbered lookup.
-    if (sprite && sprite->hd)
-    {
-        auto hd = gui->hd.sample(*sprite);
-        if (hd.image) return draw(std::move(hd));
-    }
+    if (drawHd({})) return;
     // H111 is an innkeeper in hdgrp and in script 1002. The shipped loose
     // file belongs to R111, whose physical fight archive is actually H140.
     if (num == 111 && gui->packedInnkeeper && view.content.dialoguePortraits && packed())
@@ -1369,22 +1417,41 @@ void GuiRenderer::headPicture(int num, int px, int py, std::string_view variant,
 void GuiRenderer::drawIPic(int num, int px, int py, Uint64* decodeDeadline)
 {
     if (num < 0) return;
+    const SDL_Rect bounds{px, py, 40, 40};
     if (gui->looseItems)
     {
-        const auto& image = looseImage(gui->surfaces().itemSurface, view.content.appPath, "item", num);
-        if (image)
+        auto& cache = gui->surfaces().itemSurface;
+        const auto status = usesAssetBundles() && !cache.contains(num)
+            ? requestAssetFiles(std::format("{}item/{}.png", view.content.appPath, num)) : ArtworkStatus::Ready;
+        if (status == ArtworkStatus::Loading) return artworkIndicator(bounds, status);
+        if (status == ArtworkStatus::Ready)
         {
-            gui->presenter.picture({image, {}, {0, 0, image->w, image->h}}, {px, py, image->w, image->h});
-            return;
+            const auto& image = looseImage(cache, view.content.appPath, "item", num);
+            if (image)
+            {
+                gui->presenter.picture({image, {}, {0, 0, image->w, image->h}}, {px, py, image->w, image->h});
+                return;
+            }
         }
     }
     const int id = view.content.itemBeginPic + num;
-    if (decodeDeadline && size_t(id) < gui->mSprites.size())
+    if (usesAssetBundles() && gui->mSprites.empty())
     {
-        // A new page can contain sixty separate WebPs. Keep the original
-        // icons usable immediately and refine only the visible page.
+        // An item reward can arrive indoors before the first world draw.
+        const auto& root = view.content.appPath;
+        const auto status = requestAssetFiles(root + "resource/mmap.idx\n" + root + "resource/mmap.grp\n" +
+                                              root + "resource/cloud.idx\n" + root + "resource/cloud.grp");
+        if (status != ArtworkStatus::Ready) return artworkIndicator(bounds, status);
+        ensureMapTiles(MapTiles::World);
+    }
+    if (usesAssetBundles() && size_t(id) < gui->mSprites.size())
+    {
         const auto& sprite = gui->mSprites[id];
-        if (sprite.hd && gui->hd.deferInventoryIcon(*sprite.hd, *decodeDeadline))
+        Uint64 single = 0;
+        const auto status = sprite.hd ? gui->hd.prepareUiImage(*sprite.hd, {}, decodeDeadline ? decodeDeadline : &single)
+                                      : ArtworkStatus::Ready;
+        if (status == ArtworkStatus::Loading) return artworkIndicator(bounds, status);
+        if (status == ArtworkStatus::Failed)
         {
             SpriteDraw draw;
             draw.sprite = &sprite;
@@ -1393,7 +1460,6 @@ void GuiRenderer::drawIPic(int num, int px, int py, Uint64* decodeDeadline)
             draw.clip = {0, 0, screenWidth(), screenHeight()};
             std::memcpy(draw.palette.data(), gui->aCol, draw.palette.size());
             gui->presenter.sprite(std::move(draw), gui->surfaces().screen);
-            display.frameRequested = true;
             return;
         }
     }

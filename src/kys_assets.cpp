@@ -23,23 +23,17 @@ bool assetReady(const std::string& path)
         catch (_) { return 0; }
     },path.c_str())!=0;
 }
-bool assetPending(const std::string& path)
+ArtworkStatus requestAssetFiles(const std::string& paths)
 {
-    return EM_ASM_INT({
-        try { return Module.artworkPending(FS.lookupPath(UTF8ToString($0)).node.dragonBundle) ? 1 : 0; }
-        catch (_) { return 0; }
-    },path.c_str())!=0;
-}
-void requestAssetFiles(const std::string& paths)
-{
-    EM_ASM({ Module.prefetchArtwork(UTF8ToString($0)); },paths.c_str());
+    return static_cast<ArtworkStatus>(EM_ASM_INT({
+        return Module.prefetchArtwork(UTF8ToString($0));
+    }, paths.c_str()));
 }
 #else
 bool usesAssetBundles() { return false; }
 bool canReadAhead() { return true; }
 bool assetReady(const std::string&) { return true; }
-bool assetPending(const std::string&) { return false; }
-void requestAssetFiles(const std::string&) {}
+ArtworkStatus requestAssetFiles(const std::string&) { return ArtworkStatus::Ready; }
 #endif
 
 SDL_Surface* loadSurfaceFromFile(const std::string& filename)

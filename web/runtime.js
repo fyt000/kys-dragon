@@ -16,6 +16,17 @@ Module.preRun.push(function () {
 
         const foregroundPacks = new Set();
         const loadedPacks = new Set();
+        let retryAfter = new Map(), redrawAt = Infinity;
+        Module.resetArtworkRetries = () => {
+            // An old source's outstanding reads can only update its own map.
+            retryAfter = new Map();
+            redrawAt = 0;
+        };
+        Module.artworkRefreshDue = () => {
+            if (redrawAt === Infinity || Date.now() < redrawAt) return false;
+            redrawAt = Infinity;
+            return true;
+        };
         const labels = {hd:'高清画面',biomes:'光影资源',scenes:'场景资源',world:'大地图资源',battle:'战斗资源',fonts:'字体',heads:'头像',portraits:'头像',events:'剧情',dialogue:'对话',save:'游戏数据',effects:'招式特效','text-conversion':'文字数据'};
 
         function packLabel(name) {
@@ -30,6 +41,7 @@ Module.preRun.push(function () {
                 Module.assetStarted(name,label);
             }
             if (!packs.has(name)) {
+                const retries = retryAfter;
                 packs.set(name, (async function () {
                     const bytes = await (Module.startupPacks.get(name) || Module.readPack(name,foreground));
                     if (foregroundPacks.has(name)) Module.assetDecoding(label);
@@ -42,12 +54,14 @@ Module.preRun.push(function () {
                         node.dragonLoaded = true;
                     }
                     loadedPacks.add(name);
+                    retryAfter.delete(name);
                     if (foregroundPacks.delete(name)) Module.assetFinished(name,label);
                 })().catch(error => {
                     // An optional look-ahead request may fail off screen.
                     // Allow an actual file open to retry it.
                     packs.delete(name);
                     if (foregroundPacks.has(name)) Module.onAbort(error);
+                    else retries.set(name, Date.now() + 10000);
                     throw error;
                 }));
             }
@@ -55,17 +69,30 @@ Module.preRun.push(function () {
         }
 
         Module.prefetchArtwork = function (paths) {
+            // Matches ArtworkStatus. A missing optional file is safe to open
+            // normally (ENOENT). Only registered, cold bundles can suspend FS.open.
+            let status = 0;
             for (const path of paths.split('\n')) {
                 if (!path) continue;
                 let node;
                 try { node = FS.lookupPath(path).node; } catch (_) { continue; }
-                if (node.dragonBundle && !node.dragonLoaded && !packs.has(node.dragonBundle))
-                    loadPack(node.dragonBundle, false).catch(()=>{});
+                const name = node.dragonBundle;
+                if (!name || node.dragonLoaded) continue;
+                if (!packs.has(name)) {
+                    // Don't spin or retry every frame on a broken connection.
+                    // Required opens bypass this cooldown and still block.
+                    const retry = retryAfter.get(name);
+                    if (retry > Date.now()) {
+                        redrawAt = Math.min(redrawAt, retry);
+                        status = 2;
+                        continue;
+                    }
+                    loadPack(name, false).catch(()=>{});
+                }
+                if (!status) status = 1;
             }
+            return status;
         };
-
-        // A failed prefetch leaves the map, so the next real open can retry.
-        Module.artworkPending = name => packs.has(name) && !loadedPacks.has(name);
 
         Module.prepareMusic = function (track) {
             if (!Module.hasInteracted) return false;

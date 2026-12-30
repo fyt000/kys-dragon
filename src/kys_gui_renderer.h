@@ -181,6 +181,8 @@ public:
 private:
     void textCells(const std::string& word, int x, int y, Uint32 color, int size);
     void headPicture(int num, int px, int py, std::string_view variant, const SDL_Rect* box);
+    ArtworkStatus preparePortraits(int head);
+    void artworkIndicator(SDL_Rect box, ArtworkStatus status);
     void drawWorldTiles();
     void drawWorldSprite(int num, TPosition position);
     void drawWorldLabels();

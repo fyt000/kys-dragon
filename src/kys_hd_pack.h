@@ -1,4 +1,5 @@
 #pragma once
+#include "kys_assets.h"
 #include "kys_sprite.h"
 #include <array>
 #include <map>
@@ -76,7 +77,8 @@ public:
     int density() const { return outputDensity; }
     void bind(const std::string& bank, const std::vector<int>& ends, const std::vector<uint8_t>& bytes, SpriteGroup& group);
     void prefetchWorld(const SpriteGroup& sprites,std::span<const TBuildInfo> tiles) const;
-    bool deferInventoryIcon(const HdRecord& record, Uint64& deadline) const;
+    ArtworkStatus prepareUiImage(const HdRecord& record, std::string_view portrait = {},
+                                 Uint64* iconDeadline = nullptr) const;
     void prefetchGroup(const SpriteGroup& sprites) const;
     void prefetchPortrait(int id);
     // Optional work beyond the next page. The main thread alone owns the

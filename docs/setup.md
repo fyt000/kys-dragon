@@ -25,13 +25,17 @@ python -B web/serve.py
 
 仅有原版数据时加 `-AllowClassicFallback`，只更新资源用 `-PackageOnly`。输出目录为 `web/dist/`。多线程依赖[跨源隔离响应头](../web/_headers)和共享内存，条件不足时自动使用单线程。
 
+网页构建同时生成 `output/KYS-Dragon-assets.zip`。在 HTTPS 或 localhost 上打开 `/?local`（本地示例为 `http://127.0.0.1:8765/?local`），点击「直接使用本地 ZIP」并选择配套原包，即可在启动前切换到本机资源。浏览器按需读取并校验各资源包，无需解压或完整复制。网页和游戏程序仍从站点加载。普通链接直接联网启动，游戏中也可通过右上角「资源管理」切换。
+
+直接读取只对当前页面有效。需要长期离线使用时，选择「从本地 ZIP 安装到缓存」。两种方式都保留独立存档。头像和物品图标加载时显示转圈，菜单仍可操作。场景和地图绘制仍等待所需资源就绪。
+
 ## 测试
 
 ```powershell
 ctest --test-dir build/Release --output-on-failure
 python -m pip install -r tools/hd/requirements.txt -r web/requirements.txt
 python -B -m unittest discover -s tests
-node --test web/asset-store.test.cjs web/save-backup.test.cjs
+node --test web/asset-store.test.cjs web/runtime.test.cjs web/save-backup.test.cjs
 ```
 
 缺少程序或资源时，相关测试会跳过。`KYS_BIN` 指定程序目录，`KYS_BIOMES`、`KYS_FIGHTERS`、`KYS_VFX` 分别指定环境、角色和招式特效包。

@@ -55,6 +55,14 @@ bool imagePath(std::string_view path)
         && name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == name.npos;
 }
 
+const std::string* imageFor(const HdRecord& record, std::string_view portrait)
+{
+    if (portrait.empty()) return &record.image;
+    if (!record.portraits) return nullptr;
+    const auto it = record.portraits->find(portrait);
+    return it != record.portraits->end() && imagePath(it->second) ? &it->second : nullptr;
+}
+
 bool validArt(const HdRecord& r)
 {
     return r.x >= -8192 && r.x <= 8192 && r.y >= -8192 && r.y <= 8192
@@ -297,23 +305,33 @@ std::shared_ptr<SDL_Surface> prepareImage(SDL_Surface* original,int divisor)
 }
 }
 
-bool HdPack::deferInventoryIcon(const HdRecord& record, Uint64& deadline) const
+ArtworkStatus HdPack::prepareUiImage(const HdRecord& record, std::string_view portrait, Uint64* iconDeadline) const
 {
-    if (record.packIndex != Base) return false;
-    const auto it = pages.find(record.image);
-    if (it != pages.end() && it->second.divisor == divisorFor(record.scale, outputDensity)) return false;
-
-    // The budget starts with the first cold icon so even a slow host progresses.
-    // Stop at a pending bundle instead of blocking the UI inside a file open.
-    const auto now = SDL_GetTicksNS();
-    if (deadline && now >= deadline) return true;
-    if (assetPending(packs[Base].root + record.image))
+    if (!usesAssetBundles()) return ArtworkStatus::Ready;
+    const auto* image = imageFor(record, portrait);
+    if (!image) return ArtworkStatus::Failed;
+    const auto& root = packs[record.packIndex].root;
+    std::string paths;
+    auto queue = [&](const std::string& file)
     {
-        deadline = now;
-        return true;
+        if (file.empty()) return;
+        const auto it = pages.find(record.packIndex == Base ? file : std::to_string(record.packIndex) + "/" + file);
+        if (it == pages.end() || it->second.divisor != divisorFor(record.scale, outputDensity))
+            paths += root + file + '\n';
+    };
+    queue(*image);
+    queue(record.occlusion);
+    if (iconDeadline) queue(record.grid);
+    if (paths.empty()) return ArtworkStatus::Ready;
+    const auto status = requestAssetFiles(paths);
+    // Queue the entire visible page even when the decode budget runs out.
+    if (status == ArtworkStatus::Ready && iconDeadline)
+    {
+        const auto now = SDL_GetTicksNS();
+        if (!*iconDeadline) *iconDeadline = now + 3'000'000;
+        else if (now >= *iconDeadline) return ArtworkStatus::Loading;
     }
-    if (!deadline) deadline = now + 3'000'000;
-    return false;
+    return status;
 }
 
 struct HdPack::Lookahead::Impl
@@ -428,14 +446,8 @@ std::span<const HdTileset> HdPack::tilesets(const std::string& bank) const
 
 HdSample HdPack::sample(const HdRecord& r, int mapX, int mapY, bool variants, std::string_view portrait)
 {
-    const std::string* path = &r.image;
-    if (!portrait.empty())
-    {
-        if (!r.portraits) return {};
-        const auto it = r.portraits->find(portrait);
-        if (it == r.portraits->end() || !imagePath(it->second)) return {};
-        path = &it->second;
-    }
+    const auto* path = imageFor(r, portrait);
+    if (!path) return {};
     const int divisor=divisorFor(r.scale,outputDensity);
     const int scale = r.scale / divisor;
     auto image = load(r.packIndex, *path, divisor);

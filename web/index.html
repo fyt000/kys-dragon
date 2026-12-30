@@ -78,7 +78,7 @@
 </head>
 <body>
   <div id="wrap"><canvas id="canvas" width="800" height="450" tabindex="0" aria-label="苍龙逐日游戏画面"></canvas></div>
-  <div id="overlay"><h1>苍龙逐日</h1><div id="spinner"></div><progress id="progress" max="1" value="0"></progress><div id="status" role="status">正在准备游戏…</div><button id="retry" hidden>重新加载</button><button id="choose-pack" hidden>从本地 ZIP 安装</button></div>
+  <div id="overlay"><h1>苍龙逐日</h1><div id="spinner"></div><progress id="progress" max="1" value="0"></progress><div id="status" role="status">正在准备游戏…</div><button id="retry" hidden>重新加载</button><button id="choose-pack" hidden>使用本地 ZIP</button></div>
   <nav id="toolbar" aria-label="网页操作">
   <button class="float" id="assets" aria-label="资源管理" title="资源管理"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 9 5-9 5-9-5zM3 7v10l9 5 9-5V7m-9 5v10M8 4.8l9 4.5"/></svg></button>
   <button class="float" id="back" aria-label="取消或返回" title="取消／返回（Esc）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 5-6 6 6 6M3 11h12a6 6 0 0 1 6 6v2"/></svg></button>
@@ -88,14 +88,17 @@
   <div id="busy" role="status" hidden></div>
   <dialog id="resources" aria-labelledby="resource-title">
     <h2 id="resource-title">游戏资源</h2>
-    <p>游戏会自动缓存用过的资源。也可以一次下载全部资源，或选择本机的配套 ZIP。</p>
+    <p>选择本机的 KYS-Dragon-assets.zip 即可按需读取，无需解压或复制。下次打开游戏需重新选择。</p>
+    <button id="asset-direct">直接使用本地 ZIP</button>
+    <button id="asset-disconnect" hidden>停止使用本地 ZIP</button>
+    <small>浏览器资源缓存</small>
     <div id="asset-count"></div>
     <progress id="asset-progress" max="1" value="0" aria-label="资源缓存进度"></progress>
     <div id="asset-status" role="status"></div>
     <button id="asset-all">下载并缓存全部资源</button>
-    <button id="asset-local">从本地 ZIP 安装</button>
+    <button id="asset-local">从本地 ZIP 安装到缓存</button>
     <input id="asset-file" type="file" accept=".zip,application/zip" hidden>
-    <small>请选择原始 KYS-Dragon-assets.zip。文件仅在本机读取，安装后会在浏览器保留资源副本。</small>
+    <small>联网时会自动缓存用过的资源。完整安装会在浏览器保留一份副本，方便下次离线游玩。</small>
     <button id="asset-clear">清除资源缓存（保留存档）</button>
     <button id="asset-pause" hidden>暂停下载</button>
     <button id="asset-close">返回游戏</button>

@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {createHash} = require('node:crypto');
+const {readFileSync} = require('node:fs');
+const {runInNewContext} = require('node:vm');
 const {create, openZip} = require('./asset-store.js');
 const hash = data => createHash('sha256').update(data).digest('base64');
 const base = 'https://dragon.example/test/?local';
@@ -48,6 +50,67 @@ test('cache hits survive reopening, and only changed bundles are downloaded', as
   await s.clear();
   assert.equal(db.records.size,0);
   assert.equal((await s.status()).bytes,0);
+});
+
+test('direct ZIP play reads only the index and requested slices, even with writable storage', async () => {
+  const db = storage(), s = await create(manifest(),base,offline,db);
+  const file = zip(data,'[0,5]','firstbroken');
+  const reads = [];
+  await s.useZip({size:file.size, slice(start,end) {
+    reads.push([start,end]);
+    return file.slice(start,end);
+  }});
+  assert.equal(s.usingZip,true);
+  assert.deepEqual(reads,[[-56,undefined],[11,16]]);
+  await assert.rejects(s.useZip(new Blob(['wrong'])));
+  assert.equal(await text(s.read('a')),data.a);
+  assert.deepEqual(reads.at(-1),[0,5]);
+  await assert.rejects(s.read('b'),/校验失败/);
+  assert.equal(db.records.size,0);
+  await s.useZip(null);
+  assert.equal(s.usingZip,false);
+  await assert.rejects(s.read('a'),/unexpected download/);
+});
+
+test('rejecting a replacement ZIP restores cache controls and preserves the active source', async () => {
+  const source = readFileSync(require.resolve('./resources.js'),'utf8');
+  for (const available of [false,true]) {
+    const store = await create(manifest(),base,offline,available ? storage() : {open:async()=>null});
+    const controls = new Map();
+    const get = id => {
+      if (!controls.has(id)) controls.set(id,{click(){},focus(){}});
+      return controls.get(id);
+    };
+    const dialog = get('resources');
+    dialog.showModal = () => {dialog.open=true;};
+    dialog.close = () => {dialog.open=false;};
+    dialog.querySelectorAll = () => [...controls.values()];
+    let resets = 0;
+    const setup = runInNewContext(source + '\nsetupDragonResources', {
+      document:{getElementById:get}, location:new URL(base.split('?')[0]), URL, URLSearchParams,
+      navigator:{}, Module:{ccall(){},resetArtworkRetries(){++resets;}}
+    });
+    setup(Promise.resolve(store),()=>{});
+    const select = file => get('asset-file').onchange({target:{files:[file]}});
+    await get('assets').onclick();
+    get('asset-direct').onclick();
+    await select(zip());
+    assert.equal(dialog.open,false);
+    assert.equal(resets,1);
+    await get('assets').onclick();
+    get('asset-direct').onclick();
+    await select(new Blob(['wrong']));
+    assert.equal(dialog.open,true);
+    assert.equal(get('asset-all').disabled,!available);
+    assert.equal(get('asset-clear').disabled,true);
+    assert.equal(get('asset-disconnect').hidden,false);
+    assert.match(get('asset-status').textContent,/KYS-Dragon-assets/);
+    assert.equal(store.usingZip,true);
+    assert.equal(resets,1);
+    await get('asset-disconnect').onclick();
+    assert.equal(store.usingZip,false);
+    assert.equal(resets,2);
+  }
 });
 
 test('a local pack installs without network and uses only trusted offsets and sizes', async () => {

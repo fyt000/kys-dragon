@@ -95,6 +95,11 @@ const DragonAssets = (() => {
       const bytes = names.reduce((n,name) => n + (present.has(url(name)) ? manifest.sizes[name] : 0), 0);
       return {available:true, bytes, total};
     }
+    // Validate only the index up front. Each requested slice is verified
+    // by openZip before decompression, even if a cache is available.
+    async function useZip(file) {
+      local = file ? await openZip(file, manifest) : null;
+    }
     async function install(file, progress, signal) {
       const zip = file ? await openZip(file, manifest) : null;
       if (!cache && !zip) throw new Error('浏览器未启用资源缓存。');
@@ -137,7 +142,7 @@ const DragonAssets = (() => {
       await Promise.allSettled(writes);
       if (cache) for (const request of await cache.keys()) await cache.delete(request);
     }
-    return {read, install, status, clear};
+    return {read, install, status, clear, useZip, get usingZip() { return !!local; }};
   }
 
   return {create, openZip};

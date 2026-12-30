@@ -20,11 +20,14 @@ function setupDragonResources(assetStore, startGame) {
 
   async function refresh() {
     try {
-      const {bytes,total,available} = await (await assetStore).status();
+      const store = await assetStore;
+      const {bytes,total,available} = await store.status();
       showProgress(bytes,total);
       message.textContent = available ? '' : '浏览器未启用缓存，可临时使用 ZIP。';
       if (navigator.serviceWorker?.controller?.scriptURL === launcher && bytes === total)
         message.textContent = '已安装，可离线游玩。';
+      control('disconnect').hidden = !store.usingZip;
+      if (store.usingZip) message.textContent = '本次游戏正直接读取本地 ZIP。';
       control('all').disabled = !available;
       control('clear').disabled = !available || !bytes;
     } catch (_) { message.textContent = '无法读取资源缓存。'; }
@@ -64,20 +67,34 @@ function setupDragonResources(assetStore, startGame) {
     if (busy) return;
     buttons(true);
     const pause = control('pause');
-    if (action==='clear') message.textContent = '正在清除资源…';
+    if (action==='direct') message.textContent = '正在检查资源包索引…';
+    else if (action==='disconnect') message.textContent = '正在切换资源…';
+    else if (action==='clear') message.textContent = '正在清除资源…';
     else {
       operation = new AbortController();
       pause.hidden = pause.disabled = false;
       pause.textContent = file ? '取消导入' : '暂停下载';
       message.textContent = file ? '正在校验本地资源…' : '正在校验已有资源并下载缺少的部分…';
     }
-    let result;
+    let result, installed = false;
     try {
       const store = await assetStore;
-      if (action==='clear') {
+      if (action==='direct' || action==='disconnect') {
+        await store.useZip(file);
+      } else if (action==='clear') {
         await store.clear();
         result = '已清除资源，存档和原始 ZIP 均已保留。';
-      } else if (await store.install(file, showProgress, operation.signal)) {
+      } else {
+        installed = await store.install(file, showProgress, operation.signal);
+        if (!installed) result = '本次使用本机 ZIP，下次请重新选择。';
+      }
+      Module.resetArtworkRetries?.();
+      if (action==='direct') {
+        buttons(false);
+        dialog.close();
+        return;
+      }
+      if (installed) {
         pause.hidden = true;
         message.textContent = '正在保存离线启动程序…';
         try {
@@ -87,23 +104,28 @@ function setupDragonResources(assetStore, startGame) {
         } catch (_) {
           result = '资源已缓存，下次打开游戏仍需联网。';
         }
-      } else result = '本次使用本机 ZIP，下次请重新选择。';
+      }
     } catch (error) { result = error.message || '无法安装资源。'; }
     operation = null;
     pause.hidden = true;
     buttons(false);
     await refresh();
-    message.textContent = result;
+    if (result) message.textContent = result;
     control('close').focus();
   }
 
   document.getElementById('assets').onclick = showResources;
   control('all').onclick = () => manage('download');
-  control('local').onclick = () => control('file').click();
+  let selection;
+  for (const id of ['direct','local']) control(id).onclick = () => {
+    selection = id === 'direct' ? 'direct' : 'import';
+    control('file').click();
+  };
+  control('disconnect').onclick = () => manage('disconnect',null);
   control('file').onchange = event => {
     const file = event.target.files[0];
     event.target.value = '';
-    if (file) manage('import',file);
+    if (file) return manage(selection,file);
   };
   control('clear').onclick = () => manage('clear');
   control('pause').onclick = () => {

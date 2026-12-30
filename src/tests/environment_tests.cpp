@@ -2859,6 +2859,33 @@ void interiors(Kit& kit)
     env.setOptions(options);
     require(chamber(true,0)==chamber(true,8),"Texture and motes must stay anchored to the chamber");
 
+    // Scene 5 has two beasts with overlapping sprite rectangles. The
+    // transparent shoulder of the lit one must not brighten its neighbour.
+    Picture rear(2,48,31,14,30), front(2,24,22,32,14);
+    rear.draw.hd.y=30;
+    front.draw.hd.y=14;
+    SDL_Rect gap{42,0,22,28};
+    SDL_FillSurfaceRect(front.draw.hd.image.get(),&gap,0);
+    auto beasts=[&](int order) {
+        env.layout(tiles,sprites);
+        env.beginScene(80,45,-40,547);
+        env.place(slate.draw,32,32,0);
+        if (order<0) env.place(front.draw);
+        env.place(rear.draw);
+        if (order>0) env.place(front.draw);
+        env.beginView(0,0);
+        return paint(env);
+    };
+    const auto alone=beasts(0);
+    for (int order : {-1,1})
+    {
+        const auto pair=beasts(order);
+        require(pair[24*160+76]!=pair[24*160+104],"Fixture must put the two actors in different light");
+        for (int y=2;y<62;++y)
+            require(std::equal(alone.begin()+160*y+96,alone.begin()+160*y+124,pair.begin()+160*y+96),
+                    "A neighbour's transparent rectangle relit the other actor");
+    }
+
     options.motionTime=2300;
     options.weather=Weather::Storm;
     options.fixedTime=2300;
@@ -2874,6 +2901,75 @@ void interiors(Kit& kit)
         env.setOptions(options);
         require(env.weather()==Weather::Clear,"Underground weather must stay clear");
     }
+    options=kit.options;
+    env.setOptions(options);
+    // The overhead light and projected fighter shadows share a sun
+    // direction. The pool itself stays attached to the chamber floor.
+    for (int i=29;i<=35;++i)
+        for (int j=29;j<=35;++j) tiles[0][i][j]=38;
+    Picture ochre(19,0,0,240,180);
+    constexpr SDL_Rect view{-120,422,240,180};
+    auto shaft=[&](Sunlight sun,bool exposed=true) {
+        options.light=sun;
+        env.setOptions(options);
+        tiles[1][28][32]=exposed ? 34 : 12;
+        env.layout(tiles,sprites,true);
+        env.beginScene(view.w,view.h,view.x,view.y);
+        env.place(ochre.draw,32,32,0);
+        env.beginView(0,0);
+        return env.caveLayer(options,view,2300);
+    };
+    auto castMask=[&]() {
+        std::vector<uint32_t> ground,sun,mirror;
+        bool wet{};
+        require(env.buildBattleContactMasks({0,0,view.w,view.h},options,ground,sun,mirror,wet),
+                "Missing underground contact mask");
+        return sun;
+    };
+    require(!shaft(Sunlight::Golden,false).field,"A sealed chamber emitted a shaft");
+    require(std::ranges::all_of(castMask(),[](auto c){return c==0xff000000u;}),
+            "A sealed chamber received a directional cast");
+    const auto golden=shaft(Sunlight::Golden);
+    const auto sun=castMask();
+    require(golden.field && sun[147*view.w+120]<0x80000000u && sun.front()==0xff000000u,
+            "Directional shadows must be confined to the sunlit floor");
+    require(!shaft(Sunlight::Night).field,"An ochre shaft persisted after dark");
+    const auto noon=shaft(Sunlight::Day);
+    auto direction=[&](const CaveLayer& layer) {
+        auto out=image(view.w,view.h,0xff000000);
+        layer.paint(out.get());
+        int balance=0;
+        for (int y=0;y<70;++y)
+            for (int x=0;x<view.w;++x)
+                balance+=(x-120)*int(pixel(out.get(),x,y)>>16&255);
+        return balance;
+    };
+    require(direction(golden)>0 && direction(noon)<0,"The upper shaft did not follow the solar bearing");
+    auto page=image(view.w,view.h,base), display=image(view.w,view.h,0);
+    SurfaceHandle screen;
+    screen=SDL_CreateSurface(view.w,view.h,SDL_PIXELFORMAT_ARGB8888);
+    RendererHandle renderer;
+    renderer=SDL_CreateSoftwareRenderer(display.get());
+    Presenter presenter;
+    presenter.bindTarget(screen);
+    auto show=[&](CaveLayer layer,uint64_t tick,bool gpu=true) {
+        layer.tick=tick;
+        presenter.mapPage(page.get(),{0,0,view.w,view.h},nullptr,{},{},1,{},0,nullptr,&layer);
+        if (gpu) require(renderer && presenter.present(renderer) && SDL_RenderPresent(renderer),"Render live skylight");
+        else presenter.execute(display.get());
+        const auto result=pixels(display.get());
+        require(result.front()==base && result[147*view.w+120]>base,"Light moved outside the chamber pool");
+        return result;
+    };
+    const auto lit=show(noon,2300);
+    require(lit!=show(noon,3100) && lit==show(noon,2300),"Drifting light must preserve fixed-time playback");
+    require(presenter.holdFrame(),"Hold the illuminated cave");
+    show(noon,4400);
+    presenter.blendHeldFrame(renderer,255);
+    require(SDL_RenderPresent(renderer) && pixels(display.get())==lit,"Dissolve lost the outgoing shaft");
+    presenter.releaseFrame();
+    require(show(noon,2300,false)!=show(noon,3100,false),"The software fallback froze the live shaft");
+    presenter.shutdown();
     options=kit.options;
     env.setOptions(options);
     for (auto& line : tiles[0]) std::fill_n(line,64,6);

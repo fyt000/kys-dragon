@@ -57,6 +57,7 @@ struct Presenter::Impl
         SDL_Color sky;
         uint64_t patchRevision{};
         RainLayer rain;
+        CaveLayer cave;
     };
     struct Command
     {
@@ -69,6 +70,8 @@ struct Presenter::Impl
     TextureHandle rainTexture;
     std::vector<SDL_Vertex> rainVertices;
     std::vector<int> rainIndices;
+    std::vector<SDL_Vertex> caveVertices;
+    std::vector<int> caveIndices;
     TileBatch tiles;
     std::unique_ptr<TitleDragon> dragon;
     struct SizedFont { FontHandle font; uint64_t used{}; };
@@ -1315,8 +1318,17 @@ struct Presenter::Impl
 
     bool drawPage(SDL_Renderer* renderer)
     {
-        return SDL_RenderTexture(renderer,pageTexture,&pageView,nullptr) &&
-            (rainIndices.empty() || SDL_RenderGeometry(renderer,rainTexture,rainVertices.data(),
+        if (!SDL_RenderTexture(renderer,pageTexture,&pageView,nullptr)) return false;
+        if (!caveIndices.empty())
+        {
+            SDL_BlendMode previous;
+            if (!SDL_GetRenderDrawBlendMode(renderer,&previous) ||
+                !SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_ADD)) return false;
+            const bool ok=SDL_RenderGeometry(renderer,nullptr,caveVertices.data(),int(caveVertices.size()),
+                                             caveIndices.data(),int(caveIndices.size()));
+            if (!SDL_SetRenderDrawBlendMode(renderer,previous) || !ok) return false;
+        }
+        return (rainIndices.empty() || SDL_RenderGeometry(renderer,rainTexture,rainVertices.data(),
                 int(rainVertices.size()),rainIndices.data(),int(rainIndices.size()))) &&
             horizon(renderer,pageSky);
     }
@@ -1377,6 +1389,8 @@ struct Presenter::Impl
             pageSky.b=Uint8(pageSky.b*light/255);
         }
         rainIndices.clear();
+        caveIndices.clear();
+        if (map.cave.field) map.cave.geometry(width,height,light,caveVertices,caveIndices);
         if (map.rain.terrain)
         {
             if (!rainTexture) rainTexture=RainLayer::createTexture(renderer);
@@ -1508,6 +1522,7 @@ struct Presenter::Impl
                     const auto patch=scaled(map->destination,float(target->w)/map->view.w,float(target->h)/map->view.h);
                     SDL_BlitSurfaceScaled(map->patch,&map->source,target,&patch,SDL_SCALEMODE_LINEAR);
                 }
+                if (map->cave.field) map->cave.paint(target);
                 if (map->rain.terrain) map->rain.paint(target);
                 if (map->sky.a) Environment::paintHorizon(target,map->sky);
                 if (battleContacts.light && battleContacts.light->hasFighters())
@@ -1674,11 +1689,11 @@ void Presenter::environment(Environment& effect, SDL_Point viewport)
     if (effect.active()) impl_->commands.push_back({ {}, impl_->bounds(), &effect, viewport });
 }
 void Presenter::mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination,
-                      uint64_t revision, SDL_Color sky, uint64_t patchRevision,const RainLayer* rain)
+                      uint64_t revision, SDL_Color sky, uint64_t patchRevision,const RainLayer* rain,const CaveLayer* cave)
 {
     const SDL_Rect screen{0,0,impl_->screen->get()->w,impl_->screen->get()->h};
     impl_->commands.push_back({screen,impl_->bounds(),Impl::MapPage{page,view,patch,source,destination,revision,sky,
-        patchRevision,rain ? *rain : RainLayer{}}});
+        patchRevision,rain ? *rain : RainLayer{},cave ? *cave : CaveLayer{}}});
 }
 void Presenter::setBattleContacts(Environment* light, const EnvironmentOptions& settings, int scale)
 {
@@ -1759,9 +1774,9 @@ bool Presenter::holdFrame()
     // Move ownership of the last submitted texture. This works for both
     // kinds of map, including a room-to-room jump, without GPU readback.
     if (!impl_->last || !*impl_->last || impl_->held) return false;
-    // Only a dissolve needs a frozen copy of the rain. During normal travel
+    // Only a dissolve needs a frozen copy of the atmosphere. During normal travel
     // draw the batch straight over the resident page without a target switch.
-    if (impl_->last==&impl_->pageTexture && !impl_->rainIndices.empty())
+    if (impl_->last==&impl_->pageTexture && (!impl_->rainIndices.empty() || !impl_->caveIndices.empty()))
     {
         auto* renderer=SDL_GetRendererFromTexture(impl_->pageTexture);
         int w,h;

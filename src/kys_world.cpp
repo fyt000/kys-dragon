@@ -403,7 +403,8 @@ struct MapScroll::Impl
     SDL_Rect lastView{}, battleView{};
     HdDraw traveller;
     RainMask actorRain;
-    uint64_t rainTime{};
+    uint64_t layerTime{};
+    bool liveCave{};
     enum class Stage { Queue, Color, Material, Filter, Light };
     Stage stage{};
     int row{}, stageWaits{};
@@ -462,12 +463,13 @@ struct MapScroll::Impl
         if (kind==MapKind::World && mode!=MapKind::World)
         {
             parkedWorld=std::move(front.page);
-            parkedMotion=front.rain ? rainTime : front.settings.motionTime.value_or(motion);
+            parkedMotion=front.rain ? layerTime : front.settings.motionTime.value_or(motion);
             parkedScale=scale;
         }
         if (mode==MapKind::World && (!fits(parkedWorld,parkedScale) || !parkedWorld->contains(view)))
             parkedWorld.reset();
         front={};
+        liveCave=false;
         kind=mode;
         layout=revision;
         scale=density;
@@ -540,7 +542,11 @@ struct MapScroll::Impl
         // page. Keep the shorter cancellation interval for predictions.
         const bool loading=!drain && !front.page;
         uint64_t budget=drain ? 0 : 10'000'000-std::clamp<uint64_t>(foreground,2'000'000,7'000'000);
-        if (!drain && front.page && front.contains(next.view) && (!lastMove || SDL_GetTicks()>=lastMove+100))
+        // A cave's moving light already runs on the resident page. Spread
+        // its background relight across short slices even during a walk.
+        // Predictions for a different page still get the full budget.
+        if (!drain && front.page && front.contains(next.view) &&
+            ((liveCave && front.page==next.page) || !lastMove || SDL_GetTicks()>=lastMove+100))
             budget=std::min<uint64_t>(budget,3'000'000);
         const auto yield=[&](uint64_t margin=0) { return !drain && elapsed()+margin>=budget; };
         // A previous slice may have finished or new art may have been
@@ -776,7 +782,7 @@ struct MapScroll::Impl
         const bool seek=settings.fixedTime && settings.fixedTime!=front.settings.fixedTime;
         const uint64_t relightCadence=(overlayOpen && !moving)
             ? (RasterJob::threaded(backgroundJobs) ? 100 : 250)
-            : 32;
+            : liveCave ? 96 : 32;
         const bool wait=!seek && (settings.fixedTime || now<submitted+relightCadence || now<=finished);
         if (!preload && !animated && wait) return true;
         bool shifted=false;
@@ -990,8 +996,10 @@ struct MapScroll::Impl
         RainLayer rain;
         if (front.rain)
             rain={&*front.rain,pixels && active.w && active.h ? &actorRain : nullptr,
-                  view,kind==MapKind::World,*front.settings.pageForecast,rainTime};
-        presenter.mapPage(front.pixels,src,pixels,active,dst,front.revision,sky,patchRevision,&rain);
+                  view,kind==MapKind::World,*front.settings.pageForecast,layerTime};
+        const auto cave=underlays[1-back].light.caveLayer(front.settings,view,layerTime,pixels ? &patch.light : nullptr);
+        liveCave=bool(cave.field);
+        presenter.mapPage(front.pixels,src,pixels,active,dst,front.revision,sky,patchRevision,&rain,&cave);
         if (next.page && nextBaked && next.pixels && next.contains(view) && presenter.canStagePage(next.revision))
         {
             const auto& nb=next.page->bounds;
@@ -1100,7 +1108,7 @@ struct MapScroll::Impl
         const auto start=SDL_GetTicksNS();
         if (!prepare(source,settings,presenter,view,cx,cy,backgroundJobs,defer)) return false;
         if (!front.page) return true;
-        rainTime=settings.motionTime.value_or(motion);
+        layerTime=settings.motionTime.value_or(settings.fixedTime.value_or(motion));
         const auto beforeActor=SDL_GetTicksNS();
         if (!draw(presenter,view,player)) return false;
         traveller=player;
@@ -1117,7 +1125,7 @@ struct MapScroll::Impl
         const SDL_Rect view{px-width/2,py-height/2,width,height};
         select(source,environment,density,view);
         if (!prepare(source,settings,presenter,view,cx,cy,backgroundJobs)) return false;
-        rainTime=settings.motionTime.value_or(motion);
+        layerTime=settings.motionTime.value_or(settings.fixedTime.value_or(motion));
         auto& terrain=underlays[1-back];
         terrain.light.beginView(view.x-terrain.bounds.x,view.y-terrain.bounds.y);
         terrain.light.clearFighters();
@@ -1174,7 +1182,7 @@ bool MapScroll::active() const
 {
     if (!impl || !impl->front.page) return false;
     if (impl->next.page) return true;
-    if (impl->front.rain && !impl->overlayOpen) return true;
+    if ((impl->front.rain || impl->liveCave) && !impl->overlayOpen) return true;
     const auto now=SDL_GetTicks();
     return impl->lastMove && now>=impl->lastMove && now-impl->lastMove<100;
 }

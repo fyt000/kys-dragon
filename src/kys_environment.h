@@ -57,6 +57,23 @@ std::string_view sunlightName(Sunlight light);
 
 struct WorldCoast;
 struct GameContent;
+class Environment;
+struct CaveField;
+
+// Immutable, clipped light samples travel with the published terrain.
+// Only the clock and the traveller cutout change between presentations.
+struct CaveLayer
+{
+    std::shared_ptr<const CaveField> field;
+    const Environment* actor{};
+    SDL_Rect view{};
+    uint64_t tick{};
+    int daylight{};
+    void paint(SDL_Surface* target) const;
+    void geometry(int width,int height,int light,std::vector<SDL_Vertex>& vertices,std::vector<int>& indices) const;
+private:
+    template<class Draw> void quads(Draw draw) const;
+};
 
 // Frame-local bolt geometry shared with crops that cannot see the skyline.
 struct LightningPath
@@ -130,6 +147,8 @@ public:
                         const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor,
                         LightningPath lightning={},RainMask* rain=nullptr);
     bool hasReflections(SDL_Rect area) const;
+    CaveLayer caveLayer(const EnvironmentOptions& settings,SDL_Rect view,uint64_t tick,
+                        const Environment* actor=nullptr) const;
     void paletteChanged();
     SDL_Surface* worldBackdrop(int width, int height) const;
     bool finishMap(const WorldCoast* coast=nullptr,int lines=0);
@@ -193,6 +212,7 @@ public:
     static void paintHorizon(SDL_Surface* target, SDL_Color sky);
     Weather weather() const;
 private:
+    friend struct CaveLayer;
     struct Impl;
     std::unique_ptr<Impl> impl;
 };

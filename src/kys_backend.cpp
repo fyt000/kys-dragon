@@ -62,11 +62,13 @@ public:
 };
 
 Game::Game() : runtime_(std::make_unique<Impl>()) {}
-Game::Game(const std::filesystem::path& contentDirectory, const std::filesystem::path& commonDirectory, GameplayInputs* inputs)
+Game::Game(const std::filesystem::path& contentDirectory, const std::filesystem::path& commonDirectory,
+    GameplayInputs* inputs, const std::filesystem::path& saveDirectory)
     : runtime_(std::make_unique<Impl>(inputs))
 {
     auto& content = runtime_->contentStorage_;
     content.appPath = std::filesystem::absolute(contentDirectory).generic_string() + "/";
+    if (!saveDirectory.empty()) content.saveDirectory = std::filesystem::absolute(saveDirectory).generic_string();
     content.appPathCommon = commonDirectory.empty() ? content.appPath : std::filesystem::absolute(commonDirectory).generic_string() + "/";
     readGameplayContent(content);
     runtime_->campaign.initialize();
@@ -530,10 +532,14 @@ void Game::restorePackedCampaign(PackedCampaign loaded, bool started)
     const auto& p = loaded.position;
     e.inShip = p.inShip;
     e.worldX = p.worldX; e.worldY = p.worldY; e.sceneX = p.sceneX; e.sceneY = p.sceneY;
-    e.worldFacing = p.worldFacing; e.shipX = p.shipX; e.shipY = p.shipY;
-    e.shipX1 = p.shipX1; e.shipY1 = p.shipY1; e.shipFace = p.shipFace;
+    e.worldFacing = PackedPosition::direction(p.worldFacing);
+    e.shipX = p.shipX; e.shipY = p.shipY;
+    e.shipX1 = p.shipX1; e.shipY1 = p.shipY1;
+    if (p.savedSceneIndex) e.sceneFacing = PackedPosition::direction(p.shipFace);
+    else e.shipFace = PackedPosition::direction(p.shipFace);
     runtime.exploration.setScene(p.savedSceneIndex - 1);
-    e.cameraX = p.sceneX; e.cameraY = p.sceneY; e.sceneRolePic = runtime.content.beginWalkPic;
+    e.cameraX = p.sceneX; e.cameraY = p.sceneY;
+    e.sceneRolePic = runtime.content.beginWalkPic + 7 * e.sceneFacing;
     *runtime.scripts.data_ = {};
     runtime.scripts.transfer_ = {};
     runtime.battle.reset();

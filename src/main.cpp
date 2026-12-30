@@ -1,4 +1,5 @@
 #include "kys_main.h"
+#include "kys_random.h"
 #include "kys_gui_context.h"
 #include <cstdio>
 #include <exception>
@@ -12,8 +13,11 @@ namespace
 {
 struct Application
 {
+    kysppc::GameplayInputs inputs;
     kysppc::Game game;
     kysppc::GuiSession ui{game};
+    Application(bool& phoneMode, const char* data, std::optional<uint32_t> seed, const char* saves)
+        : inputs(seed), game(kysppc::createGame(phoneMode, data, &inputs, saves)) {}
 };
 
 template<class Operation> SDL_AppResult checked(Operation operation)
@@ -36,16 +40,20 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
 {
     return checked([&] {
         bool phoneMode = false;
+        std::optional<uint32_t> seed;
         std::optional<std::string> artwork;
         std::optional<std::string> guide;
         kysppc::CombatArtwork combat;
         kysppc::EnvironmentOptions environment;
         std::optional<kysppc::WorldZoom> zoom;
         const char* data = nullptr;
+        const char* saves = nullptr;
         for (int i = 1; i < argc; ++i)
         {
             std::string_view option(argv[i]);
             if (option == "--mod" && i + 1 < argc) data = argv[++i];
+            else if (option == "--save-dir" && i + 1 < argc && !saves) saves = argv[++i];
+            else if (option == "--seed" && i + 1 < argc && !seed) seed = kysppc::parseSeed(argv[++i]);
             else if (option == "--guide" && !guide)
                 guide = i + 1 < argc && !std::string_view(argv[i + 1]).starts_with("--") ? argv[++i] : "";
             else if (option == "--hd" && i + 1 < argc && !artwork) artwork = argv[++i];
@@ -55,12 +63,12 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
             else if (environment.parse(i, argc, argv)) continue;
             else if (option == "--touch" || option == "phone") phoneMode = true;
             else throw std::runtime_error(std::string("Usage: kys-dragon [--mod DIRECTORY] [--guide [FILE]] [--touch] [--hd DIRECTORY | --classic] ")
-                                          + "[--world-view wide|standard|close] " + combat.usage + " " + environment.usage);
+                                          + "[--save-dir DIRECTORY] [--seed UINT32] [--world-view wide|standard|close] " + combat.usage + " " + environment.usage);
         }
         combat.validate(artwork);
         if (artwork && artwork->empty() && !environment.directory.empty())
             throw std::runtime_error("--classic and --biomes cannot be combined");
-        auto* app = new Application{kysppc::createGame(phoneMode, data)};
+        auto* app = new Application(phoneMode, data, seed, saves);
         *appstate = app;
         app->ui.setArtwork(artwork, combat);
         app->ui.setEnvironment(environment);

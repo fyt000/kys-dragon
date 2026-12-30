@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <format>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <set>
@@ -46,6 +47,43 @@ void walkIn(Game& game, int scene)
     check(trip.reached && trip.entered_scene == scene, "cannot walk to scene " + std::to_string(scene));
     complete(game, trip.outcome);
     check(game.state().exploration.currentScene == scene, "wrong door entering scene " + std::to_string(scene));
+}
+
+void packedFacing(Game& game, const Scratch& temp)
+{
+    for (bool indoors : {false, true})
+    {
+        for (int16_t direction = 0; direction < 4; ++direction)
+        {
+            const auto view = game.view();
+            auto control = view.state.control;
+            control.location = indoors ? 1 : 0;
+            auto map = std::make_unique<ExplorationData>(view.state.exploration);
+            map->currentScene = 70;
+            map->worldFacing = 3 - direction;
+            map->sceneFacing = indoors ? direction : 3 - direction;
+            map->shipFace = indoors ? 3 - direction : direction;
+            writePackedCampaign({{control, view.state.campaign, view.state.scripts, *map,
+                                  view.state.battle, view.state.random}, view.campaign, view.content, view.derived}, temp.dir, 1);
+            complete(game, game.loadSlot(temp.dir, 1));
+            const auto& e = game.state().exploration;
+            check(e.worldFacing == 3 - direction && (indoors ? e.sceneFacing : e.shipFace) == direction,
+                  "packed direction round trip");
+            if (indoors)
+                check(e.sceneRolePic == game.view().content.beginWalkPic + 7 * direction, "loaded standing sprite");
+        }
+        for (int16_t invalid : {-1, 4, 32767})
+        {
+            std::fstream file(temp.dir / "r1.grp", std::ios::binary | std::ios::in | std::ios::out);
+            for (auto offset : {offsetof(PackedPosition, worldFacing), offsetof(PackedPosition, shipFace)})
+                file.seekp(offset).write(reinterpret_cast<const char*>(&invalid), sizeof(invalid));
+            file.close();
+            check(bool(file), "write invalid facing fixture");
+            complete(game, game.loadSlot(temp.dir, 1));
+            const auto& e = game.state().exploration;
+            check(!e.worldFacing && !e.sceneFacing && !e.shipFace, "invalid directions default to zero");
+        }
+    }
 }
 
 void checkPositions(const BattleData& battle)
@@ -799,6 +837,7 @@ try
             ++failures;
         }
     };
+    run("packed facing", [&](auto&) { packedFacing(game, temp); });
     run("village", [&](auto& data) { village(game, temp, data); });
     run("arrival scripts", [&](auto& data) { standingEvents(game, temp, data); });
     run("declined invitations", [&](auto& data) { refuse(game, temp, data); });

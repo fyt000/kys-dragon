@@ -90,6 +90,48 @@ class ReplayTests(unittest.TestCase):
         self.assertLess(len(out[0]["result"]["content"][0]["text"]), 20000)
         self.verify(len(rpc))
 
+    def test_seed_override_and_recorded_loads(self):
+        save = {"tool": "checkpoint", "arguments": {"action": "save", "slot": 1}}
+        load = {"tool": "checkpoint", "arguments": {"action": "load", "slot": 1}}
+        commands = [*self.actions[:3], save, load, load]
+        out, _ = self.invoke("--seed", 0, "--record", self.record, commands=commands)
+        self.verify(len(commands))
+        self.assertEqual([x["state"]["rng_state"] for x in out[-2:]], [0, 0])
+        expected, _ = self.invoke(commands=[{"tool": "new_game", "arguments": {"seed": 0}}])
+        self.assertEqual(out[0], expected[0])
+        rpc = [{"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                "params": {"name": step["tool"], "arguments": step["arguments"]}}
+               for i, step in enumerate(commands)]
+        replies, _ = self.invoke("--seed", 0, commands=rpc, mcp=True)
+        self.assertEqual([json.loads(v["result"]["content"][0]["text"]) for v in replies], out)
+        maximum, _ = self.invoke("--seed", 2**32 - 1, commands=[load])
+        self.assertEqual(maximum[0]["state"]["rng_state"], 2**32 - 1)
+        for bad in ("", "-1", "1x", "4294967296"):
+            self.invoke("--seed", bad, expected=1)
+        self.invoke("--seed", 1, "--seed", 2, expected=1)
+        self.invoke("--seed", 1, "--verify", self.record, expected=1)
+
+    def test_release_playthrough(self):
+        from tools.playthrough import generate
+        first, second = self.root / "first", self.root / "second"
+        run = generate(GAME, BIN, first)
+        self.assertEqual(run.state["where"], 3)
+        generate(GAME, BIN, second)
+        self.assertEqual((first / "commands.jsonl").read_bytes(), (second / "commands.jsonl").read_bytes())
+        names = {f"{prefix}{i}.grp" for prefix in "rsd" for i in range(1, 11)}
+        ui = BIN / ("kys_ui_tests" + EXE)
+        for group in ("save", "books/save", "ending/save"):
+            for directory in (first, second):
+                self.assertEqual({p.name for p in (directory / group).iterdir()}, names)
+            for name in names:
+                self.assertTrue((first / group / name).read_bytes() == (second / group / name).read_bytes(), name)
+            if ui.is_file():
+                subprocess.run([ui, "--playthrough", GAME, first / group], check=True, timeout=30)
+        shutil.copytree(first / "ending/save", self.root / "slots")
+        out, _ = self.invoke("--seed", 9173, "--run", first / "ending/finish.jsonl")
+        self.assertEqual(out[-1]["state"]["where"], 3)
+        self.assertTrue(any("谢谢大家" in m["text"] for m in out[-1]["messages"]))
+
     def test_main_map_walk_and_sail(self):
         out, _ = self.invoke("--record", self.record, "--run", ROOT / "examples/world.jsonl")
         self.assertEqual(len(out), 80)

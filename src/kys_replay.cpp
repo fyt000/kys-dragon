@@ -119,8 +119,10 @@ std::string stateDigest(const GameView& game)
 }
 } // namespace
 
-Replay::Replay(const fs::path& record, const fs::path& verify)
+Replay::Replay(const fs::path& record, const fs::path& verify, std::optional<uint32_t> seed)
+    : GameplayInputs(seed)
 {
+    require(!seed || verify.empty(), "--verify already supplies recorded seeds and script clock samples");
     require(record.empty() || verify.empty(), "Choose --record or --verify");
     if (!verify.empty())
     {

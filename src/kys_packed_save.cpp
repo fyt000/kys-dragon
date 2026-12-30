@@ -102,7 +102,10 @@ void writePackedCampaign(const GameView& game, const fs::path& directory, int sl
         s.campaign.magicCount != (offsets[4] - offsets[3]) / sizeof(TMagic))
         throw std::runtime_error("Packed record counts differ from ranger.idx");
     const PackedPosition position{s.exploration.inShip, int16_t(s.control.location == 1 ? s.exploration.currentScene + 1 : 0),
-        s.exploration.worldY, s.exploration.worldX, s.exploration.sceneY, s.exploration.sceneX, s.exploration.worldFacing, s.exploration.shipX, s.exploration.shipY, s.exploration.shipX1, s.exploration.shipY1, s.exploration.shipFace};
+        s.exploration.worldY, s.exploration.worldX, s.exploration.sceneY, s.exploration.sceneX,
+        PackedPosition::direction(s.exploration.worldFacing), s.exploration.shipX, s.exploration.shipY,
+        s.exploration.shipX1, s.exploration.shipY1,
+        PackedPosition::direction(s.control.location == 1 ? s.exploration.sceneFacing : s.exploration.shipFace)};
     fs::create_directories(directory);
     std::array<fs::path, 3> temporary, previous;
     std::array<bool, 3> backedUp{}, installed{};

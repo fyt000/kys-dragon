@@ -29,6 +29,7 @@ struct RolePortraitOverride
 struct GameContent
 {
     std::string appPath, appPathCommon{};
+    std::string saveDirectory;
     std::vector<RoleNameOverride> roleNameOverrides;
     std::map<int, RolePortraitOverride> rolePortraitOverrides;
     bool dialoguePortraits = true;

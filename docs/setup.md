@@ -106,6 +106,51 @@ $index.files.Values | Where-Object { $_.packaged -eq $path } | ForEach-Object {
 
 安装 Playwright 和 Chromium 后，可在本地服务运行时执行 `node web/check-touch.cjs`，端口号作为可选参数传入。脚本使用临时浏览器配置，验证单线程和多线程触控、设置持久化、取消按压、姓名输入、剧情按键显隐和桌面默认布局。
 
+## 发版试玩
+
+桌面版构建完成后，在仓库根目录运行以下命令。脚本用原版 DOS 1.2 成长规则从头开局，集齐十四部天书，打完武道大会和钓鱼岛四战，检查结局与制作人员名单。全程通过 CLI 操作角色，不开调试模式。每次运行都在 `output/` 下新建目录，导出三组各十个手动档。`--launch` 打开结局组，省略时只生成存档。
+
+```powershell
+python -B -m tools.playthrough --launch
+```
+
+可用 `--output output/release-checks` 指定新目录。每组有独立的 `save/` 和操作表 `checks.txt`。Windows 下双击该组的 `play.cmd`，选「載入進度」。自动档也只写入这一组。
+
+| 目录 | 快速检查 |
+| --- | --- |
+| 根目录 | 前九本书的剧情、物品和战斗，详见下表。 |
+| `books/` | 进度二可选是否抢书，五可选是否与慕容复合作，八可选是否相信令狐冲，十挑战岳不群取最后一本书。脚本依次选否、是、否。 |
+| `ending/` | 一带齐十四书见南贤，二开武道大会，三和四分别放第一本和最后一本，五持杖离队，六自由组队，七至十分别在钓鱼岛四战之前。 |
+
+最快看结局可载入 `ending/` 的进度十。按 Enter 选择战斗，选「全員參戰」后取消杨过，再选「開始戰鬥」。第一回合选「自動」，保持全攻并确认。六人全部参战的路线需要手动走位，脚本会将该战单独导出为 `ending/finish.jsonl`。
+
+原版位置记录仍占 24 字节。场景存档借用末尾的 `shipFace` 保存场景朝向，大地图存档继续保存船朝向。读档时朝向只接受 0 至 3，其他值归零。老场景档中该字段若为 1 至 3，也会按对应方向显示。
+
+| 进度 | 地点 | 载入后操作与预期 |
+| --- | --- | --- |
+| 一 | 金蛇山洞 | 按 Enter，带温青青迎战何红药。 |
+| 二 | 高昌迷宫 | 按 Enter，石门开启，可取《白马啸西风》。 |
+| 三 | 死囚牢 | 按 Enter，选齐四人救文泰来。 |
+| 四 | 苗人凤居 | 按 Enter，答应单挑，胜后得《飞狐外传》。 |
+| 五 | 闯王宝藏 | 对门使用闯王军刀，门开后军刀仍在。 |
+| 六 | 天宁寺外 | ↑ 进入，选六人出战，检查站位和选取。 |
+| 七 | 金龙帮 | ↑ 触发三连战，前两场单挑，第三场选队员。 |
+| 八 | 华山后山 | ← 迎战玉真子，胜后胡青牛救温青青，取得《碧血剑》。 |
+| 九 | 侠客岛 | 按 Enter，得《侠客行》和太玄经，石破天学会太玄神功。 |
+| 十 | 光明顶 | 对谢逊用银两应无扣款，再用一颗头颅，扣一件并发《倚天屠龙记》。 |
+
+以下命令使用已有的测试目录。第一条经 SDL 菜单逐档载入，第二条启动桌面版，第三条单独重跑决战。游戏资源和初始记录仍从 `--mod` 读取。
+
+```powershell
+./build/Release/kys_ui_tests.exe --playthrough game-data output/release-checks/ending/save
+./build/Release/kys-dragon.exe --mod game-data --save-dir output/release-checks/ending/save --seed 9173
+./build/Release/kys_cli.exe --mod game-data --save-dir output/release-checks/ending/save --seed 9173 --run output/release-checks/ending/finish.jsonl
+```
+
+`kys_cli`、`kys_mcp`、桌面版均支持 `--seed 0` 至 `--seed 4294967295`。指定后覆盖 `new_game` 的 seed，每次开局和读档都重置为该值，事件时钟从零开始，每读取一次加一。相同数据、规则、起点和操作可复现结果。读档不会接续保存前的随机数序列。未指定时保留原有行为，`--verify` 使用日志内的采样，不能同时指定 `--seed`。
+
+重跑 `commands.jsonl` 时用单独的 `--save-dir`，命令会写入进度一至十和临时的自动档。试玩脚本只导出进度一至十。改动剧情、战斗或成长规则后，若路线中断，可在命令日志末尾查找触发的操作。
+
 ## 测试
 
 ```powershell

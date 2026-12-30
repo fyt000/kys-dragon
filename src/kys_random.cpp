@@ -1,6 +1,8 @@
 #include "kys_random.h"
 
 #include <atomic>
+#include <charconv>
+#include <stdexcept>
 #include <chrono>
 #include <random>
 
@@ -39,8 +41,25 @@ uint32_t systemRandomSeed()
 #endif
 }
 
+uint32_t parseSeed(std::string_view text)
+{
+    uint32_t seed;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), seed);
+    if (error != std::errc{} || end != text.data() + text.size())
+        throw std::runtime_error("--seed requires a decimal integer in 0..4294967295");
+    return seed;
+}
+
+uint32_t GameplayInputs::seed()
+{
+    tick_ = 0;
+    return fixed_ ? *fixed_ : systemRandomSeed();
+}
+
 int16_t GameplayInputs::scriptClock()
 {
+    // Fixed runs advance on reads, independent of rendering and player pauses.
+    if (fixed_) return static_cast<int16_t>(tick_++);
     using namespace std::chrono;
     return static_cast<int16_t>(duration_cast<milliseconds>(steady_clock::now() - origin_).count() / 55);
 }

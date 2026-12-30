@@ -294,7 +294,7 @@ class Session final
     {
         replay.start(game, debug);
     }
-    JsonValue invoke(const std::string& method, const JsonValue& args);
+    JsonValue invoke(const std::string& method, JsonValue args);
     void text(const std::string& value, int head = -1) { messages.push_back({head, value}); }
     void instruction(int script, int pc, int opcode)
     {
@@ -449,7 +449,7 @@ JsonValue tools()
     auto add = [&](const char *n, const char *d, JsonValue s) {
         out.push_back(obj({{"name", n}, {"description", d}, {"inputSchema", s}}));
     };
-    add("new_game", "Start native character generation and opening event. Optional seed reproduces a new game; omission uses system entropy. Mod directory is supplied on command line.",
+    add("new_game", "Start native character generation and opening event. --seed overrides the optional new_game seed and system entropy, including on checkpoint loads.",
         schema({{"seed", num}}));
     add("state", "Compact native state, party stats, inventory, pending decision and battle roster.", schema({}));
     add("advance", "Advance bounded automatic backend work without choosing an answer. Use when state.automatic_work is true.", schema({{"instructions", num}}));
@@ -537,7 +537,7 @@ JsonValue tools()
     return out;
 }
 
-JsonValue Session::invoke(const std::string& method, const JsonValue& args)
+JsonValue Session::invoke(const std::string& method, JsonValue args)
 {
     require(args.is_object(), "arguments must be an object");
     static const auto catalog = tools();
@@ -554,6 +554,9 @@ JsonValue Session::invoke(const std::string& method, const JsonValue& args)
     }
     for (const auto& [key, value] : args.get_object())
         require(schema["properties"].contains(key), "Unknown argument: " + key);
+    // Journal the effective command. Verification then consumes the recorded
+    // external seed even if the original script supplied its own new_game seed.
+    if (method == "new_game" && replay.fixedSeed()) args.get_object().erase("seed");
     auto response = call(method, args);
     replay.finishStep(game, method, args, response);
     return response;
@@ -707,11 +710,13 @@ int runCommands(CommandProtocol protocol, int argc, char** argv, CommandObserver
     {
         const bool cli = protocol == CommandProtocol::Cli;
         bool debug = false;
+        std::optional<uint32_t> seed;
         fs::path mod = fs::current_path(), saves, record, verify, script;
         for (int i = 1; i < argc; ++i)
         {
             const std::string a = argv[i];
             if (a == "--debug") debug = true;
+            else if (a == "--seed" && i + 1 < argc && !seed) seed = parseSeed(argv[++i]);
             else if (a == "--mod" && i + 1 < argc) mod = fs::absolute(argv[++i]);
             else if (a == "--save-dir" && i + 1 < argc) saves = fs::absolute(argv[++i]);
             else if (a == "--record" && i + 1 < argc) record = argv[++i];
@@ -721,7 +726,8 @@ int runCommands(CommandProtocol protocol, int argc, char** argv, CommandObserver
             else if (a == "--help")
             {
                 std::cout << (cli ? "kys_cli [--tools | --run commands.jsonl | --verify journal.jsonl]" : "kys_mcp")
-                          << " [--mod DIRECTORY] [--save-dir DIRECTORY] [--record NEW_FILE] [--debug]\n";
+                          << " [--mod DIRECTORY] [--save-dir DIRECTORY] [--seed UINT32] [--record NEW_FILE] [--debug]\n"
+                          << "--seed overrides new_game and checkpoint RNG seeds and uses a repeatable script clock.\n";
                 return 0;
             }
             else throw std::runtime_error("Invalid option or missing value: " + a + ". See --help");
@@ -733,7 +739,7 @@ int runCommands(CommandProtocol protocol, int argc, char** argv, CommandObserver
             file.open(script, std::ios::binary);
             require(bool(file), "Cannot open command script");
         }
-        Replay journal(record, verify);
+        Replay journal(record, verify, seed);
         Session session(mod, debug, saves, journal);
         bool success = true;
         if (cli) success = runCli(session, journal, script.empty() ? std::cin : file, observer);

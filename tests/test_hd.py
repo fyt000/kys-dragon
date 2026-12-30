@@ -54,10 +54,14 @@ class WallKit:
         assert (kit, picture) in {("palace-estate", 240), ("palace-estate", 241),
                                    ("mountain-sect", 406)}
         face = np.full((200, 128, 3), 70, np.float32)
+        if picture == 240:
+            face[:11, :, 2] = 255  # redundant built-in brown cap trim
         if picture == 241:
+            face[:11, :, 2] = 255  # redundant built-in brown cap trim
             face[125:145, 49:78, 0] = 255  # pulls
             face[77:193, 62:66, 0] = 255  # joint
         if picture == 406:
+            face[:12, :, 2] = 255  # orphaned roof-eave dentils
             face[52:84, 33:95, 0] = 255  # grille
         return face
 
@@ -82,15 +86,16 @@ class ArtTests(unittest.TestCase):
                 if i < 857:
                     self.assertEqual(entry["image"], records[851 if i < 854 else 854]["image"])
                 self.assertEqual(bool((pixels[:, :, 0] > 150).any()), 857 <= i <= 860, i)
+                self.assertFalse((pixels[:, :, 2] > 150).any(), i)
                 with Image.open(writer.output/entry["occlusion"]) as mask:
                     np.testing.assert_array_equal(np.array(mask.convert("L")), (pixels[:, :, 3] >= 155)*255)
 
     def test_wall_registration_and_straight_shadow_contacts(self):
         for sid, wall in thin_walls(WallKit()):
-            width = 22 if sid < 857 else 18 if sid in (867, 868) else 24
-            height = 63 if sid < 857 else 61 if sid in (866, 869) else 64
-            x = 10 if sid < 857 else 5 if sid == 867 else 11
-            y = 65 if sid < 857 else 63 if sid == 866 else 66
+            width = 18 if sid in (867, 868) else 24
+            height = 61 if sid in (866, 869) else 64
+            x = 5 if sid == 867 else 11
+            y = 63 if sid == 866 else 66
             self.assertEqual((wall.x, wall.y, wall.scale), (x, y, 4), sid)
             self.assertEqual(wall.image.size, (4*width, 4*height), sid)
             if 861 <= sid <= 869:
@@ -105,11 +110,24 @@ class ArtTests(unittest.TestCase):
             self.assertLessEqual(abs(2*(run-run[0])-slope*np.arange(36)).max(), 3, sid)
             self.assertGreaterEqual(solid[:, start+18].sum(), len(solid)*2//3)
 
-    def test_lattice_and_stone_share_rail_and_footing(self):
+    def test_wood_lattice_and_stone_share_rail_and_footing(self):
         walls = dict(thin_walls(WallKit()))
-        for window, stone in ((870, 859), (871, 857)):
-            np.testing.assert_array_equal(walls[window].image.getchannel("A"),
+        for bay, stone in ((851, 857), (854, 859), (870, 859), (871, 857)):
+            np.testing.assert_array_equal(walls[bay].image.getchannel("A"),
                                           walls[stone].image.getchannel("A"))
+
+    def test_connected_wall_caps_have_no_translucent_seam(self):
+        walls = dict(thin_walls(WallKit()))
+        for first, second, dx, dy in ((859, 870, 18, 9), (862, 871, -18, 9), (857, 851, -18, 9)):
+            canvas = Image.new("RGBA", (256, 360))
+            for sid, ox, oy in ((first, 0, 0), (second, dx, dy)):
+                wall = walls[sid]
+                canvas.alpha_composite(wall.image, (4*(32+ox-wall.x), 4*(78+oy-wall.y)))
+            alpha = np.array(canvas.getchannel("A"))
+            # Check the interior cap band across the tile join is completely opaque.
+            cx = 4*(32 + dx//2)
+            cy = 4*(78 + dy//2 - 60)
+            self.assertEqual(alpha[cy-2:cy+3, cx-4:cx+5].min(), 255, (first, second))
 
     def test_hall_sockets_cover_the_same_join_as_straight_bays(self):
         walls = dict(thin_walls(WallKit()))

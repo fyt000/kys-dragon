@@ -130,12 +130,12 @@ def add_scene(out, sid, sp, folder, *, lossless=True, mask=True):
     out.add("scene", sid, sp, folder=folder, occlusion=occlusion, match_battle=True, lossless=lossless)
 
 
-def thin_wall(face, ports, *, screen=False, window=False):
+def thin_wall(face, ports, *, trim=False):
     """Extrude the union of the connected half-bays in legacy pivot space."""
     # Map axes a (SE) and b (SW) project to (a-b, (a+b)/2).
     # Each arm ends exactly halfway to the next tile. The shared central
     # square makes the visible front and rear envelopes meet at the mitre.
-    r = 2 if screen else 3
+    r = 3
     arms = []
     for bit, bounds in ((1, (-9, r, -r, r)), (2, (-r, r, -r, 9)),
                         (4, (-r, 9, -r, r)), (8, (-r, r, -9, r))):
@@ -152,9 +152,10 @@ def thin_wall(face, ports, *, screen=False, window=False):
         front.append(np.where(lo < hi, hi, -np.inf))
     back = np.min(rear, axis=0)
     foot = np.max(front, axis=0)
-    # Keep the timber rail level across stone, lattice and carved bays.
+    # Keep the timber rail thickness and height identical across stone,
+    # lattice and carved bays so adjoining pieces meet flush.
     height = 52
-    origin = 7.5 if screen else 8
+    origin = 8
     top = np.floor(back.min()-origin) + origin - height
     bottom = np.ceil(foot.max()-origin) + origin
     y = top + (np.arange((bottom-top)*4)[:, None]+.5)/4
@@ -166,7 +167,7 @@ def thin_wall(face, ports, *, screen=False, window=False):
     u = ((u+9)*4).astype(int) % 72
     # Only sample the solid margin on a narrow exposed end. Never wrap
     # the vent, glazing or medallions around the end of a bay.
-    margin = 4 if screen or window else 17
+    margin = 4 if trim else 17
     u = np.where(plus | minus, u, (np.abs(x)-9+r)*margin/(2*r)).astype(int)
     pixels = np.asarray(Image.fromarray(face.astype(np.uint8)).resize(
         (72, height*4), Image.Resampling.LANCZOS))
@@ -177,9 +178,13 @@ def thin_wall(face, ports, *, screen=False, window=False):
     depth = y - back + height
     rear_edge = (back-x/2 == -r) | (back+x/2 == -r)
     rail = np.where(((depth < .45) & rear_edge) | ((v > -.35) & (plus | minus)), .65,
-                    np.where((v > -.7) & (plus | minus), 1.23, 1.))
+                    np.where((v > -.7) & (plus | minus), 1.16, 1.))
     rgb = np.where((v < 0)[..., None], rail[..., None]*[82, 53, 38], rgb)
-    alpha = np.clip(np.minimum(depth, foot-y)*4+.5, 0, 1)
+    # Keep smooth antialiasing on outer wall silhouettes, but overlap
+    # diagonal rear socket cuts by one physical pixel so connected caps
+    # never leave a translucent hairline seam between adjacent tiles.
+    seal = np.where(rear_edge, depth, depth + .25)
+    alpha = np.clip(np.minimum(seal, foot-y)*4+.5, 0, 1)
     image = Image.fromarray(np.clip(np.dstack((rgb, alpha*255)), 0, 255).astype(np.uint8))
     return Sprite(image, -left-1, int(origin-top), 4)
 
@@ -190,8 +195,11 @@ def thin_walls(kits):
     # replacing the pulls and meeting stiles below the transom.
     wood[77:193, 45:64] = wood[77:193, 26:45][:, ::-1]
     wood[77:193, 64:83] = wood[77:193, 83:102][:, ::-1]
+    # Drop the redundant built-in brown cap trim (rows 0..10) so the shared
+    # timber rail sits directly above the frieze with the same lip as HALL.
+    wood = wood[11:]
     for first, ports in ((851, 10), (854, 5)):
-        panel = thin_wall(wood, ports, screen=True)
+        panel = thin_wall(wood, ports, trim=True)
         for sid in range(first, first+3):
             yield sid, panel
 
@@ -205,12 +213,15 @@ def thin_walls(kits):
     vented = plain.copy()
     vent = Image.fromarray(stone[51:86, 32:96].astype(np.uint8))
     vented[51:86, 31:83] = vent.resize((52, 35), Image.Resampling.LANCZOS)
+    # Drop the orphaned roof-eave dentils (rows 0..11) so the timber rail
+    # continues seamlessly from stone walls into adjoining lattice bays.
+    plain, vented = plain[12:], vented[12:]
     for sid, ports in HALL.items():
         yield sid, thin_wall(vented if sid <= 860 else plain, ports)
 
-    lattice = kits.face("palace-estate", 240, (128, 200))
+    lattice = kits.face("palace-estate", 240, (128, 200))[11:]
     for sid, ports in ((870, 5), (871, 10)):
-        yield sid, thin_wall(lattice, ports, window=True)
+        yield sid, thin_wall(lattice, ports, trim=True)
 
 
 def structures(data, out, kits):

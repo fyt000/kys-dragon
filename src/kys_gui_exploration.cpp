@@ -60,19 +60,7 @@ UiTask<InteractionReport> GuiExplorationInput::interactGuiGame()
 void GuiExplorationInput::drawCursor()
 {
     if (render.mapTransitionActive() || hasAutomaticWork(view.state) || needsGameInput(view.state)) return;
-    const bool world = view.state.control.location == 0;
-    const int x = world ? view.state.exploration.worldX : view.state.exploration.sceneX;
-    const int y = world ? view.state.exploration.worldY : view.state.exploration.sceneY;
-    int tileX, tileY;
-    const auto scene = view.state.exploration.currentScene;
-    const int height = world ? 0 : view.state.campaign.sceneTiles[scene][4][x][y];
-    input.getMousePosition(tileX, tileY, x, y, height);
-    if (!world && (tileX < 0 || tileX >= 64 || tileY < 0 || tileY >= 64)) return;
-    const auto position = render.getPositionOnScreen(tileX, tileY, x, y);
-    if (world) return render.drawWorldSprite(1,position,50);
-    const int tileHeight = view.state.campaign.sceneTiles[scene][4][tileX][tileY];
-    const auto pan = render.cameraShift();
-    render.drawMPic(1, position.x + pan.x, position.y + pan.y - tileHeight, 0, 50, 0, 0);
+    render.drawMapCursor(input.mouseTile());
 }
 
 UiTask<void> GuiExplorationInput::walk()
@@ -190,8 +178,7 @@ UiTask<void> GuiExplorationInput::walk()
                 if (preferences.touchWalk)
                 {
                     walking = 2;
-                    int axp, ayp;
-                    input.getMapPositionFromPoint(axp, ayp, action->x, action->y, view.state.exploration.worldX, view.state.exploration.worldY);
+                    auto [axp, ayp] = render.mapTileAt(action->x, action->y);
                     if (ayp >= 0 && ayp <= 479 && axp >= 0 && axp <= 479)
                     {
                         memset(navigation->pathCost, 0xFF, sizeof(navigation->pathCost));
@@ -476,8 +463,7 @@ UiTask<int> GuiExplorationInput::walkInScene()
                     if (walking == 0)
                     {
                         walking = 2;
-                        int axp, ayp;
-                        input.getMapPositionFromPoint(axp, ayp, action->x, action->y, view.state.exploration.sceneX, view.state.exploration.sceneY, view.state.campaign.sceneTiles[view.state.exploration.currentScene][4][view.state.exploration.sceneX][view.state.exploration.sceneY]);
+                        auto [axp, ayp] = render.mapTileAt(action->x, action->y);
                         if (ayp >= 0 && ayp <= 63 && axp >= 0 && axp <= 63)
                         {
                             memset(navigation->pathCost, 0xFF, sizeof(navigation->pathCost));

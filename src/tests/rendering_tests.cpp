@@ -310,28 +310,42 @@ void worldViewportTests()
     presenter.bindTarget(screen);
     SDL_FillSurfaceRect(page,nullptr,0xff000000);
     const SDL_Point extent{64,36};
-    SpriteDraw cursor;
-    cursor.clip={0,0,80,45};
-    cursor.hd.image.reset(SDL_CreateSurface(8,8,SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
-    SDL_FillSurfaceRect(cursor.hd.image.get(),nullptr,0xffffffff);
-    cursor.hd.scale=2;
-    cursor.hd.source={0,0,8,8};
-    cursor.x=40; cursor.y=24; cursor.alpha=50;
+    SpriteDraw sprite;
+    sprite.clip={0,0,80,45};
+    sprite.hd.image.reset(SDL_CreateSurface(8,8,SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+    SDL_FillSurfaceRect(sprite.hd.image.get(),nullptr,0xffffffff);
+    sprite.hd.scale=2;
+    sprite.hd.source={0,0,8,8};
+    sprite.x=8; sprite.y=4; sprite.alpha=50;
+    const auto gold = [&](int x, int y) { return ((pixel(output,x,y)>>8)&255)>150; };
     for (int pass=0; pass<3; ++pass)
     {
         if (pass==0) presenter.fill(screen,nullptr,0xff000000);
         else presenter.mapPage(page,{0,0,128,72},page,{0,0,8,8},{0,0,8,8});
-        presenter.sprite(cursor,screen,extent);
+        if (pass!=2) presenter.sprite(sprite,screen,extent);
+        presenter.mapCursor({36,20},extent);
         const SDL_Rect hud{68,40,2,2};
         if (pass!=2) presenter.fill(screen,&hud,0xff00ffff);
         check(presenter.present(renderer) && SDL_RenderPresent(renderer),"Show world cursor");
-        check((pixel(output,100,60)&255)>96 && (pixel(output,109,69)&255)>96 &&
-              !(pixel(output,99,60)&255) && !(pixel(output,110,69)&255),
-              "Map cursor should scale with the visible tiles");
+        check(gold(45,50) && gold(134,50) && gold(90,28) && gold(90,72),
+              "Map cursor tips should follow the projected cell at fractional zoom");
+        check(pixel(output,90,50)==0xff000000 && pixel(output,50,30)==0xff000000,
+              "The cursor leaves the tile center and surrounding terrain visible");
         if (pass!=2)
+        {
+            check((pixel(output,20,10)&255)>96 && (pixel(output,29,19)&255)>96 &&
+                  !(pixel(output,19,10)&255) && !(pixel(output,30,19)&255),
+                  "Map sprites should scale with the visible tiles");
             check(pixel(output,136,80)==0xff00ffff && pixel(output,140,80)==0xff000000,
                   "A zoomed world must leave the UI at native scale");
+        }
     }
+    check(presenter.repeatFrame(renderer) && SDL_RenderPresent(renderer) && pixel(output,90,28)==0xff000000,
+          "The cursor stays out of the cached map during transitions");
+    presenter.fill(screen,nullptr,0xff000000);
+    presenter.mapCursor({0,22});
+    check(presenter.present(renderer) && SDL_RenderPresent(renderer) && gold(35,44) && !gold(41,44),
+          "A clipped scene cursor returns to native tile scale after world zoom");
     presenter.shutdown();
 }
 
@@ -1205,10 +1219,49 @@ void travelCameraTests()
             for (int i=-12; i<=12; ++i)
                 for (int j=-12; j<=12; ++j)
                 {
-                    auto p=view.onScreen({400+(j-i)*18+pan.x,225+(i+j)*9+pan.y});
+                    auto p=view.onScreen({401+(j-i)*18+pan.x,218+(i+j)*9+pan.y});
                     auto tile=view.tileAt(float(p.x),float(p.y),pan,235,358);
                     check(tile.x==235+i && tile.y==358+j,"Panning must preserve world picks in all quadrants");
                 }
+        for (int sx : {-1,1}) for (int sy : {-1,1})
+            for (float offset : {-.125f,.125f})
+            {
+                // Just inside and outside each sloping edge, with a pan
+                // and a tile above the player on both map axes.
+                const TPosition pan{-11,5};
+                const float dx=1+pan.x+18+sx*9;
+                const float dy=-7+pan.y-45+sy*(4.5f+offset);
+                const auto tile=view.tileAt(400+dx*800/w,225+dy*450/view.height,pan,235,358);
+                const int step=offset>0 ? sy : 0;
+                check(tile.x==232+(sx!=sy ? step : 0) && tile.y==356+(sx==sy ? step : 0),
+                      "All zoom levels must switch world tiles at the painted edge");
+            }
+    }
+    {
+        int16_t height[64][64]{};
+        const TPosition pan{5,-3};
+        const auto pick=[&](float dx,float dy) {
+            return sceneTileAt(401+pan.x+dx,218+pan.y+dy,{400,225},pan,32,32,height);
+        };
+        for (int sx : {-1,1}) for (int sy : {-1,1})
+            for (float offset : {-.125f,.125f})
+            {
+                const auto tile=pick(sx*9,sy*(4.5f+offset));
+                const int step=offset>0 ? sy : 0;
+                check(tile.x==32+(sx!=sy ? step : 0) && tile.y==32+(sx==sy ? step : 0),
+                      "Scene picking must cross either negative edge without an extra tile of travel");
+            }
+        height[33][33]=18;
+        auto tile=pick(0,0);
+        check(tile.x==33 && tile.y==33,"A raised floor covers the lower tile behind it");
+        height[32][32]=27;
+        tile=pick(-18,9);
+        check(tile.x==33 && tile.y==32,"Standing on stairs must not lift the pointer over flat ground");
+        tile=pick(0,-27);
+        check(tile.x==32 && tile.y==32,"Pick the elevated floor at the player's feet");
+        tile=pick(0,-36);
+        check(tile.x==32 && tile.y==32,"An exact upper vertex belongs to the nearer floor");
+        check(pick(0,-640).x<0,"Points beyond the scene must stay outside the map");
     }
     // One step of jitter at a turn should not discard a page that
     // covers the complete walk. Exercise both directions and axes.

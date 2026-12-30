@@ -325,6 +325,19 @@ UiTask<void> idleMove(GuiInput& input, uint32_t type)
     check(input.event().type == type, "movement reaches exploration unchanged");
 }
 
+UiTask<void> idleHover(GuiInput& input)
+{
+    co_await input.waitWhileIdle(1h);
+    check(co_await input.nextEvent(1ms) && input.event().type == SDL_EVENT_MOUSE_MOTION &&
+          input.event().motion.x == 20, "exploration retains only the latest consecutive hover");
+    check(co_await input.nextEvent(1ms) && input.event().type == SDL_EVENT_KEY_UP,
+          "motion must not displace a key release");
+    check(co_await input.nextEvent(1ms) && input.event().type == SDL_EVENT_MOUSE_MOTION &&
+          input.event().motion.x == 30, "hover after a key stays after it");
+    check(co_await input.nextEvent(1ms) && input.event().type == SDL_EVENT_MOUSE_BUTTON_UP,
+          "a click follows the last hover");
+}
+
 void idleMovement()
 {
     InputFixture fixture;
@@ -341,10 +354,29 @@ void idleMovement()
         input.enqueueEvent(event);
         check(!ui.iterate(), "first step or click wakes exploration on the next SDL iteration");
     }
+    SDL_Event pointer{};
+    pointer.type = SDL_EVENT_MOUSE_MOTION;
+    pointer.motion.x = 10;
+    ui.start(idleHover(input));
+    check(ui.iterate(), "idle hover suspends");
+    fixture.display.frameRequested = false;
+    input.enqueueEvent(pointer);
+    check(ui.iterate() && fixture.display.frameRequested, "hover requests a frame before the idle deadline");
+    pointer.motion.x = 20;
+    input.enqueueEvent(pointer);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RIGHT);
+    pointer.motion.x = 30;
+    input.enqueueEvent(pointer);
+    SDL_Event click{};
+    click.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    click.button.button = SDL_BUTTON_LEFT;
+    input.enqueueEvent(click);
+    check(!ui.iterate(), "a click after motion still wakes idle exploration immediately");
     ui.start(input.waitForInput(1h));
     check(ui.iterate(), "movement tick suspends");
+    input.enqueueEvent(pointer);
     enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_RIGHT);
-    check(ui.iterate(), "a held direction cannot shorten the moving tick");
+    check(ui.iterate(), "neither pointer motion nor a held direction can shorten the moving tick");
     ui.stop();
 }
 

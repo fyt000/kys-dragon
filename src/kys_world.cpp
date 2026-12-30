@@ -48,7 +48,8 @@ int actorDepth(int x,int y) { return (x+y)*1024+y; }
 }
 
 std::vector<TBuildInfo> worldPlacements(const GameContent& content, const SpriteGroup& sprites,
-    int cx, int cy, int width, int height, int actor, bool ground, int marginX, int marginY)
+    int cx, int cy, int width, int height, int actor, bool ground, int marginX, int marginY,
+    const Environment* biomes)
 {
     std::vector<TBuildInfo> result, buildings;
     const int across=width/72+3+marginX, rows=height/18+2+marginY;
@@ -70,16 +71,23 @@ std::vector<TBuildInfo> worldPlacements(const GameContent& content, const Sprite
             }
             if (visible && ground)
             {
-                result.push_back({groundDepth,content.earth[x][y]/2,x,y});
+                const int id=biomes ? biomes->worldGround(content,sprites,x,y) : content.earth[x][y]/2;
+                result.push_back({groundDepth,id,x,y});
                 if (content.surface[x][y]>0)
                     result.push_back({groundDepth,content.surface[x][y]/2,x,y});
             }
-            const bool player=actor>=0 && x==cx && y==cy;
-            const int id=player ? actor : content.building[x][y]/2;
+            if (actor>=0 && x==cx && y==cy)
+            {
+                if (actor>0 && size_t(actor)<sprites.size() && sprites[actor].surface)
+                    buildings.push_back({actorDepth(x,y),actor,x,y});
+                // Some landmarks have walkable anchors. Match the biome
+                // page, where the actor never replaces a static landmark.
+                if (!biomes) continue;
+            }
+            const int id=content.building[x][y]/2;
             if (id<=0 || size_t(id)>=sprites.size() || !sprites[id].surface) continue;
             const auto& sprite=sprites[id];
-            const int depth=player ? actorDepth(x,y) :
-                (x+y-(sprite.surface->w+35)/36-(sprite.anchorY-sprite.surface->h+1)/9)*1024+y;
+            const int depth=(x+y-(sprite.surface->w+35)/36-(sprite.anchorY-sprite.surface->h+1)/9)*1024+y;
             buildings.push_back({depth,visible ? id : 0,x,y});
         }
     quickSortB(buildings.data(),0,int(buildings.size())-1);
@@ -128,7 +136,7 @@ struct Layout : MapPlan
     }
 };
 
-std::shared_ptr<const Layout> collect(const Source& source,int cx,int cy,int width,int height)
+std::shared_ptr<const Layout> collect(const Source& source,int cx,int cy,int width,int height,const Environment& light)
 {
     auto page=std::make_shared<Layout>();
     page->x=cx;
@@ -145,7 +153,7 @@ std::shared_ptr<const Layout> collect(const Source& source,int cx,int cy,int wid
         return page;
     }
     const auto& sprites=source.sprites;
-    const auto list=worldPlacements(*source.world,sprites,cx,cy,width,height,-1,true,3+(padX+35)/36,3+padY/9);
+    const auto list=worldPlacements(*source.world,sprites,cx,cy,width,height,-1,true,3+(padX+35)/36,3+padY/9,&light);
     art.prefetchWorld(sprites,list);
     page->draws.reserve(list.size());
     for (const auto& [depth,id,x,y] : list)
@@ -363,6 +371,8 @@ struct MapScroll::Impl
     int back{};
     bool relight{},publishedTerrain{},underlayReady{},nextBaked{};
     Frame front, next, parkedWorld;
+    WorldWeather worldWeather;
+    std::optional<WorldWeather> nextWeather;
     MapKind kind{};
     uint64_t layout{};
     int scale{}, parkedScale{};
@@ -458,6 +468,7 @@ struct MapScroll::Impl
     void publish()
     {
         std::swap(front,next);
+        if (kind==MapKind::World) worldWeather=nextWeather.value_or(WorldWeather{});
         if (!relight) back=1-back;
         if (kind==MapKind::Battle) underlays[1-back].light.setOptions(front.settings);
         publishedTerrain=true;
@@ -579,7 +590,7 @@ struct MapScroll::Impl
         if (!row)
         {
             SDL_SetSurfaceClipRect(next.pixels,&area);
-            background.light.resolveForecast(next.settings,next.view);
+            background.light.resolveForecast(next.settings,next.view,nextWeather ? &*nextWeather : nullptr);
         }
         do
         {
@@ -772,7 +783,7 @@ struct MapScroll::Impl
             cx=front.page->x;
             cy=front.page->y;
         }
-        next.page=preload || animated || shifted ? collect(source,cx,cy,view.w,view.h) : front.page;
+        next.page=preload || animated || shifted ? collect(source,cx,cy,view.w,view.h,background.light) : front.page;
         if (!next.page) return false;
         // Do not give the unlit raster to a prediction while the path to
         // it still has a hole. A long prediction starts ten steps ahead,
@@ -822,6 +833,11 @@ struct MapScroll::Impl
             SDL_GetRectIntersection(&next.page->bounds,&close,&next.lit);
         }
         next.settings=settings;
+        // A discarded prediction must never advance the visible forecast.
+        // Fixed captures always resolve from terrain and clock alone.
+        nextWeather.reset();
+        if (source.world && !settings.fixedTime && settings.weather==Weather::Auto)
+            nextWeather=worldWeather;
         next.settings.fixedTime=settings.fixedTime.value_or(now);
         if (!settings.fixedTime && !settings.motionTime) next.settings.motionTime=motion;
         submitted=now;
@@ -1082,7 +1098,7 @@ bool MapScroll::drawWorld(const GameContent& content,const SpriteGroup& sprites,
                           const Environment& environment,const EnvironmentOptions& settings,
                           Presenter& presenter,int cx,int cy,int actor,TPosition shift,int width,int height,int scale)
 {
-    if (unsigned(cx)>=480 || unsigned(cy)>=480 || content.building[cx][cy]>0) return false;
+    if (unsigned(cx)>=480 || unsigned(cy)>=480) return false;
     if (!impl) impl=std::make_unique<Impl>();
     return impl->render({art,sprites,&content},environment,settings,presenter,cx,cy,actor,actorDepth(cx,cy),0,
                         shift,width,height,scale,backgroundJobs);

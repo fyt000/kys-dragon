@@ -29,6 +29,36 @@ inline WorldZoom parseWorldZoom(std::string_view name)
     throw std::runtime_error("Use --world-view wide|standard|close");
 }
 
+// The 36 x 18 ground sprite starts 17 pixels left and 16 above the
+// projection pivot. Use its painted centre for both the pointer and ink.
+inline constexpr TPosition groundCenter{1,-7};
+
+inline TPosition groundTileAt(double dx, double dy, int x, int y)
+{
+    // Keep fractional coordinates through the inverse projection. Signed
+    // integer division would hold the previous tile for an extra negative step.
+    return {x+int(std::floor((2*dy-dx+18)/36)),y+int(std::floor((2*dy+dx+18)/36))};
+}
+
+inline TPosition sceneTileAt(float px, float py, TPosition center, TPosition pan,
+                             int x, int y, const int16_t (&height)[64][64])
+{
+    const double dx=px-center.x-pan.x-groundCenter.x;
+    const double dy=py-center.y-pan.y-groundCenter.y;
+    // Elevation only moves a diamond vertically. At most two diagonals
+    // cross the pointer. Test their visible floors from front to back.
+    const int diagonal=y-x+int(std::floor(dx/18));
+    for (int i=63; i>=0; --i)
+        for (int j=i+diagonal+1; j>=i+diagonal; --j)
+        {
+            if (unsigned(j)>=64) continue;
+            const auto tile=groundTileAt(dx,dy+height[i][j],x,y);
+            if (tile.x==i && tile.y==j) return tile;
+        }
+    // A vertical riser or a point beyond the map has no floor under it.
+    return groundTileAt(dx,dy+height[x][y],x,y);
+}
+
 // Shrink the visible map by 4/5 at each step. Keep the UI, saved tile
 // coordinates and isometric projection in their original units.
 struct WorldView
@@ -51,11 +81,9 @@ struct WorldView
 
     TPosition tileAt(float px, float py, TPosition pan, int x, int y) const
     {
-        const double dx=(px-center.x)*width/(2.*center.x)-pan.x;
-        const double dy=(py-center.y)*height/(2.*center.y)-pan.y;
-        // Round both axes symmetrically. Truncating a negative numerator
-        // after adding half a tile selects the neighbour above the player.
-        return {x+int(std::floor((2*dy-dx+18)/36)),y+int(std::floor((2*dy+dx+18)/36))};
+        const double dx=(px-center.x)*width/(2.*center.x)-pan.x-groundCenter.x;
+        const double dy=(py-center.y)*height/(2.*center.y)-pan.y-groundCenter.y;
+        return groundTileAt(dx,dy,x,y);
     }
 };
 

@@ -21,6 +21,15 @@ struct Forecast
     int weight(Weather w) const { return (previous==w ? 256-mix : 0)+(next==w ? mix : 0); }
 };
 
+// Copy this with each predicted page. Only displayed pages should count
+// towards a sustained change of region during automatic world travel.
+struct WorldWeather
+{
+    Weather from=Weather::Auto, to=Weather::Auto, candidate=Weather::Auto;
+    uint64_t last{}, since{}, elapsed{}, duration{};
+    Forecast advance(Forecast local, uint64_t tick);
+};
+
 struct EnvironmentOptions
 {
     std::string directory;
@@ -46,6 +55,7 @@ std::string_view weatherName(Weather weather);
 std::string_view sunlightName(Sunlight light);
 
 struct WorldCoast;
+struct GameContent;
 
 // Frame-local bolt geometry shared with crops that cannot see the skyline.
 struct LightningPath
@@ -67,6 +77,7 @@ public:
     void invalidate();
     void setOptions(const EnvironmentOptions& options);
     void beginWorld(int width, int height, int cx, int cy, int actor, int shiftX=0, int shiftY=0);
+    int worldGround(const GameContent& content,const SpriteGroup& sprites,int x,int y) const;
     // The scrolling renderer shares read-only art, with a separate material
     // grid and raster scratch space for the terrain and traveller passes.
     void shareKit(const Environment& source, MapKind kind=MapKind::World);
@@ -87,7 +98,7 @@ public:
     // Supply an unlit surface of the same size to shade into a back
     // buffer without first copying the whole map. Strips span the active
     // surface clip and deposit its particles once, after the last strip.
-    void resolveForecast(EnvironmentOptions& settings,SDL_Rect viewport);
+    void resolveForecast(EnvironmentOptions& settings,SDL_Rect viewport,WorldWeather* travel=nullptr);
     Weather shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas,
                      const EnvironmentOptions& settings, SDL_Surface* source=nullptr, const SDL_Rect* strip=nullptr,
                      LightningPath* lightning=nullptr);

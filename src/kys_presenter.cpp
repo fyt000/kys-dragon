@@ -1293,7 +1293,7 @@ struct Presenter::Impl
         if (!full(commands.front().clip)) return false;
         int light=255;
         auto end=commands.size();
-        const SpriteDraw* cursor=nullptr;
+        const ui::PanelDraw* cursor=nullptr;
         const bool hasContacts=battleContacts.light && battleContacts.light->hasFighters();
         if (end>1 && !hasContacts)
         {
@@ -1304,12 +1304,11 @@ struct Presenter::Impl
                 light=255-fade->alpha*255/100;
                 --end;
             }
-            else if (full(overlay.clip) && (cursor=std::get_if<SpriteDraw>(&overlay.operation)))
+            else if (const auto* panel=std::get_if<ui::PanelDraw>(&overlay.operation);
+                     full(overlay.clip) && panel && panel->style==ui::Panel::MapCursor)
             {
-                if (!cursor->hd.image || cursor->blocks || cursor->shadow || cursor->alpha!=50 ||
-                    cursor->totalPixels || cursor->mixAlpha || cursor->accent || !full(cursor->clip))
-                    cursor=nullptr;
-                else --end;
+                cursor=panel;
+                --end;
             }
         }
         for (size_t i=1;i<end;++i)
@@ -1359,7 +1358,7 @@ struct Presenter::Impl
         const auto extent=commands.back().viewport;
         const float sx=float(width)/(extent.x ? extent.x : frame.w);
         const float sy=float(height)/(extent.y ? extent.y : frame.h);
-        return drawSpriteOverlay(renderer,*cursor,extent.x ? SDL_Rect{0,0,extent.x,extent.y} : frame,sx,sy);
+        return acrylic.draw(renderer,frame,scaled(commands.back().destination,sx,sy),{0,0,width,height},*cursor);
     }
 
     // GPU-accelerated path for cached terrain blits (battle targeting cursor
@@ -1609,6 +1608,12 @@ void Presenter::rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha,
 { impl_->commands.push_back({ rect, impl_->bounds(), Impl::Rectangle{ inside, frame, alpha, framed } }); }
 void Presenter::panel(SDL_Rect rect, ui::Panel style, Uint8 edges)
 { impl_->commands.push_back({rect,impl_->bounds(),ui::PanelDraw{style,edges}}); }
+void Presenter::mapCursor(SDL_Point center, SDL_Point viewport)
+{
+    constexpr int w = ui::mapCursorWidth;
+    const SDL_Rect rect{center.x-w/2,center.y-w/4,w,w/2};
+    impl_->commands.push_back({rect,impl_->bounds(),ui::PanelDraw{ui::Panel::MapCursor},viewport});
+}
 void Presenter::picture(const HdSample& art, SDL_Rect rect, Uint32 color)
 {
     if (!art.image) return;

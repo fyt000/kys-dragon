@@ -290,7 +290,7 @@ int GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
     if (viewport.x)
     {
         // Keep px/py in the original projection for selecting map variants.
-        // The actor stays at the pivot while the ground and cursor pan.
+        // The actor stays at the pivot while the ground pans.
         const bool actor=px==preferences.centerX && py==preferences.centerY &&
             &pictures==&gui->mSprites && num==worldActorPicture();
         const auto pan=actor ? TPosition{} : cameraShift();
@@ -1636,11 +1636,40 @@ void GuiRenderer::zoomWorld(int direction)
     requestFrame();
 }
 
-void GuiRenderer::drawWorldSprite(int num, TPosition position, int alpha)
+TPosition GuiRenderer::mapTileAt(float px, float py) const
+{
+    const auto& pos = view.state.exploration;
+    if (onWorldMap())
+        return worldView().tileAt(px, py, cameraShift(), pos.worldX, pos.worldY);
+    return sceneTileAt(px, py, {preferences.centerX, preferences.centerY}, cameraShift(),
+                       pos.sceneX, pos.sceneY, view.state.campaign.sceneTiles[pos.currentScene][4]);
+}
+
+void GuiRenderer::drawMapCursor(TPosition tile)
+{
+    const auto& pos = view.state.exploration;
+    const bool world = onWorldMap();
+    if (!world && (unsigned(tile.x) >= 64 || unsigned(tile.y) >= 64)) return;
+    auto position = getPositionOnScreen(tile.x, tile.y, world ? pos.worldX : pos.sceneX,
+                                        world ? pos.worldY : pos.sceneY);
+    if (!world) position.y -= view.state.campaign.sceneTiles[pos.currentScene][4][tile.x][tile.y];
+    const auto pan = cameraShift();
+    SDL_Point center{position.x + pan.x + groundCenter.x, position.y + pan.y + groundCenter.y}, viewport{};
+    if (world)
+    {
+        const auto extent = worldView();
+        center.x += extent.width / 2 - extent.center.x;
+        center.y += extent.height / 2 - extent.center.y;
+        viewport = {extent.width, extent.height};
+    }
+    gui->presenter.mapCursor(center, viewport);
+}
+
+void GuiRenderer::drawWorldSprite(int num, TPosition position)
 {
     const auto extent=worldView();
     drawSprite((const char*)gui->aCol,num,position.x,position.y,gui->mSprites,
-        nullptr,nullptr,0,alpha,nullptr,nullptr,0,0,4096,0,0,0,{extent.width,extent.height});
+        nullptr,nullptr,0,0,nullptr,nullptr,0,0,4096,0,0,0,{extent.width,extent.height});
 }
 
 // Match the 2x material grid to a whole number of art pixels on both
@@ -1700,7 +1729,8 @@ void GuiRenderer::drawWorldTiles()
     const int cx=pos.worldX, cy=pos.worldY;
     const auto extent=worldView();
     const auto tiles=worldPlacements(view.content,gui->mSprites,cx,cy,extent.width,extent.height,
-                                     worldActorPicture(),preferences.bigPngTile==0);
+                                     worldActorPicture(),preferences.bigPngTile==0,0,0,
+                                     gui->environment.active() ? &gui->environment : nullptr);
     gui->hd.prefetchWorld(gui->mSprites,tiles);
     for (const auto& tile : tiles)
     {

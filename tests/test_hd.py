@@ -21,6 +21,7 @@ from tools.hd.collections import bake_collections, scene_cutout
 from tools.hd.biome import HALL, structures, thin_walls
 from tools.hd.legacy import HEADER, Sprite, decode, drawable, header
 from tools.hd.numbered import archive_numbered, grouped_parts, numbered
+from tools.hd.overworld import landmark
 from tools.hd.pack import Pack, Writer
 from tools.hd.palette import INDICES, histogram, report
 from tools.hd.surfaces import coordinates, slab_mask
@@ -71,6 +72,17 @@ class WallKit:
 
 
 class ArtTests(unittest.TestCase):
+    def test_courtyard_keeps_straight_eaves_across_an_uneven_legacy_skyline(self):
+        old = Image.new("RGBA",(36,24))
+        old.paste("black",(0,5,36,24))
+        old.paste("black",(14,0,22,5))
+        painted = Image.new("RGBA",(144,96),(150,78,36,255))
+        painted.paste((235,133,28,255),(0,24,144,27))
+        building = landmark(Sprite(old,17,22),1400,painted)
+        np.testing.assert_array_equal(np.asarray(building),np.asarray(painted))
+        summit = landmark(Sprite(old,17,22),1407,painted)
+        np.testing.assert_array_equal(np.asarray(summit)[:34],np.asarray(painted)[:34])
+
     def test_hall_chair_mirrors_before_registration(self):
         class Chairs(Source):
             def sprite(self, bank, sid):

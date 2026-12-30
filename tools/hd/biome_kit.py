@@ -417,6 +417,12 @@ def relief_field(image,scale,sid,tree=False):
             interior = blur(np.pad(a,pad),9)[pad:-pad,pad:-pad]
             contact = np.clip((249-interior)/96,0,1)
             crest.fill(0)
+            # At 4x the material pass samples the lower-right texel, at
+            # 2x it samples a box average. A filtered alpha cutoff here
+            # leaves isolated unshaded dots along diagonal dune edges.
+            if scale==4:
+                alpha = np.asarray(image.convert("RGBA").getchannel("A"))
+                solid |= alpha.reshape(h,2,w,2).max(axis=(1,3))>=128
         elif 1190<=sid<=1193 or 1202<=sid<=1207:
             # A snow shelf or alpine peak has a painted white skirt. Only
             # fade the light, cool pixels near the foot of each column.
@@ -445,6 +451,10 @@ def relief_field(image,scale,sid,tree=False):
             if not steep:
                 turf *= np.clip((g-44)/36,0,1)
             contact = turf*np.maximum(skirt,np.clip(1.1-rise/28,0,1))*near
+            if sid in WINDOWS and not steep:
+                # Trees outside a courtyard wall can be the same green as
+                # its lawn. Only the ground below their trunks should fade.
+                contact *= np.clip((12-rise)/8,0,1)
         if sid in (1005,1006,1007,1377,1378,1379,1397,1404,1415,1417,1423):
             water = np.clip((np.minimum(g,b)-r-25)/42,0,1)
             if sid in (1377,1404,1417):

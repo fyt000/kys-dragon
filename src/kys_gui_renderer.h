@@ -59,7 +59,8 @@ public:
     WorldView worldView() const;
     void zoomWorld(int direction);
     bool onWorldMap() const { return view.state.control.location==0; }
-    void drawWorldSprite(int num, TPosition position, int alpha = 0);
+    TPosition mapTileAt(float px, float py) const;
+    void drawMapCursor(TPosition tile);
     TPosition cameraShift() const { return animation.camera.shift(); }
     void drawMMap();
     void drawScene();
@@ -180,6 +181,7 @@ private:
     void textCells(const std::string& word, int x, int y, Uint32 color, int size);
     void headPicture(int num, int px, int py, std::string_view variant, const SDL_Rect* box);
     void drawWorldTiles();
+    void drawWorldSprite(int num, TPosition position);
     void drawWorldLabels();
     TPosition battleCamera{};
     void blitTerrain(int x, int y, bool battle, bool buildings = false);

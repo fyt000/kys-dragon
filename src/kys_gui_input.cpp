@@ -114,8 +114,21 @@ UiTask<void> GuiInput::waitUntil(std::chrono::steady_clock::time_point deadline,
         const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
         if (remaining <= std::chrono::milliseconds::zero()) co_return;
         auto event = co_await ui.nextEvent(remaining);
-        if (mode != Wait::Presentation && event && !quitRequested && pendingInput.size() < 128)
+        if (mode != Wait::Presentation && event && !quitRequested)
         {
+            if (event->value.type == SDL_EVENT_MOUSE_MOTION)
+            {
+                // The cursor samples the live mouse at paint time. Refresh it
+                // on the next frame without advancing the walking clock.
+                if (mode == Wait::Idle) render.requestFrame();
+                // Exploration only needs the last hover between commands.
+                if (!pendingInput.empty() && pendingInput.back().value.type == SDL_EVENT_MOUSE_MOTION)
+                {
+                    pendingInput.back() = std::move(*event);
+                    continue;
+                }
+            }
+            if (pendingInput.size() >= 128) continue;
             pendingInput.push_back(std::move(*event));
             // A first step or click should not wait for the idle repaint.
             // Keep held movement paced by its normal walking deadline.
@@ -136,33 +149,12 @@ void GuiInput::getMouseState(int& x, int& y)
     y = (int)(fy * render.screenHeight() / preferences.resolutionY + 0.5f);
 }
 
-void GuiInput::getMousePosition(int& x, int& y, int x0, int y0, int yp)
+TPosition GuiInput::mouseTile() const
 {
     float px, py;
     SDL_GetMouseState(&px, &py);
-    getMapPositionFromScreen(x, y, px, py, x0, y0, yp);
-}
-
-void GuiInput::getMapPositionFromScreen(int& x, int& y, float px, float py, int x0, int y0, int yp)
-{
-    getMapPositionFromPoint(x, y, px * render.screenWidth() / preferences.resolutionX,
-        py * render.screenHeight() / preferences.resolutionY, x0, y0, yp);
-}
-
-void GuiInput::getMapPositionFromPoint(int& x, int& y, float px, float py, int x0, int y0, int yp)
-{
-    const auto pan = render.cameraShift();
-    if (render.onWorldMap())
-    {
-        const auto tile=render.worldView().tileAt(px,py,pan,x0,y0);
-        x=tile.x;
-        y=tile.y;
-        return;
-    }
-    int x1 = (int)(px + 0.5f) - pan.x;
-    int y1 = (int)(py + 0.5f) - pan.y;
-    x = (-x1 + preferences.centerX + 2 * (y1 + yp) - 2 * preferences.centerY + 18) / 36 + x0;
-    y = (x1 - preferences.centerX + 2 * (y1 + yp) - 2 * preferences.centerY + 18) / 36 + y0;
+    return render.mapTileAt(px * (float(render.screenWidth()) / preferences.resolutionX),
+                            py * (float(render.screenHeight()) / preferences.resolutionY));
 }
 
 bool GuiInput::movementHeld() const

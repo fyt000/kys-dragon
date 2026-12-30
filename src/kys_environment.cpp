@@ -2,6 +2,7 @@
 #include "kys_map_overlap.h"
 #include "kys_bands.h"
 #include "kys_assets.h"
+#include "kys_content.h"
 #include "kys_hd_pack.h"
 
 #include <glaze/glaze.hpp>
@@ -617,7 +618,9 @@ struct Grid
                 const int choice=int(seed>>24);
                 if (choice<171)
                     accent(kit,8+int((seed>>18)%6),cx,cy,size+int((seed>>17)%13),Grass);
-                if (choice<45) accent(kit,14,cx,cy,size,Sand);
+                // At world scale the gray gravel breaks into isolated
+                // pixels above the dunes. Keep it in sandy courtyards.
+                if (!world && choice<45) accent(kit,14,cx,cy,size,Sand);
                 if (choice>222) accent(kit,15,cx,cy,size,Snow);
                 if (choice>167) accent(kit,14,cx,cy,size+7,Soil);
             }
@@ -2258,6 +2261,7 @@ struct Environment::Impl
     std::shared_ptr<const Kit> resources;
     const Kit& kit;
     EnvironmentOptions options;
+    WorldWeather directWeather;
     Region map;
     PlayerPatch player;
     struct Fighter
@@ -2344,6 +2348,43 @@ void Environment::open(const EnvironmentOptions& options)
     else impl.reset();
 }
 bool Environment::active() const { return impl && impl->options.enabled; }
+
+int Environment::worldGround(const GameContent& content,const SpriteGroup& sprites,int x,int y) const
+{
+    const int id=content.earth[x][y]/2;
+    // MMAP 0 is also the blue filler buried under some mountains. A
+    // translucent HD grass edge can expose it as a strip of moving surf.
+    // Only extend dry ground under a linked, opaque original landmark.
+    if (id || !active() || content.surface[x][y]>0) return id;
+    const int bx=content.buildX[x][y], by=content.buildY[x][y];
+    if (bx<=0 || bx>=480 || unsigned(by)>=480) return id;
+    const int object=content.building[bx][by]/2;
+    if (object<=0 || size_t(object)>=sprites.size()) return id;
+    const auto& sprite=sprites[object];
+    const auto* feature=impl->kit.get(sprite.hd,true);
+    const auto* filler=impl->kit.get(sprites[0].hd,true);
+    if (!feature || feature->kind!=Object || !filler || filler->kind!=Water || !sprite.surface) return id;
+    // Test the centre of the original diamond in the owner's RLE mask.
+    const int u=(y-by-x+bx)*18+sprite.anchorX, v=(x-bx+y-by)*9+sprite.anchorY-8;
+    const int w=sprite.surface->w, h=sprite.surface->h;
+    if (unsigned(u)>=unsigned(w) || unsigned(v)>=unsigned(h) ||
+        sprite.coverage.size()!=size_t(w)*h || !sprite.coverage[v*w+u]) return id;
+    int foundation=id;
+    for (auto [i,j] : {TPosition{x+1,y}, {x,y+1}, {x-1,y}, {x,y-1}})
+    {
+        if (unsigned(i)>=480 || unsigned(j)>=480) continue;
+        const int n=content.earth[i][j]/2;
+        if (n<=0 || size_t(n)>=sprites.size()) continue;
+        const auto* land=impl->kit.get(sprites[n].hd,true);
+        // A cliff at a mapped shoreline should still meet the water.
+        if (!land) continue;
+        if (land->kind==Water) return id;
+        if (!foundation && !land->mask[2] && (land->kind==Grass || land->kind==Snow || land->kind==Sand))
+            foundation=n;
+    }
+    return foundation;
+}
+
 void Environment::invalidate() { if (impl) impl->ready=false; }
 void Environment::setOptions(const EnvironmentOptions& options)
 {
@@ -3301,10 +3342,64 @@ void Environment::paint(SDL_Surface* target,float sx,float sy)
     }
     // Resolve local weather from the same static terrain that capture
     // metadata reads, before an actor temporarily covers any tree samples.
-    const auto weather=impl->climate();
+    auto weather=impl->climate();
+    if (impl->map.world && impl->options.weather==Weather::Auto && !impl->options.fixedTime)
+        weather=impl->directWeather.advance(weather,SDL_GetTicks());
+    else impl->directWeather={};
     impl->player.apply(impl->map,impl->kit);
     impl->render(target,sx,sy,weather);
     impl->player.restore(impl->map);
+}
+
+namespace
+{
+constexpr uint64_t forecastPeriod=240000, forecastFade=12000;
+
+Forecast fadeWeather(Weather from,Weather to,uint64_t elapsed,uint64_t duration)
+{
+    if (from==to || elapsed>=duration) return to;
+    const float s=float(elapsed)/float(duration);
+    return {from,to,int(256*s*s*(3-2*s)+.5f)};
+}
+}
+
+Forecast WorldWeather::advance(Forecast local,uint64_t tick)
+{
+    // Keep the calendar fade for stationary views and on first entry.
+    // Walking across a region edge used to bypass that fade altogether.
+    if (tick<last) *this={};
+    elapsed=std::min(duration,elapsed+(tick-last));
+    if (to==Weather::Auto || (tick/forecastPeriod!=last/forecastPeriod && elapsed==duration && local.previous==to))
+    {
+        from=local.previous;
+        to=local.next;
+        duration=forecastFade;
+        elapsed=from==to ? duration : tick%forecastPeriod;
+    }
+    last=tick;
+    if (candidate!=local.next)
+    {
+        candidate=local.next;
+        since=tick;
+    }
+    // Ignore short excursions through a grove or across a snow line.
+    // Reversing an active fade preserves the exact strength of both skies.
+    if (candidate!=to && tick-since>=1500)
+    {
+        if (elapsed==duration)
+        {
+            from=to;
+            to=candidate;
+            duration=6000;
+            elapsed=0;
+        }
+        else if (candidate==from)
+        {
+            std::swap(from,to);
+            elapsed=duration-elapsed;
+        }
+    }
+    return fadeWeather(from,to,elapsed,duration);
 }
 
 Forecast Environment::Impl::climate() const
@@ -3314,9 +3409,12 @@ Forecast Environment::Impl::climate() const
     if (!ready || (!map.world && map.interiors.underground)) return Weather::Clear;
     const int cx=mapView.w ? (mapView.x+mapView.w/2)*K-map.originX : viewX+400*K;
     const int cy=mapView.h ? (mapView.y+mapView.h/2)*K-map.originY : viewY+225*K;
+    // Sample a wider neighborhood on the world map at the same cost.
+    // Keep it inside even the closest zoom, independent of screen size.
+    const int rx=map.world ? 200 : 130, ry=map.world ? 96 : 60, stride=map.world ? 8 : 5;
     int count=0, snow=0, sand=0, greenery=0;
-    for (int y=cy-60*K; y<=cy+60*K; y+=5*K)
-        for (int x=cx-130*K; x<=cx+130*K; x+=5*K)
+    for (int y=cy-ry*K; y<=cy+ry*K; y+=stride*K)
+        for (int x=cx-rx*K; x<=cx+rx*K; x+=stride*K)
         {
             if (!map.inside(x,y)) continue;
             int kind = map.pixel(x,y).substrate;
@@ -3328,35 +3426,43 @@ Forecast Environment::Impl::climate() const
     const auto biome=snow*5>count ? Weather::Snow : sand*2>count ? Weather::Dust :
                      greenery*5>count ? Weather::Mist : Weather::Clear;
     const auto tick=options.fixedTime.value_or(SDL_GetTicks());
-    const auto window=uint32_t(tick/240000);
+    const auto window=uint32_t(tick/forecastPeriod);
     auto forecast=[&](uint32_t phase) {
         if (!phase) return biome;
+        // An open field and the trees on its edge share precipitation.
+        // A forest can still collect mist under an otherwise clear sky.
         const auto roll=visualHash(phase*4u+(biome==Weather::Snow ? 1u : biome==Weather::Dust ? 2u :
-                                           biome==Weather::Mist ? 3u : 0u))%100;
+                                           biome==Weather::Mist && !map.world ? 3u : 0u))%100;
         if (biome==Weather::Snow) return roll<65 ? Weather::Snow : Weather::Clear;
         if (biome==Weather::Dust) return roll<60 ? Weather::Dust : Weather::Clear;
-        if (biome==Weather::Mist)
+        if (biome==Weather::Mist && !map.world)
             return roll<40 ? Weather::Mist : roll<70 ? Weather::Clear : roll<90 ? Weather::Rain : Weather::Storm;
-        return roll<58 ? Weather::Clear : roll<72 ? Weather::Mist : roll<92 ? Weather::Rain : Weather::Storm;
+        return roll<(biome==Weather::Mist ? 32 : 58) ? Weather::Clear :
+               roll<72 ? Weather::Mist : roll<92 ? Weather::Rain : Weather::Storm;
     };
     const Weather next=forecast(window);
-    const auto offset=tick%240000;
-    if (!window || offset>=12000) return next;
-    const Weather previous=forecast(window-1);
-    if (previous==next) return next;
-    const float s=float(offset)/12000.f;
-    return {previous,next,int(256*s*s*(3-2*s)+.5f)};
+    const auto offset=tick%forecastPeriod;
+    if (!window || offset>=forecastFade) return next;
+    return fadeWeather(forecast(window-1),next,offset,forecastFade);
 }
 
-void Environment::resolveForecast(EnvironmentOptions& settings,SDL_Rect viewport)
+void Environment::resolveForecast(EnvironmentOptions& settings,SDL_Rect viewport,WorldWeather* travel)
 {
     impl->mapView=viewport;
     impl->options=settings;
     settings.pageForecast=impl->climate();
+    if (travel && impl->map.world && settings.weather==Weather::Auto)
+        settings.pageForecast=travel->advance(*settings.pageForecast,settings.fixedTime.value_or(SDL_GetTicks()));
     settings.weather=settings.pageForecast->next;
 }
 
-Weather Environment::weather() const { return active() ? impl->climate().next : Weather::Clear; }
+Weather Environment::weather() const
+{
+    if (!active()) return Weather::Clear;
+    if (impl->map.world && impl->options.weather==Weather::Auto && !impl->options.fixedTime &&
+        impl->directWeather.to!=Weather::Auto) return impl->directWeather.to;
+    return impl->climate().next;
+}
 
 static SDL_Color horizonColor(const EnvironmentOptions& settings,Forecast weather)
 {

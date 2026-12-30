@@ -74,7 +74,7 @@ def profile(mask, radius=4):
     return smooth(mask.argmax(0)),smooth(len(mask)-mask[::-1].argmax(0))
 
 
-def fit_ridge(ink,reference):
+def fit_ridge(ink,reference,summit=False):
     """Align the exposed sides of tall ridges where players pass behind them.
 
     Fit left and right independently, using neighboring rows for a smooth
@@ -88,6 +88,10 @@ def fit_ridge(ink,reference):
     y,x = np.indices((h,w),np.float32)
     along = np.clip((x-left[:,None])/np.maximum(1,right-left)[:,None],0,1)
     strength = np.clip((.87-y/h)/.20,0,1)
+    if summit:
+        # On temple peaks the top 36% contains the hall, steps and gate.
+        # Only fit the cliff below them where it occludes a passing actor.
+        strength *= np.clip((y/h-.36)/.12,0,1)
     # The outer fifth moves with its own side. Retain the internal gap
     # between pinnacles by interpolating a single monotonic transform.
     shift = (l-left)[:,None]*(1-along)+(r-right)[:,None]*along
@@ -101,19 +105,22 @@ def fit_ridge(ink,reference):
     return Image.frombytes("RGBa",(w,h),np.uint8(out).tobytes()).convert("RGBA")
 
 
-def align_landmark(src,painted,rigid=False,dune=False,ridge=False):
-    """Register the foot against roads and the upper outline against the player.
-
-    All map positions referencing this ID get exactly the same result. Keep
-    verticals straight. Adjust the perimeter more than the interior so the
-    original outline does not squash the eaves or move the courtyard.
-    """
+def align_landmark(src,painted,sid,rigid,dune):
+    """Register the painting on the original canvas at its original pivot."""
     w,h = src.image.size
     dims = w*4,h*4
     ink = painted.resize(dims,Image.Resampling.LANCZOS)
+    # A per-column silhouette fit bends even a perfectly straight wall
+    # wherever the old skyline crosses a roof, a tree or a gate. Buildings
+    # and their courtyards must share one transform, including the eaves.
+    if rigid:
+        if sid in (1374,1407,1410):
+            reference = soften(np.asarray(src.image)[:,:,3]>0,dims,.56)
+            return fit_ridge(ink,reference,summit=True)
+        return ink
     old = np.asarray(src.image)[:,:,3]>0
     reference = soften(old,dims,.56)
-    if ridge:
+    if sid in (1201,1399,1419,1420,1446):
         ink = fit_ridge(ink,reference)
     original_top,original_bottom = profile(reference>.45,6)
     pixels = np.array(ink)
@@ -125,7 +132,8 @@ def align_landmark(src,painted,rigid=False,dune=False,ridge=False):
     f = ((y-original_top)/height).clip(0,1)
     rise = (top-original_top).clip(-.4*height,.4*height)
     fall = (bottom-original_bottom).clip(-.4*height,.4*height)
-    if rigid:
+    if 1354<=sid<=1449:
+        # Keep the original limited fit on the natural landmarks in this bank.
         rise = rise.clip(-7,7)
         fall = fall.clip(-9,9)
     if dune:
@@ -148,10 +156,9 @@ def align_landmark(src,painted,rigid=False,dune=False,ridge=False):
 
 
 def landmark(src,sid,painting):
-    rigid = 1354<=sid<=1449
+    rigid = 1354<=sid<=1449 and sid not in (1388,1399,1419,1420,1446)
     dune = 1176<=sid<=1182 or sid in (1242,1243)
-    ridge = sid in (1201,1374,1399,1407,1410,1419,1420,1446)
-    image = align_landmark(src,painting,rigid,dune,ridge)
+    image = align_landmark(src,painting,sid,rigid,dune)
     # The water in lakes and oases must belong to the same material family
     # as the ocean and river tiles below them.
     a = np.array(image)
@@ -169,8 +176,14 @@ def landmark(src,sid,painting):
         a[:,:,3] = np.uint8(a[:,:,3]*np.clip((edge-.20)*1.63+(1-t)*.48,0,1))
         a[:,:,:3] = (.82*a[:,:,:3]+.18*np.array([211,162,100])).clip(0,255)
     else:
-        _,foot = profile(solid.repeat(4,1),8)
-        near = np.clip((y-4*foot+68)/38,0,1)
+        if rigid:
+            # Only the narrow strip of lawn below the trunks meets the
+            # surrounding terrain. Measure it on the new painting itself.
+            _,foot = profile(a[:,:,3]>125,8)
+            near = np.clip((y-foot+16)/14,0,1)
+        else:
+            _,foot = profile(solid.repeat(4,1),8)
+            near = np.clip((y-4*foot+68)/38,0,1)
         edge = np.clip((1-soft_contact(solid,2.7))*2.1,0,1)
         leaf = np.clip((g-b-12)/24,0,1)*np.clip((g-r+12)/25,0,1)
         snow = np.clip((np.minimum(r,g)-124)/56,0,1)*np.clip((b-r+14)/19,0,1)

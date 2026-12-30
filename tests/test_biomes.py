@@ -215,6 +215,26 @@ class BiomeTests(unittest.TestCase):
             self.assertGreater(field[78,15,1], 220, "Blend the painted margin at the base")
             self.assertFalse(field[:,:,2].any(), "No water sparkle on the rocks")
 
+    def test_courtyard_trees_do_not_blend_into_the_lawn(self):
+        lawn = (101,122,61,255)
+        canvas = Image.new("RGBA",(240,128))
+        draw = ImageDraw.Draw(canvas)
+        draw.polygon([(0,75),(120,26),(239,75),(120,127)],fill=lawn)
+        draw.ellipse((8,18,44,65),fill=lawn)
+        field = relief_field(canvas,4,1392)
+        self.assertEqual(field[20,13,1],0, "Preserve the green crown outside the courtyard")
+        self.assertGreater(field[60,60,1],180, "Blend the green edge of the ground")
+
+    def test_dune_relief_covers_the_material_sample_at_both_densities(self):
+        canvas = Image.new("RGBA",(120,80))
+        for x in range(10,100,2):
+            # Only the material pass's nearest tap crosses the alpha
+            # threshold. Filtering it alone would drop these contacts.
+            canvas.putpixel((x+1,41),(206,155,86,190))
+        field = relief_field(canvas,4,1179)
+        self.assertTrue((field[20,5:50,1]==255).all())
+        self.assertTrue((field[19,:,1]==0).all())
+
     def test_relief_channels_follow_opaque_footprints(self):
         canvas = Image.new("RGBA", (240, 128), (255, 100, 12, 0))
         draw = ImageDraw.Draw(canvas)

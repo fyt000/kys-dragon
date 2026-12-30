@@ -48,9 +48,7 @@ public:
     bool inReturn(int x, int y);
     bool inEscape(int x, int y);
     uint32_t inVirtualKey(int x, int y, uint32_t& value);
-    void getMousePosition(int& x, int& y, int x0, int y0, int yp = 0);
-    void getMapPositionFromScreen(int& x, int& y, float px, float py, int x0, int y0, int yp = 0);
-    void getMapPositionFromPoint(int& x, int& y, float px, float py, int x0, int y0, int yp = 0);
+    TPosition mouseTile() const;
     bool movementHeld() const;
     bool mouseInRegion(int x, int y, int w, int h);
     bool mouseInRegion(int x, int y, int w, int h, int& x1, int& y1);

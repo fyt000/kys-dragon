@@ -94,6 +94,8 @@ struct Kit
             {"id":22,"kind":2,"source":22},{"id":23,"kind":4,"source":23},
             {"id":6,"kind":9,"source":6},{"id":7,"kind":3,"source":7}])";
         const std::string world=records.substr(0,records.size()-1)+R"(,
+            {"id":0,"kind":4,"source":0},
+            {"id":25,"kind":10,"source":25},
             {"id":8,"kind":11,"source":8,"relief":[0,0,60,40]},
             {"id":9,"kind":11,"source":9,"settlement":true,"lights":[[10,5]]},
             {"id":12,"kind":14,"source":12,"bridge":true},
@@ -427,6 +429,51 @@ void forecasts(Kit& kit)
     const auto part=pixels(crop.get());
     require(std::equal(part.begin()+4*160,part.end(),full.begin()+first+4*160),
             "Traveller crop lost the roof above its material grid");
+}
+
+void worldWeather(Kit& kit)
+{
+    Environment env;
+    env.open(kit.options);
+    const SDL_Rect view{0,0,80,45};
+    Picture grass(4,0,0,80,45), snow(7,0,0,80,45), trees(25,0,0,80,45);
+    auto sample=[&](Picture& tile,int ms,WorldWeather* travel=nullptr,Weather mode=Weather::Auto) {
+        auto options=kit.options;
+        options.fixedTime=ms;
+        options.weather=mode;
+        env.beginMapArea(view,options,MapKind::World);
+        env.place(tile.draw);
+        env.finishMap();
+        env.resolveForecast(options,view,travel);
+        return *options.pageForecast;
+    };
+    WorldWeather travel;
+    require(sample(grass,0,&travel).next==Weather::Clear,"Initial world weather");
+    for (int i=1;i<=8;++i)
+        require(sample(i%2 ? snow : grass,i*400,&travel).weight(Weather::Clear)==256,
+                "Crossing a weather boundary repeatedly must keep the original sky");
+    sample(snow,4000,&travel);
+    require(sample(snow,5499,&travel).next==Weather::Clear &&
+            sample(snow,5500,&travel).weight(Weather::Snow)==0 &&
+            sample(grass,7000,&travel).weight(Weather::Snow)==40,
+            "A sustained biome change must fade in after a short delay");
+    require(sample(grass,8500,&travel).weight(Weather::Snow)==128 &&
+            sample(grass,10000,&travel).weight(Weather::Snow)==40 &&
+            sample(grass,11500,&travel).weight(Weather::Clear)==256,
+            "Returning during a fade must reverse it without a jump");
+    require(sample(snow,12000).weight(Weather::Snow)==256 &&
+            sample(snow,12000,&travel,Weather::Rain).weight(Weather::Rain)==256,
+            "Capture and explicit weather must bypass travel history");
+    require(sample(grass,240000,&travel).next==Weather::Rain &&
+            sample(grass,246000,&travel).weight(Weather::Rain)==128 &&
+            sample(trees,252000,&travel).weight(Weather::Rain)==256,
+            "Scheduled rain must keep its calendar fade across forest edges");
+    for (int i=1;i<=24;++i)
+    {
+        const auto field=sample(grass,i*240000).next, forest=sample(trees,i*240000).next;
+        require(field==forest || (field==Weather::Clear && forest==Weather::Mist),
+                "A few world trees must never start or stop a storm");
+    }
 }
 
 void scrollingWater(Kit& kit)
@@ -829,6 +876,50 @@ void shorelinePatch(Kit& kit)
                             "An actor crop must preserve coastal reflections, bridge shadows and rainfall");
         }
     }
+}
+
+void worldFoundations(Kit& kit)
+{
+    Environment env;
+    env.open(kit.options);
+    auto content=std::make_unique<GameContent>();
+    SpriteGroup sprites(10);
+    HdRecord records[10];
+    for (int id : {0,1,2,4,9})
+    {
+        records[id].id=id;
+        records[id].source=id;
+        sprites[id].hd=&records[id];
+        sprites[id].surface=SDL_CreateSurface(36,18,SDL_PIXELFORMAT_INDEX8);
+        sprites[id].anchorX=18;
+        sprites[id].anchorY=17;
+    }
+    auto& mask=sprites[9].coverage;
+    mask.assign(36*18,1);
+    content->building[100][100]=18;
+    content->earth[101][100]=8; // meadow next to blue filler
+    auto& bx=content->buildX[100][100];
+    auto& by=content->buildY[100][100];
+    auto ground=[&] { return env.worldGround(*content,sprites,100,100); };
+    require(ground()==0,"Exposed water must remain water beside grass");
+    bx=by=100;
+    require(ground()==4 && content->earth[100][100]==0,"Only the rendered foundation should inherit grass");
+    content->earth[100][101]=2;
+    require(ground()==0,"Keep a shoreline even when dry land is the first neighbor");
+    content->earth[100][101]=0;
+    mask[9*36+18]=0;
+    require(ground()==0,"An opening in the original landmark must stay open");
+    mask[9*36+18]=1;
+    content->earth[100][100]=2;
+    require(ground()==1,"Ordinary water must survive under a landmark");
+    content->earth[100][100]=0;
+    content->earth[101][100]=2;
+    require(ground()==0,"A water neighbor cannot provide dry ground");
+    bx=by=0;
+    const auto classic=worldPlacements(*content,sprites,100,100,640,360,2,false);
+    const auto lit=worldPlacements(*content,sprites,100,100,640,360,2,false,0,0,&env);
+    require(classic.size()==1 && classic.front().b==2,"Preserve classic anchor replacement");
+    require(lit.size()==2 && lit.front().b==9 && lit.back().b==2,"Keep the landmark at a walkable anchor");
 }
 
 void worldDepthTies()
@@ -2048,6 +2139,10 @@ void courtyardMaterials()
     kit.save("ridges",image(512,512,0xff75ed93));
     const int soft=green(false)-yard, dunes=green(true)-desert;
     require(soft>0 && dunes>3*soft,"Courtyard grain should be much softer than desert ridges");
+    const auto ripples=render(sand,true);
+    options.details=false;
+    require(ripples==render(sand,true),"World sand must stay free of scattered gravel specks");
+    options.details=true;
 
     // At t=0 change only the low frequency cloud at (54,40), leaving
     // patch, ripples and foam unchanged. The wash should retreat here.
@@ -2413,12 +2508,14 @@ int main()
         invalidKits(kit);
         reflectionsAndTime(kit);
         forecasts(kit);
+        worldWeather(kit);
         scrollingWater(kit);
         atmosphere(kit);
         ambientLife(kit);
         groupedLighting(kit);
         scrollingMaterials(kit);
         shorelinePatch(kit);
+        worldFoundations(kit);
         worldDepthTies();
         worldTravel(kit,false);
         worldTravel(kit,true);

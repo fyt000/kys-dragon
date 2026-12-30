@@ -17,7 +17,7 @@ except ImportError as exc:
 
 from tools.hd.architecture import Elevations
 from tools.hd.assemble import Part, split_assembly
-from tools.hd.collections import bake_collections, scene_cutout
+from tools.hd.collections import bake_collections, gate_image, gate_pieces, scene_cutout
 from tools.hd.biome import HALL, structures, thin_walls
 from tools.hd.legacy import HEADER, Sprite, decode, drawable, header
 from tools.hd.numbered import archive_numbered, grouped_parts, numbered
@@ -73,6 +73,35 @@ class WallKit:
 
 
 class ArtTests(unittest.TestCase):
+    def test_entrance_strips_reassemble_without_resampling_the_joins(self):
+        # Each column has its own colour. A shifted or repeated column, a
+        # height error or a second filtering pass changes the assembled image.
+        for w,h,left,top,anchors in [
+            (288,440,-18,-111,[(1804,0,0),(1805,36,-18)]),
+            (288,440,-18,-93,[(2231,0,0),(2232,36,18)]),
+            (540,440,-22,-64,[(889,0,0),(887,18,9),(885,72,36),(890,90,45)]),
+        ]:
+            with self.subTest(anchors=anchors):
+                y,x = np.indices((h,w))
+                mask = (y >= x//5) & ((y < 200) | (abs(x-w//2) > 60))
+                src = Image.fromarray(np.dstack((x%256,y%256,x//256,mask*255)).astype("uint8"))
+                assembled = Image.new("RGBA",src.size)
+                parts = dict(gate_pieces(src,left,top,anchors))
+                for sid,u,v in anchors:
+                    sp = parts[sid]
+                    self.assertEqual(sp.scale,4)
+                    assembled.alpha_composite(sp.image,((u-left-sp.x)*4,(v-top-sp.y)*4))
+                self.assertEqual(assembled.getchannel("A").tobytes(),src.getchannel("A").tobytes())
+                np.testing.assert_array_equal(np.asarray(assembled)[mask],np.asarray(src)[mask])
+
+    def test_gate_clears_faint_backdrop_including_passage(self):
+        source = Image.new("RGBA",(40,48),(140,140,140,46))
+        source.paste((80,70,60,252),(4,4,36,44))
+        source.paste((120,120,120,70),(14,14,26,44))
+        gate = gate_image(source,(32,40))
+        self.assertEqual(gate.getpixel((16,4)),(80,70,60,255))
+        self.assertEqual(gate.getpixel((16,20))[3],0)
+
     def test_blocking_grass_keeps_its_silhouette_and_footing(self):
         # The two sides of the 金龙帮 entrance and the line on 钓鱼岛
         # need the same coverage as isolated flowering tufts in battle.

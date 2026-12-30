@@ -133,7 +133,7 @@ def bake(data, opts):
     from .architecture import bake_walls
     from .bamboo import bamboo
     from .biome import Kits, structures
-    from .collections import bake_collections, reuse
+    from .collections import bake_collections, bake_entrances, reuse
     from .characters import bake_cast
     from .inventory import bake_inventory
     from .overworld import bake_overworld, register_shared_frames
@@ -153,6 +153,7 @@ def bake(data, opts):
         structures(data,out,kits)
         bake_ground(data,out,opts.masters)
         bake_collections(data,out,opts.masters)
+        bake_entrances(out,opts.masters)
         bamboo(data,out,opts.masters)
         village(data,out,opts.masters,kits)
         bake_overworld(data,out,opts.masters)

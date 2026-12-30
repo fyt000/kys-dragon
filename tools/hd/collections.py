@@ -100,7 +100,7 @@ def references(data, destination):
 # A thin glass vial or hanging scroll has no shadow underneath it. Character
 # shadows never enter wall masks. All silhouettes are fitted in logical units.
 ACTORS = {i for group in ("travelers","pilgrims","disciples","townsfolk") for i in SHEETS[group]}
-HANGING = {1620,1804,1805,2231,2232,2233,2315,2415,2418,2419,2420,2421,2422,
+HANGING = {1620,2233,2315,2415,2418,2419,2420,2421,2422,
            2448,2449,2451,2475,2476,2478,2484,3524,3830,3831}
 TREES = {i for group in ("evergreen","orchard") for i in SHEETS[group]} - {3274}
 
@@ -162,6 +162,59 @@ def stepping_stone(data,sid,im,k):
     return Sprite(base,src.x,src.y,k)
 
 
+def gate_image(painting, size):
+    """Fit the complete gate once, so filtering never sees an internal edge."""
+    # Discard the faint backdrop in the master, including inside the arch.
+    # Keep the antialiased edge and make the wall itself fully opaque.
+    alpha = painting.getchannel("A").point(lambda a: (a-90)*255/155)
+    box = alpha.getbbox()
+    if not box:
+        raise ValueError("Empty gate painting")
+    gate = painting.crop(box)
+    gate.putalpha(alpha.crop(box))
+    return gate.resize(size,Image.Resampling.LANCZOS)
+
+
+def gate_pieces(gate, left, top, anchors):
+    """Cut at the midpoints between projected map anchors, keeping every pixel."""
+    k = 4
+    right = left+gate.width//k
+    cuts = [left] + [(a[1]+b[1])//2 for a,b in zip(anchors,anchors[1:])] + [right]
+    for (sid,x,y),start,end in zip(anchors,cuts,cuts[1:]):
+        strip = gate.crop(((start-left)*k,0,(end-left)*k,gate.height))
+        _,t,_,b = strip.getchannel("A").getbbox()
+        strip = strip.crop((0,t//k*k,strip.width,((b+k-1)//k)*k))
+        yield sid,Sprite(strip,x-start,y-top-t//k,k)
+
+
+def bake_entrances(out,masters):
+    # Bounds and projected anchors are relative to the leftmost map cell.
+    with Image.open(masters/"temple-gate.png") as source:
+        temple = gate_image(source.convert("RGBA"),(288,440))
+    for sid,sp in gate_pieces(temple,-18,-111,[(1804,0,0),(1805,36,-18)]):
+        add_scene(out,sid,sp,"props")
+    reverse = temple.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    for sid,sp in gate_pieces(reverse,-18,-93,[(2231,0,0),(2232,36,18)]):
+        add_scene(out,sid,sp,"props")
+
+    # Six garden bays with two empty cells between the inner anchors.
+    with Image.open(masters/"moon-gate.png") as source:
+        moon = gate_image(source.convert("RGBA"),(540,440))
+    # Match the painted tile, stone and plaster tones to the straight
+    # mountain-sect bays (874/875). Leave the alpha of the arch untouched.
+    import numpy as np
+    levels = [0,64,150,210,240,255]
+    palette = [[0,59,150,222,248,255], [0,68,150,219,245,255], [0,64,140,205,237,255]]
+    lut = [int(round(v)) for channel in palette for v in np.interp(range(256),levels,channel)]
+    moon = moon.point(lut+list(range(256)))
+    # The left plaster outline is internal to the adjoining garden wall.
+    # Retain the cap overhang and cut only the return below the tiles.
+    moon.paste((0,0,0,0),(0,84,35,moon.height))
+    anchors = [(889,0,0),(887,18,9),(885,72,36),(890,90,45)]
+    for sid,sp in gate_pieces(moon,-22,-64,anchors):
+        add_scene(out,sid,sp,"building")
+
+
 def bake_collections(data,out,masters):
     marker = data.sprite("scene",3529)
     if marker.image.getcolors() != [(1600,(0,0,0,255))]:
@@ -170,8 +223,9 @@ def bake_collections(data,out,masters):
     for name,ids in SHEETS.items():
         paintings = split_grid(masters/f"set-{name}.png",4,4)
         for sid,picture in zip(ids,paintings,strict=True):
-            if sid==4026:
-                # The right post is cut from the assembled portal in gates.py.
+            if sid in (1804,1805,2231,2232,4026):
+                # The temple uses one painting in bake_entrances. The portal
+                # post is cut from the assembled portal in gates.py.
                 continue
             if sid==1252:
                 # Register the opposite facing independently, including its shadow.

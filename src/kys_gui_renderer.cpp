@@ -418,10 +418,6 @@ std::optional<int> GuiRenderer::drawSprite(const SpriteGroup& pictures, int num,
         std::memcpy(draw.palette.data(), gui->aCol, draw.palette.size());
     }
     const int height = draw.hd.image ? draw.hd.y : 0;
-    if (gui->environment.active() && !draw.terrain &&
-        ((&pictures==&gui->mSprites && viewport.x && draw.depth!=INT_MIN) ||
-         (&pictures==&gui->sSprites && draw.blocks)))
-        gui->directForeground.push_back(draw);
     gui->presenter.sprite(std::move(draw), target, viewport);
     return height;
 }
@@ -1577,23 +1573,7 @@ void GuiRenderer::drawMapCursor(TPosition tile)
         center.y += extent.height / 2 - extent.center.y;
         viewport = {extent.width, extent.height};
     }
-    auto& cursor = gui->presenter.mapCursor(center, viewport);
-    const int depth = world ? 0 : calBlock(tile.x,tile.y);
-    if (gui->scrolling)
-    {
-        gui->map.coverCursor(cursor,depth,rise>0);
-        return;
-    }
-    if (!world)
-    {
-        const auto& map = gui->surfaces().mapGround;
-        // Flat ground writes zero. Raised ground shares the cell's depth.
-        cursor.coverDepth(gui->blockImg.data(),map->w,map->h,gui->hd.hasBase() ? gui->terrain.density : 1,
-                          gui->blockScreen.x,gui->blockScreen.y,rise>0 ? depth : std::max(0,depth-1));
-    }
-    if (gui->environment.active())
-        for (const auto& item : gui->directForeground)
-            cursor.cover(item.sprite,item.hd,item.x,item.y);
+    gui->presenter.mapCursor(center, viewport);
 }
 
 // Match the 2x material grid to a whole number of art pixels on both
@@ -1655,7 +1635,7 @@ void GuiRenderer::drawMMap()
         gui->environment.finishMap();
         gui->presenter.environment(gui->environment,{w,h});
     }
-    if (gui->scrolling || gui->environment.active()) paintFloor();
+    paintFloor();
     if (gui->hd.hasBase()) gui->hd.setDensity(gui->terrain.density);
     drawWorldLabels();
 }
@@ -1670,19 +1650,11 @@ void GuiRenderer::drawWorldTiles()
                                      worldActorPicture(),true,0,0,
                                      gui->environment.active() ? &gui->environment : nullptr);
     gui->hd.prefetchWorld(gui->mSprites,tiles);
-    gui->directForeground.clear();
-    bool floorPending = !gui->environment.active();
     for (const auto& tile : tiles)
     {
-        if (floorPending && tile.c!=INT_MIN)
-        {
-            paintFloor();
-            floorPending=false;
-        }
         const auto p=getPositionOnScreen(tile.x,tile.y,cx,cy);
         drawSprite(gui->mSprites, tile.b, p.x, p.y, {.depth = tile.c, .viewport = {extent.width, extent.height}});
     }
-    if (floorPending) paintFloor();
 }
 
 void GuiRenderer::drawWorldLabels()
@@ -1804,13 +1776,9 @@ void GuiRenderer::drawScene(const SceneImage& image)
     }
     const auto lt = calLtPosOnImageByCenter(cx, cy);
     loadScenePart(lt.x - pan.x, lt.y - pan.y);
-    gui->directForeground.clear();
-    if (!gui->environment.active()) paintFloor();
     if (!replaced) drawRoleOnScene(image, cx, cy);
     gui->presenter.environment(gui->environment);
-    // Lighting can replace water pixels entirely. Apply the ring after
-    // lighting, using the original actor silhouette to retain floor depth.
-    if (gui->environment.active()) paintFloor();
+    paintFloor();
 }
 
 void GuiRenderer::drawSceneWithoutRole()

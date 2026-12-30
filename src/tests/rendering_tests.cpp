@@ -354,19 +354,20 @@ void worldViewportTests()
     presenter.mapCursor({0,22});
     check(presenter.present(renderer) && SDL_RenderPresent(renderer) && coral(34,44) && !coral(41,44),
           "A clipped scene cursor returns to native tile scale after world zoom");
+    sprite.x=38;
+    sprite.y=12;
+    sprite.alpha=100;
     for (bool cached : {false,true})
     {
         if (cached) presenter.mapPage(page,{0,0,128,72},nullptr,{},{});
         else presenter.fill(screen,nullptr,0xff000000);
-        auto& cursor=presenter.mapCursor({40,22});
-        cursor.cover(nullptr,sprite.hd,38,12);
-        std::array<int16_t,80*45> depth{};
-        for (int y=18;y<26;++y) std::fill_n(depth.begin()+80*y+20,6,101);
-        cursor.coverDepth(depth.data(),80,45,1,0,0,100);
-        check(presenter.present(renderer) && SDL_RenderPresent(renderer) &&
-              pixel(output,80,27)==0xff000000 && pixel(output,46,44)==0xff000000 &&
-              coral(113,44) && coral(80,60),
-              "Sprites and foreground depth hide only the covered parts of the floor cursor");
+        presenter.sprite(sprite,screen);
+        presenter.mapCursor({40,22});
+        check(presenter.present(renderer) && SDL_RenderPresent(renderer),"Show cursor over a white sprite");
+        const auto tip=pixel(output,80,27);
+        check(std::abs(int(tip>>16&255)-240)<=3 && std::abs(int(tip>>8&255)-174)<=3 &&
+              std::abs(int(tip&255)-145)<=3 && coral(46,44) && coral(113,44) && coral(80,60),
+              "The complete cursor blends over sprites and terrain at the same opacity");
     }
     presenter.shutdown();
 }

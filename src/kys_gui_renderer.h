@@ -13,6 +13,7 @@
 #include <span>
 namespace kysppc
 {
+enum class GroundMode;
 struct SurfaceResources;
 struct GuiAnimationState
 {
@@ -74,7 +75,7 @@ public:
     void initialScene(int onlyvisible);
     void initialScene(const SceneImage& image, int onlyvisible);
     void expandGroundOnImg(SDL_Surface* img);
-    void expandGroundOnImg(SDL_Surface* img, const int16_t (*tiles)[64][64], bool sceneMode);
+    GroundMode expandGroundOnImg(SDL_Surface* img, const int16_t (*tiles)[64][64], bool sceneMode);
     void loadScenePart(int cx, int cy);
     TPosition calPosOnImage(int x, int y);
     TPosition calLtPosOnImageByCenter(int cx, int cy);

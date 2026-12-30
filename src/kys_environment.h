@@ -1,4 +1,5 @@
 #pragma once
+#include "kys_ground.h"
 #include "kys_sprite.h"
 #include <memory>
 #include <optional>
@@ -77,7 +78,8 @@ public:
     SDL_Surface* worldBackdrop(int width, int height) const;
     bool finishMap(const WorldCoast* coast=nullptr,int lines=0);
     bool collectingWorld() const;
-    void layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle=false);
+    void layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle=false,
+                GroundMode mode=GroundMode::Open);
     bool wallHanging(const HdRecord* support, const HdRecord* ornament) const;
     void beginScene(int width, int height, int originX, int originY);
     bool hasScene() const;

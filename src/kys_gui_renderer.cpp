@@ -1928,7 +1928,7 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
         for (int y=region.y; y<region.y+region.h; ++y)
             std::fill_n(gui->blockImg.begin()+y*gui->imageWidth+region.x,region.w,0);
     }
-    expandGroundOnImg(gui->surfaces().mapGround, image.tiles, true);
+    const auto groundMode=expandGroundOnImg(gui->surfaces().mapGround, image.tiles, true);
 
     // HD expansion already collected the non-raised ground once. Keep the
     // original second pass in classic mode, including its exact depth writes.
@@ -1967,7 +1967,7 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
         gui->sceneAnimationMode=preferences.sceneAnimationMode;
         gui->terrain.selectTiles(gui->hd.tilesets("scene"), gui->sSprites, image.tiles,
                                  gui->imageWidth / 2, preferences.centerY + 9, true);
-        gui->environment.layout(image.tiles, gui->sSprites);
+        gui->environment.layout(image.tiles, gui->sSprites,false,groundMode);
         gui->terrain.finish();
         gui->terrain.updateEvents(gui->sSprites,image.objects);
     }
@@ -2054,82 +2054,20 @@ void GuiRenderer::expandGroundOnImg(SDL_Surface* img)
         expandGroundOnImg(img, view.state.battle.battleField, false);
 }
 
-void GuiRenderer::expandGroundOnImg(SDL_Surface* img, const int16_t (*tiles)[64][64], bool sceneMode)
+GroundMode GuiRenderer::expandGroundOnImg(SDL_Surface* img, const int16_t (*tiles)[64][64], bool sceneMode)
 {
 
     if (preferences.expandGround == 0 || !img)
     {
-        return;
+        return GroundMode::Disabled;
     }
 
-    // A cave is a cutaway. Extending its floor through the ceiling can
-    // produce isolated triangles at the edge of the camera. Require the
-    // original black SMP/WMP 0 and a majority of covered void cells. This
-    // also protects the unlit HD view and leaves ordinary open maps alone.
     const auto& ground=tiles[0];
-    int covered=0;
-    for (int x = 0; x <= 63; x++)
-    {
-        for (int y = 0; y <= 63; y++)
-        {
-            gui->extendedGround[x][y] = ground[x][y];
-            if (!ground[x][y] && tiles[1][x][y]>1) ++covered;
-        }
-    }
-
-    bool cutaway=false;
-    if (gui->hd.hasBase() && covered>64*64/2)
-    {
-        ensureMapTiles(sceneMode ? MapTiles::Scene : MapTiles::Battle);
-        const auto& group=sceneMode ? gui->sSprites : gui->wSprites;
-        cutaway=!group.empty() && group[0].hd && group[0].hd->source==752343475u;
-    }
-
-    for (int radius = 1; !cutaway && radius <= 31; radius++)
-    {
-        int left = 31 - radius;
-        int right = 32 + radius;
-        int top = 31 - radius;
-        int bottom = 32 + radius;
-        for (int y = top + 1; y < bottom; y++)
-        {
-            if (gui->extendedGround[left][y] <= 0)
-            {
-                gui->extendedGround[left][y] = gui->extendedGround[left + 1][y];
-            }
-            if (gui->extendedGround[right][y] <= 0)
-            {
-                gui->extendedGround[right][y] = gui->extendedGround[right - 1][y];
-            }
-        }
-        for (int x = left + 1; x < right; x++)
-        {
-            if (gui->extendedGround[x][top] <= 0)
-            {
-                gui->extendedGround[x][top] = gui->extendedGround[x][top + 1];
-            }
-            if (gui->extendedGround[x][bottom] <= 0)
-            {
-                gui->extendedGround[x][bottom] = gui->extendedGround[x][bottom - 1];
-            }
-        }
-        if (gui->extendedGround[left][top] <= 0)
-        {
-            gui->extendedGround[left][top] = gui->extendedGround[left + 1][top] > 0 ? gui->extendedGround[left + 1][top] : gui->extendedGround[left][top + 1];
-        }
-        if (gui->extendedGround[right][top] <= 0)
-        {
-            gui->extendedGround[right][top] = gui->extendedGround[right - 1][top] > 0 ? gui->extendedGround[right - 1][top] : gui->extendedGround[right][top + 1];
-        }
-        if (gui->extendedGround[left][bottom] <= 0)
-        {
-            gui->extendedGround[left][bottom] = gui->extendedGround[left + 1][bottom] > 0 ? gui->extendedGround[left + 1][bottom] : gui->extendedGround[left][bottom - 1];
-        }
-        if (gui->extendedGround[right][bottom] <= 0)
-        {
-            gui->extendedGround[right][bottom] = gui->extendedGround[right - 1][bottom] > 0 ? gui->extendedGround[right - 1][bottom] : gui->extendedGround[right][bottom - 1];
-        }
-    }
+    if (gui->hd.hasBase()) ensureMapTiles(sceneMode ? MapTiles::Scene : MapTiles::Battle);
+    const auto& group=sceneMode ? gui->sSprites : gui->wSprites;
+    const bool blackBase=gui->hd.hasBase() && !group.empty() && group[0].hd && group[0].hd->source==752343475u;
+    const auto mode=expandGroundTiles(tiles,gui->extendedGround,blackBase);
+    const bool cutaway=mode!=GroundMode::Open;
 
     // Clamp only the material lookup. The visual apron has no actors, events,
     // collision cells or depth writes outside the original 64x64 map.
@@ -2142,6 +2080,7 @@ void GuiRenderer::expandGroundOnImg(SDL_Surface* img, const int16_t (*tiles)[64]
             int num = gui->extendedGround[std::clamp(x, 0, 63)][std::clamp(y, 0, 63)] / 2;
             if (cutaway && num<=0)
             {
+                if (mode!=GroundMode::Ceiling) continue;
                 // The ceiling is drawn 50 logical pixels above its foot.
                 // Preserve the short floor return underneath an overhang
                 // (three diagonal steps = 54 pixels), never a repeated
@@ -2161,6 +2100,7 @@ void GuiRenderer::expandGroundOnImg(SDL_Surface* img, const int16_t (*tiles)[64]
             }
         }
     }
+    return mode;
 }
 
 void GuiRenderer::loadScenePart(int x1, int y1)
@@ -2312,7 +2252,7 @@ void GuiRenderer::initialBFieldImage(const BattleMapImage& map)
         // Pascal: FillChar($FF) → 每个 int16_t = -1, 表示"无建筑"(最小深度)
         memset(gui->blockImg.data(), 0xFF, gui->blockImg.size() * sizeof(int16_t));
     }
-    expandGroundOnImg(gui->surfaces().mapGround, map.tiles, false);
+    const auto groundMode=expandGroundOnImg(gui->surfaces().mapGround, map.tiles, false);
 
     // Pascal: diagonal order for sumi=0..126, i1=63 downto 0, i2=sumi-i1
     for (int sumi = 0; sumi <= 126; sumi++)
@@ -2330,7 +2270,7 @@ void GuiRenderer::initialBFieldImage(const BattleMapImage& map)
     {
         gui->terrain.selectTiles(gui->hd.tilesets("battle"), gui->wSprites, map.tiles,
                               gui->imageWidth / 2, preferences.centerY + 9, false);
-        if (preferences.environment.battles()) gui->environment.layout(map.tiles,gui->wSprites,true);
+        if (preferences.environment.battles()) gui->environment.layout(map.tiles,gui->wSprites,true,groundMode);
         gui->terrain.finish();
     }
 }

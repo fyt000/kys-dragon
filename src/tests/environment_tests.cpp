@@ -1771,6 +1771,41 @@ void courtyardMaterials()
     require(garden[center]==calm[center] && garden!=calm,"Garden pond lost calm water or its stone rim");
 }
 
+void groundExpansion()
+{
+    int16_t tiles[2][64][64]{}, out[64][64]{};
+    auto& ground=tiles[0];
+    auto& walls=tiles[1];
+    ground[30][31]=6;
+    ground[60][31]=8;
+    for (int y=0;y<64;++y) walls[31][y]=2;
+    require(expandGroundTiles(tiles,out,true)==GroundMode::Open,"Sparse exposed ground is outdoors");
+    require(out[32][31]==8 && out[31][31]==6 && !ground[31][31],"Wall crossing or mutated source");
+    for (auto& row : out)
+        for (auto value : row) require(value>0,"Unfilled open ground");
+
+    for (auto& row : walls) std::ranges::fill(row,2);
+    for (int x=29;x<=33;++x)
+        for (int y=29;y<=33;++y)
+        {
+            ground[x][y]=10;
+            walls[x][y]=0;
+        }
+    ground[31][31]=ground[32][31]=0;
+    walls[32][31]=2;
+    walls[28][31]=0;
+    require(expandGroundTiles(tiles,out,true)==GroundMode::Ceiling,"Missed ceiling");
+    require(out[31][31]==10 && !out[32][31] && !out[28][31],"Cave hole, ceiling or exterior");
+
+    ground[60][31]=0;
+    for (int x=0;x<64;++x)
+        for (int y=0;y<64;++y)
+            walls[x][y]=(x>=28 && x<=34 && y>=28 && y<=34 &&
+                         (x==28 || x==34 || y==28 || y==34)) ? 2 : 0;
+    require(expandGroundTiles(tiles,out,true)==GroundMode::Cellar,"Missed enclosed sparse floor");
+    require(out[31][31]==10 && !out[28][31] && !out[27][31],"Cellar floor crossed wall");
+}
+
 void interiors(Kit& kit)
 {
     Environment env;
@@ -1811,6 +1846,29 @@ void interiors(Kit& kit)
         sprites[p->record.id].hd=&p->record;
     int16_t tiles[6][64][64]{};
     tiles[0][1][1]=32;
+    {
+        const SDL_Rect view{0,0,8,8};
+        auto input=image(32,32,0xff000000), result=image(32,32,0);
+        pixel(input.get(),1,0)=0xff000005;
+        pixel(input.get(),0,1)=base;
+        pixel(input.get(),1,1)=0xff040404;
+        auto shade=[&](GroundMode mode,MapKind kind) {
+            env.layout(tiles,sprites,false,mode);
+            env.beginMapArea(view,options,kind);
+            env.finishMap();
+            env.shadeMap(result.get(),4,view,view,options,input.get());
+        };
+        shade(GroundMode::Open,MapKind::Scene);
+        const auto rock=pixel(result.get(),0,0);
+        require(rock>0xff080808 && rock<0xff252525 && pixel(result.get(),1,1)==rock,
+                "Grouped cave void must shade both near-black texels");
+        require(pixel(result.get(),1,0)==0xff000005 && pixel(result.get(),0,1)==base,
+                "Cutaway shading changed legacy sprite colors");
+        shade(GroundMode::Disabled,MapKind::Scene);
+        require(pixels(input.get())==pixels(result.get()),"Disabled expansion shaded the void");
+        shade(GroundMode::Cellar,MapKind::World);
+        require(pixels(input.get())==pixels(result.get()),"World received cutaway shading");
+    }
     tiles[0][2][1]=tiles[0][2][2]=36;
     tiles[1][0][1]=34;
     auto render=[&](int layer=0,bool battle=false) {
@@ -1963,6 +2021,7 @@ int main()
     try
     {
         parser();
+        groundExpansion();
         Kit kit;
         discovery(kit);
         invalidKits(kit);

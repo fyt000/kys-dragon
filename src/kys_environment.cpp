@@ -463,7 +463,7 @@ struct Interiors
     };
     std::array<Cell,64*64> cells{};
     std::vector<Opening> openings;
-    bool cavern{}, underground{};
+    bool cavern{}, underground{}, rockVoid{};
 
     static bool valid(int i,int j) { return unsigned(i)<64 && unsigned(j)<64; }
 
@@ -2211,6 +2211,7 @@ void Environment::copyMapArea(const Environment& landscape,SDL_Rect area)
     dst.halos=src.halos;
     dst.blossoms=src.blossoms;
     dst.interiors.cavern=src.interiors.cavern;
+    dst.interiors.rockVoid=src.interiors.rockVoid;
     dst.interiors.underground=src.interiors.underground;
     dst.filtered.clear();
     // World actors cast shadows before the penumbra filter. Scene and battle
@@ -2262,6 +2263,7 @@ void Environment::beginScenePatch(const Environment& landscape,SDL_Rect area,Spr
     dst.halos=src.halos;
     dst.blossoms=src.blossoms;
     dst.interiors.cavern=src.interiors.cavern;
+    dst.interiors.rockVoid=src.interiors.rockVoid;
     dst.interiors.underground=src.interiors.underground;
     dst.material.resize(size_t(dst.width)*dst.height);
     dst.pixels=dst.material;
@@ -2425,7 +2427,7 @@ bool Environment::finishMap(const WorldCoast* coast,int lines)
 }
 bool Environment::collectingWorld() const { return active() && impl->collecting && impl->map.world; }
 
-void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle)
+void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle, GroundMode mode)
 {
     // F6 can be off while the user enters a different room.
     if (!impl) return;
@@ -2470,6 +2472,7 @@ void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& spri
         }
     }
     interiors.connect();
+    interiors.rockVoid=mode!=GroundMode::Disabled && (interiors.cavern || mode!=GroundMode::Open);
 }
 bool Environment::wallHanging(const HdRecord* support,const HdRecord* ornament) const
 {
@@ -3042,6 +3045,7 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
             xx[x]=std::clamp(viewX+int((x+.5f)*K/sx),0,map.width-1);
     }
 
+    const bool rockVoid=!map.world && map.interiors.rockVoid && !f.crag.empty();
     // At 4x, one material sample covers exactly four distinct art pixels.
     // Share the table lookups, visibility, waves and lighting coefficients
     // while applying the same integer color math to each original texel.
@@ -3073,7 +3077,29 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
             const int shadeLevel=filter ? filter[ix].shadow : p.shadow;
             if (k==None)
             {
-                if (target!=source)
+                if (rockVoid)
+                {
+                    // None also owns unregistered sprites. Test each unlit
+                    // texel independently, even in a shared 4x material block.
+                    uint32_t rock=0;
+                    for (int i=0;i<side*side;++i)
+                    {
+                        auto color=src[(i/side)*inStride+x+i%side];
+                        if (std::max({red(color),green(color),blue(color)})<=4)
+                        {
+                            if (!rock)
+                            {
+                                const int grain=f.cloud[Fields::at(u/3,v/3)];
+                                const int relief=green(f.crag[Fields::at(u+v/7,v+grain/24)]);
+                                const int value=16+relief/20+grain/32;
+                                rock=rgb(value-2,value,value+3);
+                            }
+                            color=rock;
+                        }
+                        dst[(i/side)*outStride+x+i%side]=color;
+                    }
+                }
+                else if (target!=source)
                     for (int j=0;j<side;++j)
                         std::copy_n(src+j*inStride+x,side,dst+j*outStride+x);
                 continue;

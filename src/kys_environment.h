@@ -78,6 +78,7 @@ public:
     bool finishMap(const WorldCoast* coast=nullptr,int lines=0);
     bool collectingWorld() const;
     void layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle=false);
+    bool wallHanging(const HdRecord* support, const HdRecord* ornament) const;
     void beginScene(int width, int height, int originX, int originY);
     bool hasScene() const;
     void beginView(int x, int y);

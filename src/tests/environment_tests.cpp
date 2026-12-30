@@ -1275,6 +1275,191 @@ void bridgeShadow(Kit& kit)
     require(changes>100,"The bridge must shade water below its planks");
 }
 
+void stanceContacts(Kit& kit)
+{
+    Environment env;
+    auto options=kit.options;
+    options.weather=Weather::Clear;
+    options.reflections=false;
+    env.open(options);
+    int16_t tiles[2][64][64]{};
+    env.layout(tiles,{},true);
+    constexpr int w=240,h=128,k=4,x=140,y=36;
+    Picture lawn(4,0,0,w,h), body(2,x,y,48,48,0);
+    lawn.draw.clip={0,0,w,h};
+    auto& im=body.draw.hd;
+    im.x=24;
+    auto ink=[&](int u,int v,int width,int height) {
+        SDL_Rect rect{(u+im.x)*2,(v+im.y)*2,width*2,height*2};
+        require(SDL_FillSurfaceRect(im.image.get(),&rect,0xffffffff),"Paint test silhouette");
+    };
+    using Foot=std::array<float,2>;
+    for (auto light : {Sunlight::Golden,Sunlight::Day,Sunlight::Night,Sunlight::Cycle})
+    {
+        options.light=light;
+        env.setOptions(options);
+        env.beginScene(w,h,0,0);
+        env.place(lawn.draw);
+        env.beginView(0,0);
+        auto terrain=image(w*k,h*k,base);
+        env.paint(terrain.get(),k,k);
+        auto render=[&](std::span<const Foot> feet,bool check=false) {
+            env.clearFighters();
+            auto actor=body.draw;
+            env.fighter(actor,feet);
+            auto out=image(w*k,h*k,0xffffffff);
+            env.paintContacts(out.get(),k,k,options,{0,0,w*k,h*k});
+            if (check)
+            {
+                auto full=image(w*k,h*k,base);
+                env.paint(full.get(),k,k);
+                const auto box=env.fighterBounds({0,0,w,h}).at(0);
+                auto patch=image(box.w*k,box.h*k,0);
+                SDL_Rect src{box.x*k,box.y*k,patch->w,patch->h};
+                require(SDL_BlitSurface(terrain.get(),&src,patch.get(),nullptr),"Copy stance terrain");
+                env.paintContacts(patch.get(),k,k,options,{0,0,patch->w,patch->h},{box.x,box.y});
+                auto expected=pixels(terrain.get());
+                for (int j=0;j<patch->h;++j)
+                    std::copy_n(&pixel(patch.get(),0,j),patch->w,expected.begin()+(src.y+j)*w*k+src.x);
+                require(expected==pixels(full.get()),"Cropped stance must match full battle lighting");
+            }
+            return out;
+        };
+        const bool sunny=light==Sunlight::Golden || light==Sunlight::Day;
+        for (int facing : {-1,1})
+        {
+            im.y=36;
+            SDL_FillSurfaceRect(im.image.get(),nullptr,0);
+            const Foot front{float(16*facing),6}, back{-front[0],-6};
+            const std::array<Foot,2> feet{back,front};
+            auto blank=render(feet);
+            for (auto foot : feet) ink(int(foot[0])-3,int(foot[1])-5,6,5);
+            auto cast=render(feet,true);
+            if (sunny)
+                for (auto foot : feet)
+                    for (int edge : {-2,0,2})
+                    {
+                        const int u=(x+int(foot[0])+edge)*k,v=(y+int(foot[1]))*k;
+                        require(pixel(cast.get(),u,v)<pixel(blank.get(),u,v),"Detached boot or pinched heel");
+                        require(pixel(cast.get(),u,v-1)==pixel(blank.get(),u,v-1),"Boot cast toward sun");
+                    }
+            SDL_FillSurfaceRect(im.image.get(),nullptr,0);
+            const std::array<Foot,1> single{front};
+            blank=render(single);
+            ink(-20,7,40,5);
+            require(pixels(render(single).get())==pixels(blank.get()),"Low blade projected above sole");
+            ink(int(front[0])-3,1,6,5);
+            cast=render(single);
+            // At the center the sole and diffuse ovals alone hit the shade cap.
+            const int u=(x+int(front[0])+2)*k,v=(y+6)*k;
+            if (sunny) require(pixel(cast.get(),u,v)<pixel(blank.get(),u,v),"Detached single support");
+        }
+        im.y=123;
+        SDL_FillSurfaceRect(im.image.get(),nullptr,0);
+        auto air=render({});
+        require(pixel(air.get(),x*k,y*k)!=0xffffffff,"Leap lost diffuse ground shade");
+        ink(-6,-123,12,48);
+        auto leap=render({},true);
+        if (sunny)
+        {
+            const float bx=light==Sunlight::Day ? .25f : -1.f;
+            const float by=light==Sunlight::Day ? .1875f : .375f;
+            for (int height : {0,60,80,118})
+            {
+                const int u=int((x+bx*height)*k),v=int((y+by*height)*k);
+                require((pixel(leap.get(),u,v)<pixel(air.get(),u,v))==(height>=75),
+                        "Airborne cast must preserve painted clearance and the high tip");
+            }
+        }
+    }
+}
+
+void overcastContacts(Kit& kit)
+{
+    Environment env;
+    auto options=kit.options;
+    env.open(options);
+    int16_t tiles[2][64][64]{};
+    env.layout(tiles,{},true);
+    Picture lawn(4,0,0,80,45), body(2,45,18,20,32);
+    body.draw.hd.x=10;
+    body.draw.hd.y=31;
+    const std::array<std::array<float,2>,2> feet{{{-8,0},{8,0}}};
+    auto render=[&](Weather weather) {
+        options.weather=weather;
+        env.setOptions(options);
+        env.beginScene(80,45,0,0);
+        env.place(lawn.draw);
+        env.beginView(0,0);
+        auto actor=body.draw;
+        env.fighter(actor,feet);
+        if (weather==Weather::Clear) require(!actor.mixAlpha,"Clear fighter should retain native colors");
+        else require(actor.mixAlpha>0 && actor.mixAlpha<=12 && (actor.mixColor&255)>(actor.mixColor>>16&255),
+                     "Overcast fighters need a subtle cool tint");
+        auto out=image(160,90,0xffffffff);
+        env.paintContacts(out.get(),2,2,options,{0,0,160,90});
+        actor.mixAlpha=51;
+        actor.mixColor=0xffcc0000;
+        env.fighter(actor,feet);
+        require(actor.mixAlpha==51 && actor.mixColor==0xffcc0000,"Weather replaced a hit flash");
+        return out;
+    };
+    auto clear=render(Weather::Clear), mist=render(Weather::Mist), rain=render(Weather::Rain);
+    require(pixel(mist.get(),90,28)<pixel(clear.get(),90,28) &&
+            pixel(rain.get(),90,28)<pixel(mist.get(),90,28),"Diffuse footprint must strengthen as sun fades");
+    const auto cast=pixel(mist.get(),42,54)&255;
+    require(cast<220 && cast>(pixel(clear.get(),42,54)&255),"Mist lost the softened directional shadow");
+}
+
+void wallProjection(Kit& kit)
+{
+    Environment env;
+    auto options=kit.options;
+    options.weather=Weather::Clear;
+    env.open(options);
+    Picture lawn(4,0,0,80,45), wall(6,40,-24,18,40,0);
+    auto render=[&](bool cap,bool gap) {
+        for (int x=0; x<36; ++x)
+            for (int y=0; y<80; ++y)
+                pixel(wall.draw.hd.image.get(),x,y)=y>=x/2+(cap ? std::max(0,15-x) : 0) &&
+                    y<=60+x/2 ? 0xffffffff : 0;
+        env.beginScene(80,45,0,0);
+        env.place(lawn.draw);
+        env.place(wall.draw);
+        auto next=wall.draw;
+        next.x+=18;
+        next.y+=9;
+        if (!gap) env.place(next);
+        env.beginView(0,0);
+        return paint(env);
+    };
+    auto straight=render(false,false), capped=render(true,false), gap=render(true,true);
+    int changed=0;
+    for (int y=0; y<90; ++y)
+        for (int x=0; x<76; ++x)
+        {
+            const int i=y*160+x;
+            require(straight[i]==capped[i],"A cap corner broke the straight wall shadow");
+            changed+=gap[i]!=capped[i];
+        }
+    require(changed>100,"A missing wall bay must open a gap in the shadow");
+
+    Picture frame(5,46,5,10,22);
+    frame.record.y=28;
+    require(env.wallHanging(&wall.record,&frame.record) && !env.wallHanging(&lawn.record,&frame.record),
+            "Suspended art needs a registered supporting wall");
+    auto mounted=[&](bool show) {
+        env.beginScene(80,45,0,0);
+        env.place(lawn.draw);
+        Picture panel(6,40,0,24,34);
+        env.place(panel.draw);
+        if (show) env.place(frame.draw,0,0,2);
+        env.beginView(0,0);
+        return paint(env);
+    };
+    require(mounted(false)==mounted(true),"Mounted art should inherit wall light and cast no floor shadow");
+}
+
 void wallLighting(Kit& kit)
 {
     Environment env;
@@ -1491,6 +1676,9 @@ int main()
         toggleCachedLotus(kit);
         worldRelief(kit);
         bridgeShadow(kit);
+        overcastContacts(kit);
+        stanceContacts(kit);
+        wallProjection(kit);
         wallLighting(kit);
         interiors(kit);
         return 0;

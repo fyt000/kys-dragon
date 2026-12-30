@@ -2003,7 +2003,30 @@ void GuiRenderer::initialSceneOnePosition(const SceneImage& image, int x, int y,
     if (image.tiles[2][x][y] > 0)
     {
         int num = image.tiles[2][x][y] / 2;
-        initialSPic(num, pos.x, pos.y - image.tiles[5][x][y], x1, y1, w, h, 1, depth, -1);
+        int elevation=image.tiles[5][x][y], layer=-1, offset=0;
+        const int support=image.tiles[1][x][y]/2;
+        if (support>0 && support<gui->sPicAmount && num<gui->sPicAmount &&
+            gui->environment.wallHanging(gui->sSprites[support].hd,gui->sSprites[num].hd))
+        {
+            // Tall framed art already includes its hanging height in the HD
+            // pivot. Register every piece to the same elevated wall footing.
+            const auto& art=*gui->sSprites[num].hd;
+            if (art.height>=30*art.scale)
+            {
+                elevation=std::min(elevation,image.tiles[4][x][y]+7);
+                // Center the narrow calligraphy between the carved vents,
+                // following the wall's 1:2 slope.
+                const auto wall=gui->sSprites[support].hd->source;
+                if (art.source==318095596u && (wall==870652597u || wall==969655964u))
+                {
+                    // Use the preceding bay so the next tile cannot overpaint the frame.
+                    offset=-14;
+                    elevation=image.tiles[4][x][y]+11;
+                }
+            }
+            layer=2;
+        }
+        initialSPic(num, pos.x+offset, pos.y - elevation, x1, y1, w, h, 1, depth, layer);
     }
 
     // 事件图 (偏移 SData[4])

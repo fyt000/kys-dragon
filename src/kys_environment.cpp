@@ -427,11 +427,12 @@ struct Imprint
     const Binding* binding{};
     const CachedSprite* legacy{};
     SDL_Rect bounds{};
-    bool sheltered{}, fixture{};
+    bool sheltered{}, fixture{}, mounted{};
     std::vector<int> contact;
     Finish finish{};
     int reach{};
     int order=-1;
+    int faceStart{}, faceHeight{};
 };
 
 struct Opening
@@ -824,7 +825,7 @@ struct Grid
         const auto& image=item.image;
         const auto* binding=item.binding;
         const int kind=item.kind;
-        if (!raised(kind) || (binding && (binding->dune || binding->flat))) return;
+        if (item.mounted || !raised(kind) || (binding && (binding->dune || binding->flat))) return;
         const auto [left,top,w,h]=item.bounds;
         if (w<1 || h<1 || left>=width+h || left+w+h<0 || top>height || top+3*h<0) return;
         const bool relief=world && binding && binding->relief[2]==w && binding->relief[3]==h;
@@ -894,6 +895,40 @@ struct Grid
                 break;
             }
         }
+        if (!wall || world || w<18*K || h<31*K) return;
+        // A straight bay has an 18 by 9 front edge. Its diamond cap
+        // recedes at one end, while the short return face recedes at the
+        // other. Recover the height from the middle of the long face only.
+        // Leave corners, openings and irregular silhouettes on the mask path.
+        constexpr int span=18*K;
+        for (int start=0; start+span<=w; ++start)
+        {
+            const int base=item.contact[start];
+            const int sign=item.contact[start+span-1]>base ? 1 : -1;
+            bool straight=true;
+            for (int i=0; i<span; ++i)
+            {
+                const int v=item.contact[start+i];
+                if (v<h*2/3 || std::abs(2*(v-base)-sign*i)>3)
+                {
+                    straight=false;
+                    break;
+                }
+            }
+            if (!straight) continue;
+            const int mid=start+span/2;
+            const int sx=image.source.x+(2*mid+1)*image.scale/(2*K);
+            int rise=0;
+            for (; rise<item.contact[mid]; ++rise)
+            {
+                const int sy=image.source.y+(2*(item.contact[mid]-rise)+1)*image.scale/(2*K);
+                if ((row(image.image.get(),sy)[sx]>>24)<127) break;
+            }
+            if (rise<h*2/3) continue;
+            item.faceStart=start;
+            item.faceHeight=rise-1;
+            break;
+        }
     }
 
     void project(const Imprint& item)
@@ -925,11 +960,16 @@ struct Grid
             const int sx=image.source.x+(2*u+1)*image.scale/(2*K);
             const int rise=4+std::abs(bearing), run=broad ? 48 : 32;
             const int begin=std::max(1,((first-level)*run+rise-1)/rise);
-            const int end=std::min(base,((last-level)*run-1)/rise);
+            const bool face=item.faceHeight && u>=item.faceStart && u<item.faceStart+18*K;
+            const int end=std::min(face ? item.faceHeight : base,((last-level)*run-1)/rise);
             for (int elevation=begin; elevation<=end; ++elevation)
             {
-                const int sy=image.source.y+(2*(base-elevation)+1)*image.scale/(2*K);
-                if ((row(image.image.get(),sy)[sx]>>24)<127) continue;
+                // Extend just the cap. Keep apertures below it transparent.
+                if (!face || elevation<item.faceHeight-9*K)
+                {
+                    const int sy=image.source.y+(2*(base-elevation)+1)*image.scale/(2*K);
+                    if ((row(image.image.get(),sy)[sx]>>24)<127) continue;
+                }
                 const int shadeX = x + elevation*bearing/(longShadow ? 8 : 10);
                 const int shadeY = top+base + elevation*(4+std::abs(bearing))/(broad ? 48 : 32);
                 if (inside(shadeX,shadeY))
@@ -1000,7 +1040,7 @@ struct Grid
         const auto [left,top,w,h]=item.bounds;
         if (w<=0 || h<=0) return;
         const bool relief=world && binding && binding->relief[2]==w && binding->relief[3]==h;
-        if (raised(kind) && !(binding && binding->flat)) project(item);
+        if (!item.mounted && raised(kind) && !(binding && binding->flat)) project(item);
         const bool peg=kind==Object && binding && binding->lantern;
         const bool fixture=item.fixture;
         if (binding && binding->radius && (!binding->lantern || fixture))
@@ -1314,7 +1354,8 @@ struct Region : Grid
         clipChanges(both,dx,dy);
         const auto same=[&](const Imprint& a,const Imprint& b) {
             return a.legacy==b.legacy && a.binding==b.binding && a.kind==b.kind && a.rim==b.rim &&
-                a.sheltered==b.sheltered && a.fixture==b.fixture && a.finish==b.finish && a.reach==b.reach &&
+                a.sheltered==b.sheltered && a.fixture==b.fixture && a.mounted==b.mounted &&
+                a.finish==b.finish && a.reach==b.reach &&
                 a.x*K-dx==b.x*K && a.y*K-dy==b.y*K && a.image.image==b.image.image &&
                 a.image.scale==b.image.scale && a.image.x==b.image.x && a.image.y==b.image.y &&
                 SDL_RectsEqual(&a.image.source,&b.image.source);
@@ -1691,7 +1732,7 @@ struct Daylight
         case Weather::Rain: strength=24; haze=62; rain=1; break;
         case Weather::Snow: strength=138; haze=49; break;
         case Weather::Dust: strength=175; haze=88; break;
-        case Weather::Mist: strength=86; haze=116; break;
+        case Weather::Mist: strength=156; haze=96; break;
         default: break;
         }
         sun = strength*(256-night)/256;
@@ -1971,6 +2012,26 @@ struct Environment::Impl
         HdSample image;
         int x{}, y{}, count{};
         std::array<std::array<float,2>,2> feet{};
+
+        // Feet are ordered front to back. The pivot already includes the
+        // painted flight height, so project the crop from lift to lift+h.
+        float lift() const { return count ? 0.f : std::max(0.f,image.y-float(image.source.h)/image.scale); }
+        float reach() const { return std::max(0.f,image.y+feet[0][1]); }
+        SDL_Rect bounds(int bearing) const
+        {
+            const auto& front=feet[0];
+            const auto& back=feet[1];
+            const float cast=bearing/8.f*reach();
+            const float margin=2+.064f*reach(); // widest penumbra and water wobble
+            const float width=float(image.source.w)/image.scale;
+            const int l=int(std::floor(std::min(std::min(front[0],back[0])-28,
+                                               -image.x+std::min(0.f,cast)-margin)));
+            const int r=int(std::ceil(std::max(std::max(front[0],back[0])+28,
+                                              width-image.x+std::max(0.f,cast)+margin)));
+            const int t=int(std::floor(back[1]-20));
+            const int b=int(std::ceil(front[1]+std::max(76.f,.375f*reach()+1)));
+            return {x+l,y+t,r-l,b-t};
+        }
     };
     std::vector<Fighter> fighters;
     Image backdrop;
@@ -2303,6 +2364,15 @@ void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& spri
         }
     interiors.connect();
 }
+bool Environment::wallHanging(const HdRecord* support,const HdRecord* ornament) const
+{
+    if (!active() || !ornament || ornament->height<=0 || ornament->scale<=0 ||
+        ornament->y<=ornament->height/ornament->scale)
+        return false;
+    const auto* wall=impl->kit.get(support,false);
+    const auto* art=impl->kit.get(ornament,false);
+    return wall && wall->kind==Wall && art && art->kind==Object && !art->radius;
+}
 void Environment::beginScene(int width, int height, int originX, int originY)
 {
     if (!active()) return;
@@ -2372,6 +2442,11 @@ HdSample Environment::place(const HdDraw& draw,int x,int y,int layer,int order)
     {
         const auto& layout=region.interiors;
         item.finish=b->finish;
+        if (layer==2 && b->kind==Object)
+        {
+            item.mounted=true;
+            item.kind=Wall;
+        }
         if (pane(item.finish) && layer!=0)
         {
             // Elevated foundations shift the image up a few pixels. Round
@@ -2411,12 +2486,21 @@ void Environment::fighter(SpriteDraw& draw, std::span<const std::array<float,2>>
     actor.y = draw.y;
     actor.count = int(feet.size());
     std::copy(feet.begin(),feet.end(),actor.feet.begin());
+    if (actor.count==1) actor.feet[1]=actor.feet[0];
+    if (actor.feet[0][1]<actor.feet[1][1]) std::swap(actor.feet[0],actor.feet[1]);
     // Preserve the original hit flash and selection highlights.
-    const int night = Daylight(impl->options,Weather::Clear).night;
-    if (night && !draw.mixAlpha)
+    if (draw.mixAlpha) return;
+    const auto weather=impl->climate();
+    const int night = Daylight(impl->options,weather).night;
+    if (night)
     {
         draw.mixColor = 0xff122559;
         draw.mixAlpha = night * 23 / 256;
+    }
+    else if (weather==Weather::Mist || weather==Weather::Rain)
+    {
+        draw.mixColor=0xffa8c5db;
+        draw.mixAlpha=weather==Weather::Mist ? 9 : 6;
     }
 }
 bool Environment::hasFighters() const { return impl && !impl->fighters.empty(); }
@@ -2425,17 +2509,9 @@ std::vector<SDL_Rect> Environment::fighterBounds(SDL_Rect viewport) const
 {
     std::vector<SDL_Rect> result;
     if (!impl || impl->fighters.empty()) return result;
-    const float bx = impl->map.bearing/8.f;
     for (const auto& actor : impl->fighters)
     {
-        const auto& im = actor.image;
-        const int w = im.source.w / im.scale, h = im.source.h / im.scale;
-        const int reach = std::min(112,std::max(h,im.y));
-        const int l = int(std::floor(actor.x-std::max(28,im.x)+std::min(0.f,bx)*reach-6));
-        const int r = int(std::ceil(actor.x+std::max(28,w-im.x)+std::max(0.f,bx)*reach+6));
-        const int t = actor.y-28;
-        const int b = actor.y+reach+15;
-        const SDL_Rect rect{l,t,r-l,b-t};
+        const SDL_Rect rect=actor.bounds(impl->map.bearing);
         SDL_Rect clipped;
         if (!SDL_GetRectIntersection(&rect,&viewport,&clipped)) continue;
         // Merge overlapping fighter contact regions transitively so nearby
@@ -2475,21 +2551,25 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
     for (const auto& actor : fighters)
     {
         const auto& im = actor.image;
-        const int w = im.source.w / im.scale, h = im.source.h / im.scale;
         const auto sample = [&](float x,float y) {
             int u=int(std::floor((x+im.x)*im.scale)), v=int(std::floor((y+im.y)*im.scale));
             return unsigned(u)<unsigned(im.source.w) && unsigned(v)<unsigned(im.source.h)
                 ? row(im.image.get(),im.source.y+v)[im.source.x+u] : 0u;
         };
         const float bx = map.bearing/8.f, by = (4+std::abs(map.bearing))/32.f;
-        const int reach = std::min(112,std::max(h,im.y));
-        const int l = std::max(clip.x,int((actor.x-offset.x-std::max(28,im.x)+std::min(0.f,bx)*reach-6)*sx));
-        const int r = std::min(clip.x+clip.w,int((actor.x-offset.x+std::max(28,w-im.x)+std::max(0.f,bx)*reach+6)*sx));
-        const int t = std::max(clip.y,int((actor.y-offset.y-28)*sy));
-        const int b = std::min(clip.y+clip.h,int((actor.y-offset.y+reach+15)*sy));
+        const auto box=actor.bounds(map.bearing);
+        const int l = std::max(clip.x,int(std::floor((box.x-offset.x)*sx)));
+        const int r = std::min(clip.x+clip.w,int(std::ceil((box.x+box.w-offset.x)*sx)));
+        const int t = std::max(clip.y,int(std::floor((box.y-offset.y)*sy)));
+        const int b = std::min(clip.y+clip.h,int(std::ceil((box.y+box.h-offset.y)*sy)));
         if (t>=b || l>=r) continue;
         const auto& a = actor.feet[0];
         const auto& z = actor.feet[1];
+        const float depth=a[1]-z[1], span=std::abs(z[0]-a[0]);
+        const float sign=z[0]<a[0] ? -1.f : 1.f;
+        const float shoe=std::min(3.f,.38f*span);
+        const float knee=std::max(13.f,depth+8.f);
+        const float lift=actor.lift(), tip=a[1]+by*actor.reach();
         const float centerX = actor.count==2 ? (a[0]+z[0])*.5f : a[0];
         const float centerY = actor.count==2 ? (a[1]+z[1])*.5f : a[1];
         const float slope = actor.count==2 && std::abs(a[0]-z[0])>3 ?
@@ -2497,7 +2577,11 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
         // The contact box includes the entire possible reflection. Avoid
         // evaluating every shadow tap and foot ellipse over that large area
         // while the battle menus are open. Allow for tilted and raised feet.
-        constexpr float footSpan=14.f, bodyRadius=7.f, soleRadius=2.8f;
+        constexpr float footSpan=14.f;
+        const float diffuse=1.f-light.sun/255.f;
+        const float bodyRadius=7.f+4.f*diffuse, soleRadius=2.8f+1.4f*diffuse;
+        const float bodyWidth=21.f+6.f*diffuse, soleWidth=7.f+1.5f*diffuse;
+        const float bodyShade=actor.count ? 55.f+62.f*diffuse : 34.f;
         constexpr int waterPower=100;
         constexpr float waterFade=1.5f;
         const float tilt=std::abs(slope)*footSpan;
@@ -2508,12 +2592,24 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
             auto* dst = row(target,y);
             const float ly = (y+.5f)/sy + offset.y;
             const float dy = ly - actor.y;
-            const bool sunRow=light.sun && dy>centerY && dy-centerY<by*reach;
+            const bool sunRow=light.sun && dy>=z[1]+by*lift && dy<tip;
             // Round both limits outwards. Water has the longest reflection.
             const bool shadeRow=sunRow || (dy>=top-1 && dy<=bottom+1);
             const bool mirrorRow=options.reflections && dy>=centerY-tilt-1 &&
                                  dy<=centerY+tilt+waterPower/waterFade+1;
             if (!shadeRow && !mirrorRow) continue;
+            // Invert the two rigid shoe strips once per scanline. The back
+            // shin runs from its own sole to the common, unwarped knee row.
+            // Below the front sole the connecting strip ends on the ground.
+            const float height=(dy-a[1])/by;
+            const bool split=sunRow && depth>0 && height<knee;
+            const float phase=split ? (dy-z[1])/(depth+by*knee) : 0.f;
+            const float backHeight=phase*knee;
+            const float backV=z[1]-phase*(knee-depth);
+            const float start=shoe+(height<0 && split ? (span-2*shoe)*(a[1]-dy)/depth : 0.f);
+            const float frontRay=std::max(0.f,height);
+            const float left=start+sign*bx*frontRay, right=span-shoe+sign*bx*backHeight;
+            const float inverse=right!=left ? 1.f/(right-left) : 0.f;
             const int iy = viewY+int(ly*K);
             for (int x=l; x<r; ++x)
             {
@@ -2545,17 +2641,36 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
                     float f=std::max(0.f,1.f-u*u-v*v);
                     return f*f;
                 };
-                float shade = (actor.count ? 55.f : 34.f)*ellipse((dx-centerX)/21.f,drop/bodyRadius);
+                float shade = bodyShade*ellipse((dx-centerX)/bodyWidth,drop/bodyRadius);
                 for (int i=0; i<actor.count; ++i)
-                    shade += 115*ellipse((dx-actor.feet[i][0])/7.f,(dy-actor.feet[i][1])/soleRadius);
+                    shade += 115*ellipse((dx-actor.feet[i][0])/soleWidth,(dy-actor.feet[i][1])/soleRadius);
                 if (sunRow && !p.shelter && !indoor(p.kind))
                 {
-                    const float height = (dy-centerY)/by;
-                    const float u=dx-bx*height, v=centerY-height;
-                    const float blur=.65f+height*.028f;
-                    int coverage=2*int(sample(u,v)>>24);
-                    for (int s : {-1,1})
-                        coverage += int(sample(u+s*blur,v)>>24)+int(sample(u,v+s*blur)>>24);
+                    const auto mask=[&](float ray,float v) {
+                        const float u=dx-bx*ray, blur=.65f+ray*(.028f+.035f*diffuse);
+                        int alpha=2*int(sample(u,v)>>24);
+                        alpha+=int(sample(u-blur,v)>>24)+int(sample(u+blur,v)>>24);
+                        alpha+=int(sample(u,v-blur)>>24);
+                        if (v+blur<=dy-by*ray) alpha+=int(sample(u,v+blur)>>24);
+                        return alpha;
+                    };
+                    int coverage=0;
+                    if (!split) coverage=mask(height,a[1]-height);
+                    else
+                    {
+                        const float across=sign*(dx-a[0]);
+                        if (height>=0 && across<=left) coverage=mask(height,a[1]-height);
+                        if (across>=right) coverage=std::max(coverage,mask(backHeight,backV));
+                        // A grazing ray can fold the bridge over a leg. Union
+                        // coverage instead of darkening the overlap twice.
+                        if (across>std::min(left,right) && across<std::max(left,right))
+                        {
+                            const float f=(across-left)*inverse;
+                            const float frontV=std::min(dy,a[1])-frontRay;
+                            coverage=std::max(coverage,mask(frontRay+f*(backHeight-frontRay),
+                                                            frontV+f*(backV-frontV)));
+                        }
+                    }
                     shade += coverage*(light.sun/255.f)*(1-p.shadow/320.f)*.054f;
                 }
                 if (shade>=1) dst[x]=blend(dst[x],0xff0f1520u,std::min(166,int(shade*(wet ? .42f : 1.f))));
@@ -2633,7 +2748,7 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
     SDL_GetSurfaceClipRect(target,&clip);
     // A sliced pass may cover just the camera corridor. Deposit weather
     // once over that surface clip when its last row has been shaded.
-    const int lastRow=clip.y+clip.h;
+    const SDL_Rect surfaceClip=clip;
     if (strip && !SDL_GetRectIntersection(strip,&clip,&clip)) return;
     const int left=std::max(0,clip.x), right=std::min(target->w,clip.x+clip.w);
     const int top=std::max(0,clip.y), bottom=std::min(target->h,clip.y+clip.h);
@@ -2928,6 +3043,12 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
                     for (auto& sample : samples) sample.b+=std::max(0,cloud-120)/5;
                 }
                 else if (k==Cave) ambient=224+(cloud>>3);
+                else if (!map.world && (k==Wall || (k==Object && p.shelter)))
+                {
+                    // Broad skylight indoors. Canopy flecks belong outdoors.
+                    ambient=182+(cloud>>4);
+                    highlight=((36+(cloud>>3))*sun)>>8;
+                }
                 else if (k==Wall)
                 {
                     ambient = 142+(cloud>>4);
@@ -3185,8 +3306,6 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
     {
         auto run=[&](int first,int last) {
             for (int y=top+2*first; y<top+2*last; y+=2) scan.template operator()<2>(y);
-            if (combat && !fighters.empty())
-                contacts(target,sx,sy,light,SDL_Rect{left,top+2*first,right-left,2*(last-first)});
         };
         if (player.litPage) run(0,(bottom-top)/2);
         else rasterBands((bottom-top)/2,4,run);
@@ -3195,13 +3314,18 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
     {
         auto run=[&](int first,int last) {
             for (int y=top+first; y<top+last; ++y) scan.template operator()<1>(y);
-            if (combat && !fighters.empty())
-                contacts(target,sx,sy,light,SDL_Rect{left,top+first,right-left,last-first});
         };
         if (player.litPage) run(0,bottom-top);
         else rasterBands(bottom-top,8,run);
     }
-    if (!strip || bottom==lastRow) particles(target,sx,sy,weather,light);
+    if (strip && bottom!=surfaceClip.y+surfaceClip.h) return;
+    particles(target,sx,sy,weather,light);
+    // Cached battle terrain already contains weather. Keep the same blend
+    // order here, including where pollen or rain crosses a cast shadow.
+    if (combat && !fighters.empty())
+        rasterBands(surfaceClip.h,48,[&](int first,int end) {
+            contacts(target,sx,sy,light,{surfaceClip.x,surfaceClip.y+first,surfaceClip.w,end-first});
+        });
 }
 
 namespace

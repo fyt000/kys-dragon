@@ -29,25 +29,14 @@ public:
     ~GuiRenderer();
     SceneImage sceneImage() const;
     void drawTitleMenu(const ui::List& layout, int active);
-    void drawMPic(int num, int px, int py);
-    void drawMPic(int num, int px, int py, int shadow, int alpha, uint32_t mixColor, int mixAlpha);
-    void drawMPic(int num, int px, int py, int shadow, int alpha, uint32_t mixColor, int mixAlpha, int totalpix);
-    void drawSPic(int num, int px, int py, int xx, int yy, int xw, int yh);
-    void drawSPic(int num, int px, int py, int xx, int yy, int xw, int yh, int shadow, int alpha);
-    void drawSPic(int num, int px, int py, int xx, int yy, int xw, int yh, int shadow, int alpha, uint32_t mixColor, int mixAlpha);
-    void drawSPic(int num, int px, int py, int shadow, int alpha, int depth, uint32_t mixColor, int mixAlpha);
-    void initialSPic(int num, int px, int py, SDL_Surface* img, char* blockW, int depth, uint32_t mixColor = 0, int mixAlpha = 0);
-    void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int needBlock = 0, int depth = 0, int layer = 0);
     void drawHeadPic(int num, int px, int py, std::string_view variant = {});
     void drawRolePortrait(int id, const TRole& role, int px, int py);
     void portrait(int num, SDL_Rect box, std::string_view variant = {});
     void rolePortrait(int id, const TRole& role, SDL_Rect box);
     void drawIPic(int num, int px, int py, Uint64* decodeDeadline = nullptr);
-    void initialBPic(int num, int px, int py, SDL_Surface* img, char* blockW, int depth, uint32_t mixColor = 0, int mixAlpha = 0);
-    void drawEPic(int num, int px, int py);
-    void drawEPic(int num, int px, int py, int shadow, int alpha, int depth, uint32_t mixColor, int mixAlpha);
+    void drawEPic(int num, int px, int py, int depth);
     int drawFighter(const BattleActorImage& image, int num, TPosition pos, int alpha, int depth,
-                    uint32_t mixColor, int mixAlpha, bool wmp = false);
+                    uint32_t mixColor, int mixAlpha);
     void redraw();
     GuiLayer layer(std::function<void()> paint) { return GuiLayer(display, std::move(paint)); }
     GuiLayer floorLayer(std::function<void()> paint) { return GuiLayer(display, std::move(paint), true); }
@@ -113,31 +102,10 @@ public:
     void caption(const std::string& text, int x, int y, int width);
     void drawRectangleWithoutFrame(SDL_Surface* sur, int x, int y, int w, int h,
     uint32_t colorin, int alpha);
-    bool judgeInScreen(int px, int py, int w, int h, int xs, int ys);
-    bool judgeInScreen(int px, int py, int w, int h, int xs, int ys,
-    int xx, int yy, int xw, int yh);
-    void drawSprite(const char* colorPanel, int num, int px, int py,
-        const SpriteGroup& pictures,
-        const char* rectArea, SDL_Surface* Image, int shadow);
-    void drawSprite(const char* colorPanel, int num, int px, int py,
-        const SpriteGroup& pictures,
-        const char* rectArea, SDL_Surface* Image,
-        int shadow, int alpha);
-    int drawSprite(const char* colorPanel, int num, int px, int py,
-        const SpriteGroup& pictures,
-        const char* rectArea, SDL_Surface* Image,
-        int shadow, int alpha,
-        char* blockImageW, const char* blockPosition,
-        int widthW, int heightW,
-        int depth, uint32_t mixColor, int mixAlpha,
-        int totalpix = 0, SDL_Point viewport = {}, std::string_view fighter = {});
     TPosition getPositionOnScreen(int x, int y, int centerX, int centerY);
     void drawText(const std::string& word, int xPos, int yPos, uint32_t color);
     void drawEngText(const std::string& word, int xPos, int yPos, uint32_t color);
     void drawShadowText(const std::string& word, int xPos, int yPos, uint32_t color1, uint32_t color2);
-    void drawEngShadowText(const std::string& word, int xPos, int yPos, uint32_t color1, uint32_t color2);
-    void drawBig5Text(const char* str, int xPos, int yPos, uint32_t color);
-    void drawBig5ShadowText(const char* word, int xPos, int yPos, uint32_t color1, uint32_t color2);
     void resizeWindow(int w, int h);
     void switchFullscreen();
     void requestFrame() { if (!display.painting) display.frameRequested = true; }
@@ -166,8 +134,6 @@ public:
     void refreshPalette();
     void invalidateMap();
     void resetMapVisit();
-    void tic();
-    void toc();
     void writePalette(const PaletteWriteEvent& cue);
     const SurfaceResources& surfaces() const;
     void clearBattlePortraits();
@@ -175,6 +141,14 @@ public:
     void startTextInput(const SDL_Rect& area);
     void stopTextInput();
 private:
+    struct SpriteOptions;
+    int drawSprite(const SpriteGroup& pictures, int num, int px, int py, const SpriteOptions& options);
+    void drawMPic(int num, int px, int py);
+    void drawSceneActor(int num, int px, int py, int alpha, int depth);
+    int drawStandingFighter(const BattleActorImage& image, int face, TPosition pos, int alpha, int depth,
+                            uint32_t mixColor, int mixAlpha);
+    void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int depth, int layer = 0);
+    void initialBPic(int num, int px, int py, SDL_Surface* img, bool useDepth, int depth);
     void textCells(const std::string& word, int x, int y, Uint32 color, int size);
     void headPicture(int num, int px, int py, std::string_view variant, const SDL_Rect* box);
     ArtworkStatus preparePortraits(int head);

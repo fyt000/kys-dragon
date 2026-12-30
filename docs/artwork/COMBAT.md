@@ -57,7 +57,7 @@ python -B -m tools.hd numbered output/fighters output/fighters-ids --dragon --zi
 
 1. 按 R 原名、`config/chess_roles.yaml` 和已登记别名唯一匹配造型。编号相同不代表同人，例如发布包 144 是胡斐，苍龙 144 是桃干仙。
 2. 读取 `fightNNN.zip`、帧表和标定。按根锚点做预乘滤波，输出非预乘 PNG。`mirror-x` 同时镜像锚点和脚部。
-3. 站姿编号为 `BEGIN_BATTLE_ROLE_PIC + 4 * HeadNum + facing`。`WMP_4_PIC=0` 时改取该方向首个非空招式的首帧。
+3. 站姿固定取 WMP 的 `BEGIN_BATTLE_ROLE_PIC + 4 * HeadNum + facing`。部分角色只有 WMP 站姿。若模组缺少对应站姿，自动取该方向首个非空招式的首帧。
 4. 采样到已有 R 槽位，保留两端和可用的接触帧。跨招式复用要求原画和锚点相同，只允许已核对的首两帧对调或开头重复。确认重复的段仍导出两组编号。
 5. `--pixel-kits` 比较四向 RGBA 和从 1 开始的 `index.ka` 锚点。王语嫣的误标动作须 40 张图和锚点全部匹配。桃谷兄弟、小昭和蛇类的特例见 [fighter_evidence.py](../../tools/hd/fighter_evidence.py)。
 6. 共用造型要求动作边界和原图来源一致。布局不明、缺招或方向不全时保留原动作。重绘仅覆盖登记范围，同一物理序列只统计一次。

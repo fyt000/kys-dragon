@@ -460,7 +460,7 @@ void GuiSession::drawBattleSnapshot(const BattleSceneImage& scene, int actionAct
             int begin = 0;
             for (int index = 0; index < effect->effect; ++index) begin += view.content.effectList[index];
             if (frame >= begin && frame < begin + view.content.effectList[effect->effect])
-                render.drawEPic(frame, pos.x, pos.y, 0, 25, calBlock(x, y), 0, 0);
+                render.drawEPic(frame, pos.x, pos.y, calBlock(x, y));
         }
     }
     std::vector<TBattleRole> progress;

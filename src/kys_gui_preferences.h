@@ -20,16 +20,13 @@ struct GuiPreferences
     int chineseFontSize = 20;
     const char* englishFontPath = "resource/eng.ttf";
     int englishFontSize = 19;
-    int chineseFontSpaceWidth = 10;
     int centerX = 400;
     int centerY = 225;
-    int bigPngTile = 0;
     int fullscreen = 0;    // 是否全屏
     int resolutionX = 1280;
     int resolutionY = 720;
     int simple = 1;       // 是否简体
     int smooth = 1;       // 平滑设置: 0-完全不平滑, 1-仅标准分辨率不平滑, 2-任何时候都使用平滑
-    int wmp4Pic = 0;    // 战场人物的静止贴图使用WMP中的图片，否则直接从fight中计算
     uint32 screenFlag = 0;
     int volume = 30, soundVolume = 30, sound3D = 1;    // 音乐音量, 音效音量, 是否启用3D音效
     int startMusic = 16;

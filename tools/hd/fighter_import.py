@@ -186,8 +186,7 @@ def prepare(data, row, actions, contacts, terrain, originals=None):
     elif "reason" not in row:
         row["reason"] = "no complete matching action"
     row.update(stance=first, wmp=data.battle_start + head*4)
-    # WMP stances use the configured head range, never a layout tile. Keep
-    # these separate from fight frames even on machines with WMP_4_PIC=0.
+    # Standing poses occupy the configured WMP range. Some heads have no fight bank.
     ids = range(row["wmp"],row["wmp"]+4)
     if any(n in terrain or not drawable(data.raw("battle",n)) for n in ids):
         raise ValueError(f"Unsafe standing range for Dragon head {head}")

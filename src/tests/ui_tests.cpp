@@ -510,10 +510,9 @@ UiTask<void> menuResult(UiTask<int> task, int& result)
     result = co_await std::move(task);
 }
 
-void walkSlowStartSetting()
+void settingsMenu()
 {
-    // A default Game reads relative paths. Keep the INI and the two
-    // interface resources needed by readFiles in the test directory.
+    // A default Game reads relative paths. Keep the INI and palette in the test directory.
     namespace fs = std::filesystem;
     dragon_test::Scratch scratch;
     struct RestoreDirectory
@@ -524,7 +523,6 @@ void walkSlowStartSetting()
     fs::current_path(scratch.dir);
     fs::create_directory("resource");
     std::ofstream("resource/mmap.col", std::ios::binary) << std::string(768, '\0');
-    std::ofstream("resource/cloud.idx", std::ios::binary) << std::string(4, '\0');
     std::ofstream("kysmod.ini") << "[system]\nWALK_SPEED=23\n";
     for (bool enabled : {false, true})
     {
@@ -544,6 +542,21 @@ void walkSlowStartSetting()
     InputFixture restored;
     restored.menus.readFiles();
     check(!restored.preferences.walkSlowStart, "disabling slow start persists");
+
+    auto& ui = restored.input.tasks();
+    ui.start(restored.menus.menuSettings());
+    check(ui.iterate(), "reopen settings");
+    for (int i = 0; i < 14; ++i) enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    check(!ui.iterate(), "return follows the last two graphics settings");
+    InputFixture graphics;
+    graphics.menus.readFiles();
+    check(graphics.preferences.expandGround == 1 && graphics.preferences.smooth == 0,
+          "ground expansion and display style persist after the scene name setting");
 }
 
 void walkingControls()
@@ -1080,7 +1093,7 @@ int main(int argc, char** argv)
         callbackLifecycle();
         inputWaits();
         idleMovement();
-        walkSlowStartSetting();
+        settingsMenu();
         walkingControls();
         sceneHandoff(argc > 1 ? argv[1] : nullptr);
         {

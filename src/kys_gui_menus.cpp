@@ -83,7 +83,6 @@ void GuiMenus::readFiles()
     preferences.englishFontSize = ini.getInt("system", "ENGLISH_FONT_SIZE", 19);
     preferences.nightEffect = ini.getInt("system", "NIGHT_EFFECT", 0);
     preferences.expandGround = ini.getInt("system", "EXPAND_GROUND", 0);
-    preferences.wmp4Pic = ini.getInt("system", "WMP_4_PIC", 0);
     preferences.touchWalk = ini.getInt("system", "TOUCH_WALK", 1);
     preferences.rendererDriverIndex = ini.getInt("system", "RENDERER", 0);
 
@@ -811,7 +810,6 @@ void GuiMenus::saveSystemToggleSettings()
     saveToggleOptionToIni("constant", "MAX_ADD_PRO", view.state.campaign.maxAddPro);
     saveToggleOptionToIni("system", "SHOW_SUBSCENE_NAME", preferences.showSubsceneName);
     saveToggleOptionToIni("system", "SHOW_BATTLE_HP", preferences.showBattleHp);
-    saveToggleOptionToIni("system", "WMP_4_PIC", preferences.wmp4Pic);
     saveToggleOptionToIni("system", "EXPAND_GROUND", preferences.expandGround);
 }
 
@@ -951,7 +949,7 @@ UiTask<void> GuiMenus::menuGrowthSettings(const SDL_Rect& parent)
 
 UiTask<void> GuiMenus::menuSettings()
 {
-    constexpr int settingsMenuMax = 17;
+    constexpr int settingsMenuMax = 16;
     constexpr ui::List layout{112, 16, 280, settingsMenuMax + 1, 22, 11};
     const SDL_Rect settings = layout.bounds();
     const int right = settings.x + settings.w - 16;
@@ -1028,7 +1026,7 @@ UiTask<void> GuiMenus::menuSettings()
             "地圖延時", "場景延時", "戰鬥延時", "音樂音量", "音效音量", "經驗倍率",
             "簡繁體", "全屏", "半即時", "觸摸行走", "行走慢啟動", "戰鬥顯示血條",
             hasConfigurableGrowth(view) ? "升級成長" : "升級屬性固定",
-            "顯示場景名", "WMP 四向圖", "擴展地面", "畫面風格", "返回"
+            "顯示場景名", "擴展地面", "畫面風格", "返回"
         };
         const std::string states[settingsMenuMax] = {
             formatNumericState(preferences.walkSpeed),
@@ -1045,7 +1043,6 @@ UiTask<void> GuiMenus::menuSettings()
             preferences.showBattleHp ? "打開" : "關閉",
             hasConfigurableGrowth(view) ? growthSettingLabel() : view.state.campaign.maxAddPro ? "打開" : "關閉",
             preferences.showSubsceneName ? "打開" : "關閉",
-            preferences.wmp4Pic ? "打開" : "關閉",
             preferences.expandGround ? "打開" : "關閉",
             preferences.smooth == 0 ? "銳利" : "平滑"
         };
@@ -1169,10 +1166,6 @@ UiTask<void> GuiMenus::menuSettings()
             saveSystemToggleSettings();
             break;
         case 14:
-            preferences.wmp4Pic = 1 - preferences.wmp4Pic;
-            saveSystemToggleSettings();
-            break;
-        case 15:
             preferences.expandGround = 1 - preferences.expandGround;
             saveSystemToggleSettings();
             if (view.state.control.location == 1)
@@ -1185,7 +1178,7 @@ UiTask<void> GuiMenus::menuSettings()
             }
 
             break;
-        case 16:
+        case 15:
             preferences.smooth = preferences.smooth == 0 ? 2 : 0;
             saveIntegerSetting("system", "SMOOTH", preferences.smooth);
             render.applyRenderScale();

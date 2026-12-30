@@ -83,9 +83,6 @@ public:
     std::vector<int16_t> blockImg;    // 场景和战场的遮挡信息
     TPosition blockScreen;
 
-    int mPicAmount = 0, sPicAmount = 0, bPicAmount = 0;
-    int ePicAmount = 0;
-
     ResourceHandle<SDL_Palette, SDL_DestroyPalette> palette;
     HdPack hd;
     Environment environment;
@@ -110,8 +107,6 @@ public:
 
     int16_t extendedGround[64][64]{};    // 用来使场景边缘的显示效果改善
     int imageWidth = 0, imageHeight = 0;
-
-    uint64_t timerStart = 0;
 };
 
 constexpr uint32 rMask = 0xFF0000;

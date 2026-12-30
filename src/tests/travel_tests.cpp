@@ -106,17 +106,22 @@ void gates(Game& game, const Scratch& temp, CampaignData& data)
     check(!checkCanEnter(game.view(), data.sceneAmount) && game.view().derived.entrance[0][0] == -1,
           "unused entrances are absent");
     complete(game, game.submitAndDrain(TeleportAction{15, 17}));
+    check(!canSteerOnWorld(game.view(), 0, 17) && !canSteerOnWorld(game.view(), 15, 479),
+          "steering pauses at map borders");
+    check(!canSteerOnWorld(game.view(), 14, 17), "steering pauses at the locked Snow Mountain gate");
     press(game, 0);
     check(game.state().control.location == 0 && pos.worldX == 15, "Snow Mountain requires speed above 70");
     data.teamList[1] = 2;
     data.roles[2].Speed = 71;
     data.sceneEvents[2][1][4] = 0; // Skip K41's story battle on arrival.
     temp.loadWorld(game, data);
+    check(canSteerOnWorld(game.view(), 14, 17), "steering can enter the unlocked gate");
     press(game, 0);
     expectScene(game, 2);
     leave(game, 2);
 
     complete(game, game.submitAndDrain(TeleportAction{33, 46}));
+    check(canSteerOnWorld(game.view(), 34, 45), "a locked cave on open ground still allows movement");
     press(game, 3);
     press(game, 2);
     check(game.state().control.location == 0 && pos.worldX == 34 && pos.worldY == 45,

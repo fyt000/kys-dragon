@@ -27,6 +27,7 @@ std::vector<int> learnedMagicSlots(const GameStateView& state, int role);
 struct WorldStepEvaluation { bool passable; int16_t inShip; };
 WorldStepEvaluation evaluateWorldStep(const ExplorationView& game, int x, int y);
 bool worldPathTilePassable(const ExplorationView& game, int x, int y);
+bool canSteerOnWorld(const ExplorationView& game, int x, int y);
 bool checkCanEnter(const ExplorationView& game, int scene);
 bool sceneTilePassable(const ExplorationView& game, int scene, int x, int y);
 bool canWalkInScene(const ExplorationView& game, int x, int y);

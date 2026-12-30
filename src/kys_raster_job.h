@@ -16,7 +16,7 @@ namespace kysppc
 class RasterJob
 {
 public:
-    static bool threaded(bool requested)
+    static constexpr bool threaded(bool requested)
     {
 #ifdef KYS_SINGLE_THREADED
         return false;

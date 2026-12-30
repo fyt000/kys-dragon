@@ -42,10 +42,10 @@ async function main() {
       port: { type:'string', default:'8765' }, seconds: { type:'string', default:'12' },
       cores: { type:'string' }, throttle: { type:'string', default:'1' },
       key: { type:'string', default:'Right' }, 'leg-ms': { type:'string', default:'500' },
-      software: { type:'boolean' }
+      software: { type:'boolean' }, hud: { type:'boolean' }, menus: { type:'boolean' }
     }
   });
-  if (positionals.length !== 1) throw new Error('Run node web/bench-walk.cjs BACKUP.json [--slot 1] [--key Right] [--leg-ms 500] [--cores 4] [--throttle 2]');
+  if (positionals.length !== 1) throw new Error('Run node web/bench-walk.cjs BACKUP.json [--slot 1] [--key Right] [--leg-ms 500] [--cores 4] [--throttle 2] [--hud] [--menus]');
   const slot = positive(opt.slot,11), data = saveSlot(positionals[0],slot);
   const width = positive(opt.width,8192), height = Math.round(width * 9 / 16);
   const seconds = positive(opt.seconds,180), leg = positive(opt['leg-ms'],5000);
@@ -79,10 +79,32 @@ async function main() {
       const gl = Module.canvas.getContext('webgl2') || Module.canvas.getContext('webgl');
       if (!gl) throw new Error('Expected the SDL WebGL renderer');
       const ext = gl.getExtension('WEBGL_debug_renderer_info');
-      const state = window.walk = { presented:[], departure:[], work:[], departureWork:[], raf:[], strips:0, panWidths:{}, bytes:0, active:false };
+      const state = window.walk = { presented:[], departure:[], work:[], departureWork:[], raf:[], strips:0, panWidths:{},
+        bytes:0, fullUploads:0, departureUploads:0, texturesCreated:0, active:false };
+      const create = gl.createTexture;
+      gl.createTexture = function() {
+        if (state.active) ++state.texturesCreated;
+        if (state.overlay) ++state.overlay[state.overlay.warm ? 'texturesCreated' : 'openingTextures'];
+        return create.call(this);
+      };
+      // Count CPU-backed screen uploads, including during menu entry. Empty
+      // render-target allocations and GPU-to-GPU copies are not uploads.
+      const observe = (w,h) => {
+        if (w >= gl.drawingBufferWidth && h >= gl.drawingBufferHeight) {
+          if (state.active) ++state.fullUploads;
+          else if (state.overlay) ++state.overlay.fullUploads;
+          else if (state.departedAt) ++state.departureUploads;
+        }
+      };
+      const image = gl.texImage2D;
+      gl.texImage2D = function(...args) {
+        if (args.length >= 9 && args[8] != null) observe(args[3],args[4]);
+        return image.apply(this,args);
+      };
       const upload = gl.texSubImage2D;
       gl.texSubImage2D = function(...args) {
         const [, , , , w,h] = args;
+        observe(w,h);
         if (state.active && Number.isInteger(w) && Number.isInteger(h)) {
           state.bytes += w*h*4;
           // A diagonal pan exposes a short strip across the full crop.
@@ -99,6 +121,8 @@ async function main() {
       };
       const present = Module.gamePresented;
       Module.gamePresented = function(workMs, ...args) {
+        if (state.overlay && typeof workMs === 'number')
+          (state.overlay.warm ? state.overlay.work : state.overlay.opening).push(workMs);
         if (state.active) {
           state.presented.push(performance.now());
           if (typeof workMs === 'number') state.work.push(workMs);
@@ -126,6 +150,19 @@ async function main() {
     }
     await page.waitForFunction(() => document.getElementById('busy').hidden);
     await page.waitForTimeout(1500);
+    const keys = async (...names) => {
+      for (const key of names) {
+        await page.keyboard.press(key,{ delay:40 });
+        await page.waitForTimeout(90);
+      }
+    };
+    if (opt.hud) {
+      // World labels are off in the standard Dragon ini. Toggle them via
+      // System > Settings in this temporary browser profile only.
+      await keys('Escape','ArrowUp','Enter','ArrowDown','ArrowDown','Enter',
+        ...Array(5).fill('ArrowUp'),'Enter','Escape','Escape','Escape');
+      await page.waitForTimeout(500);
+    }
     if (throttle > 1) {
       const cdp = await ctx.newCDPSession(page);
       await cdp.send('Emulation.setCPUThrottlingRate',{ rate:throttle });
@@ -156,6 +193,36 @@ async function main() {
         key(d,false);
       }
     },{ direction,leg,seconds });
+    const menus = {};
+    if (opt.menus) {
+      await page.waitForTimeout(500);
+      const measure = async (name,...sequence) => {
+        await page.evaluate(() => {
+          walk.departedAt=0;
+          walk.overlay={ opening:[],work:[],fullUploads:0,warm:false,
+            openingTextures:0,texturesCreated:0,start:performance.now() };
+        });
+        await keys(...sequence);
+        await page.waitForFunction(() => document.getElementById('busy').hidden);
+        await page.waitForTimeout(700);
+        await page.evaluate(() => { walk.overlay.warm=true; });
+        await page.waitForTimeout(3000);
+        const sample=await page.evaluate(() => {
+          const result=walk.overlay;
+          walk.overlay=null;
+          result.resources=performance.getEntriesByType('resource').filter(e => e.startTime>=result.start).length;
+          return result;
+        });
+        if (!sample.opening.length) throw new Error('No presentation opening ' + name);
+        menus[name]={ fullUploads:sample.fullUploads, resourceRequests:sample.resources,
+          openingTextures:sample.openingTextures, texturesCreated:sample.texturesCreated, openingFrames:sample.opening.length,
+          openingMaxMs:percentiles(sample.opening).max, frames:sample.work.length,
+          frameWorkMs:sample.work.length ? percentiles(sample.work) : null };
+      };
+      await measure('commands','Escape');
+      await measure('status','ArrowDown','ArrowDown','ArrowDown','Enter');
+      await measure('inventory','Escape','ArrowUp','Enter','Enter');
+    }
     if (errors.length) throw new Error(errors.join('\n'));
     if (!result.strips) throw new Error('No scrolling strips detected. Choose an open path in an HD biome map.');
     const widths = Object.keys(result.panWidths);
@@ -165,6 +232,7 @@ async function main() {
     console.log(JSON.stringify({ ...env, slot, throttle, direction:opt.key, legMs:leg,
       firstRoundTrip:{
         elapsedMs:Math.round(result.firstTripMs), frames:result.departure.length,
+        fullUploads:result.departureUploads,
         firstPresentMs:result.departure.length ? +(result.departure[0]-result.departedAt).toFixed(2) : null,
         presentIntervalMs:result.departure.length>1 ? intervals(result.departure) : null,
         frameWorkMs:result.departureWork.length ? percentiles(result.departureWork) : null
@@ -173,7 +241,11 @@ async function main() {
       presentedPerSecond:perSecond(result.presented.length), presentIntervalMs:intervals(result.presented),
       frameWorkMs:result.work.length ? percentiles(result.work) : null,
       animationFrameMs:intervals(result.raf), panStripsPerSecond:perSecond(result.strips),
-      textureMBPerSecond:perSecond(result.bytes/1e6), resourceRequests:result.resources },null,2));
+      textureMBPerSecond:perSecond(result.bytes/1e6), fullUploads:result.fullUploads,
+      resourceRequests:result.resources, texturesCreated:result.texturesCreated,
+      hud:!!opt.hud, menus:opt.menus ? menus : undefined },null,2));
+    if (result.departureUploads || result.fullUploads || Object.values(menus).some(m => m.fullUploads))
+      throw new Error('Full framebuffer upload during WebGL measurement');
   } finally {
     await browser.close();
   }

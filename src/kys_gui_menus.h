@@ -26,12 +26,12 @@ public:
     GuiMenus(const GuiMenus&) = delete;
     GuiMenus& operator=(const GuiMenus&) = delete;
     UiTask<int> commonMenu(int x, int y, int w, std::span<const std::string> menuString, int default_ = 0, std::function<void(int)> fn = {});
-    UiTask<int> menu(int x, int y, int w, std::vector<std::string> options, int default_ = 0, std::function<void(int)> fn = {});
+    UiTask<int> menu(int x, int y, int w, std::vector<std::string> options, int default_ = 0,
+                     std::function<void(int)> fn = {}, std::span<const Uint32> colors = {});
     UiTask<int> commonMenu2(int x, int y, int w, std::span<const std::string, 2> menuString);
     UiTask<int> commonGridMenu(int x, int y, int cols, int cellW, int maxShowRows, std::span<const std::string> menuString, std::span<const bool> disabled = {});
     UiTask<int> selectOneTeamMember(int x, int y, const std::string& str, int list1, int list2, int list3 = -1);
     UiTask<void> menuEsc();
-    void showMenu(int menu);
     UiTask<int> selectGuiItem();
     UiTask<void> menuSettings();
     UiTask<void> menuStatus();
@@ -58,7 +58,7 @@ public:
     void readFiles();
     UiTask<void> quitConfirm();
 private:
-    void drawItemFrame(int x, int y);
+    void drawItemDetails(int id, int x, int y, int width);
     UiTask<void> menuLeave();
     std::string settingsIniPath();
     void saveToggleOptionToIni(const char* section, const char* key, int value);
@@ -66,7 +66,7 @@ private:
     void saveSystemToggleSettings();
     std::string growthSettingLabel();
     UiTask<void> menuGrowthSettings(const SDL_Rect& parent);
-    void showStatusByTeam(int tnum);
+    void drawVitals(const TRole& role, SDL_Rect line);
     UiTask<int> battleMenu(int bnum);
     UiTask<int> selectMagic(int rnum);
     UiTask<bool> teamModeMenu(std::vector<BattleAutoMode>& choices);

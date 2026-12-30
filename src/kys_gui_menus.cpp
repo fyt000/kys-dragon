@@ -32,6 +32,19 @@
 namespace kysppc
 {
 
+namespace
+{
+// The five item types occupy rows 1..5. Battle offers just the last two.
+constexpr const char* bagLabels[]{"全部物品", "劇情物品", "神兵寶甲", "武功秘笈", "靈丹妙藥", "傷人暗器", "整理物品"};
+constexpr Uint32 bagColors[]{ui::ivory, ui::bronze, ui::equipment, ui::technique, ui::recovery, ui::vitality, ui::ivory};
+
+const char* areaLabel(int type)
+{
+    constexpr const char* labels[]{"點", "線", "十", "面"};
+    return type >= 0 && type < 4 ? labels[type] : "?";
+}
+}
+
 void GuiMenus::setModVersion()
 {
     audio.configure(200, 300, 200);
@@ -104,38 +117,29 @@ UiTask<int> GuiMenus::commonMenu(int x, int y, int w, std::span<const std::strin
     co_return co_await menu(x, y, w, std::vector<std::string>(options.begin(), options.end()), selected, std::move(fn));
 }
 
-UiTask<int> GuiMenus::menu(int x, int y, int w, std::vector<std::string> options, int default_, std::function<void(int)> fn)
+UiTask<int> GuiMenus::menu(int x, int y, int w, std::vector<std::string> options, int default_,
+                           std::function<void(int)> fn, std::span<const Uint32> colors)
 {
     if (options.empty()) co_return -1;
     const int max = static_cast<int>(options.size()) - 1;
-    constexpr int rowHeight = 22;
-
-    int menu = default_;
-    if (menu < 0)
-    {
-        menu = 0;
-    }
-    if (menu > max)
-    {
-        menu = max;
-    }
-
-    int menuH = max * rowHeight + 29;
-    auto hit = [&](float px, float py)
-    {
-        if (px < x || px >= x + w || py <= y || py >= y + menuH) return -1;
-        return std::clamp((int(py) - y - 2) / rowHeight, 0, max);
+    int menu = std::clamp(default_, 0, max);
+    const int rows = std::clamp((render.screenHeight() - 50) / 28, 1, std::min(max + 1, 14));
+    w = std::clamp(w, 76, render.screenWidth() - 32);
+    const ui::List layout{std::clamp(x, 16, render.screenWidth() - 16 - w),
+                          std::clamp(y, 16, render.screenHeight() - 34 - rows * 28), w, rows};
+    int first = std::max(0, menu - rows + 1);
+    auto hit = [&](float px, float py) {
+        const int row = layout.hit(px, py);
+        return row < 0 ? -1 : first + row;
     };
-
-    auto showCommonMenu = [&]()
-    {
-
-        render.drawRectangle(render.surfaces().screen, x, y, w, max * rowHeight + 28, 0, render.colColor(0xFF), 50);
-        for (int i = 0; i <= max; i++)
+    auto showCommonMenu = [&] {
+        render.list(layout, std::span{options}.subspan(first, rows), menu - first, w < 90 ? 21 : 19,
+                    colors.subspan(std::min(colors.size(), size_t(first))));
+        if (rows <= max)
         {
-            uint32_t col1 = (i == menu) ? render.colColor(0x64) : render.colColor(0x05);
-            uint32_t col2 = (i == menu) ? render.colColor(0x66) : render.colColor(0x07);
-            render.drawShadowText(options[i], x + 3, y + 2 + rowHeight * i, col1, col2);
+            const int h = rows * layout.step;
+            render.fill({layout.x + w - 7, layout.y + layout.pad + h * first / (max + 1),
+                         2, h * rows / (max + 1)}, ui::bronze, 85);
         }
     };
     auto showCommonMenuLayer = render.layer([&]
@@ -161,6 +165,7 @@ UiTask<int> GuiMenus::menu(int x, int y, int w, std::vector<std::string> options
         {
         case UiActionKind::Navigate:
             menu = (menu + action->dy + max + 1) % (max + 1);
+            first = std::clamp(first, std::max(0, menu - rows + 1), menu);
             render.requestFrame();
             break;
         case UiActionKind::Confirm:
@@ -187,21 +192,18 @@ UiTask<int> GuiMenus::commonMenu2(int x, int y, int w, std::span<const std::stri
 {
 
     int menu = 0;
-    auto hit = [&](float px, float py)
-    {
-        if (px < x || px >= x + w || py <= y || py >= y + 29) return -1;
-        return std::clamp((int(px) - x - 2) / 50, 0, 1);
+    const int half = w / 2;
+    auto hit = [&](float px, float py) {
+        if (px < x || px >= x + half * 2 || py < y || py >= y + 34) return -1;
+        return (int(px) - x) / half;
     };
-
-    auto showCommonMenu2 = [&]()
-    {
-
-        render.drawRectangle(render.surfaces().screen, x, y, w, 28, 0, render.colColor(0xFF), 50);
-        for (int i = 0; i <= 1; i++)
+    auto showCommonMenu2 = [&] {
+        render.panel({x, y, half * 2, 34}, ui::Panel::Caption);
+        for (int i = 0; i < 2; ++i)
         {
-            uint32_t col1 = (i == menu) ? render.colColor(0x64) : render.colColor(0x05);
-            uint32_t col2 = (i == menu) ? render.colColor(0x66) : render.colColor(0x07);
-            render.drawShadowText(menuString[i], x + 3 + i * 50, y + 2, col1, col2);
+            SDL_Rect cell{x + i * half + 3, y + 3, half - 6, 28};
+            if (i == menu) render.panel(cell, ui::Panel::Focus);
+            render.label(menuString[i], cell, i == menu ? ui::light : ui::paper, 18, ui::Align::Center);
         }
     };
     auto showCommonMenu2Layer = render.layer(showCommonMenu2);
@@ -249,7 +251,8 @@ UiTask<int> GuiMenus::commonGridMenu(int x, int y, int cols, int cellW, int maxS
         co_return -1;
     }
     int menu = 0, topRow = 0;
-    int totalRows = (maxItem + cols) / cols;
+    const int totalRows = (maxItem + cols) / cols;
+    maxShowRows = std::min(totalRows, maxShowRows);
     auto hit = [&](float px, float py)
     {
         if (preferences.cellPhone == 1 || px < x || px >= x + cols * cellW ||
@@ -260,33 +263,23 @@ UiTask<int> GuiMenus::commonGridMenu(int x, int y, int cols, int cellW, int maxS
 
     auto showGrid = [&]()
     {
-        uint32_t col_gray1 = SDL_MapRGB(SDL_GetPixelFormatDetails(render.surfaces().screen->format), SDL_GetSurfacePalette(render.surfaces().screen), 120, 120, 120);
-        uint32_t col_gray2 = SDL_MapRGB(SDL_GetPixelFormatDetails(render.surfaces().screen->format), SDL_GetSurfacePalette(render.surfaces().screen), 60, 60, 60);
-
-        render.drawRectangle(render.surfaces().screen, x, y, cols * cellW, maxShowRows * 22 + 6, 0, render.colColor(255), 50);
-        for (int r = 0; r < maxShowRows; r++)
+        render.panel({x - 7, y - 5, cols * cellW + 14, maxShowRows * 22 + 16});
+        if (totalRows > maxShowRows)
         {
-            for (int c = 0; c < cols; c++)
-            {
-                int idx = (topRow + r) * cols + c;
-                if (idx > maxItem)
-                {
-                    continue;
-                }
-                if (static_cast<size_t>(idx) < disabled.size() && disabled[idx])
-                {
-                    render.drawShadowText(menuString[idx], x + 3 + c * cellW, y + 3 + 22 * r, col_gray1, col_gray2);
-                }
-                else if (idx == menu)
-                {
-                    render.drawShadowText(menuString[idx], x + 3 + c * cellW, y + 3 + 22 * r, render.colColor(0x64), render.colColor(0x66));
-                }
-                else
-                {
-                    render.drawShadowText(menuString[idx], x + 3 + c * cellW, y + 3 + 22 * r, render.colColor(0x5), render.colColor(0x7));
-                }
-            }
+            const int h = maxShowRows * 22;
+            render.fill({x + cols * cellW, y + 3 + h * topRow / totalRows, 2, h * maxShowRows / totalRows},
+                        ui::bronze, 85);
         }
+        for (int r = 0; r < maxShowRows; ++r)
+            for (int c = 0; c < cols; ++c)
+            {
+                const int idx = (topRow + r) * cols + c;
+                if (idx > maxItem) break;
+                const bool locked = size_t(idx) < disabled.size() && disabled[idx];
+                const SDL_Rect cell{x + c * cellW, y + 3 + r * 22, cellW, 22};
+                if (idx == menu) render.panel(cell, ui::Panel::Focus);
+                render.label(menuString[idx], cell, locked ? 0x9c938a : idx == menu ? ui::light : ui::ivory, 17, ui::Align::Center);
+            }
     };
     auto showGridLayer = render.layer(showGrid);
     render.requestFrame();
@@ -370,28 +363,26 @@ UiTask<int> GuiMenus::selectOneTeamMember(int x, int y, const std::string& str, 
 // 严格按Pascal版: 7项菜单(含传送), 循环选择
 UiTask<void> GuiMenus::menuEsc()
 {
-    std::string menuStr[7];
-    menuStr[0] = "醫療";
-    menuStr[1] = "解毒";
-    menuStr[2] = "物品";
-    menuStr[3] = "狀態";
-    menuStr[4] = mods::active(view).partyMenuLabel();
-    menuStr[5] = "傳送";
-    menuStr[6] = "系統";
+    for (int member : view.state.campaign.teamList)
+    {
+        if (size_t(member) >= std::size(view.state.campaign.roles)) continue;
+        render.prefetchPortraits(view.state.campaign.roles[member].HeadNum);
+        break;
+    }
+    const std::vector<std::string> menuStr{"醫療", "解毒", "物品", "狀態", mods::active(view).partyMenuLabel(), "傳送", "系統"};
+    static constexpr Uint32 colors[]{ui::recovery, ui::recovery, ui::technique};
 
     int i = 0;
     bool childOpen = false;
     auto parentLayer = render.layer([&]
         {
-            if (childOpen)
-            {
-                showMenu(i);
-            }
+            if (childOpen && (i == 2 || i == 5 || i == 6))
+                render.list({24, 34, 78, 7}, menuStr, i, 21, colors);
         });
     while (i >= 0)
     {
         childOpen = false;
-        i = co_await commonMenu(27, 30, 46, menuStr, i);
+        i = co_await menu(24, 34, 78, menuStr, i, {}, colors);
         childOpen = true;
         switch (i)
         {
@@ -407,7 +398,8 @@ UiTask<void> GuiMenus::menuEsc()
             if (view.state.control.location == 0)
             {
                 std::string transportMenu[] = { "地圖", "列表" };
-                int i2 = co_await commonMenu(80, 30, 45, transportMenu);
+                int i2 = co_await commonMenu(112, 34, 78, transportMenu);
+                childOpen = false;
                 int i1 = 0;
                 if (i2 == 0)
                 {
@@ -429,7 +421,7 @@ UiTask<void> GuiMenus::menuEsc()
             {
                 auto noticeLayer = render.layer([&]
                     {
-                        render.drawTextWithRectNoUpdate("子場景不可傳送!", 80, 30, 172, render.colColor(0x21), render.colColor(0x23));
+                        render.caption("子場景不可傳送!", 112, 34, 172);
                     });
                 render.requestFrame();
                 co_await waitAnyKey();
@@ -475,72 +467,27 @@ UiTask<void> GuiMenus::menuEsc()
     co_return;
 }
 
-void GuiMenus::showMenu(int menu)
-{
-    std::string word[7];
-    word[0] = "醫療";
-    word[1] = "解毒";
-    word[2] = "物品";
-    word[3] = "狀態";
-    word[4] = mods::active(view).partyMenuLabel();
-    word[5] = "傳送";
-    word[6] = "系統";
-    int max = 6;
-
-    render.drawRectangle(render.surfaces().screen, 27, 30, 46, max * 22 + 28, 0, render.colColor(255), 50);
-    for (int i = 0; i <= max; i++)
-    {
-        if (i == menu)
-        {
-            render.drawShadowText(word[i], 30, 32 + 22 * i, render.colColor(0x64), render.colColor(0x66));
-        }
-        else
-        {
-            render.drawShadowText(word[i], 30, 32 + 22 * i, render.colColor(0x5), render.colColor(0x7));
-        }
-    }
-}
-
 UiTask<int> GuiMenus::selectGuiItem()
 {
     auto& sortById = sortInventoryById;
-    int col = 14, row = 5;
-    int x = 0, y = 0, atlu = 0;
-    int w = col * 42 + 8;
+    if (unsigned(view.state.control.location) > 2) co_return -1;
+    const bool battle = view.state.control.location == 2;
+    const int xm = battle ? 28 : 112, ym = battle ? 44 : 34;
+    const int offset = battle ? 4 : 0, count = battle ? 2 : 7;
+    const std::vector<std::string> menuString(bagLabels + offset, bagLabels + offset + count);
+    const auto colors = std::span{bagColors}.subspan(offset, count);
 
-    std::string menuString[7];
-    int itemCount, xm, ym;
-
-    switch (view.state.control.location)
+    // Leave room for HUD and fighter textures in the HD cache.
+    constexpr int columns = 12, pitch = 46;
+    if (usesAssetBundles())
     {
-    case 0:
-    case 1:
-        itemCount = 7;
-        menuString[0] = "全部物品";
-        menuString[1] = "劇情物品";
-        menuString[2] = "神兵寶甲";
-        menuString[3] = "武功秘笈";
-        menuString[4] = "靈丹妙藥";
-        menuString[5] = "傷人暗器";
-        menuString[6] = "整理物品";
-        xm = 80;
-        ym = 30;
-        break;
-    case 2:
-        itemCount = 2;
-        menuString[0] = "靈丹妙藥";
-        menuString[1] = "傷人暗器";
-        xm = 150;
-        ym = 150;
-        break;
-    default:
-        co_return -1;
+        const auto slots = inventorySlots(view.state, view.state.control.location == 2 ? 3 : 100);
+        render.prefetchInventory(std::span{slots}.first(std::min(slots.size(), size_t(columns))));
     }
-
     int menu = 0;
     while (menu >= 0)
     {
-        menu = co_await commonMenu(xm, ym, 87, std::span{menuString}.first(static_cast<size_t>(itemCount)), menu);
+        menu = co_await this->menu(xm, ym, 108, menuString, menu, {}, colors);
 
         int itemType = -1;
         switch (view.state.control.location)
@@ -583,383 +530,174 @@ UiTask<int> GuiMenus::selectGuiItem()
                 std::stable_sort(itemSlots.begin(), itemSlots.end(), [&](int first, int second) {
                     return view.state.campaign.inventory[first].Number < view.state.campaign.inventory[second].Number;
                 });
-            const int iamount = static_cast<int>(itemSlots.size());
-            auto inventorySlotAt = [&](int index) {
-                return index >= 0 && index < iamount ? itemSlots[index] : -1;
+            const int amount = int(itemSlots.size());
+            const int rows = view.state.control.location == 2 ? 3 : 5;
+            constexpr int left = 112, top = 34, gridX = left + 18, gridY = top + 66;
+            constexpr int width = columns * pitch + 36;
+            const int visible = std::clamp((amount + columns - 1) / columns, 1, rows);
+            int selected = 0, first = 0, requested = -1;
+            auto hit = [&](float px, float py) {
+                if (px < gridX || py < gridY || px >= gridX + columns * pitch || py >= gridY + visible * pitch)
+                    return -1;
+                const int index = first + (int(py) - gridY) / pitch * columns + (int(px) - gridX) / pitch;
+                return index < amount ? index : -1;
             };
-            atlu = 0;
-            x = 0;
-            y = 0;
-
-            // Lambda for ShowMenuItem
-            auto showMenuItem = [&]()
+            auto draw = [&] {
+                using enum ui::Align;
+                const int bottom = gridY + visible * pitch;
+                render.panel({left, top, width, bottom + 15 - top});
+                if (!amount)
+                {
+                    render.label(menuString[menu], {gridX, top + 11, width - 36, 30}, ui::light, 21);
+                    render.label("暫無物品", {gridX, top + 46, width - 36, 40}, ui::muted, 18, Center);
+                    return;
+                }
+                const auto& entry = view.state.campaign.inventory[itemSlots[selected]];
+                const auto& item = view.state.campaign.items[entry.Number];
+                const auto name = cp950toutf8(item.Name, sizeof(item.Name));
+                const auto description = cp950toutf8(item.Introduction, sizeof(item.Introduction));
+                const int nameWidth = std::min(170, drawLength(name) * 11);
+                render.label(name, {gridX, top + 9, nameWidth, 27}, ui::light, 22);
+                if (item.ItemType >= 0 && item.ItemType < 5)
+                    render.label(bagLabels[item.ItemType + 1], {gridX + nameWidth + 15, top + 10, 78, 26},
+                                 bagColors[item.ItemType + 1], 16);
+                if (entry.Number == view.content.compassId)
+                    render.label(std::format("位置  {}，{}", view.state.exploration.worldY, view.state.exploration.worldX),
+                                 {gridX + 260, top + 10, 165, 26}, ui::paper, 17, Right);
+                else if (item.User >= 0)
+                    render.label("使用人  " + roleDisplayName(view, item.User), {gridX + 260, top + 10, 165, 26}, ui::light, 17, Right);
+                render.label(std::format("數量  {}", entry.Amount), {left + width - 135, top + 9, 117, 27}, ui::ivory, 18, Right);
+                render.label(description, {gridX, top + 35, width - 36, 23}, ui::paper, 17);
+                render.fill({gridX, gridY - 5, width - 36, 1}, ui::rule, 48);
+                const int end = std::min(amount, first + rows * columns);
+                if (first != requested)
+                {
+                    requested = first;
+                    render.prefetchInventory(std::span{itemSlots}.subspan(first, end - first));
+                }
+                Uint64 deadline = 0;
+                for (int i = first; i < end; ++i)
+                {
+                    const int x = gridX + (i - first) % columns * pitch;
+                    const int y = gridY + (i - first) / columns * pitch;
+                    render.drawIPic(view.state.campaign.inventory[itemSlots[i]].Number, x + 3, y + 3,
+                                    usesAssetBundles() ? &deadline : nullptr);
+                    if (i == selected) render.panel({x + 1, y + 1, 44, 44}, ui::Panel::Cursor);
+                }
+                if (amount > columns * rows)
+                {
+                    const int lines = (amount + columns - 1) / columns;
+                    render.fill({left + width - 12, gridY + first / columns * rows * pitch / lines,
+                                 2, rows * rows * pitch / lines}, ui::bronze, 85);
+                }
+                if (item.ItemType > 0) drawItemDetails(entry.Number, left, bottom + 24, width);
+            };
+            auto layer = render.layer(draw);
+            while (auto action = co_await input.nextAction())
             {
-                int w2 = col * 42 + 8;
-
-                render.drawRectangle(render.surfaces().screen, 110, 30, w2, 25, 0, render.colColor(255), 50);
-                render.drawRectangle(render.surfaces().screen, 110, 60, w2, 25, 0, render.colColor(255), 50);
-                render.drawRectangle(render.surfaces().screen, 110, 90, w2, 218, 0, render.colColor(255), 50);
-                render.drawRectangle(render.surfaces().screen, 110, 313, w2, 25, 0, render.colColor(255), 50);
-
-                for (int i12 = 0; i12 < row; i12++)
+                if (action->kind == UiActionKind::Cancel) break;
+                if (!amount)
                 {
-                    for (int i22 = 0; i22 < col; i22++)
-                    {
-                        int idx = i12 * col + i22 + atlu;
-                        if (idx >= 0 && inventorySlotAt(idx) >= 0 && inventorySlotAt(idx) < view.content.maxItemAmount)
-                        {
-                            int num = view.state.campaign.inventory[inventorySlotAt(idx)].Number;
-                            if (num >= 0)
-                            {
-                                if (i12 == y && i22 == x)
-                                {
-                                    render.drawIPic(num, i22 * 42 + 115, i12 * 42 + 95, 0, 0, 0, 0);
-                                }
-                                else
-                                {
-                                    render.drawIPic(num, i22 * 42 + 115, i12 * 42 + 95, 0, 25, 0, 15);
-                                }
-                            }
-                        }
-                    }
+                    if (action->kind == UiActionKind::Confirm) break;
+                    continue;
                 }
-
-                int listnum2 = inventorySlotAt(y * col + x + atlu);
-                int item2 = -1;
-                if (listnum2 >= 0 && listnum2 < view.content.maxItemAmount)
+                const bool pointer = action->fromPointer() || action->kind == UiActionKind::PointerMove;
+                if (pointer && preferences.cellPhone && !preferences.touchWalk) continue;
+                const int index = hit(action->x, action->y);
+                if (action->kind == UiActionKind::Confirm)
                 {
-                    item2 = view.state.campaign.inventory[listnum2].Number;
+                    if (pointer && index < 0) continue;
+                    co_return view.state.campaign.inventory[itemSlots[pointer ? index : selected]].Number;
                 }
-
-                if (listnum2 >= 0 && listnum2 < view.content.maxItemAmount && view.state.campaign.inventory[listnum2].Amount > 0)
+                int next = selected;
+                if (action->kind == UiActionKind::PointerMove && index >= 0) next = index;
+                if (action->kind == UiActionKind::Navigate)
                 {
-                    auto buf = std::format("{:5d}", view.state.campaign.inventory[listnum2].Amount);
-                    render.drawEngShadowText(buf, 110 + w2 - 80, 32, render.colColor(0x64), render.colColor(0x66));
-
-                    std::string itemName = cp950toutf8(view.state.campaign.items[item2].Name, sizeof(view.state.campaign.items[item2].Name));
-                    render.drawShadowText(itemName, 110 + w2 / 2 - (int)drawLength(itemName) * 5, 32, render.colColor(0x21), render.colColor(0x23));
-
-                    std::string intro = cp950toutf8(view.state.campaign.items[item2].Introduction, sizeof(view.state.campaign.items[item2].Introduction));
-                    render.drawShadowText(intro, 110 + w2 / 2 - (int)drawLength(intro) * 5, 62, render.colColor(0x5), render.colColor(0x7));
-
-                    std::string typeNames[] = { "劇情物品", "神兵寶甲", "武功秘笈", "靈丹妙藥", "傷人暗器" };
-                    if (view.state.campaign.items[item2].ItemType >= 0 && view.state.campaign.items[item2].ItemType <= 4)
+                    if (action->dx)
                     {
-                        render.drawShadowText(typeNames[view.state.campaign.items[item2].ItemType], 117, 315, render.colColor(0x21), render.colColor(0x23));
+                        const int start = selected / columns * columns;
+                        const int length = std::min(columns, amount - start);
+                        next = start + (selected - start + length + action->dx) % length;
                     }
-
-                    if (view.state.campaign.items[item2].User >= 0)
-                    {
-                        render.drawShadowText("使用人：", 207, 315, render.colColor(0x21), render.colColor(0x23));
-                        std::string userName = roleDisplayName(view, view.state.campaign.items[item2].User);
-                        render.drawShadowText(userName, 297, 315, render.colColor(0x64), render.colColor(0x66));
-                    }
-                    if (item2 == view.content.compassId)
-                    {
-                        render.drawShadowText("你的位置：", 207, 315, render.colColor(0x21), render.colColor(0x23));
-                        buf = std::format("{:3d}, {:3d}", view.state.exploration.worldY, view.state.exploration.worldX);
-                        render.drawEngShadowText(buf, 317, 315, render.colColor(0x64), render.colColor(0x66));
-                    }
+                    else if (selected / columns + action->dy >= 0 && selected / columns + action->dy <= (amount - 1) / columns)
+                        next = std::min(amount - 1, selected + action->dy * columns);
                 }
-
-                // 显示物品属性
-                if (item2 >= 0 && view.state.campaign.items[item2].ItemType > 0)
-                {
-                    std::string words22[] = { "生命", "生命", "中毒", "體力", "內力", "內力",
-                        "內力", "攻擊", "輕功", "防禦", "醫療", "用毒",
-                        "解毒", "抗毒", "拳掌", "御劍", "耍刀", "特殊",
-                        "暗器", "武學", "品德", "左右", "帶毒" };
-                    std::string words32[] = { "內力", "內力", "攻擊", "輕功", "用毒", "醫療",
-                        "解毒", "拳掌", "御劍", "耍刀", "特殊", "暗器", "資質" };
-
-                    int p22[23] = { 0 }, p32[13] = { 0 };
-                    int len22 = 0, len32 = 0;
-
-                    for (int i3 = 0; i3 <= 22; i3++)
-                    {
-                        if ((view.state.campaign.items[item2].*ItemEffects[i3].item) != 0 && i3 != 4)
-                        {
-                            p22[i3] = 1;
-                            len22++;
-                        }
-                    }
-                    if (view.state.campaign.items[item2].ChangeMPType == 2)
-                    {
-                        p22[4] = 1;
-                        len22++;
-                    }
-
-                    for (int i3 = 0; i3 <= 12; i3++)
-                    {
-                        if (view.state.campaign.items[item2].Data[69 + i3] != 0 && i3 != 0)
-                        {
-                            p32[i3] = 1;
-                            len32++;
-                        }
-                    }
-                    if ((view.state.campaign.items[item2].NeedMPType == 0 || view.state.campaign.items[item2].NeedMPType == 1) && view.state.campaign.items[item2].ItemType != 3)
-                    {
-                        p32[0] = 1;
-                        len32++;
-                    }
-
-                    int rows22 = (len22 + 5) / 6;
-                    int rows32 = (len32 + 5) / 6;
-                    bool hasOnlyPracRole = (view.state.campaign.items[item2].OnlyPracRole >= 0 && view.state.campaign.items[item2].OnlyPracRole < 2032);
-                    int extraRows = hasOnlyPracRole ? 1 : 0;
-
-                    if (len22 + len32 + extraRows > 0)
-                    {
-                        render.drawRectangle(render.surfaces().screen, 110, 344, w2, 20 * (rows22 + rows32 + extraRows) + 5, 0, render.colColor(255), 50);
-                    }
-
-                    int i12 = 0;
-                    for (int i3 = 0; i3 <= 22; i3++)
-                    {
-                        if (p22[i3] == 1)
-                        {
-                            std::string buf2;
-                            if (i3 == 4)
-                            {
-                                switch (view.state.campaign.items[item2].ChangeMPType)
-                                {
-                                case 0: buf2 = "    陰"; break;
-                                case 1: buf2 = "    陽"; break;
-                                case 2: buf2 = "  調和"; break;
-                                }
-                            }
-                            else
-                            {
-                                buf2 = std::format("{:6d}", (view.state.campaign.items[item2].*ItemEffects[i3].item));
-                            }
-                            uint32_t c1, c2;
-                            if (i3 == 0 || i3 == 5)
-                            {
-                                c1 = render.colColor(0x10);
-                                c2 = render.colColor(0x13);
-                            }
-                            else
-                            {
-                                c1 = render.colColor(0x64);
-                                c2 = render.colColor(0x66);
-                            }
-                            render.drawShadowText(words22[i3], 117 + (i12 % 6) * 95, i12 / 6 * 20 + 346, render.colColor(0x5), render.colColor(0x7));
-                            render.drawShadowText(buf2, 137 + (i12 % 6) * 95, i12 / 6 * 20 + 346, c1, c2);
-                            i12++;
-                        }
-                    }
-
-                    i12 = 0;
-                    for (int i3 = 0; i3 <= 12; i3++)
-                    {
-                        if (p32[i3] == 1)
-                        {
-                            std::string buf2;
-                            if (i3 == 0)
-                            {
-                                switch (view.state.campaign.items[item2].NeedMPType)
-                                {
-                                case 0: buf2 = "    陰"; break;
-                                case 1: buf2 = "    陽"; break;
-                                case 2: buf2 = "  調和"; break;
-                                }
-                            }
-                            else
-                            {
-                                buf2 = std::format("{:6d}", view.state.campaign.items[item2].Data[69 + i3]);
-                            }
-                            uint32_t c1, c2;
-                            if (i3 == 1)
-                            {
-                                c1 = render.colColor(0x10);
-                                c2 = render.colColor(0x13);
-                            }
-                            else
-                            {
-                                c1 = render.colColor(0x64);
-                                c2 = render.colColor(0x66);
-                            }
-                            render.drawShadowText(words32[i3], 117 + (i12 % 6) * 95, (rows22 + i12 / 6) * 20 + 346, render.colColor(0x50), render.colColor(0x4E));
-                            render.drawShadowText(buf2, 137 + (i12 % 6) * 95, (rows22 + i12 / 6) * 20 + 346, c1, c2);
-                            i12++;
-                        }
-                    }
-
-                    if (hasOnlyPracRole)
-                    {
-                        std::string roleName = roleDisplayName(view, view.state.campaign.items[item2].OnlyPracRole);
-                        int onlyRoleY = (rows22 + rows32) * 20 + 346;
-                        render.drawShadowText("僅限修煉", 117, onlyRoleY, render.colColor(0x50), render.colColor(0x4E));
-                        render.drawShadowText(roleName, 207, onlyRoleY, render.colColor(0x64), render.colColor(0x66));
-                    }
-
-                    // 如果可修炼出武功，显示武功名、10级威力、攻击范围
-                    if (view.state.campaign.items[item2].Magic > 0 && view.state.campaign.items[item2].Magic < 999)
-                    {
-                        int mnum = view.state.campaign.items[item2].Magic;
-                        std::string magicName = cp950toutf8(view.state.campaign.magics[mnum].Name, sizeof(view.state.campaign.magics[mnum].Name));
-                        int atk10 = view.state.campaign.magics[mnum].Attack[9];
-                        int areaType = view.state.campaign.magics[mnum].AttAreaType;
-                        std::string areaStr;
-                        switch (areaType)
-                        {
-                        case 0: areaStr = "點"; break;
-                        case 1: areaStr = "線"; break;
-                        case 2: areaStr = "十"; break;
-                        case 3: areaStr = "面"; break;
-                        default: areaStr = std::format("{}", areaType); break;
-                        }
-                        int magicY = (rows22 + rows32 + extraRows) * 20 + 346 + 5;
-                        render.drawRectangle(render.surfaces().screen, 110, magicY, w2, 25, 0, render.colColor(255), 50);
-                        render.drawShadowText("修炼", 117, magicY + 3, render.colColor(0x50), render.colColor(0x4E));
-                        render.drawShadowText(magicName, 157, magicY + 3, render.colColor(0x21), render.colColor(0x23));
-                        render.drawShadowText("威力", 317, magicY + 3, render.colColor(0x5), render.colColor(0x7));
-                        render.drawShadowText(std::format("{}", atk10), 357, magicY + 3, render.colColor(0x64), render.colColor(0x66));
-                        render.drawShadowText("經驗", 397, magicY + 3, render.colColor(0x5), render.colColor(0x7));
-                        render.drawShadowText(std::format("{}", view.state.campaign.items[item2].NeedExp), 437, magicY + 3, render.colColor(0x64), render.colColor(0x66));
-                        render.drawShadowText("範圍", 477, magicY + 3, render.colColor(0x5), render.colColor(0x7));
-                        render.drawShadowText(areaStr, 517, magicY + 3, render.colColor(0x64), render.colColor(0x66));
-                    }
-                }
-
-                drawItemFrame(x, y);
-            };
-            auto showMenuItemLayer = render.layer(showMenuItem);
-            render.requestFrame();
-
-            auto runItemMenu = [&]() -> UiTask<int>
-            {
-                while (auto action = co_await input.nextAction())
-                {
-                    switch (action->kind)
-                    {
-                    case UiActionKind::Navigate:
-                    case UiActionKind::PageSelection:
-
-                        if (action->kind == UiActionKind::Navigate && action->dy > 0)
-                        {
-                            y++;
-                            if (y < 0)
-                            {
-                                y = 0;
-                            }
-                            if (y >= row)
-                            {
-                                if (inventorySlotAt(atlu + col * row) >= 0)
-                                {
-                                    atlu += col;
-                                }
-                                y = row - 1;
-                            }
-                            render.requestFrame();
-                        }
-                        if (action->kind == UiActionKind::Navigate && action->dy < 0)
-                        {
-                            y--;
-                            if (y < 0)
-                            {
-                                y = 0;
-                                if (atlu > 0)
-                                {
-                                    atlu -= col;
-                                }
-                            }
-                            render.requestFrame();
-                        }
-                        if (action->kind == UiActionKind::PageSelection && action->dy > 0)
-                        {
-                            atlu = std::min(atlu + col * row, std::max(0, ((iamount - 1) / col - row + 1) * col));
-                            if (y < 0)
-                            {
-                                y = 0;
-                            }
-                            if (inventorySlotAt(atlu + col * row) < 0 && iamount > col * row)
-                            {
-                                y = y - (iamount - atlu) / col - 1 + row;
-                                atlu = (iamount / col - row + 1) * col;
-                                if (y >= row)
-                                {
-                                    y = row - 1;
-                                }
-                            }
-                            render.requestFrame();
-                        }
-                        if (action->kind == UiActionKind::PageSelection && action->dy < 0)
-                        {
-                            atlu -= col * row;
-                            if (atlu < 0)
-                            {
-                                y += atlu / col;
-                                atlu = 0;
-                                if (y < 0)
-                                {
-                                    y = 0;
-                                }
-                            }
-                            render.requestFrame();
-                        }
-                        if (action->kind == UiActionKind::Navigate && action->dx > 0)
-                        {
-                            x++;
-                            if (x >= col)
-                            {
-                                x = 0;
-                            }
-                            render.requestFrame();
-                        }
-                        if (action->kind == UiActionKind::Navigate && action->dx < 0)
-                        {
-                            x--;
-                            if (x < 0)
-                            {
-                                x = col - 1;
-                            }
-                            render.requestFrame();
-                        }
-                        break;
-
-                    case UiActionKind::Cancel: co_return -1;
-                    case UiActionKind::Confirm:
-                    {
-                        if (action->fromPointer())
-                        {
-                            if (preferences.cellPhone != 0 && !preferences.touchWalk) break;
-                            if (action->x < 110 || action->x >= 110 + w || action->y <= 90 || action->y >= 308) break;
-                        }
-                        const int slot = inventorySlotAt(y * col + x + atlu);
-                        co_return slot >= 0 ? view.state.campaign.inventory[slot].Number : -1;
-                    }
-                    case UiActionKind::PointerMove:
-                        if (preferences.cellPhone != 0 && !preferences.touchWalk) break;
-                        if (action->x >= 110 && action->x < 110 + w && action->y > 90 && action->y < 308)
-                        {
-                            const int nextX = std::clamp((int(action->x) - 115) / 42, 0, col - 1);
-                            const int nextY = std::clamp((int(action->y) - 95) / 42, 0, row - 1);
-                            if (x != nextX || y != nextY) { x = nextX; y = nextY; render.requestFrame(); }
-                        }
-                        break;
-                    default: break;
-                    }
-                }
-                co_return -1;
-            };
-
-            const int selected = co_await runItemMenu();
-            if (selected >= 0) co_return selected;
+                if (action->kind == UiActionKind::PageSelection)
+                    next = std::clamp(selected + action->dy * columns * rows, 0, amount - 1);
+                if (next == selected) continue;
+                selected = next;
+                first = std::clamp(first, std::max(0, selected / columns - rows + 1) * columns, selected / columns * columns);
+                render.requestFrame();
+            }
         }
 
-        if (view.state.control.location == 2)
-        {
-            break;
-        }
-        showMenu(2);
+        if (view.state.control.location == 2) break;
     }
     co_return -1;
 }
 
-void GuiMenus::drawItemFrame(int x, int y)
+void GuiMenus::drawItemDetails(int id, int x, int y, int width)
 {
-    render.drawRectangle(render.surfaces().screen, 116 + x * 42, 96 + y * 42, 39, 39, 0, render.colColor(255), 0);
+    const auto& item = view.state.campaign.items[id];
+    constexpr const char* requirements[]{"內力門路", "內力", "攻擊", "輕功", "用毒", "醫療", "解毒",
+        "拳掌", "御劍", "耍刀", "特殊", "暗器", "資質"};
+    struct Field { const char* key; std::string value; Uint32 color; };
+    std::vector<Field> modifiers, required;
+    for (const auto& effect : ItemEffects)
+    {
+        if (!effect.item) continue;
+        const int value = item.*effect.item;
+        if (effect.kind == ItemEffectKind::MPType)
+        {
+            if (value == 2) modifiers.push_back({effect.label, "調和", ui::balanced});
+        }
+        else if (value) modifiers.push_back({effect.label, std::format("{:+d}", value), itemEffectColor(effect, value)});
+    }
+    if ((item.NeedMPType == 0 || item.NeedMPType == 1) && item.ItemType != 3)
+        required.push_back({requirements[0], item.NeedMPType ? "陽" : "陰", ui::energy(item.NeedMPType)});
+    for (int i = 1; i < int(std::size(requirements)); ++i)
+        if (item.Data[69 + i]) required.push_back({requirements[i], std::to_string(item.Data[69 + i]), ui::technique});
+
+    const bool restricted = item.OnlyPracRole >= 0 && item.OnlyPracRole < 2032;
+    const bool practice = item.Magic > 0 && item.Magic < 999;
+    // Leave space for the full effect name, including current vs maximum HP/MP.
+    constexpr int columns = 4;
+    const auto rows = [](int count) { return (count + columns - 1) / columns; };
+    const int lines = rows(int(modifiers.size())) + rows(int(required.size())) + restricted + practice;
+    if (!lines) return;
+    const int step = std::min(22, (render.screenHeight() - y - 25) / lines);
+    render.panel({x, y, width, step * lines + 18});
+    y += 9;
+    const int cell = (width - 84) / columns;
+    auto row = [&](const char* title, const std::vector<Field>& data) {
+        if (data.empty()) return;
+        render.label(title, {x + 16, y, 48, step}, ui::bronze, 16);
+        for (int i = 0; i < int(data.size()); ++i)
+        {
+            const int left = x + 67 + i % columns * cell, top = y + i / columns * step;
+            const auto& [key, value, color] = data[i];
+            const int labelWidth = std::min(75, drawLength(key) * 8);
+            render.label(key, {left, top, labelWidth, step}, ui::paper, 15);
+            render.label(value, {left + labelWidth + 6, top, cell - labelWidth - 16, step}, color, 16);
+        }
+        y += rows(int(data.size())) * step;
+    };
+    row("效果", modifiers);
+    row("需求", required);
+    if (restricted)
+    {
+        render.label("僅限修煉", {x + 16, y, 78, step}, ui::bronze, 16);
+        render.label(roleDisplayName(view, item.OnlyPracRole), {x + 102, y, width - 120, step}, ui::light);
+        y += step;
+    }
+    if (practice)
+    {
+        const auto& move = view.state.campaign.magics[item.Magic];
+        render.label("修煉", {x + 16, y, 48, step}, ui::bronze, 16);
+        render.label(cp950toutf8(move.Name, sizeof(move.Name)), {x + 67, y, 156, step}, ui::technique, 17);
+        render.label(std::format("威力  {}     經驗  {}     範圍  {}", move.Attack[9], item.NeedExp, areaLabel(move.AttAreaType)),
+                     {x + 225, y, width - 243, step}, ui::ivory, 16, ui::Align::Right);
+    }
 }
 
 UiTask<void> GuiMenus::menuLeave()
@@ -967,7 +705,7 @@ UiTask<void> GuiMenus::menuLeave()
     std::string str = mods::active(view).partySelectionPrompt();
     auto promptLayer = render.layer([&]
         {
-            render.drawTextWithRectNoUpdate(str, 80, 30, 132, render.colColor(0x21), render.colColor(0x23));
+            render.caption(str, 80, 30, 132);
         });
     int menu = co_await selectOneTeamMember(80, 65, "%3d", 15, 0);
     if (menu >= 0)
@@ -1016,7 +754,7 @@ UiTask<void> GuiMenus::quitConfirm()
             render.drawRectangleWithoutFrame(render.surfaces().screen, 0, 0, render.screenWidth(), render.screenHeight(), 0, 50);
         });
     std::string menuStr[2] = { "取消", "確認" };
-    if (co_await commonMenu(preferences.centerX * 2 - 50, 2, 45, menuStr) == 1)
+    if (co_await commonMenu(preferences.centerX - 48, preferences.centerY - 37, 96, menuStr) == 1)
     {
         requestQuit();
     }
@@ -1102,14 +840,11 @@ UiTask<void> GuiMenus::menuGrowthSettings(const SDL_Rect& parent)
         "各項取平均，符合條件的能力 +1。",
         "生命與能力最高，三維、內力擇一。"
     };
-    const uint32_t disabledColor = SDL_MapSurfaceRGB(render.surfaces().screen, 110, 110, 110);
-    const uint32_t descriptionColor = SDL_MapSurfaceRGB(render.surfaces().screen, 195, 195, 185);
-    const uint32_t shadowColor = SDL_MapSurfaceRGB(render.surfaces().screen, 0, 0, 0);
     SDL_Rect targets[7];
     for (int i = 0; i < 4; ++i) targets[i] = { x + 8, y + 52 + i * rowHeight, width - 16, rowHeight - 2 };
     targets[4] = { x + 8, y + priorityY + 24, width - 16, 28 };
     targets[5] = { x + 8, y + priorityY + 56, width - 16, 28 };
-    targets[6] = { x + 8, y + height - 31, 88, 25 };
+    targets[6] = { x + 8, y + height - 36, 88, 25 };
     int selected = static_cast<int>(getGrowthMode(view));
     auto enabled = [&](int index)
     {
@@ -1117,36 +852,35 @@ UiTask<void> GuiMenus::menuGrowthSettings(const SDL_Rect& parent)
     };
     auto draw = [&]()
     {
-        render.drawRectangle(render.surfaces().screen, x, y, width - 1, height - 1, 0, render.colColor(0xFF), 75);
-        render.drawShadowText("升級成長", x + 12, y + 4, render.colColor(0x64), render.colColor(0x66));
-        render.drawShadowText("戰鬥隨機不變", x + 12, y + 27, descriptionColor, shadowColor);
+        using enum ui::Align;
+        render.panel(panel);
+        render.label("升級成長", {x + 18, y + 11, 120, 30}, ui::light, 21);
+        render.label("戰鬥隨機不變", {x + width - 144, y + 11, 126, 30}, ui::muted, 15, Right);
+        render.fill({x + 17, y + 45, width - 34, 1}, ui::rule, 46);
         for (int i = 0; i < 7; ++i)
         {
             const auto& rect = targets[i];
-            bool active = i < 4 ? i == static_cast<int>(getGrowthMode(view)) :
-                i < 6 ? i - 4 == static_cast<int>(getGrowthMaxPriority(view)) : false;
-            uint32_t frame = !enabled(i) ? disabledColor : render.colColor(i == selected ? 0x64 : 0x07);
-            if (i == selected || i >= 4)
-                render.drawRectangle(render.surfaces().screen, rect.x, rect.y, rect.w - 1, rect.h - 1, 0, frame, 55);
-            uint32_t text = !enabled(i) ? disabledColor : render.colColor(active || i == selected ? 0x64 : 0x05);
+            const bool active = i < 4 ? i == static_cast<int>(getGrowthMode(view)) :
+                i < 6 && i - 4 == static_cast<int>(getGrowthMaxPriority(view));
+            const Uint32 color = !enabled(i) ? 0xa49990 : i == selected ? ui::light : ui::ivory;
+            if (i == selected) render.panel(rect, ui::Panel::Focus);
+            if (active && enabled(i))
+                render.fill({rect.x + 9, rect.y + 8, 3, 11}, ui::bronze);
             if (i < 4)
             {
-                render.drawShadowText(active ? "[x]" : "[ ]", rect.x + 4, rect.y, text, render.colColor(0x07));
-                render.drawShadowText(names[i], rect.x + 42, rect.y, text, render.colColor(0x07));
-                if (active) render.drawShadowText("使用中", rect.x + rect.w - 64, rect.y, text, render.colColor(0x07));
-                render.drawShadowText(descriptions[i], rect.x + 4, rect.y + 21, descriptionColor, shadowColor);
+                render.label(names[i], {rect.x + 18, rect.y, 142, 24}, color, 18);
+                if (active) render.label("使用中", {rect.x + rect.w - 86, rect.y, 76, 24}, ui::recovery, 15, Right);
+                render.label(descriptions[i], {rect.x + 18, rect.y + 23, rect.w - 30, 21}, ui::muted, 15);
             }
             else if (i < 6)
-            {
-                render.drawShadowText(active ? "[x]" : "[ ]", rect.x + 4, rect.y + 3, text, shadowColor);
-                render.drawShadowText(i == 4 ? "三維高、內力低" : "內力高、三維低", rect.x + 42, rect.y + 3, text, shadowColor);
-            }
-            else render.drawShadowText("< 返回", rect.x + 8, rect.y + 2, text, render.colColor(0x07));
+                render.label(i == 4 ? "三維高、內力低" : "內力高、三維低",
+                             {rect.x + 18, rect.y, rect.w - 36, rect.h}, color, 17);
+            else render.label("返回", rect, color, 17, Center);
         }
-        render.drawShadowText("最大檔取捨", x + 12, y + priorityY, render.colColor(0x05), render.colColor(0x07));
-        render.drawShadowText("僅最大檔生效", x + width - 132, y + priorityY, descriptionColor, shadowColor);
-        render.drawShadowText("選擇即保存", x + width - 112, y + height - 29, descriptionColor, shadowColor);
-
+        render.fill({x + 17, y + priorityY - 6, width - 34, 1}, ui::rule, 46);
+        render.label("最大檔取捨", {x + 18, y + priorityY, 138, 23}, ui::bronze, 17);
+        render.label("僅最大檔生效", {x + width - 140, y + priorityY, 122, 23}, ui::muted, 15, Right);
+        render.label("選擇即保存", {x + width - 132, y + height - 36, 114, 25}, ui::muted, 15, Right);
     };
     auto growthLayer = render.layer(draw);
     auto hit = [&](float px, float py)
@@ -1215,11 +949,10 @@ UiTask<void> GuiMenus::menuGrowthSettings(const SDL_Rect& parent)
 
 UiTask<void> GuiMenus::menuSettings()
 {
-    constexpr int settingsMenuX = 133;
-    constexpr int settingsMenuY = 30;
-    constexpr int settingsMenuW = 260;
     constexpr int settingsMenuMax = 16;
-    constexpr int settingsMenuH = settingsMenuMax * 22 + 29;
+    constexpr ui::List layout{112, 27, 280, settingsMenuMax + 1, 22, 11};
+    const SDL_Rect settings = layout.bounds();
+    const int right = settings.x + settings.w - 16;
 
     auto clampSetting = [](int value, int minValue, int maxValue)
     {
@@ -1246,7 +979,7 @@ UiTask<void> GuiMenus::menuSettings()
 
     auto formatNumericState = [](int value)
     {
-        return std::format("<{:3}>", value);
+        return std::to_string(value);
     };
 
     auto adjustNumericSetting = [&](int menu, int delta)
@@ -1287,11 +1020,13 @@ UiTask<void> GuiMenus::menuSettings()
 
     auto showSettingsMenu = [&](int menu)
     {
-        render.drawRectangle(render.surfaces().screen, settingsMenuX, settingsMenuY, settingsMenuW, settingsMenuMax * 22 + 28, 0, render.colColor(0xFF), 50);
+        render.panel(settings);
 
         const std::string labels[17] = {
             "地圖延時", "場景延時", "戰鬥延時", "音樂音量", "音效音量", "經驗倍率",
-            "簡繁體", "全屏", "半即時", "觸摸行走", "戰鬥顯示血條", hasConfigurableGrowth(view) ? "升級成長" : "升級屬性固定", "顯示場景名", "WMP四向圖", "擴展地面", "畫面風格", "返回"
+            "簡繁體", "全屏", "半即時", "觸摸行走", "戰鬥顯示血條",
+            hasConfigurableGrowth(view) ? "升級成長" : "升級屬性固定",
+            "顯示場景名", "WMP 四向圖", "擴展地面", "畫面風格", "返回"
         };
         const std::string states[16] = {
             formatNumericState(preferences.walkSpeed),
@@ -1300,7 +1035,7 @@ UiTask<void> GuiMenus::menuSettings()
             formatNumericState(preferences.volume),
             formatNumericState(preferences.soundVolume),
             formatNumericState((int)std::lround(view.state.campaign.expRate)),
-            preferences.simple ? "简體" : "繁體",
+            preferences.simple ? "簡體" : "繁體",
             preferences.fullscreen ? "打開" : "關閉",
             view.state.campaign.semiRealTime ? "打開" : "關閉",
             preferences.touchWalk ? "打開" : "關閉",
@@ -1311,23 +1046,26 @@ UiTask<void> GuiMenus::menuSettings()
             preferences.expandGround ? "打開" : "關閉",
             preferences.smooth == 0 ? "銳利" : "平滑"
         };
-        const int stateRight = settingsMenuX + settingsMenuW - 10;
-
-        for (int row = 0; row <= settingsMenuMax; row++)
+        for (int i = 0; i <= settingsMenuMax; ++i)
         {
-            uint32_t col1 = (row == menu) ? render.colColor(0x64) : render.colColor(0x05);
-            uint32_t col2 = (row == menu) ? render.colColor(0x66) : render.colColor(0x07);
-            int y = settingsMenuY + 2 + 22 * row;
-            render.drawShadowText(labels[row], settingsMenuX + 3, y, col1, col2);
-            if (row < settingsMenuMax)
+            const auto row = layout.row(i);
+            if (i == menu) render.panel(row, ui::Panel::Focus);
+            const auto color = i == menu ? ui::light : ui::paper;
+            render.label(labels[i], {row.x + 12, row.y, 134, row.h}, color, 17);
+            if (i == settingsMenuMax) continue;
+            if (isNumericSetting(i))
             {
-                const bool submenu = row == 11 && hasConfigurableGrowth(view);
-                int stateX = stateRight - drawLength(states[row]) * 10 - (submenu ? 16 : 0);
-                render.drawShadowText(states[row], stateX, y, col1, col2);
-                if (submenu) render.drawShadowText(">", stateRight - 10, y, col1, col2);
+                render.label("<", {right - 86, row.y, 23, row.h}, ui::bronze, 17, ui::Align::Center);
+                render.label(states[i], {right - 63, row.y, 40, row.h}, ui::technique, 18, ui::Align::Center);
+                render.label(">", {right - 23, row.y, 23, row.h}, ui::bronze, 17, ui::Align::Center);
+            }
+            else
+            {
+                const bool submenu = i == 11 && hasConfigurableGrowth(view);
+                render.label(states[i] + (submenu ? "  >" : ""), {right - 103, row.y, 103, row.h},
+                             states[i] == "關閉" ? ui::muted : states[i] == "打開" ? ui::recovery : ui::technique, 17, ui::Align::Right);
             }
         }
-
     };
 
     int i = 0;
@@ -1350,23 +1088,19 @@ UiTask<void> GuiMenus::menuSettings()
         case UiActionKind::Cancel: i = -1; break;
         case UiActionKind::Confirm:
             if (!action->fromPointer()) { activate = true; break; }
-            if (action->x <= settingsMenuX || action->x >= settingsMenuX + settingsMenuW || action->y <= settingsMenuY || action->y >= settingsMenuY + settingsMenuH) continue;
-            i = std::clamp((int(action->y) - settingsMenuY - 2) / 22, 0, settingsMenuMax);
+            if (layout.hit(action->x, action->y) < 0) continue;
+            i = layout.hit(action->x, action->y);
             render.requestFrame();
             if (isNumericSetting(i))
             {
-                const int stateX = settingsMenuX + settingsMenuW - 60;
-                if (action->x >= stateX && action->x < stateX + 10) adjustNumericSetting(i, -1);
-                else if (action->x >= stateX + 40 && action->x < stateX + 50) adjustNumericSetting(i, 1);
+                if (action->x >= right - 86 && action->x < right - 63) adjustNumericSetting(i, -1);
+                else if (action->x >= right - 23 && action->x < right) adjustNumericSetting(i, 1);
             }
             else activate = true;
             break;
         case UiActionKind::PointerMove:
-            if (action->x >= settingsMenuX && action->x < settingsMenuX + settingsMenuW && action->y > settingsMenuY && action->y < settingsMenuY + settingsMenuH)
-            {
-                int next = std::clamp((int(action->y) - settingsMenuY - 2) / 22, 0, settingsMenuMax);
-                if (next != i) { i = next; render.requestFrame(); }
-            }
+            if (const int next = layout.hit(action->x, action->y); next >= 0 && next != i)
+            { i = next; render.requestFrame(); }
             continue;
         default: continue;
         }
@@ -1415,8 +1149,7 @@ UiTask<void> GuiMenus::menuSettings()
         case 11:
             if (hasConfigurableGrowth(view))
             {
-                const SDL_Rect parent = { settingsMenuX, settingsMenuY, settingsMenuW, settingsMenuH };
-                co_await menuGrowthSettings(parent);
+                co_await menuGrowthSettings(settings);
             }
             else
             {
@@ -1495,43 +1228,52 @@ UiTask<void> GuiMenus::menuStatus()
     }
     else
     {
-        std::string str = "查看隊員狀態";
-        std::string menuStr[6];
-        int amount = 0;
-        for (int i = 0; i < 6; i++)
-        {
-            if (view.state.campaign.teamList[i] >= 0)
+        std::vector<int> party;
+        for (int id : view.state.campaign.teamList)
+            if (id >= 0) party.push_back(id);
+        if (party.empty()) co_return;
+        int selected = 0;
+        const int count = int(party.size());
+        const int tab = std::min(116, 552 / count);
+        const int left = preferences.centerX - count * tab / 2;
+        const auto hit = [&](float x, float y) {
+            return count > 1 && y >= 9 && y < 42 && x >= left && x < left + count * tab ?
+                (int(x) - left) / tab : -1;
+        };
+        auto sheet = render.layer([&] {
+            const int y = count > 1 ? 50 : 39;
+            showStatus(party[selected], 40, y);
+            if (count < 2) return;
+            render.panel({left - 6, 9, count * tab + 12, 33}, ui::Panel::Caption);
+            for (int i = 0; i < count; ++i)
             {
-                menuStr[i] = roleDisplayName(view, view.state.campaign.teamList[i]);
-                amount++;
+                SDL_Rect cell{left + i * tab, 11, tab, 29};
+                if (selected == i) render.panel(cell, ui::Panel::Focus);
+                render.label(roleDisplayName(view, party[i]), cell, selected == i ? ui::light : ui::paper, 18, ui::Align::Center);
             }
+        });
+        while (auto action = co_await input.nextAction())
+        {
+            if (action->kind == UiActionKind::Cancel) break;
+            const int index = hit(action->x, action->y);
+            if (action->kind == UiActionKind::Confirm && (!action->fromPointer() || index < 0)) break;
+            if (action->kind == UiActionKind::Navigate)
+                selected = (selected + action->dx + action->dy + count) % count;
+            else if ((action->kind == UiActionKind::PointerMove || action->kind == UiActionKind::Confirm) &&
+                     index >= 0 && index != selected) selected = index;
+            else continue;
+            render.requestFrame();
         }
-        auto promptLayer = render.layer([&]
-            {
-                render.drawTextWithRectNoUpdate(str, 10, 30, 132, render.colColor(0x21), render.colColor(0x23));
-            });
-        co_await commonMenu(10, 65, 85, std::span{menuStr}.first(static_cast<size_t>(amount)), 0, [this](int selected) { showStatusByTeam(selected); });
     }
 
     render.requestFrame();
     co_return;
 }
 
-void GuiMenus::showStatusByTeam(int tnum)
-{
-    if (tnum < 0 || tnum >= 6)
-    {
-        return;
-    }
-    if (view.state.campaign.teamList[tnum] >= 0)
-    {
-        showStatus(view.state.campaign.teamList[tnum]);
-    }
-}
 
 void GuiMenus::showStatus(int rnum)
 {
-    showStatus(rnum, 97, 65);
+    showStatus(rnum, 40, 34);
 }
 
 void GuiMenus::showStatus(int rnum, int x, int y)
@@ -1567,252 +1309,119 @@ void GuiMenus::showStatus(int rnum, const TRole& role, int x, int y)
     strs[21] = "中毒";
 
     mods::active(view).customizeStatusLabels(strs);
+    using enum ui::Align;
+    constexpr int width = 720;
+    render.panel({x, y, width, 372});
+    auto text = [&](const std::string& value, int left, int top, int w, Uint32 color = ui::ivory,
+                    ui::Align align = ui::Align::Left, int size = 18, int height = 21) {
+        render.label(value, {x + left, y + top, w, height}, color, size, align);
+    };
+    auto number = [&](int value, int right, int top, Uint32 color = ui::ivory) {
+        text(std::to_string(value), right - 70, top, 70, color, Right, 19);
+    };
+    for (int col : {221, 414}) render.fill({x + col, y + 19, 1, 273}, ui::rule, 42);
+    render.rolePortrait(rnum, role, {x + 54, y + 15, 114, 114});
+    text(roleDisplayName(view, rnum, role), 15, 132, 192, ui::light, Center, 23, 26);
+    for (int i = 0; i < 6; ++i) text(strs[i], 24, 162 + i * 22, 60, ui::bronze);
+    number(role.Level, 198, 162, ui::light);
+    drawVitals(role, {x + 82, y + 184, 116, 22});
+    number(uint16_t(role.Exp), 198, 250, ui::light);
+    const int next = nextLevelExperience(view, role);
+    text(next >= 0 ? std::to_string(next) : "—", 82, 272, 116, ui::ivory, Right, 19);
 
-
-    render.drawRectangle(render.surfaces().screen, x, y, 545, 315, 0, render.colColor(255), 50);
-
-    render.drawRolePortrait(rnum, role, x + 60, y + 80);
-    std::string recordName = roleDisplayName(view, rnum, role);
-    render.drawShadowText(recordName, x + 88 - drawLength(recordName) * 5, y + 85, render.colColor(0x66), render.colColor(0x63));
-
-    for (int i = 0; i <= 5; i++)
+    const int stats[]{role.Attack, role.Defence, role.Speed, role.Medicine, role.UsePoi, role.MedPoi,
+                role.Fist, role.Sword, role.Knife, role.Unusual, role.HidWeapon};
+    int bonus[std::size(stats)]{};
+    for (int equipment : role.Equip)
     {
-        render.drawShadowText(strs[i], x + 10, y + 110 + 21 * i, render.colColor(0x21), render.colColor(0x23));
+        if (equipment < 0) continue;
+        const auto& item = view.state.campaign.items[equipment];
+        bonus[0] += item.AddAttack;
+        bonus[1] += item.AddDefence;
+        bonus[2] += item.AddSpeed;
     }
-    for (int i = 6; i <= 16; i++)
+    for (int i = 0; i < 11; ++i)
     {
-        render.drawShadowText(strs[i], x + 170, y + 5 + 21 * (i - 6), render.colColor(0x64), render.colColor(0x66));
-    }
-    render.drawShadowText(strs[19], x + 335, y + 5, render.colColor(0x21), render.colColor(0x23));
-
-    int addatk = 0, adddef = 0, addspeed = 0;
-    if (role.Equip[0] >= 0)
-    {
-        addatk += view.state.campaign.items[role.Equip[0]].AddAttack;
-        adddef += view.state.campaign.items[role.Equip[0]].AddDefence;
-        addspeed += view.state.campaign.items[role.Equip[0]].AddSpeed;
-    }
-    if (role.Equip[1] >= 0)
-    {
-        addatk += view.state.campaign.items[role.Equip[1]].AddAttack;
-        adddef += view.state.campaign.items[role.Equip[1]].AddDefence;
-        addspeed += view.state.campaign.items[role.Equip[1]].AddSpeed;
-    }
-
-    std::string buf;
-    // 右列属性值
-    buf = std::format("{:4d}", role.Attack + addatk);
-    render.drawEngShadowText(buf, x + 260, y + 5 + 21 * 0, render.colColor(0x5), render.colColor(0x7));
-    buf = std::format("{:4d}", role.Defence + adddef);
-    render.drawEngShadowText(buf, x + 260, y + 5 + 21 * 1, render.colColor(0x5), render.colColor(0x7));
-    buf = std::format("{:4d}", role.Speed + addspeed);
-    render.drawEngShadowText(buf, x + 260, y + 5 + 21 * 2, render.colColor(0x5), render.colColor(0x7));
-    // 医疗~暗器
-    int16_t TRole::*pdata[] = { &TRole::Attack, &TRole::Defence, &TRole::Speed, &TRole::Medicine, &TRole::UsePoi, &TRole::MedPoi, &TRole::Fist, &TRole::Sword, &TRole::Knife, &TRole::Unusual, &TRole::HidWeapon };
-    for (int i = 0; i < 11; i++)
-    {
-        if (i < 3)
-        {
-            continue;    // 攻防轻功已画
-        }
-        buf = std::format("{:4d}", role.*pdata[i]);
-        render.drawEngShadowText(buf, x + 260, y + 5 + 21 * i, render.colColor(0x5), render.colColor(0x7));
+        text(strs[6 + i], 242, 13 + i * 20, 100, ui::paper);
+        number(stats[i] + bonus[i], 393, 13 + i * 20, bonus[i] > 0 ? ui::equipment : ui::change(bonus[i]));
     }
 
-    // 左列属性值
-    buf = std::format("{:4d}", role.Level);
-    render.drawEngShadowText(buf, x + 90, y + 110, render.colColor(0x5), render.colColor(0x7));
+    text(strs[19], 435, 13, 122, ui::bronze, Left, 19);
+    text("等級", 558, 13, 36, ui::muted, Right, 15);
+    text("威力", 604, 13, 42, ui::muted, Right, 15);
+    text("範圍", 656, 13, 41, ui::muted, Right, 15);
+    bool learned = false;
+    for (int i = 0; i < 10; ++i)
+    {
+        const int id = role.Magic[i];
+        if (id <= 0 || id >= 999) continue;
+        learned = true;
+        const auto& move = view.state.campaign.magics[id];
+        const int level = std::clamp(role.MagLevel[i] / 100, 0, 9);
+        const int line = 33 + i * 20;
+        text(cp950toutf8(move.Name, sizeof(move.Name)), 435, line, 124, ui::technique);
+        number(level + 1, 594, line, ui::light);
+        number(move.Attack[level], 646, line);
+        text(areaLabel(move.AttAreaType), 660, line, 34, ui::paper, Right, 16);
+    }
+    if (!learned) text("尚未習得", 435, 41, 240, ui::muted, Left, 16);
 
-    // 生命 - 受伤程度影响CurrentHP颜色
-    uint32_t color1, color2;
-    if (role.Hurt >= 67)
+    render.fill({x + 242, y + 237, 151, 1}, ui::rule, 36);
+    render.fill({x + 435, y + 237, 262, 1}, ui::rule, 36);
+    text(strs[17], 242, 242, 151, ui::bronze);
+    text(strs[18], 435, 242, 140, ui::bronze);
+    for (int i = 0; i < 2; ++i)
     {
-        color1 = render.colColor(0x14);
-        color2 = render.colColor(0x16);
+        if (role.Equip[i] < 0) continue;
+        const auto& item = view.state.campaign.items[role.Equip[i]];
+        text(cp950toutf8(item.Name, sizeof(item.Name)), 242, 263 + i * 19, 151, ui::equipment, Left, 17);
     }
-    else if (role.Hurt >= 34)
-    {
-        color1 = render.colColor(0xE);
-        color2 = render.colColor(0x10);
-    }
-    else
-    {
-        color1 = render.colColor(0x7);
-        color2 = render.colColor(0x5);
-    }
-    buf = std::format("{:4d}", role.CurrentHP);
-    render.drawEngShadowText(buf, x + 60, y + 131, color1, color2);
-    render.drawEngShadowText("/", x + 100, y + 131, render.colColor(0x64), render.colColor(0x66));
-    // MaxHP - 中毒程度影响颜色
-    if (role.Poison >= 67)
-    {
-        color1 = render.colColor(0x35);
-        color2 = render.colColor(0x37);
-    }
-    else if (role.Poison >= 34)
-    {
-        color1 = render.colColor(0x30);
-        color2 = render.colColor(0x32);
-    }
-    else
-    {
-        color1 = render.colColor(0x21);
-        color2 = render.colColor(0x23);
-    }
-    buf = std::format("{:4d}", role.MaxHP);
-    render.drawEngShadowText(buf, x + 110, y + 131, color1, color2);
-
-    // 内力 - 依据内力性质使用颜色
-    if (role.MPType == 0)
-    {
-        color1 = render.colColor(0x50);
-        color2 = render.colColor(0x4E);
-    }
-    else if (role.MPType == 1)
-    {
-        color1 = render.colColor(0x5);
-        color2 = render.colColor(0x7);
-    }
-    else
-    {
-        color1 = render.colColor(0x64);
-        color2 = render.colColor(0x66);
-    }
-    buf = std::format("{:4d}/{:4d}", role.CurrentMP, role.MaxMP);
-    render.drawEngShadowText(buf, x + 60, y + 152, color1, color2);
-
-    // 体力/上限
-    buf = std::format("{:4d}/{:4d}", role.PhyPower, view.content.maxPhysicalPower);
-    render.drawEngShadowText(buf, x + 60, y + 173, render.colColor(0x5), render.colColor(0x7));
-
-    // 经验
-    buf = std::format("{:5d}", (uint16_t)role.Exp);
-    render.drawEngShadowText(buf, x + 100, y + 194, render.colColor(0x5), render.colColor(0x7));
-    // 升级所需经验
-    if (nextLevelExperience(view, role) >= 0)
-    {
-        buf = std::format("{:5d}", nextLevelExperience(view, role));
-    }
-    else
-    {
-        buf = "    -";
-    }
-    render.drawEngShadowText(buf, x + 100, y + 215, render.colColor(0x5), render.colColor(0x7));
-
-    // 武功列表
-    for (int i = 0; i < 10; i++)
-    {
-        if (role.Magic[i] > 0 && role.Magic[i] < 999)
-        {
-            int mnum = role.Magic[i];
-            int levelIdx = role.MagLevel[i] / 100;    // 0-based index
-            std::string mname = cp950toutf8(view.state.campaign.magics[mnum].Name, sizeof(view.state.campaign.magics[mnum].Name));
-            render.drawShadowText(mname, x + 335, y + 26 + 21 * i, render.colColor(0x5), render.colColor(0x7));
-            buf = std::format("{:2d}", levelIdx + 1);
-            render.drawEngShadowText(buf, x + 462, y + 26 + 21 * i, render.colColor(0x64), render.colColor(0x66));
-            int curPower = view.state.campaign.magics[mnum].Attack[levelIdx];
-            buf = std::format("{:4d}", curPower);
-            render.drawEngShadowText(buf, x + 482, y + 26 + 21 * i, render.colColor(0x5), render.colColor(0x7));
-            int areaType = view.state.campaign.magics[mnum].AttAreaType;
-            const char* areaStr = (areaType == 0) ? "點" : (areaType == 1) ? "線" :
-                (areaType == 2)                                            ? "十" :
-                (areaType == 3)                                            ? "面" :
-                                                                             "?";
-            render.drawShadowText(areaStr, x + 522, y + 26 + 21 * i, render.colColor(0x50), render.colColor(0x4E));
-        }
-    }
-
-    // 装备物品 / 修炼物品
-    render.drawShadowText(strs[17], x + 170, y + 240, render.colColor(0x21), render.colColor(0x23));
-    render.drawShadowText(strs[18], x + 335, y + 240, render.colColor(0x21), render.colColor(0x23));
-    if (role.Equip[0] >= 0)
-    {
-        render.drawBig5ShadowText(view.state.campaign.items[role.Equip[0]].Name, x + 180, y + 261, render.colColor(0x5), render.colColor(0x7));
-    }
-    if (role.Equip[1] >= 0)
-    {
-        render.drawBig5ShadowText(view.state.campaign.items[role.Equip[1]].Name, x + 180, y + 282, render.colColor(0x5), render.colColor(0x7));
-    }
-
-    // 修炼秘笈
+    if (role.Equip[0] < 0 && role.Equip[1] < 0)
+        text("未裝備", 242, 263, 151, ui::muted, Left, 16);
     if (role.PracticeBook >= 0)
     {
-        int mlevel = 1;
-        int magicnum = view.state.campaign.items[role.PracticeBook].Magic;
-        if (magicnum > 0)
-        {
-            for (int i = 0; i < 10; i++)
-            {
-                if (role.Magic[i] == magicnum)
-                {
-                    mlevel = role.MagLevel[i] / 100 + 1;
-                    break;
-                }
-            }
-        }
-        int needexp = mlevel * view.state.campaign.items[role.PracticeBook].NeedExp * (7 - role.Aptitude / 15);
-        render.drawBig5ShadowText(view.state.campaign.items[role.PracticeBook].Name, x + 345, y + 261, render.colColor(0x5), render.colColor(0x7));
-        if (mlevel == 10)
-        {
-            buf = std::format("{:5d}/=", (uint16_t)role.ExpForBook);
-        }
-        else
-        {
-            buf = std::format("{:5d}/{:5d}", (uint16_t)role.ExpForBook, needexp);
-        }
-        render.drawEngShadowText(buf, x + 352, y + 282, render.colColor(0x64), render.colColor(0x66));
+        const auto& book = view.state.campaign.items[role.PracticeBook];
+        int level = 1;
+        for (int i = 0; book.Magic > 0 && i < 10; ++i)
+            if (role.Magic[i] == book.Magic) { level = role.MagLevel[i] / 100 + 1; break; }
+        const int needed = level * book.NeedExp * (7 - role.Aptitude / 15);
+        text(cp950toutf8(book.Name, sizeof(book.Name)), 435, 263, 262, ui::technique);
+        const auto progress = level >= 10 ? std::format("已練滿    經驗 {}", role.ExpForBook)
+                                          : std::format("{} / {}", role.ExpForBook, needed);
+        text(progress, 435, 282, 262, level >= 10 ? ui::recovery : ui::light, Left, 17);
     }
+    else text("未修煉", 435, 263, 262, ui::muted, Left, 16);
 
-    // 隐藏属性右侧小框
+    // Keep Dragon's extra attributes together below the three main columns.
+    render.fill({x + 22, y + 309, width - 44, 1}, ui::rule, 53);
+    const char* sex = role.Sexual == 1 ? "女" : role.Sexual == 2 ? "太監" : "男";
+    const std::string names[]{"序號", strs[20], strs[21], "抗毒", "攻擊帶毒", "資質",
+                              "學識", "體質", "左右互搏", "道德", "聲望", "性別"};
+    const int values[]{rnum, role.Hurt, role.Poison, role.DefPoi, role.AttPoi, role.Aptitude,
+                       role.Knowledge, role.IncLife, role.AttTwice, role.Ethics, role.Repute};
+    for (int i = 0; i < 12; ++i)
     {
-        int hx = x + 550;
-        int hy = y;
-        render.drawRectangle(render.surfaces().screen, hx, hy, 140, 292, 0, render.colColor(255), 50);
-        render.drawShadowText("隱藏屬性", hx + 5, hy + 5, render.colColor(0x21), render.colColor(0x23));
-
-        struct
-        {
-            const char* label;
-            int val;
-            uint32_t c1;
-            uint32_t c2;
-        } hiddenAttrs[] = {
-            { "序號", rnum, render.colColor(0x64), render.colColor(0x66) },
-            { "受傷", role.Hurt, render.colColor(0x10), render.colColor(0x13) },
-            { "中毒", role.Poison, render.colColor(0x35), render.colColor(0x37) },
-            { "抗毒", role.DefPoi, render.colColor(0x5), render.colColor(0x7) },
-            { "攻擊帶毒", role.AttPoi, render.colColor(0x35), render.colColor(0x37) },
-            { "資質", role.Aptitude, render.colColor(0x64), render.colColor(0x66) },
-            { "學識", role.Knowledge, render.colColor(0x64), render.colColor(0x66) },
-            { "體質", role.IncLife, render.colColor(0x64), render.colColor(0x66) },
-            { "左右互博", role.AttTwice, render.colColor(0x64), render.colColor(0x66) },
-            { "道德", role.Ethics, render.colColor(0x21), render.colColor(0x23) },
-            { "聲望", role.Repute, render.colColor(0x21), render.colColor(0x23) },
-        };
-
-        constexpr int hiddenAttrCount = sizeof(hiddenAttrs) / sizeof(hiddenAttrs[0]);
-        for (int i = 0; i < hiddenAttrCount; i++)
-        {
-            render.drawShadowText(hiddenAttrs[i].label, hx + 5, hy + 30 + 21 * i, render.colColor(0x64), render.colColor(0x66));
-            buf = std::format("{:4d}", hiddenAttrs[i].val);
-            render.drawEngShadowText(buf, hx + 80, hy + 30 + 21 * i, hiddenAttrs[i].c1, hiddenAttrs[i].c2);
-        }
-
-        const char* sexText = "男";
-        if (role.Sexual == 1)
-        {
-            sexText = "女";
-        }
-        else if (role.Sexual == 2)
-        {
-            sexText = "太監";
-        }
-        int sexRow = hiddenAttrCount;
-        render.drawShadowText("性別", hx + 5, hy + 30 + 21 * sexRow, render.colColor(0x64), render.colColor(0x66));
-        buf = sexText;
-        render.drawShadowText(buf, hx + 120 - drawLength(buf) * 10, hy + 30 + 21 * sexRow, render.colColor(0x64), render.colColor(0x66));
+        const int left = 23 + i % 6 * 115, top = 316 + i / 6 * 21;
+        const auto color = i == 1 && role.Hurt ? ui::wounded : i == 2 && role.Poison ? ui::poison : ui::ivory;
+        text(names[i], left, top, 62, ui::muted, Left, 15);
+        text(i == 11 ? sex : std::to_string(values[i]), left + 62, top, 37, color, Right, 16);
     }
+}
 
+void GuiMenus::drawVitals(const TRole& role, SDL_Rect line)
+{
+    const auto hp = role.Hurt >= 67 ? ui::wounded : role.Hurt >= 34 ? ui::yang : ui::vitality;
+    const auto maxHp = role.Poison >= 67 ? ui::poison : role.Poison >= 34 ? 0xe3caf5u : ui::ivory;
+    const int split = line.x + line.w / 2;
+    auto pair = [&](int now, int limit, Uint32 value, Uint32 maximum) {
+        render.label(std::to_string(now), {line.x, line.y, split - line.x - 10, line.h}, value, 19, ui::Align::Right);
+        render.label("/", {split - 5, line.y, 10, line.h}, ui::muted, 18, ui::Align::Center);
+        render.label(std::to_string(limit), {split + 10, line.y, line.x + line.w - split - 10, line.h}, maximum, 19);
+        line.y += line.h;
+    };
+    pair(role.CurrentHP, role.MaxHP, hp, maxHp);
+    pair(role.CurrentMP, role.MaxMP, ui::energy(role.MPType), ui::ivory);
+    pair(role.PhyPower, view.content.maxPhysicalPower, ui::recovery, ui::ivory);
 }
 
 void GuiMenus::showSimpleStatus(int rnum, int x, int y)
@@ -1822,83 +1431,16 @@ void GuiMenus::showSimpleStatus(int rnum, int x, int y)
 
 void GuiMenus::showSimpleStatus(int rnum, const TRole& role, int x, int y)
 {
-
-    // 匹配Pascal版简易状态显示
-    std::string strs[4] = { "等級", "生命", "內力", "體力" };
-
-    render.drawRectangle(render.surfaces().screen, x, y, 145, 173, 0, render.colColor(255), 50);
-    render.drawRolePortrait(rnum, role, x + 50, y + 63);
-    std::string recordName = roleDisplayName(view, rnum, role);
-    render.drawShadowText(recordName, x + 80 - drawLength(recordName) * 5, y + 65, render.colColor(0x64), render.colColor(0x66));
-    for (int i = 0; i <= 3; i++)
-    {
-        render.drawShadowText(strs[i], x + 3, y + 86 + 21 * i, render.colColor(0x21), render.colColor(0x23));
-    }
-
-    std::string buf;
-    buf = std::format("{:9d}", role.Level);
-    render.drawEngShadowText(buf, x + 50, y + 86, render.colColor(0x5), render.colColor(0x7));
-
-    // HP颜色: 轻伤黄, 重伤红, 正常白
-    uint32_t c1, c2;
-    if (role.Hurt >= 67)
-    {
-        c1 = render.colColor(0x14);
-        c2 = render.colColor(0x16);
-    }
-    else if (role.Hurt >= 34)
-    {
-        c1 = render.colColor(0xE);
-        c2 = render.colColor(0x10);
-    }
-    else
-    {
-        c1 = render.colColor(0x5);
-        c2 = render.colColor(0x7);
-    }
-    buf = std::format("{:4d}", role.CurrentHP);
-    render.drawEngShadowText(buf, x + 50, y + 107, c1, c2);
-    render.drawEngShadowText("/", x + 90, y + 107, render.colColor(0x64), render.colColor(0x66));
-    // MaxHP颜色: 中毒绿, 重毒暗绿, 正常暗
-    if (role.Poison >= 67)
-    {
-        c1 = render.colColor(0x35);
-        c2 = render.colColor(0x37);
-    }
-    else if (role.Poison >= 34)
-    {
-        c1 = render.colColor(0x30);
-        c2 = render.colColor(0x32);
-    }
-    else
-    {
-        c1 = render.colColor(0x21);
-        c2 = render.colColor(0x23);
-    }
-    buf = std::format("{:4d}", role.MaxHP);
-    render.drawEngShadowText(buf, x + 100, y + 107, c1, c2);
-
-    // MP颜色: 内力属性
-    if (role.MPType == 0)
-    {
-        c1 = render.colColor(0x50);
-        c2 = render.colColor(0x4E);
-    }
-    else if (role.MPType == 1)
-    {
-        c1 = render.colColor(0x5);
-        c2 = render.colColor(0x7);
-    }
-    else
-    {
-        c1 = render.colColor(0x64);
-        c2 = render.colColor(0x66);
-    }
-    buf = std::format("{:4d}/{:4d}", role.CurrentMP, role.MaxMP);
-    render.drawEngShadowText(buf, x + 50, y + 128, c1, c2);
-
-    buf = std::format("{:9d}", role.PhyPower);
-    render.drawEngShadowText(buf, x + 50, y + 149, render.colColor(0x5), render.colColor(0x7));
+    constexpr int width = 170;
+    render.panel({x, y, width, 284});
+    render.rolePortrait(rnum, role, {x + 21, y + 15, 128, 128});
+    render.label(roleDisplayName(view, rnum, role), {x + 12, y + 147, width - 24, 28}, ui::light, 23, ui::Align::Center);
+    render.fill({x + 15, y + 179, width - 30, 1}, ui::rule, 48);
+    const char* labels[]{"等級", "生命", "內力", "體力"};
+    for (int i = 0; i < 4; ++i)
+        render.label(labels[i], {x + 15, y + 184 + i * 22, 40, 22}, ui::paper, 18);
+    render.label(std::to_string(role.Level), {x + 55, y + 184, 40, 22}, ui::light, 19, ui::Align::Right);
+    drawVitals(role, {x + 55, y + 206, 100, 22});
 }
 
 UiTask<int> GuiMenus::menuSystem()
@@ -1912,20 +1454,12 @@ UiTask<int> GuiMenus::menuSystem()
     bool childOpen = false;
     auto parentLayer = render.layer([&]
         {
-            if (!childOpen)
-            {
-                return;
-            }
-            render.drawRectangle(render.surfaces().screen, 80, 30, 46, 94, 0, render.colColor(255), 50);
-            for (int row = 0; row < 4; ++row)
-            {
-                render.drawShadowText(word[row], 83, 32 + 22 * row, render.colColor(row == i ? 0x64 : 5), render.colColor(row == i ? 0x66 : 7));
-            }
+            if (childOpen && i != 2) render.list({112, 34, 78, 4}, word, i, 21);
         });
     while (i >= 0)
     {
         childOpen = false;
-        i = co_await commonMenu(80, 30, 46, word, i);
+        i = co_await commonMenu(112, 34, 78, word, i);
         childOpen = true;
         switch (i)
         {
@@ -1955,7 +1489,7 @@ UiTask<void> GuiMenus::showSaveFailure(const ActionResult& outcome)
     if (outcome.accepted) co_return;
     auto errorLayer = render.layer([&]
         {
-            render.drawTextWithRectNoUpdate(outcome.reason, 80, 230, 560, render.colColor(0x64), render.colColor(0x66));
+            render.caption(outcome.reason, 120, 230, 560);
         });
     render.requestFrame();
     co_await waitAnyKey();
@@ -1972,7 +1506,7 @@ UiTask<void> GuiMenus::menuLoad()
         const auto filename = gameSlotPath(view, i + 1).string();
         menuStr[i] = std::string(names[i]) + " " + getFileDateStr(filename);
     }
-    int sel = co_await commonMenu(133, 30, 267, menuStr);
+    int sel = co_await commonMenu(200, 34, 298, menuStr);
     if (sel >= 0)
     {
         const auto outcome = loadGameSlot(owner, sel + 1);
@@ -2001,7 +1535,7 @@ UiTask<int> GuiMenus::menuLoadAtBeginning()
         const auto filename = gameSlotPath(view, i + 1).string();
         menuStr[i] = std::string(names[i]) + " " + getFileDateStr(filename);
     }
-    int sel = co_await commonMenu(preferences.centerX - 150, preferences.centerY - 100, 307, menuStr);
+    int sel = co_await commonMenu(preferences.centerX - 164, 62, 328, menuStr);
     if (sel >= 0)
     {
         const auto outcome = loadGameSlot(owner, sel + 1);
@@ -2020,7 +1554,7 @@ UiTask<void> GuiMenus::menuSave()
     {
         auto noticeLayer = render.layer([&]
             {
-                render.drawTextWithRectNoUpdate("請先完成事件後再存檔", 133, 30, 240, render.colColor(0x21), render.colColor(0x23));
+                render.caption("請先完成事件後再存檔", 200, 34, 240);
             });
         render.requestFrame();
         co_await waitAnyKey();
@@ -2034,7 +1568,7 @@ UiTask<void> GuiMenus::menuSave()
         const auto filename = gameSlotPath(view, i + 1).string();
         menuStr[i] = std::string(names[i]) + " " + getFileDateStr(filename);
     }
-    int sel = co_await commonMenu(133, 30, 267, menuStr);
+    int sel = co_await commonMenu(200, 34, 298, menuStr);
     if (sel >= 0)
     {
         co_await showSaveFailure(saveGameSlot(owner, sel + 1));
@@ -2047,7 +1581,7 @@ UiTask<void> GuiMenus::menuQuit()
     std::string menuStr[2];
     menuStr[0] = "取消";
     menuStr[1] = "確認";
-    int menu = co_await commonMenu(133, 30, 45, menuStr);
+    int menu = co_await commonMenu(200, 34, 78, menuStr);
     if (menu == 1)
     {
         owner.beginAction(ReturnToTitleAction{});
@@ -2085,29 +1619,35 @@ UiTask<int> GuiMenus::teleport()
 
     auto drawOverview = [&](int hoverScene)
     {
-        render.drawRectangleWithoutFrame(render.surfaces().screen, 0, 0, render.screenWidth(), render.screenHeight(), 0, 50);
+        render.panel({36, 33, render.screenWidth() - 72, render.screenHeight() - 66});
         overview.draw(render);
+        const auto& p = view.state.exploration;
+        const auto marker = [&](TPosition point, Uint32 color, int radius)
+        {
+            const int s = 2 * radius + 1;
+            render.fill({point.x - radius - 1, point.y - radius - 1, s + 2, s + 2}, ui::coal, 90);
+            render.fill({point.x - radius, point.y - radius, s, s}, color);
+        };
         for (int i = 0; i < view.state.campaign.sceneAmount; i++)
         {
-            int sx = view.state.campaign.scenes[i].MainEntranceX1;
-            int sy = view.state.campaign.scenes[i].MainEntranceY1;
+            const auto& scene = view.state.campaign.scenes[i];
+            const int sx = scene.MainEntranceX1, sy = scene.MainEntranceY1;
             if (sx > 0 && sx < 480 && sy > 0 && sy < 480)
-            {
-                auto point = overview.screenPosition(sx, sy);
-                render.drawRectangleWithoutFrame(render.surfaces().screen, point.x - 2, point.y - 2, 5, 5, 0xFFFFFFFF, 50);
-            }
+                marker(overview.screenPosition(sx, sy), i == hoverScene ? ui::light : ui::ivory, 2);
         }
-        auto player = overview.screenPosition(view.state.exploration.worldX, view.state.exploration.worldY);
-        render.drawRectangleWithoutFrame(render.surfaces().screen, player.x - 2, player.y - 2, 5, 5, 0xFFFF0000, 50);
+        marker(overview.screenPosition(p.worldX, p.worldY), ui::wounded, 3);
+        render.label("大地圖", {56, 48, 140, 26}, ui::light, 21);
+        marker({61, 91}, ui::wounded, 3);
+        render.label(std::format("位置  {}，{}", p.worldY, p.worldX), {72, 79, 165, 23}, ui::paper, 16);
         if (hoverScene >= 0)
         {
-            auto point = overview.screenPosition(view.state.campaign.scenes[hoverScene].MainEntranceX1, view.state.campaign.scenes[hoverScene].MainEntranceY1);
-            render.drawRectangleWithoutFrame(render.surfaces().screen, point.x - 2, point.y - 2, 5, 5, 0xFFFFFFFF, 50);
-            std::string name = cp950toutf8(view.state.campaign.scenes[hoverScene].Name, sizeof(view.state.campaign.scenes[hoverScene].Name));
-            int width = drawLength(name) * 10 + 7;
-            int x = std::clamp(point.x + 7, 0, std::max(0, render.screenWidth() - width - 1));
-            int y = std::clamp(point.y - 5, 0, std::max(0, render.screenHeight() - 29));
-            render.drawTextWithRectNoUpdate(name, x, y, width, render.colColor(5), render.colColor(7));
+            const auto& scene = view.state.campaign.scenes[hoverScene];
+            const auto point = overview.screenPosition(scene.MainEntranceX1, scene.MainEntranceY1);
+            const auto name = cp950toutf8(scene.Name, sizeof(scene.Name));
+            const int width = drawLength(name) * 10 + 18;
+            const int x = std::clamp(point.x - width / 2, 22, render.screenWidth() - width - 22);
+            const int y = point.y > 60 ? point.y - 39 : point.y + 10;
+            render.caption(name, x, y, width);
         }
     };
 
@@ -2205,7 +1745,7 @@ UiTask<int> GuiMenus::teleportByList()
     {
         auto promptLayer = render.layer([&]
             {
-                render.drawTextWithRectNoUpdate("無可傳送場景", 80, 30, 172, render.colColor(0x21), render.colColor(0x23));
+                render.caption("無可傳送場景", 80, 30, 172);
             });
         render.requestFrame();
         co_await waitAnyKey();
@@ -2242,7 +1782,7 @@ UiTask<int> GuiMenus::teleportByList()
 
     auto promptLayer = render.layer([&]
         {
-            render.drawTextWithRectNoUpdate("傳送列表", 80, 30, 640, render.colColor(0x21), render.colColor(0x23));
+            render.caption("傳送列表", 73, 22, 654);
         });
     render.requestFrame();
     int maxShowRows = 16;
@@ -2250,7 +1790,7 @@ UiTask<int> GuiMenus::teleportByList()
     {
         maxShowRows = 8;
     }
-    int menu = co_await commonGridMenu(80, 60, 5, 128, maxShowRows, sceneMenu);
+    int menu = co_await commonGridMenu(80, 64, 5, 128, maxShowRows, sceneMenu);
     if (menu < 0)
     {
         co_return 0;
@@ -2291,7 +1831,7 @@ UiTask<bool> GuiMenus::enterString(std::string& str, int x, int y, int w, int h)
     int tick = 0;
     auto inputLayer = render.layer([&]
         {
-            render.drawTextWithRectNoUpdate(str + ((tick / 16) % 2 == 0 ? "_" : ""), drawX, drawY, w, render.colColor(0x66), render.colColor(0x63));
+            render.caption(str + ((tick / 16) % 2 == 0 ? "_" : ""), drawX, drawY, w);
         });
     const UiBindings controls{.space = UiActionKind::Key, .primary = UiActionKind::None};
     while (true)
@@ -2339,27 +1879,23 @@ UiTask<int> GuiMenus::selectTeamMembers()
         menuStr[index + 1] = roster->entries[index].name;
         allMask |= 1 << roster->entries[index].slot;
     }
-    menuStr[0] = "   全員參戰";
-    menuStr[max] = "   開始戰鬥";
-    std::string str = "選擇參戰人物";
-    auto showMultiMenu = [&]()
-    {
-        render.drawTextWithRectNoUpdate(str, preferences.centerX - 63, 100, 126, render.colColor(0x21), render.colColor(0x23));
-        int x = preferences.centerX - 105, y = 150;
-
-        std::string str1 = "參戰";
-        render.drawRectangle(render.surfaces().screen, x + 30, y, 150, max * 22 + 28, 0, render.colColor(255), 50);
-        for (int i = 0; i <= max; i++)
+    menuStr[0] = "全員參戰";
+    menuStr[max] = "開始戰鬥";
+    const ui::List layout{preferences.centerX - 104, 108, 208, max + 1, 29};
+    auto showMultiMenu = [&] {
+        auto box = layout.bounds();
+        box.y -= 32;
+        box.h += 32;
+        render.panel(box);
+        render.label("選擇參戰人物", {box.x, box.y + 8, box.w, 25}, ui::light, 19, ui::Align::Center);
+        render.fill({box.x + 16, box.y + 36, box.w - 32, 1}, ui::rule, 46);
+        for (int i = 0; i <= max; ++i)
         {
-            uint32_t c1 = (i == menu) ? render.colColor(0x64) : render.colColor(0x05);
-            uint32_t c2 = (i == menu) ? render.colColor(0x66) : render.colColor(0x07);
-            render.drawShadowText(menuStr[i], x + 33, y + 3 + 22 * i, c1, c2);
+            const auto row = layout.row(i);
+            if (i == menu) render.panel(row, ui::Panel::Focus);
+            render.label(menuStr[i], {row.x + 15, row.y, 130, row.h}, i == menu ? ui::light : ui::ivory);
             if (i > 0 && i < max && (result & (1 << roster->entries[i - 1].slot)))
-            {
-                uint32_t cs1 = (i == menu) ? render.colColor(0x64) : render.colColor(0x21);
-                uint32_t cs2 = (i == menu) ? render.colColor(0x66) : render.colColor(0x23);
-                render.drawShadowText(str1, x + 133, y + 3 + 22 * i, cs1, cs2);
-            }
+                render.label("參戰", {row.x + 136, row.y, 48, row.h}, ui::bronze, 16, ui::Align::Right);
         }
     };
     auto showMultiMenuLayer = render.layer(showMultiMenu);
@@ -2368,13 +1904,14 @@ UiTask<int> GuiMenus::selectTeamMembers()
     const UiBindings controls{.navigation = UiNavigation::Release};
     while (auto action = co_await input.nextAction(controls))
     {
-        const bool inside = action->x >= preferences.centerX - 75 && action->x < preferences.centerX + 75 && action->y >= 150 && action->y < max * 22 + 178;
+        const int row = layout.hit(action->x, action->y);
         if (action->kind == UiActionKind::Navigate)
             menu = (menu + action->dy + max + 1) % (max + 1);
-        else if (action->kind == UiActionKind::PointerMove && inside)
-            menu = std::clamp(int((action->y - 152) / 22), 0, max);
-        else if (action->kind == UiActionKind::Confirm && (!action->fromPointer() || inside))
+        else if (action->kind == UiActionKind::PointerMove && row >= 0)
+            menu = row;
+        else if (action->kind == UiActionKind::Confirm && (!action->fromPointer() || row >= 0))
         {
+            if (action->fromPointer()) menu = row;
             if (menu == max) { if (result) break; }
             else if (menu > 0) result ^= 1 << roster->entries[menu - 1].slot;
             else result = result < allMask ? allMask : 0;
@@ -2405,9 +1942,10 @@ UiTask<BattleCommand> GuiMenus::selectGuiBattleCommand(int actor)
         co_await menuStatus();
         co_return BattleCommand{BattleAction::None};
     }
+    int magic = -1;
     if (command.action == BattleAction::Attack)
     {
-        int magic = co_await selectMagic(role);
+        magic = co_await selectMagic(role);
         if (magic < 0) co_return BattleCommand{ BattleAction::None };
         for (int slot = 0; slot < 10; ++slot)
             if (view.state.campaign.roles[role].Magic[slot] == magic) { command.magicSlot = slot; break; }
@@ -2419,21 +1957,22 @@ UiTask<BattleCommand> GuiMenus::selectGuiBattleCommand(int actor)
     }
     auto info = evaluateBattleAction(view, actor, command, false);
     if (!info.available) co_return BattleCommand{ BattleAction::None };
-    if (info.needsTarget)
+    if (info.needsTarget || (command.action == BattleAction::Attack && info.area == 2))
     {
         const auto& b = view.state.battle.battleRoles[actor];
-        const GuiBattleAim request{actor, b.X, b.Y, info.range, info.area, info.radius,
-            buildBattleSelection(view.state, actor, command.action == BattleAction::Move ? BattleSelectionMode::Movement : BattleSelectionMode::TargetInRange, info.range)};
+        GuiBattleAim request{actor, b.X, b.Y, info.range, info.area, info.radius, {}, command.action, magic};
+        if (info.needsTarget)
+        {
+            const auto mode = command.action == BattleAction::Move ? BattleSelectionMode::Movement : BattleSelectionMode::TargetInRange;
+            request.selection = buildBattleSelection(view.state, actor, mode, info.range);
+        }
         const auto selected = co_await selectGuiBattleAim(request);
         if (!selected.accepted) co_return BattleCommand{ BattleAction::None };
-        command.x = selected.x;
-        command.y = selected.y;
-    }
-    else if (command.action == BattleAction::Attack && info.area == 2)
-    {
-        const auto& b = view.state.battle.battleRoles[actor];
-        if (!(co_await selectGuiBattleAim({actor, b.X, b.Y, info.range, info.area, info.radius})).accepted)
-            co_return BattleCommand{ BattleAction::None };
+        if (info.needsTarget)
+        {
+            command.x = selected.x;
+            command.y = selected.y;
+        }
     }
     if (!evaluateBattleAction(view, actor, command).available) co_return BattleCommand{ BattleAction::None };
     co_return command;
@@ -2442,100 +1981,94 @@ UiTask<BattleCommand> GuiMenus::selectGuiBattleCommand(int actor)
 UiTask<int> GuiMenus::battleMenu(int bnum)
 {
     static const char* word[] = { "移動", "攻擊", "用毒", "解毒", "醫療", "物品", "等待", "狀態", "休息", "自動" };
-    int menuStat = 0, max = -1;
-    for (int action = 0; action < 10; ++action)
+    constexpr Uint32 colors[]{ui::ivory, ui::vitality, ui::poison, ui::recovery, ui::recovery,
+                              ui::technique, ui::ivory, ui::ivory, ui::ivory, ui::ivory};
+    std::vector<int> actions;
+    for (int i = 0; i < 10; ++i)
     {
         BattleCommand command;
-        command.action = static_cast<BattleAction>(action);
-        if (evaluateBattleAction(view, bnum, command, false).available)
-        {
-            menuStat |= 1 << action;
-            ++max;
-        }
+        command.action = static_cast<BattleAction>(i);
+        if (evaluateBattleAction(view, bnum, command, false).available) actions.push_back(i);
     }
-
+    if (actions.empty()) co_return -1;
     int menu = 0;
-    auto buf = std::format("回合{}", view.state.battle.battleRound);
-    std::string s(buf);
-    auto showBMenu = [&]()
-    {
-        showSimpleStatus(view.state.battle.battleRoles[bnum].rnum, preferences.centerX + 100, 50);
-        render.drawTextWithRectNoUpdate(s, 160, 50, drawLength(s) * 10 + 6, render.colColor(0x21), render.colColor(0x23));
-
-        render.drawRectangle(render.surfaces().screen, 100, 50, 47, max * 22 + 28, 0, render.colColor(255), 50);
-        int p2 = 0;
-        for (int i2 = 0; i2 < 10; i2++)
+    const ui::List layout{28, 76, 88, int(actions.size()), 31, 10};
+    const auto round = std::format("回合 {}", view.state.battle.battleRound);
+    auto layer = render.layer([&] {
+        auto box = layout.bounds();
+        box.y -= 32;
+        box.h += 32;
+        render.panel(box);
+        render.label(round, {box.x + 9, box.y + 8, box.w - 18, 24}, ui::bronze, 16, ui::Align::Center);
+        render.fill({box.x + 14, box.y + 35, box.w - 28, 1}, ui::rule, 56);
+        for (int i = 0; i < layout.rows; ++i)
         {
-            if (menuStat & (1 << i2))
-            {
-                uint32_t c1 = (p2 == menu) ? render.colColor(0x66) : render.colColor(0x23);
-                uint32_t c2 = (p2 == menu) ? render.colColor(0x64) : render.colColor(0x21);
-                render.drawShadowText(word[i2], 103, 53 + 22 * p2, c1, c2);
-                p2++;
-            }
+            const auto row = layout.row(i);
+            if (i == menu) render.panel(row, ui::Panel::Focus);
+            render.label(word[actions[i]], row, i == menu ? ui::light : colors[actions[i]], 22, ui::Align::Center);
         }
-    };
-    auto showBMenuLayer = render.layer(showBMenu);
-
-    render.requestFrame();
+        showSimpleStatus(view.state.battle.battleRoles[bnum].rnum, render.screenWidth() - 198, box.y);
+    });
     const UiBindings controls{.navigation = UiNavigation::Release};
     while (auto action = co_await input.nextAction(controls))
     {
-        const bool inside = action->x >= 100 && action->x < 147 && action->y >= 50 && action->y < max * 22 + 78;
-        if (action->kind == UiActionKind::Cancel) { menu = -1; break; }
-        if (action->kind == UiActionKind::Confirm && (!action->fromPointer() || inside)) break;
+        if (action->kind == UiActionKind::Cancel) break;
+        const int row = layout.hit(action->x, action->y);
+        if (action->kind == UiActionKind::Confirm)
+        {
+            if (!action->fromPointer()) co_return actions[menu];
+            if (row >= 0) co_return actions[row];
+        }
         if (action->kind == UiActionKind::Navigate)
-            menu = (menu + action->dy + max + 1) % (max + 1);
-        else if (action->kind == UiActionKind::PointerMove && inside)
-            menu = std::clamp(int((action->y - 52) / 22), 0, max);
+            menu = (menu + action->dy + layout.rows) % layout.rows;
+        else if (action->kind == UiActionKind::PointerMove && row >= 0 && row != menu)
+            menu = row;
         else continue;
         render.requestFrame();
     }
-    if (menu == -1)
-    {
-        co_return -1;
-    }
-    int p = 0;
-    int idx = 0;
-    for (int i = 0; i < 10; i++)
-    {
-        if (menuStat & (1 << i))
-        {
-            p++;
-            if (p > menu)
-            {
-                idx = i;
-                break;
-            }
-        }
-    }
-    co_return idx;
+    co_return -1;
 }
 
 UiTask<GuiBattleAimResult> GuiMenus::selectGuiBattleAim(const GuiBattleAim& request)
 {
     int x = request.originX, y = request.originY;
-    auto valid = [&](int tx, int ty) {
-        if (tx < 0 || tx >= 64 || ty < 0 || ty >= 64) return false;
-        const int distance = std::abs(tx - request.originX) + std::abs(ty - request.originY);
-        return request.area == 1 ? distance == 1 : request.area == 2 ||
-            (distance <= request.range && request.selection.distance[tx][ty] >= 0);
-    };
     if (request.area == 1)
     {
         const auto face = view.state.battle.battleRoles[request.actor].Face;
         const int dx[]{-1, 0, 0, 1}, dy[]{0, 1, -1, 0};
         const int tx = x + dx[face], ty = y + dy[face];
-        if (valid(tx, ty)) { x = tx; y = ty; }
+        if (request.selectable(tx, ty)) { x = tx; y = ty; }
     }
+    std::string title;
+    if (request.magic > 0 && request.magic < view.state.campaign.magicCount)
+    {
+        const auto& move = view.state.campaign.magics[request.magic];
+        title = cp950toutf8(move.Name, sizeof(move.Name));
+    }
+    else if (request.action == BattleAction::Move) title = "移動";
+    const int nameWidth = std::clamp(drawLength(title) * 10, 48, 138);
+    const int left = preferences.centerX - (nameWidth + 130) / 2;
     auto draw = [&] {
-        render.drawBattleCursor(request, x, y);
+        const int targets = render.drawBattleCursor(request, x, y);
         const int actor = view.state.battle.battleField[2][x][y];
         if (actor >= 0 && actor < view.state.battle.battleRoleCount)
-            showSimpleStatus(view.state.battle.battleRoles[actor].rnum, preferences.centerX + 100, 50);
-        if (request.area == 1)
-            render.drawTextWithRectNoUpdate("選擇攻擊方向", 280, 200, 125, render.colColor(0x23), render.colColor(0x21));
-
+            showSimpleStatus(view.state.battle.battleRoles[actor].rnum, render.screenWidth() - 198, 44);
+        if (!title.empty())
+        {
+            render.panel({left, 30, nameWidth + 130, 32}, ui::Panel::Caption);
+            render.label(title, {left + 14, 30, nameWidth, 32}, ui::light, 19, ui::Align::Center);
+            render.fill({left + nameWidth + 26, 38, 1, 16}, ui::rule, 60);
+            const SDL_Rect hint{left + nameWidth + 34, 30, 84, 32};
+            if (request.action == BattleAction::Move)
+                render.label(std::format("{} / {} 步", request.selection.distance[x][y], request.range),
+                             hint, ui::technique, 16, ui::Align::Center);
+            else if (request.area == 1)
+                render.label("選擇方向", hint, ui::ivory, 16, ui::Align::Center);
+            else
+                render.label(std::format("敵方 {} 人", targets), hint, targets ? ui::vitality : ui::muted, 16, ui::Align::Center);
+        }
+        else if (request.area == 1)
+            render.caption("選擇攻擊方向", preferences.centerX - 74, 32, 148);
     };
     auto aimBackground = render.background(draw);
     input.setBattleSelecting(true);
@@ -2544,34 +2077,41 @@ UiTask<GuiBattleAimResult> GuiMenus::selectGuiBattleAim(const GuiBattleAim& requ
     while (auto action = co_await input.nextAction(controls))
     {
         if (action->kind == UiActionKind::Cancel) break;
-        if (action->kind == UiActionKind::Confirm && (!action->fromPointer() || preferences.touchWalk))
-        {
-            if (valid(x, y)) { input.setBattleSelecting(false); co_return GuiBattleAimResult{true, x, y}; }
-        }
         const bool direction = request.area == 1;
         if (action->kind == UiActionKind::Navigate)
         {
             const int tx = (direction ? request.originX : x) + action->dy;
             const int ty = (direction ? request.originY : y) + action->dx;
-            if (valid(tx, ty)) { x = tx; y = ty; }
+            if (!request.selectable(tx, ty)) continue;
+            x = tx; y = ty;
         }
-        if (preferences.touchWalk && action->kind == UiActionKind::PointerMove)
+        if (action->kind == UiActionKind::PointerMove || action->fromPointer())
         {
-            int tx, ty;
+            if (!preferences.touchWalk) continue;
+            // A tap can arrive without a motion event. Round the inverse
+            // projection symmetrically on both sides of the camera.
+            const float dx = action->x - preferences.centerX, dy = action->y - preferences.centerY;
+            int tx = request.originX, ty = request.originY;
             if (direction)
             {
-                tx = request.originX; ty = request.originY;
-                if (action->x < preferences.centerX && action->y < preferences.centerY) --ty;
-                else if (action->x < preferences.centerX) ++tx;
-                else if (action->y < preferences.centerY) --tx;
+                if (dx < 0 && dy < 0) --ty;
+                else if (dx < 0) ++tx;
+                else if (dy < 0) --tx;
                 else ++ty;
             }
             else
             {
-                tx = static_cast<int>(-action->x + preferences.centerX + 2 * action->y - 2 * preferences.centerY + 18) / 36 + request.originX;
-                ty = static_cast<int>(action->x - preferences.centerX + 2 * action->y - 2 * preferences.centerY + 18) / 36 + request.originY;
+                tx += int(std::lround((2 * dy - dx) / 36));
+                ty += int(std::lround((2 * dy + dx) / 36));
             }
-            if (valid(tx, ty)) { x = tx; y = ty; }
+            if (!request.selectable(tx, ty)) continue;
+            if (action->kind == UiActionKind::PointerMove && tx == x && ty == y) continue;
+            x = tx; y = ty;
+        }
+        if (action->kind == UiActionKind::Confirm && request.selectable(x, y))
+        {
+            input.setBattleSelecting(false);
+            co_return GuiBattleAimResult{true, x, y};
         }
         render.requestFrame();
     }
@@ -2581,97 +2121,50 @@ UiTask<GuiBattleAimResult> GuiMenus::selectGuiBattleAim(const GuiBattleAim& requ
 
 UiTask<int> GuiMenus::selectMagic(int rnum)
 {
-    // Pascal: custom menu at (100, 50), width 167, shows magic name + level number
-    int menuStatus = 0;
-    int maxMenu = 0;
-    std::string menuString[10], menuEngString[10];
-
-    for (int i : learnedMagicSlots(view.state, rnum))
-    {
-        menuStatus |= (1 << i);
-        menuString[i] = cp950toutf8(view.state.campaign.magics[view.state.campaign.roles[rnum].Magic[i]].Name, sizeof(view.state.campaign.magics[view.state.campaign.roles[rnum].Magic[i]].Name));
-        menuEngString[i] = std::format("{:3d}", view.state.campaign.roles[rnum].MagLevel[i] / 100 + 1);
-        maxMenu++;
-    }
-    if (maxMenu == 0)
-    {
-        co_return -1;
-    }
-    maxMenu--;
-
+    const auto& role = view.state.campaign.roles[rnum];
+    const auto slots = learnedMagicSlots(view.state, rnum);
+    if (slots.empty()) co_return -1;
+    const ui::List layout{28, 44, 188, int(slots.size()), 30};
     int menu = 0;
-
-    // ShowMagicMenu lambda
-    auto showMagicMenu = [&]()
-    {
-
-        render.drawRectangle(render.surfaces().screen, 100, 50, 167, maxMenu * 22 + 28, 0, render.colColor(255), 30);
-        int p2 = 0;
-        for (int i2 = 0; i2 < 10; i2++)
+    auto layer = render.layer([&] {
+        render.panel(layout.bounds());
+        for (int i = 0; i < layout.rows; ++i)
         {
-            if (menuStatus & (1 << i2))
-            {
-                if (p2 == menu)
-                {
-                    render.drawShadowText(menuString[i2], 103, 53 + 22 * p2, render.colColor(0x66), render.colColor(0x64));
-                    render.drawEngShadowText(menuEngString[i2], 223, 53 + 22 * p2, render.colColor(0x66), render.colColor(0x64));
-                }
-                else
-                {
-                    render.drawShadowText(menuString[i2], 103, 53 + 22 * p2, render.colColor(0x23), render.colColor(0x21));
-                    render.drawEngShadowText(menuEngString[i2], 223, 53 + 22 * p2, render.colColor(0x23), render.colColor(0x21));
-                }
-                p2++;
-            }
+            const auto& move = view.state.campaign.magics[role.Magic[slots[i]]];
+            const auto row = layout.row(i);
+            if (i == menu) render.panel(row, ui::Panel::Focus);
+            render.label(cp950toutf8(move.Name, sizeof(move.Name)), {row.x + 10, row.y, 132, row.h},
+                         i == menu ? ui::light : ui::technique, 19);
+            render.label(std::to_string(role.MagLevel[slots[i]] / 100 + 1), {row.x + 142, row.y, 24, row.h},
+                         ui::bronze, 19, ui::Align::Right);
         }
-
-    };
-    auto showMagicMenuLayer = render.layer(showMagicMenu);
-
-    render.requestFrame();
-
-    int result = 0;
+    });
     const UiBindings controls{.navigation = UiNavigation::Release};
     while (auto action = co_await input.nextAction(controls))
     {
-        if (action->kind == UiActionKind::Confirm) break;
-        if (action->kind == UiActionKind::Cancel) { result = -1; break; }
+        if (action->kind == UiActionKind::Cancel) break;
+        const int row = layout.hit(action->x, action->y);
+        if (action->kind == UiActionKind::Confirm)
+        {
+            if (!action->fromPointer()) co_return role.Magic[slots[menu]];
+            if (row >= 0) co_return role.Magic[slots[row]];
+        }
         if (action->kind == UiActionKind::Navigate)
-            menu = (menu + action->dy + maxMenu + 1) % (maxMenu + 1);
-        else if (action->kind == UiActionKind::PointerMove && action->x >= 100 && action->x < 267 && action->y >= 50 && action->y < 50 + maxMenu * 22 + 28)
-            menu = std::clamp((int(action->y) - 52) / 22, 0, maxMenu);
+            menu = (menu + action->dy + layout.rows) % layout.rows;
+        else if (action->kind == UiActionKind::PointerMove && row >= 0 && row != menu)
+            menu = row;
         else continue;
         render.requestFrame();
     }
-
-    if (result >= 0)
-    {
-        // Convert menu position back to magic index -> magic number
-        int p = 0;
-        int i = 0;
-        for (i = 0; i < 10; i++)
-        {
-            if (menuStatus & (1 << i))
-            {
-                if (p == menu)
-                {
-                    break;
-                }
-                p++;
-            }
-        }
-        co_return view.state.campaign.roles[rnum].Magic[i];
-    }
-    render.requestFrame();
     co_return -1;
 }
 
 UiTask<bool> GuiMenus::teamModeMenu(std::vector<BattleAutoMode>& choices)
 {
     // Pascal: per-character auto mode selection
-    int x = 160, y = 82, w = 160;
+
     std::string modestring[4] = { "手動", "全攻", "平衡", "混子" };
-    std::string confirmStr = " 確認";
+    std::string confirmStr = "確認";
 
     // Collect alive team 0 members
     int amount = 0;
@@ -2679,11 +2172,11 @@ UiTask<bool> GuiMenus::teamModeMenu(std::vector<BattleAutoMode>& choices)
     std::vector<int> a;    // brole indices
     for (const auto& choice : battleAutoModeChoices(view.state))
     {
-        namestr.push_back(" " + roleDisplayName(view, view.state.battle.battleRoles[choice.actor].rnum));
+        namestr.push_back(roleDisplayName(view, view.state.battle.battleRoles[choice.actor].rnum));
         a.push_back(choice.actor);
         amount++;
     }
-    int h = amount * 22 + 28;
+    const ui::List layout{28, 44, 204, amount + 1, std::min(29, 342 / (amount + 1))};
 
     // Save current modes in case of cancel
     std::vector<int> tempmode(view.state.battle.battleRoleCount);
@@ -2694,32 +2187,18 @@ UiTask<bool> GuiMenus::teamModeMenu(std::vector<BattleAutoMode>& choices)
 
     int menu = 0;
 
-    auto showTeamModeMenu = [&]()
-    {
-
-        render.drawRectangle(render.surfaces().screen, x, y, w, h, 0, render.colColor(255), 50);
-        for (int i = 0; i < amount; i++)
+    auto showTeamModeMenu = [&] {
+        render.panel(layout.bounds());
+        for (int i = 0; i <= amount; ++i)
         {
-            if (i == menu)
-            {
-                render.drawShadowText(namestr[i], x + 3, y + 3 + 22 * i, render.colColor(0x64), render.colColor(0x66));
-                render.drawShadowText(modestring[tempmode[a[i]]], x + 120 - 17, y + 3 + 22 * i, render.colColor(0x64), render.colColor(0x66));
-            }
-            else
-            {
-                render.drawShadowText(namestr[i], x + 3, y + 3 + 22 * i, render.colColor(0x21), render.colColor(0x23));
-                render.drawShadowText(modestring[tempmode[a[i]]], x + 120 - 17, y + 3 + 22 * i, render.colColor(0x21), render.colColor(0x23));
-            }
+            const auto row = layout.row(i);
+            const bool active = menu == (i == amount ? -2 : i);
+            if (active) render.panel(row, ui::Panel::Focus);
+            render.label(i == amount ? confirmStr : namestr[i], {row.x + 12, row.y, 108, row.h},
+                         active ? ui::light : ui::ivory, 18);
+            if (i < amount)
+                render.label(modestring[tempmode[a[i]]], {row.x + 123, row.y, 59, row.h}, ui::bronze, 18, ui::Align::Right);
         }
-        if (menu == -2)
-        {
-            render.drawShadowText(confirmStr, x + 3, y + 3 + 22 * amount, render.colColor(0x64), render.colColor(0x66));
-        }
-        else
-        {
-            render.drawShadowText(confirmStr, x + 3, y + 3 + 22 * amount, render.colColor(0x21), render.colColor(0x23));
-        }
-
     };
     auto showTeamModeMenuLayer = render.layer(showTeamModeMenu);
 
@@ -2732,9 +2211,10 @@ UiTask<bool> GuiMenus::teamModeMenu(std::vector<BattleAutoMode>& choices)
     {
         if (action->kind == UiActionKind::Confirm) break;
         if (action->kind == UiActionKind::Cancel) { result = false; break; }
-        const bool inside = action->x >= x && action->x < x + w && action->y >= y && action->y < y + h;
-        if (action->kind == UiActionKind::ToggleSelection && inside)
+        const int hit = layout.hit(action->x, action->y);
+        if (action->kind == UiActionKind::ToggleSelection && hit >= 0)
         {
+            menu = hit == amount ? -2 : hit;
             if (menu == -2) break;
             if (menu >= 0 && menu < amount) tempmode[a[menu]] = (tempmode[a[menu]] + 1) % 4;
         }
@@ -2749,11 +2229,8 @@ UiTask<bool> GuiMenus::teamModeMenu(std::vector<BattleAutoMode>& choices)
             else if (menu >= 0 && menu < amount)
                 tempmode[a[menu]] = (tempmode[a[menu]] + action->dx + 4) % 4;
         }
-        else if (action->kind == UiActionKind::PointerMove && inside)
-        {
-            int row = std::max(0, (int(action->y) - y) / 22);
-            menu = row >= amount ? -2 : row;
-        }
+        else if (action->kind == UiActionKind::PointerMove && hit >= 0)
+            menu = hit == amount ? -2 : hit;
         else continue;
         render.requestFrame();
     }

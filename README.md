@@ -46,6 +46,18 @@ force the original art. A missing or mismatched picture falls back to its
 original. The interface, subscenes and battles keep their 800 × 450 logical view.
 The web build packages installed HD art by its runtime index and excludes personal saves.
 
+In battle, pale points show selectable tiles. The gold ring marks the
+current aim, and the movement counter shows its path cost and your step
+budget. A line or cross follows the technique's direction. For area attacks,
+the bronze outline shows the affected ground. A red diamond marks each
+opponent inside the preview, even when health bars are hidden. The count
+describes coverage and does not predict whether the attack will land.
+
+Current health, internal energy and stamina are tinted on both character
+views. The energy color follows the character's yin, yang or balanced
+affinity. Equipment bonuses share the color of equipped gear. In the bag,
+green values mark benefits, including reductions in poison or injury.
+
 The HD world map starts at **Standard (1.25×)**, with or without biomes.
 Classic art starts at **Wide (1×)**. Scroll or press `+` / `-` during world
 travel to change the camera distance. Press `0` to restore the default for
@@ -293,6 +305,7 @@ the backup outside the repository. These examples use the first save slot.
 
 ```powershell
 node web/bench-walk.cjs D:\private\dragon.json --cores 4 --throttle 2 --width 1920 --key Right --leg-ms 500
+node web/bench-walk.cjs D:\private\dragon.json --cores 4 --throttle 2 --width 3840 --seconds 15 --hud --menus
 node web/bench-walk.cjs D:\private\dragon.json --cores 1 --slot 1 --seconds 15
 ```
 
@@ -303,15 +316,28 @@ direction every `--leg-ms` milliseconds. Use `--key Up`, `Right`, `Left` or
 its saves disappear on exit. To use a preinstalled Chromium binary, set
 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to its path.
 
+On the world map, `--hud` toggles location labels through the standard
+Dragon settings menu. It assumes the shipped default of hidden labels.
+`--menus` opens the command list, character sheet and inventory after the
+walk, using the standard Dragon menu order. For each screen the report
+separates opening work (including first use of fonts and pictures) from
+three seconds with the screen open. An idle screen with no presentations
+has a null `frameWorkMs`. The probe counts texture creation during both
+phases and full-size CPU uploads throughout menu entry and display.
+
 The first round trip warms the cache. Its separate `firstRoundTrip` entry
 reports the delay from pressing the key to the next SDL presentation and
 the frame intervals during departure. The main measurements start after
 that trip. Results include the selected module, GPU, SDL presentations
 per second, frame-interval percentiles, browser animation-frame cadence,
-texture traffic and resource requests. A horizontal
-texture strip indicates a pan. Full page uploads also occur during travel,
-so strip count is only a movement check. A low count can indicate blocked
-movement. The benchmark rejects runs with multiple pan widths, such as a
+texture traffic and resource requests. Compare the p99 of `frameWorkMs`
+(work inside the engine's presentation step) against the 16 ms budget.
+`presentIntervalMs` also includes time waiting for the next frame.
+The benchmark fails on CPU uploads covering the entire drawing buffer
+during the measured walk or menu tests. GPU render targets and copies
+stay on the GPU and do not count. A horizontal texture strip indicates a
+pan. A low strip count can indicate blocked movement. The benchmark
+rejects runs with no strips or multiple pan widths, such as a
 walk through a door between a Standard world view and a full-width scene.
 Transitions between equal-width maps cannot be detected this way.
 

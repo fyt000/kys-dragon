@@ -168,39 +168,59 @@ void HdPack::open(const std::string& mod, const std::optional<std::string>& path
         throw std::runtime_error("--vfx-extras requires an EFT pack");
 }
 
+std::span<const HdRecord> HdPack::bank(Slot slot, const std::string& name)
+{
+    auto& pack = packs[slot];
+    if (!pack.counts.contains(name)) return {};
+    auto [it, fresh] = pack.indexes.try_emplace(name);
+    if (fresh)
+    {
+        HdBank index;
+        if (!readIndex(pack.root + name + "/index.json", index) || index.version != 1
+            || index.bank != name || int(index.sprites.size()) != pack.counts.at(name)) return {};
+        std::ranges::sort(index.sprites, {}, &HdRecord::id);
+        if (std::ranges::adjacent_find(index.sprites, {}, &HdRecord::id) != index.sprites.end()) return {};
+        for (auto& record : index.sprites)
+        {
+            record.packIndex = slot;
+            if (record.fighters)
+                for (auto& [key, pose] : *record.fighters)
+                {
+                    pose.packIndex = slot;
+                    pose.id = record.id;
+                    pose.source = record.source;
+                }
+        }
+        it->second = std::move(index.sprites);
+        if (slot == Base)
+        {
+            for (auto& sheet : index.tilesets) sheet.art.packIndex = Base;
+            sheets[name] = std::move(index.tilesets);
+        }
+    }
+    return it->second;
+}
+
+void HdPack::prefetchPortrait(int id)
+{
+    // The small index arrives with the pack manifests. Resolve one image
+    // while the classic archive is in flight. Binding still checks the CRC
+    // before allowing the picture to be drawn.
+    if (id < 0 || !usesAssetBundles()) return;
+    const Slot slot = packs[Portraits].counts.contains("head") ? Portraits : Base;
+    const auto& pack = packs[slot];
+    if (!pack.counts.contains("head") || !assetReady(pack.root + "head/index.json")) return;
+    const auto heads = bank(slot, "head");
+    const auto it = std::ranges::lower_bound(heads, id, {}, &HdRecord::id);
+    if (it != heads.end() && it->id == id && validArt(*it))
+        requestAssetFiles(pack.root + it->image);
+}
+
 void HdPack::bind(const std::string& name, const std::vector<int>& ends, const std::vector<uint8_t>& bytes, SpriteGroup& group)
 {
     if (ends.size() != group.size()) return;
     auto attach = [&](Slot slot) {
-        auto& pack = packs[slot];
-        if (!pack.counts.contains(name)) return;
-        auto [it, fresh] = pack.indexes.try_emplace(name);
-        if (fresh)
-        {
-            HdBank index;
-            if (!readIndex(pack.root + name + "/index.json", index) || index.version != 1
-                || index.bank != name || int(index.sprites.size()) != pack.counts.at(name)) return;
-            std::ranges::sort(index.sprites, {}, &HdRecord::id);
-            if (std::ranges::adjacent_find(index.sprites, {}, &HdRecord::id) != index.sprites.end()) return;
-            for (auto& record : index.sprites)
-            {
-                record.packIndex = slot;
-                if (record.fighters)
-                    for (auto& [key, pose] : *record.fighters)
-                    {
-                        pose.packIndex = slot;
-                        pose.id = record.id;
-                        pose.source = record.source;
-                    }
-            }
-            it->second = std::move(index.sprites);
-            if (slot == Base)
-            {
-                for (auto& sheet : index.tilesets) sheet.art.packIndex = Base;
-                sheets[name] = std::move(index.tilesets);
-            }
-        }
-        for (const auto& record : it->second)
+        for (const auto& record : bank(slot, name))
         {
             if (slot == Fighters && name == "battle" && (record.id < firstStance || record.id >= stanceEnd)) continue;
             if (disableFighters && name == "battle" && record.id >= firstStance && record.id < stanceEnd) continue;
@@ -275,6 +295,25 @@ std::shared_ptr<SDL_Surface> prepareImage(SDL_Surface* original,int divisor)
     for (int n=1;n<divisor && result;n*=2) result=halfSizeArgb(result.get());
     return result;
 }
+}
+
+bool HdPack::deferInventoryIcon(const HdRecord& record, Uint64& deadline) const
+{
+    if (record.packIndex != Base) return false;
+    const auto it = pages.find(record.image);
+    if (it != pages.end() && it->second.divisor == divisorFor(record.scale, outputDensity)) return false;
+
+    // The budget starts with the first cold icon so even a slow host progresses.
+    // Stop at a pending bundle instead of blocking the UI inside a file open.
+    const auto now = SDL_GetTicksNS();
+    if (deadline && now >= deadline) return true;
+    if (assetPending(packs[Base].root + record.image))
+    {
+        deadline = now;
+        return true;
+    }
+    if (!deadline) deadline = now + 3'000'000;
+    return false;
 }
 
 struct HdPack::Lookahead::Impl

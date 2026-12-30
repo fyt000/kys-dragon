@@ -614,7 +614,7 @@ void sceneTravel(Kit& kit)
     // Draw the entire page with the actor in place, then crop it. Compare
     // every pixel against the small patch, including mirrored rain and
     // fractional occlusion around the shifted torso and lotus.
-    const auto reference=[&](int k,TPosition shift,int rise) {
+    const auto reference=[&](int k,TPosition shift,int rise,bool noPlayer=false,TPosition offset={}) {
         MapPlan plan;
         terrain.resolve(plan,art,page,origin.x,origin.y,palette.data(),true);
         auto full=image(page.w*k,page.h*k,0);
@@ -628,8 +628,8 @@ void sceneTravel(Kit& kit)
         SpriteDraw actor;
         actor.sprite=&sprites[2];
         actor.hd=art.sample(*actor.sprite);
-        actor.x=w/2+px-shift.x;
-        actor.y=h/2+py-shift.y-rise;
+        actor.x=w/2+px-shift.x+offset.x;
+        actor.y=h/2+py-shift.y-rise+offset.y;
         actor.clip={0,0,page.w,page.h};
         actor.blocks=blocks.data();
         actor.blockWidth=area.w;
@@ -637,9 +637,12 @@ void sceneTravel(Kit& kit)
         actor.blockScale=k;
         actor.depth=9;
         actor.alpha=sceneActorAlpha(actor.x,actor.y,9,blocks.data(),area.w,area.h,k);
-        require(actor.alpha==(shift.x ? 100 : 42),"Scene wall must reveal only the covered torso");
-        executeSprite(actor,full.get(),float(k),float(k));
-        lighting.player(actor);
+        require(actor.alpha==(shift.x || offset.x ? 100 : 42),"Scene wall must reveal only the covered torso");
+        if (!noPlayer)
+        {
+            executeSprite(actor,full.get(),float(k),float(k));
+            lighting.player(actor);
+        }
         lighting.paint(full.get(),float(k),float(k));
         auto view=image(w*k,h*k,0);
         const SDL_Rect crop{(px-shift.x)*k,(py-shift.y)*k,w*k,h*k};
@@ -653,6 +656,19 @@ void sceneTravel(Kit& kit)
         require(first==reference(k,{},0),"Scene player, wall and wet reflections differ from a full redraw");
         require(draw(k,{9,5},7)==reference(k,{9,5},7),"Raised scene actor or cropped weather differs");
         require(first==draw(k,{},0),"A moving player must restore the scene depth and material grid");
+        const auto scripted=[&](int picture,TPosition position) {
+            auto result=image(w*k,h*k,0);
+            require(scroll.drawScene(terrain,sprites,art,lighting,options,presenter,origin,palette.data(),
+                    32,32,picture,9,0,{},w,h,k,position),"Scripted camera must retain the map");
+            presenter.execute(result.get());
+            return pixels(result.get());
+        };
+        require(scripted(2,{32,34})==reference(k,{},0,false,{36,18}),
+                "A scripted camera must preserve the off-centre player and shadows");
+        const auto hidden=reference(k,{},0,true);
+        require(scripted(-1,{32,32})==hidden && scripted(2,{32,55})==hidden,
+                "A replaced or offscreen player leaves the scene intact");
+        require(draw(k,{},0)==first,"Returning from a scripted camera restores the traveller");
     }
     // Change an event frame without moving the camera. Do not show a mix
     // of old and new masks during a cooperative repaint.

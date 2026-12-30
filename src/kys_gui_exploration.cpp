@@ -661,13 +661,10 @@ UiTask<void> GuiExplorationInput::showSceneName(int snum)
         co_return;
     }
     std::string name = cp950toutf8(view.state.campaign.scenes[snum].Name, sizeof(view.state.campaign.scenes[snum].Name));
-    int nameLen = static_cast<int>(std::find(std::begin(view.state.campaign.scenes[snum].Name),
-                                       std::end(view.state.campaign.scenes[snum].Name), '\0')
-        - std::begin(view.state.campaign.scenes[snum].Name));
+    const int width = drawLength(name) * 10 + 24;
     auto nameLayer = render.layer([&]
         {
-            render.drawTextWithRectNoUpdate(name, preferences.centerX - nameLen * 5 + 7, 100,
-                nameLen * 10 + 6, render.colColor(5), render.colColor(7));
+            render.caption(name, preferences.centerX - width / 2, 40, width);
         });
     render.requestFrame();
     if (view.state.campaign.scenes[snum].EntranceMusic >= 0)

@@ -8,6 +8,7 @@
 #include "kys_text.h"
 #include "kys_content_io.h"
 #include "kys_gui_utils.h"
+#include "kys_gui_style.h"
 #include "kys_presenter.h"
 
 #include <SDL3/SDL.h>
@@ -29,6 +30,15 @@ namespace kysppc
 {
 
 // ---- 辅助函数 ----
+
+Uint32 itemEffectColor(const ItemEffectDescriptor& effect, int delta)
+{
+    if (effect.kind == ItemEffectKind::MPType) return ui::balanced;
+    // Less injury or poison is a benefit, even though the number falls.
+    if (effect.role == &TRole::Poison || effect.role == &TRole::Hurt)
+        return ui::change(-delta);
+    return ui::change(delta);
+}
 
 int drawLength(const std::string& str)
 {

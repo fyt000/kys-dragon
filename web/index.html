@@ -3,31 +3,77 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#000000">
+  <meta name="theme-color" content="#17141b">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>苍龙逐日</title>
   <style>
-    *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;background:#000;color:#ece8d6;font-family:system-ui,sans-serif}
-    #wrap{position:fixed;inset:0;overflow:hidden;display:flex;align-items:center;justify-content:center;background:#000}
+    :root{
+      color-scheme:dark;--ink:#19151d;--paper:#fff1d9;--bronze:#edc78d;--muted:#d2c4b1;
+      --rule:#dfbc836e;--edge:max(7px,env(safe-area-inset-right));--tool:34px;
+      --brush:"STKaiti","KaiTi","Kaiti SC","Songti SC","SimSun",serif
+    }
+    *{box-sizing:border-box}
+    [hidden]{display:none!important}
+    html,body{margin:0;width:100%;height:100%;background:#08070a;color:var(--paper);font-family:system-ui,sans-serif}
+    #wrap{position:fixed;inset:0;overflow:hidden;display:flex;align-items:center;justify-content:center}
     canvas{display:block;outline:none;border:0;background:#000;touch-action:none}
-    #overlay{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#000;z-index:10;transition:opacity .3s}
-    #overlay.hidden{opacity:0;pointer-events:none}h1{margin:0;font-size:24px;font-weight:500;letter-spacing:.2em}
-    #spinner{width:36px;height:36px;border:3px solid #333;border-top-color:#b19e78;border-radius:50%;animation:spin .8s linear infinite}
-    @keyframes spin{to{transform:rotate(360deg)}}#status{font-size:14px;color:#aaa;text-align:center;line-height:1.7;max-width:85vw}
-    progress{width:min(260px,65vw);height:4px;accent-color:#b19e78}button{font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
-    #toolbar{display:none}.ready #toolbar{display:contents}.float{position:fixed;width:36px;height:36px;border-radius:50%;border:1px solid #ffffff33;background:#0006;color:#aaa;font-size:20px;display:flex;align-items:center;justify-content:center;user-select:none;z-index:5}
-    .float:active{background:#ffffff4d}#fullscreen{bottom:max(6px,env(safe-area-inset-bottom));left:max(6px,env(safe-area-inset-left))}#back{bottom:max(6px,env(safe-area-inset-bottom));right:max(6px,env(safe-area-inset-right))}#menu{top:max(6px,env(safe-area-inset-top));right:max(6px,env(safe-area-inset-right))}
-    #busy{position:fixed;bottom:max(12px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);max-width:calc(100vw - 100px);padding:8px 14px;border-radius:6px;background:#191716ee;color:#ece8d6;font-size:13px;pointer-events:none;z-index:6;display:flex;align-items:center;gap:9px;white-space:nowrap}
-    #busy::before{content:'';flex:none;width:14px;height:14px;border:2px solid #ffffff33;border-top-color:#b19e78;border-radius:50%;animation:spin .8s linear infinite}
-    [hidden]{display:none!important}dialog{width:min(400px,calc(100% - 32px));border:1px solid #b19e7860;border-radius:12px;padding:22px;background:#191716;color:#ece8d6;line-height:1.8;touch-action:auto}
-    dialog::backdrop{background:#000a}dialog h2{font-size:20px;margin:0 0 16px;font-weight:500}dialog p{font-size:14px;color:#aaa}dialog button{display:block;width:100%;margin:10px 0;padding:10px 14px;background:#302d27;border:1px solid #b19e7840;border-radius:6px;text-align:left}#message{min-height:24px;color:#d5c29b}
-    #name-input{width:100%;margin:12px 0;padding:10px;border:1px solid #b19e7860;border-radius:6px;background:#080808;color:#ece8d6;font:20px system-ui;touch-action:auto}#name-dialog label{display:block}
-    @media(prefers-reduced-motion:reduce){#overlay{transition:none}#spinner{animation-duration:2s}}
-    #assets{top:max(6px,env(safe-area-inset-top));right:calc(max(6px,env(safe-area-inset-right)) + 44px)}
-    #resources progress{display:block;width:100%;margin:10px 0}#resources small{display:block;color:#ccc;line-height:1.6}
-    #asset-count{font-size:14px;color:#e5cf9a;font-variant-numeric:tabular-nums}
-    #asset-status{font-size:14px;color:#e5cf9a}#asset-clear{background:none;border-color:#ffffff35;color:#ccc}
+    button{font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
     button:disabled{opacity:.48;cursor:default}
+    :focus-visible{outline:2px solid var(--bronze);outline-offset:3px}
+    #overlay{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+      gap:16px;background:radial-gradient(ellipse at center,#292129 0%,#131118 55%,#08070a);z-index:10;transition:opacity .25s}
+    #overlay.hidden{opacity:0;pointer-events:none;visibility:hidden;transition:opacity .25s,visibility 0s .25s}
+    h1,dialog h2{font-family:var(--brush);font-weight:500;color:var(--paper);margin:0}
+    h1{font-size:clamp(30px,5vw,50px);letter-spacing:.28em;text-indent:.28em}
+    #spinner,#busy::before{width:16px;height:16px;border:2px solid #f5d69f29;border-top-color:var(--bronze);
+      border-radius:50%;animation:spin .85s linear infinite}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    #status{font-size:14px;color:var(--muted);text-align:center;line-height:1.7;max-width:85vw}
+    progress{width:min(260px,65vw);height:3px;border:0;background:#e3b77d21;accent-color:var(--bronze)}
+    progress::-webkit-progress-bar{background:#e3b77d21}
+    progress::-webkit-progress-value{background:var(--bronze)}
+    #toolbar{display:none}.ready #toolbar{display:contents}
+    .float{position:fixed;width:var(--tool);height:var(--tool);border-radius:4px;border:1px solid #ffe0ac66;
+      color:#ffefd6e0;background:#17131db8;box-shadow:0 1px 3px #0e090b70;display:grid;place-items:center;
+      user-select:none;touch-action:manipulation;padding:0;z-index:5;opacity:.76}
+    .float:is(:hover,:active,:focus-visible){opacity:1;background:#271f26;color:var(--bronze);border-color:var(--bronze)}
+    .float svg{width:18px;height:18px;stroke-linecap:round;stroke-linejoin:round}
+    #fullscreen,#back{bottom:max(7px,env(safe-area-inset-bottom))}
+    #fullscreen{left:max(7px,env(safe-area-inset-left))}
+    #menu,#back{right:var(--edge)}
+    #menu,#assets{top:max(7px,env(safe-area-inset-top))}
+    #assets{right:calc(var(--edge) + var(--tool) + 6px)}
+    #busy,dialog{color:var(--paper);border:1px solid var(--rule);background:#1e1a22fa;
+      box-shadow:0 4px 22px #0e090b80,inset 0 0 0 3px var(--ink),inset 0 0 0 4px #f0d49d33}
+    #busy{position:fixed;bottom:max(14px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);
+      max-width:calc(100vw - 110px);padding:11px 16px;font-size:13px;pointer-events:none;z-index:6;
+      display:flex;align-items:center;gap:10px;overflow-wrap:anywhere}
+    #busy::before{content:"";flex:none}
+    dialog{width:min(408px,calc(100% - 30px));max-height:calc(100% - 30px);padding:24px 26px;
+      line-height:1.65;touch-action:auto;overscroll-behavior:contain}
+    dialog::backdrop{background:#08060b85}
+    @supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+      dialog[open]{background:linear-gradient(#2b242ddb,#16131dee);-webkit-backdrop-filter:blur(16px) saturate(.6);backdrop-filter:blur(16px) saturate(.6)}
+    }
+    dialog h2{font-size:24px;letter-spacing:.12em;color:var(--bronze);padding-bottom:9px;border-bottom:1px solid var(--rule)}
+    dialog p{font-size:14px;color:var(--muted);margin:13px 0 17px}
+    dialog button,#overlay button{display:block;padding:10px 16px;background:#efc5850c;border:1px solid var(--rule);
+      text-align:center;border-radius:2px;color:var(--paper)}
+    dialog button{width:100%;margin:10px 0 0}
+    dialog button:is(:hover,:active,:focus-visible):enabled,#overlay button:hover,#name-form button[type=submit]{
+      color:#ffdf9f;border-color:#f7c885aa;background:linear-gradient(90deg,#f2b77609,#f2b77638,#f2b77609)}
+    #message,#asset-count,#asset-status{font-size:14px;color:var(--bronze);font-variant-numeric:tabular-nums}
+    #message:not(:empty){margin:14px 0}
+    #name-form{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
+    #name-form h2,#name-input{grid-column:1/-1}
+    #name-input{width:100%;margin-top:8px;padding:10px;border:1px solid var(--rule);border-radius:1px;
+      background:#100e15b3;color:var(--paper);font:22px var(--brush);text-align:center;touch-action:auto}
+    #resources progress{display:block;width:100%;margin:10px 0}
+    #resources small{display:block;color:var(--muted);line-height:1.6;margin:10px 0}
+    #asset-clear{background:none;border-color:#ffffff35;color:var(--muted)}
+    @media(pointer:coarse){:root{--tool:clamp(32px,4vw,40px)}.float{opacity:.85}}
+    @media(max-height:480px){dialog{padding:15px 20px}dialog p{margin:8px 0}dialog h2{font-size:21px;padding-bottom:5px}}
+    @media(prefers-reduced-motion:reduce){#overlay,#overlay.hidden{transition:none}#spinner,#busy::before{animation:none}}
   </style>
 </head>
 <body>
@@ -35,8 +81,8 @@
   <div id="overlay"><h1>苍龙逐日</h1><div id="spinner"></div><progress id="progress" max="1" value="0"></progress><div id="status" role="status">正在准备游戏…</div><button id="retry" hidden>重新加载</button><button id="choose-pack" hidden>从本地 ZIP 安装</button></div>
   <nav id="toolbar" aria-label="网页操作">
   <button class="float" id="assets" aria-label="资源管理" title="资源管理"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 9 5-9 5-9-5zM3 7v10l9 5 9-5V7m-9 5v10M8 4.8l9 4.5"/></svg></button>
-  <button class="float" id="back" aria-label="取消或返回" title="取消／返回（Esc）">✕</button>
-  <button class="float" id="fullscreen" aria-label="切换画面大小" title="切换画面大小">⛶</button>
+  <button class="float" id="back" aria-label="取消或返回" title="取消／返回（Esc）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 5-6 6 6 6M3 11h12a6 6 0 0 1 6 6v2"/></svg></button>
+  <button class="float" id="fullscreen" aria-label="切换画面大小" title="切换画面大小"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
   <button class="float" id="menu" aria-label="存档管理" title="存档管理"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 3h13l4 4v14H3V3zM7 3v6h10V3M7 21v-8h10v8"/></svg></button>
   </nav>
   <div id="busy" role="status" hidden></div>
@@ -54,8 +100,24 @@
     <button id="asset-pause" hidden>暂停下载</button>
     <button id="asset-close">返回游戏</button>
   </dialog>
-  <dialog id="settings"><h2>存档管理</h2><p>方向键移动，回车确认，Esc 返回。触屏可点右下角取消／返回，左下角切换画面大小。</p><p>请在游戏的系统菜单中存档。这里可以导出备份，或导入其他浏览器的存档。</p><button id="export">导出存档</button><button id="import">导入存档</button><input id="save-file" type="file" accept=".json,application/json" hidden><div id="message" role="status"></div><button id="close">返回游戏</button></dialog>
-  <dialog id="name-dialog"><form id="name-form"><h2>请输入主角姓名</h2><label for="name-input">姓名</label><input id="name-input" type="text" maxlength="20" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done"><button type="submit">确定</button><button type="button" id="name-cancel">取消</button></form></dialog>
+  <dialog id="settings" aria-labelledby="save-title">
+    <h2 id="save-title">存档管理</h2>
+    <p>请先在游戏的「系统」菜单中存档。这里可以导出备份，或从其他浏览器导入存档。</p>
+    <button id="export">导出存档</button>
+    <button id="import">导入存档</button>
+    <input id="save-file" type="file" accept=".json,application/json" hidden>
+    <div id="message" role="status"></div>
+    <p>方向键移动，回车确认，Esc 返回。触屏可点右下角返回，左下角切换画面大小。</p>
+    <button id="close">返回游戏</button>
+  </dialog>
+  <dialog id="name-dialog" aria-labelledby="name-title">
+    <form id="name-form">
+      <h2 id="name-title"><label for="name-input">请输入主角姓名</label></h2>
+      <input id="name-input" type="text" maxlength="20" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">
+      <button type="submit">确定</button>
+      <button type="button" id="name-cancel">取消</button>
+    </form>
+  </dialog>
   <!-- SAVE_BACKUP_SCRIPT -->
   <!-- ASSET_STORE_SCRIPT -->
   <!-- RESOURCES_SCRIPT -->

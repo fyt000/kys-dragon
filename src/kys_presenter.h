@@ -1,4 +1,5 @@
 #pragma once
+#include "kys_gui_style.h"
 #include "kys_sprite.h"
 #include <memory>
 namespace kysppc
@@ -18,6 +19,8 @@ public:
                     bool filterArt = false, uint64_t cacheKey = 0);
     bool fill(SDL_Surface* target, const SDL_Rect* rect, Uint32 color);
     void rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed);
+    void panel(SDL_Rect rect, ui::Panel style, Uint8 edges = ui::AllEdges);
+    void picture(const HdSample& art, SDL_Rect rect, Uint32 color = 0xffffff);
     void sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport = {});
     void environment(Environment& effect, SDL_Point viewport = {});
     // A nonzero revision identifies immutable lit pixels, even when the
@@ -32,7 +35,7 @@ public:
     void stageMapPage(SDL_Surface* page, SDL_Rect view, uint64_t revision);
     bool canStagePage(uint64_t revision = 0) const;
     bool pageStaged(uint64_t revision) const;
-    void glyph(TTF_Font* font, const char* text, int x, int y, SDL_Color color);
+    void glyph(TTF_Font* font, const char* text, int x, int y, SDL_Color color, float size = 0);
     void clear(SDL_Surface* target);
     void shutdown();
     void execute(SDL_Surface* target);

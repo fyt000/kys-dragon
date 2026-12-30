@@ -7,6 +7,7 @@
 #include "kys_gui_utils.h"
 #include "kys_main.h"
 #include "kys_presentation.h"
+#include "kys_queries.h"
 #include "mods/mod.h"
 #include "mods/dragon_fighters.h"
 #include "filefunc.h"
@@ -20,6 +21,7 @@
 #include <ctime>
 #include <format>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 
@@ -160,12 +162,6 @@ void GuiRenderer::presentFrame()
 #endif
 }
 
-void GuiRenderer::transBlackScreen()
-{
-
-    drawRectangleWithoutFrame(gui->surfaces().screen, 0, 0, preferences.centerX * 2, preferences.centerY * 2, 0, 50);
-}
-
 void GuiRenderer::resizeWindow(int w, int h)
 {
     endMapTransition();
@@ -225,17 +221,6 @@ uint32_t GuiRenderer::colColor(uint8_t num)
     return SDL_MapRGB(SDL_GetPixelFormatDetails(gui->surfaces().screen->format),
         SDL_GetSurfacePalette(gui->surfaces().screen),
         gui->aCol[num * 3] * 4, gui->aCol[num * 3 + 1] * 4, gui->aCol[num * 3 + 2] * 4);
-}
-
-void GuiRenderer::drawRectangle(SDL_Surface* sur, int x, int y, int w, int h,
-    int colorin, uint32_t colorframe, int alpha)
-{
-
-    if (!sur)
-    {
-        return;
-    }
-    gui->presenter.rectangle({ x, y, w + 1, h + 1 }, colorin, colorframe, alpha, true);
 }
 
 void GuiRenderer::drawRectangleWithoutFrame(SDL_Surface* sur, int x, int y, int w, int h, uint32_t color, int alpha)
@@ -411,7 +396,44 @@ TTF_Font* GuiRenderer::chineseGlyphFont(uint32_t codepoint)
     return gui->chineseFont;
 }
 
+void GuiRenderer::panel(SDL_Rect box, ui::Panel style) { gui->presenter.panel(box, style); }
+void GuiRenderer::fill(SDL_Rect box, Uint32 color, int opacity)
+{
+    if (box.w > 0 && box.h > 0) gui->presenter.rectangle(box, color, 0, opacity, false);
+}
+
+void GuiRenderer::label(const std::string& text, SDL_Rect box, Uint32 color, int size, ui::Align align)
+{
+    const int cells = drawLength(text);
+    if (cells <= 0 || box.w <= 0 || box.h <= 0) return;
+    size = std::clamp(std::min(size, 2 * box.w / cells), 1, box.h);
+    const int spare = box.w - (cells * size + 1) / 2;
+    const int x = box.x + (align == ui::Align::Center ? spare / 2 : align == ui::Align::Right ? spare : 0);
+    textCells(text, x, box.y + (box.h - size) / 2, color, size);
+}
+
+void GuiRenderer::list(const ui::List& layout, std::span<const std::string> options, int active, int size,
+                       std::span<const Uint32> colors)
+{
+    panel(layout.bounds());
+    for (int i = 0; i < layout.rows && i < int(options.size()); ++i)
+    {
+        auto box = layout.row(i);
+        if (i == active) panel(box, ui::Panel::Focus);
+        box.x += 5;
+        box.w -= 10;
+        const auto color = i < int(colors.size()) ? colors[i] : ui::ivory;
+        label(options[i], box, i == active ? ui::light : color, size,
+              layout.w < 150 ? ui::Align::Center : ui::Align::Left);
+    }
+}
+
 void GuiRenderer::drawText(const std::string& word, int xPos, int yPos, uint32_t color)
+{
+    textCells(word, xPos, yPos, color, 0);
+}
+
+void GuiRenderer::textCells(const std::string& word, int xPos, int yPos, Uint32 color, int size)
 {
 
     SDL_Surface* sur = gui->surfaces().screen;
@@ -433,6 +455,7 @@ void GuiRenderer::drawText(const std::string& word, int xPos, int yPos, uint32_t
     uint8_t r, g, b;
     SDL_GetRGB(color, SDL_GetPixelFormatDetails(sur->format), SDL_GetSurfacePalette(sur), &r, &g, &b);
 
+    int cells = 0;
     for (size_t i = 0; i < text.size();)
     {
         const uint8_t c = text[i];
@@ -453,9 +476,15 @@ void GuiRenderer::drawText(const std::string& word, int xPos, int yPos, uint32_t
                 codepoint = (codepoint << 6) | (text[i + j] & 63);
             }
             const auto glyph = text.substr(i, count);
-            gui->presenter.glyph(c < 128 ? gui->englishFont.get() : chineseGlyphFont(codepoint), glyph.c_str(), xPos, yPos + (c < 128 ? 2 : 0), { r, g, b, 255 });
+            // The brush font's figures fit half a cell but M and W span a
+            // full one. Keep Latin words and keypad labels monospaced.
+            const bool letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+            const bool latin = c < 128 && (!size || letter || !TTF_FontHasGlyph(gui->chineseFont, codepoint));
+            auto* font = latin ? gui->englishFont.get() : chineseGlyphFont(codepoint);
+            const int x = xPos + cells * (size ? size : 20) / 2;
+            if (font) gui->presenter.glyph(font, glyph.c_str(), x, yPos + (latin ? 2 : 0), {r,g,b,255}, float(size));
         }
-        xPos += count >= 3 ? 20 : 10;
+        cells += count >= 3 ? 2 : 1;
         i += count;
     }
 }
@@ -494,15 +523,10 @@ void GuiRenderer::drawBig5ShadowText(const char* word, int xPos, int yPos, uint3
     drawText(utf8, xPos, yPos, color1);
 }
 
-void GuiRenderer::drawTextWithRectNoUpdate(const std::string& word, int x, int y, int w, uint32_t color1, uint32_t color2)
+void GuiRenderer::caption(const std::string& text, int x, int y, int width)
 {
-
-    if (w < 0)
-    {
-        w = drawLength(word) * 10 + 7;
-    }
-    drawRectangle(gui->surfaces().screen, x, y, w, 28, 0, colColor(0xFF), 50);
-    drawShadowText(word, x + 3, y + 3, color1, color2);
+    panel({x, y, width, 28}, ui::Panel::Caption);
+    label(text, {x + 5, y, width - 10, 28}, ui::ivory, 18, ui::Align::Center);
 }
 
 static SpriteGroup loadSprites(const std::string& index, const std::string& group, SDL_Palette* palette,
@@ -528,7 +552,6 @@ void GuiRenderer::readTiles()
     }
     SDL_SetPaletteColors(gui->palette, colors, 0, 256);
     const auto path = view.content.appPath;
-    gui->titleSprites = loadSprites(path + "resource/title.idx", path + "resource/title.grp", gui->palette);
     // Cloud creation needs the count before world sprites are first drawn.
     gui->cPicAmount = int(readBinaryVector<int>(path + "resource/cloud.idx").size());
 }
@@ -567,15 +590,44 @@ void GuiRenderer::ensureMapTiles(MapTiles tiles)
         break;
     }
 }
+
+void GuiRenderer::prefetchPortraits(int head)
+{
+    if (!usesAssetBundles() || !canReadAhead()) return;
+    gui->hd.prefetchPortrait(head);
+    if (gui->headIndexLoaded) return;
+    // The first portrait checks the archive plus three loose overrides.
+    // Fetch those packs together while the player chooses a command.
+    const auto& root = view.content.appPath;
+    requestAssetFiles(root + "resource/hdgrp.idx\n" + root + "head/93.png\n" +
+                      root + "head/111.png\n" + root + "head/140.png");
+}
+
+void GuiRenderer::prefetchInventory(std::span<const int> slots)
+{
+    if (!usesAssetBundles() || !gui->hd.hasBase() || !canReadAhead()) return;
+    // Inventory pictures share the world bank. Never open it just for a hint.
+    if (slots.empty() || gui->mSprites.empty()) return;
+    std::vector<TBuildInfo> tiles(slots.size());
+    for (size_t i = 0; i < slots.size(); ++i)
+        tiles[i].b = view.content.itemBeginPic + view.state.campaign.inventory[slots[i]].Number;
+    gui->hd.prefetchWorld(gui->mSprites, tiles);
+}
+
 int GuiRenderer::ensurePortraits()
 {
-    if (gui->hSprites.empty())
+    if (!gui->headIndexLoaded)
     {
         const auto path = view.content.appPath + "resource/hdgrp";
-        std::vector<int> ends;
-        std::vector<uint8_t> bytes;
+        auto& ends = gui->headEnds;
+        auto& bytes = gui->headBytes;
         loadIdxGrp(path + ".idx", path + ".grp", ends, bytes);
-        gui->hSprites = decodeSprites(ends, bytes, gui->palette, loadSurfaceFromMem);
+        // Binding HD faces needs only the original records and their CRCs.
+        // Keep the packed bytes and decode individual classic faces on use.
+        if (!ends.empty() && (ends.front() < 0 || size_t(ends.back()) > bytes.size() ||
+                             !std::is_sorted(ends.begin(), ends.end())))
+            throw std::runtime_error("Invalid portrait group offset");
+        gui->hSprites.resize(ends.size());
         gui->hd.bind("head", ends, bytes, gui->hSprites);
         // Only use Dragon's special classic fallbacks for the corresponding
         // original records. Custom portraits in another hdgrp take precedence.
@@ -594,6 +646,7 @@ int GuiRenderer::ensurePortraits()
         const bool youJu = looseMatches(111, 0xdefc5e0bu);
         gui->looseYouJu = youJu && matches(140, 2424905194u) && looseMatches(140, 0x448d5c87u);
         gui->packedInnkeeper = youJu && matches(111, 4014190679u);
+        gui->headIndexLoaded = true;
     }
     return int(gui->hSprites.size());
 }
@@ -948,6 +1001,7 @@ void GuiRenderer::loadVirtualKeys()
 
 void GuiRenderer::loadInterfaceAssets()
 {
+    gui->looseItems = filefunc::pathExist(view.content.appPath + "item");
     gui->hd.open(view.content.appPath, preferences.artwork, preferences.combat,
                  view.content.beginBattleRolePic, view.content.itemBeginPic);
     preferences.environment.discover(view.content.appPath, gui->hd.hasBase());
@@ -956,8 +1010,6 @@ void GuiRenderer::loadInterfaceAssets()
     readFileInto(std::as_writable_bytes(std::span{gui->aCol}.first(paletteByteCount)), view.content.appPath + "resource/mmap.col");
     memcpy(gui->aCol1, gui->aCol, 768);
     memcpy(gui->aCol2, gui->aCol, 768);
-
-    gui->surfaces().itemSurface.resize(999);
 
     readTiles();
 }
@@ -978,41 +1030,45 @@ void GuiRenderer::advanceClouds()
 
 void GuiRenderer::writePalette(const PaletteWriteEvent& cue)
 {
-        if (cue.offset >= 0 && cue.offset + 1 < sizeof(gui->aCol))
-            for (auto* palette : {gui->aCol, gui->aCol1, gui->aCol2})
-                std::memcpy(palette + cue.offset, &cue.value, sizeof(uint16_t));
-        refreshPalette();
+    if (cue.offset >= 0 && cue.offset + 1 < sizeof(gui->aCol))
+        for (auto* palette : {gui->aCol, gui->aCol1, gui->aCol2})
+            std::memcpy(palette + cue.offset, &cue.value, sizeof(uint16_t));
+    gui->surfaces().classicHeads.clear();
+    gui->surfaces().overview.reset();
+    refreshPalette();
 }
 
 // ---- 贴图绘制包装 ----
 
-void GuiRenderer::drawTitlePic(int num, int px, int py)
+void GuiRenderer::drawTitleMenu(const ui::List& layout, int active)
 {
-
-    if (const char* menuImage = mods::active(view).titleMenuImage(); menuImage && num >= 0 && num <= 3)
+    // Keep the original lettering, including the mod's own brush shapes.
+    auto& cache = gui->surfaces();
+    auto& labels = cache.titleLabels;
+    if (!cache.titleLabelsLoaded)
     {
-        auto& labels = gui->surfaces().titleLabels;
-        if (!labels) labels = loadSurfaceFromFile(checkFileName(view, menuImage));
-        if (labels && labels->h % 3 == 0)
+        if (const char* name = mods::active(view).titleMenuImage())
+            labels.reset(loadSurfaceFromFile(checkFileName(view, name)), SDL_DestroySurface);
+        cache.titleLabelsLoaded = true;
+    }
+    panel(layout.bounds());
+    panel(layout.row(active), ui::Panel::Focus);
+    if (labels && labels->h % 3 == 0)
+    {
+        for (int i = 0; i < 3; ++i)
         {
-            SDL_SetSurfaceBlendMode(labels, SDL_BLENDMODE_BLEND);
-            SDL_SetSurfaceColorMod(labels, num == 0 ? 195 : 255, num == 0 ? 73 : 115, num == 0 ? 53 : 77);
-            for (int row = num == 0 ? 0 : num - 1; row < (num == 0 ? 3 : num); ++row)
-            {
-                SDL_Rect source = { 0, row * labels->h / 3, labels->w, labels->h / 3 };
-                SDL_Rect target = { px, py + (num == 0 ? row * 20 : 0), 84, 20 };
-                gui->presenter.blitScaled(labels, &source, gui->surfaces().screen, &target);
-            }
-            return;
+            const auto row = layout.row(i);
+            const SDL_Rect src{0, i * labels->h / 3, labels->w, labels->h / 3};
+            const SDL_Rect dst{row.x + (row.w - 100) / 2, row.y + (row.h - 24) / 2, 100, 24};
+            gui->presenter.picture({labels, {}, src}, dst, i == active ? ui::light : ui::ivory);
         }
     }
-    // 主标题图使用 smp 贴图
-    if (num < 0 || num >= int(gui->titleSprites.size()))
+    else
     {
-        return;
+        const char* options[]{"重新開始", "載入進度", "離開遊戲"};
+        for (int i = 0; i < 3; ++i)
+            label(options[i], layout.row(i), i == active ? ui::light : ui::ivory, 21, ui::Align::Center);
     }
-    drawSprite((const char*)gui->aCol, num, px, py, gui->titleSprites,
-        nullptr, nullptr, 0, 0);
 }
 
 void GuiRenderer::drawMPic(int num, int px, int py)
@@ -1147,15 +1203,18 @@ void GuiRenderer::initialSPic(int num, int px, int py, int areaX, int areaY, int
     }
 }
 
-SDL_Surface* GuiRenderer::loosePortrait(int num)
+// Hold a reference for cachedHdTexture, including loose images without an
+// HD pack. Check the file system once, never on every inventory repaint.
+static const std::shared_ptr<SDL_Surface>& looseImage(std::map<int, std::shared_ptr<SDL_Surface>>& cache,
+    const std::string& path, const char* folder, int num)
 {
-    auto [it, fresh] = gui->surfaces().headSurface.try_emplace(num);
+    auto [it, fresh] = cache.try_emplace(num);
     if (fresh)
     {
-        const auto path = std::format("{}head/{}.png", view.content.appPath, num);
-        if (filefunc::fileExist(path)) it->second = loadSurfaceFromFile(path);
+        const auto file = std::format("{}{}/{}.png", path, folder, num);
+        if (filefunc::fileExist(file)) it->second.reset(loadSurfaceFromFile(file), SDL_DestroySurface);
     }
-    return it->second.get();
+    return it->second;
 }
 
 void GuiRenderer::drawRolePortrait(int id, const TRole& role, int px, int py)
@@ -1165,10 +1224,47 @@ void GuiRenderer::drawRolePortrait(int id, const TRole& role, int px, int py)
 
 void GuiRenderer::drawHeadPic(int num, int px, int py, std::string_view variant)
 {
+    headPicture(num, px, py, variant, nullptr);
+}
+
+void GuiRenderer::rolePortrait(int id, const TRole& role, SDL_Rect box)
+{
+    portrait(role.HeadNum, box, view.content.portraitVariant(id, role));
+}
+
+void GuiRenderer::portrait(int num, SDL_Rect box, std::string_view variant)
+{
+    if (num < 0) return;
+    panel(box, ui::Panel::Portrait);
+    const int border = box.w < 60 ? 2 : 5;
+    SDL_Rect inner{box.x + border, box.y + border, box.w - 2 * border, box.h - 2 * border};
+    // Enlarged busts use the highest installed mip even at 720p.
+    const int density = gui->hd.density();
+    if (box.w > 60) gui->hd.setDensity(4);
+    headPicture(num, box.x + (box.w - 60) / 2, box.y + (box.h + 60) / 2, variant, &inner);
+    gui->hd.setDensity(density);
+}
+
+void GuiRenderer::headPicture(int num, int px, int py, std::string_view variant, const SDL_Rect* box)
+{
     SDL_Surface* target = gui->surfaces().screen;
     if (num < 0 || !target) return;
-    const auto* sprite = num < ensurePortraits() ? &gui->hSprites[num] : nullptr;
+    if (!gui->headIndexLoaded) prefetchPortraits(num);
+    auto* sprite = num < ensurePortraits() ? &gui->hSprites[num] : nullptr;
+    auto packed = [&] {
+        if (!sprite) return false;
+        if (sprite->surface) return true;
+        const int first = num ? gui->headEnds[num - 1] : 0;
+        const int length = gui->headEnds[num] - first;
+        if (!length) return false;
+        const auto record = std::span{gui->headBytes}.subspan(first, length);
+        auto decoded = decodeSprites({&length, 1}, record, gui->palette, loadSurfaceFromMem);
+        decoded.front().hd = sprite->hd;
+        *sprite = std::move(decoded.front());
+        return bool(sprite->surface);
+    };
     auto draw = [&](HdSample hd) {
+        if (box && hd.image) return gui->presenter.picture(hd, *box);
         SpriteDraw command;
         command.sprite = sprite;
         command.hd = std::move(hd);
@@ -1176,13 +1272,30 @@ void GuiRenderer::drawHeadPic(int num, int px, int py, std::string_view variant)
         command.y = py;
         command.clip = {0, 0, target->w, target->h};
         if (!command.hd.image) std::memcpy(command.palette.data(), gui->aCol1, command.palette.size());
+        if (box && sprite && sprite->surface)
+        {
+            // Rasterize packed DOS coverage once, so a 60px portrait also
+            // fills the enlarged matte when no HD replacement is installed.
+            auto& image = gui->surfaces().classicHeads[num];
+            if (!image)
+            {
+                image.reset(SDL_CreateSurface(60, 60, SDL_PIXELFORMAT_ARGB8888), SDL_DestroySurface);
+                if (!image) return;
+                command.x = 0;
+                command.y = 60;
+                command.clip = {0, 0, 60, 60};
+                executeSprite(command, image.get(), 1, 1, true);
+            }
+            return gui->presenter.picture({image, {}, {0, 0, 60, 60}}, *box);
+        }
         gui->presenter.sprite(std::move(command), target);
     };
     auto blitLoose = [&](int id) {
-        SDL_Surface* image = loosePortrait(id);
+        const auto& image = looseImage(gui->surfaces().headSurface, view.content.appPath, "head", id);
         if (!image) return false;
-        SDL_Rect dest = {px, py - 60, image->w, image->h};
-        return blit(image, nullptr, target, &dest);
+        const SDL_Rect dest = box ? *box : SDL_Rect{px, py - 60, image->w, image->h};
+        gui->presenter.picture({image, {}, {0, 0, image->w, image->h}}, dest);
+        return true;
     };
 
     if (!variant.empty())
@@ -1194,7 +1307,7 @@ void GuiRenderer::drawHeadPic(int num, int px, int py, std::string_view variant)
         }
         // DOS 93 is a ninja. The loose 93.png depicts 李沅芷. Conversely
         // only the loose 111.png depicts 游駒, the packed 111 is an innkeeper.
-        if (variant == "ninja" && num == 93 && gui->packedNinja && sprite && sprite->surface)
+        if (variant == "ninja" && num == 93 && gui->packedNinja && packed())
             return draw({});
         if (variant == "you-ju" && num == 140 && gui->looseYouJu && blitLoose(111)) return;
     }
@@ -1206,82 +1319,43 @@ void GuiRenderer::drawHeadPic(int num, int px, int py, std::string_view variant)
     }
     // H111 is an innkeeper in hdgrp and in script 1002. The shipped loose
     // file belongs to R111, whose physical fight archive is actually H140.
-    if (num == 111 && gui->packedInnkeeper && view.content.dialoguePortraits && sprite && sprite->surface)
+    if (num == 111 && gui->packedInnkeeper && view.content.dialoguePortraits && packed())
         return draw({});
-    if (!blitLoose(num) && sprite && sprite->surface) draw({});
+    if (!blitLoose(num) && packed()) draw({});
 }
 
-void GuiRenderer::drawIPic(int num, int px, int py)
+void GuiRenderer::drawIPic(int num, int px, int py, Uint64* decodeDeadline)
 {
-
-    drawIPic(num, px, py, 0, 0, 0, 0);
-}
-
-void GuiRenderer::drawIPic(int num, int px, int py, int shadow, int alpha, uint32_t mixColor, int mixAlpha)
-{
-
-    if (num < 0)
+    if (num < 0) return;
+    if (gui->looseItems)
     {
-        return;
-    }
-    std::string str = view.content.appPath + "item/" + std::to_string(num) + ".png";
-    if (filefunc::fileExist(str))
-    {
-        auto& cache = gui->surfaces().itemSurface;
-        if (size_t(num) >= cache.size())
-        {
-            cache.resize(size_t(num) + 1);
-        }
-        if (!cache[num])
-        {
-            cache[num] = loadSurfaceFromFile(str);
-        }
-        SDL_Surface* image = cache[num];
+        const auto& image = looseImage(gui->surfaces().itemSurface, view.content.appPath, "item", num);
         if (image)
         {
-            SDL_Rect dest = { px, py, image->w, image->h };
-            blit(image, nullptr, gui->surfaces().screen, &dest);
+            gui->presenter.picture({image, {}, {0, 0, image->w, image->h}}, {px, py, image->w, image->h});
+            return;
         }
     }
-    else
+    const int id = view.content.itemBeginPic + num;
+    if (decodeDeadline && size_t(id) < gui->mSprites.size())
     {
-        drawMPic(view.content.itemBeginPic + num, px, py, shadow, alpha, mixColor, mixAlpha);
+        // A new page can contain sixty separate WebPs. Keep the original
+        // icons usable immediately and refine only the visible page.
+        const auto& sprite = gui->mSprites[id];
+        if (sprite.hd && gui->hd.deferInventoryIcon(*sprite.hd, *decodeDeadline))
+        {
+            SpriteDraw draw;
+            draw.sprite = &sprite;
+            draw.x = px;
+            draw.y = py;
+            draw.clip = {0, 0, screenWidth(), screenHeight()};
+            std::memcpy(draw.palette.data(), gui->aCol, draw.palette.size());
+            gui->presenter.sprite(std::move(draw), gui->surfaces().screen);
+            display.frameRequested = true;
+            return;
+        }
     }
-}
-
-void GuiRenderer::drawBPic(int num, int px, int py, int shadow)
-{
-
-    drawBPic(num, px, py, shadow, 0, 0, 0, 0);
-}
-
-void GuiRenderer::drawBPic(int num, int px, int py, int shadow, int alpha)
-{
-
-    drawBPic(num, px, py, shadow, alpha, 0, 0, 0);
-}
-
-void GuiRenderer::drawBPic(int num, int px, int py, int shadow, int alpha, uint32_t mixColor, int mixAlpha)
-{
-
-    drawBPic(num, px, py, shadow, alpha, 0, mixColor, mixAlpha);
-}
-
-void GuiRenderer::drawBPic(int num, int px, int py, int shadow, int alpha, int depth, uint32_t mixColor, int mixAlpha)
-{
-
-    ensureMapTiles(MapTiles::Battle);
-    // 战斗图使用 WIdx/WPic (wdx/wmp), 严格按Pascal版
-    if (num <= 0 || num >= gui->bPicAmount)
-    {
-        return;
-    }
-    drawSprite((const char*)gui->aCol, num, px, py, gui->wSprites,
-        nullptr, nullptr,
-        shadow, alpha,
-        (char*)gui->blockImg.data(), (const char*)&gui->blockScreen,
-        gui->imageWidth, gui->imageHeight,
-        depth, mixColor, mixAlpha);
+    drawMPic(id, px, py);
 }
 
 void GuiRenderer::initialBPic(int num, int px, int py, SDL_Surface* img,
@@ -1379,10 +1453,32 @@ void GuiRenderer::redraw()
     case 1: drawScene(); break;
     case 2: drawBField(); break;
     case 3:
-        gui->presenter.fill(gui->surfaces().screen, nullptr, 0xff000000);
-        displayImage("resource/open.png", preferences.openPicPosition.x, preferences.openPicPosition.y);
+    {
+        // Center the original title once. Even a 4K load menu now starts
+        // with a single cached 800 x 450 blit, like an unlit map.
+        auto& title = gui->surfaces().titleBackdrop;
+        if (!title)
+        {
+            title = SDL_CreateSurface(screenWidth(), screenHeight(), SDL_PIXELFORMAT_ARGB8888);
+            if (!title) break;
+            SDL_FillSurfaceRect(title, nullptr, 0xff000000);
+            SurfaceHandle image;
+            image = loadSurfaceFromFile(checkFileName(view, "resource/open.png"));
+            if (image)
+            {
+                auto pos = preferences.openPicPosition;
+                if (pos.x < 0) pos.x = (title->w - image->w) / 2;
+                if (pos.y < 0) pos.y = (title->h - image->h) / 2;
+                const SDL_Rect dst{pos.x, pos.y, image->w, image->h};
+                SDL_SetSurfaceColorMod(image, 255, 239, 211);
+                SDL_BlitSurface(image, nullptr, title, &dst);
+            }
+            SDL_SetSurfaceBlendMode(title, SDL_BLENDMODE_NONE);
+        }
+        gui->presenter.blitScaled(title, nullptr, gui->surfaces().screen, nullptr, true, 1);
         drawVirtualKey();
         break;
+    }
     case 4:
         gui->presenter.fill(gui->surfaces().screen, nullptr, 0xff000000);
         displayImage("resource/dead.png", preferences.openPicPosition.x, preferences.openPicPosition.y);
@@ -1419,8 +1515,8 @@ void GuiRenderer::repaint()
             const auto& text = display.environmentNotice;
             const int width = drawLength(text) * 10 + 20;
             const int x = (screenWidth() - width) / 2;
-            drawRectangleWithoutFrame(gui->surfaces().screen, x, 12, width, 30, 0x101b21, 78);
-            drawShadowText(text, x+10, 16, 0xffe6b3, 0x0a1013);
+            panel({x, 12, width, 30}, ui::Panel::Caption);
+            label(text, {x + 8, 12, width - 16, 30}, ui::ivory, 18, ui::Align::Center);
         }
     }
     paintScriptOverlays();
@@ -1443,7 +1539,7 @@ void GuiRenderer::paintScriptOverlays()
                 }
                 else if constexpr (std::is_same_v<T, ScriptRectangleEvent>)
                 {
-                    drawRectangle(gui->surfaces().screen, cue.x, cue.y, cue.width, cue.height, 0, colColor(255), 50);
+                    panel({cue.x, cue.y, cue.width + 1, cue.height + 1}, ui::Panel::Caption);
                 }
                 else
                 {
@@ -1566,36 +1662,25 @@ void GuiRenderer::drawWorldTiles()
 
 void GuiRenderer::drawWorldLabels()
 {
-    if (preferences.showSubsceneName != 0)
+    if (!preferences.showSubsceneName) return;
+    const auto pan = cameraShift();
+    const auto extent = worldView();
+    const auto& pos = view.state.exploration;
+    for (int i = 0; i < view.state.campaign.sceneAmount; ++i)
     {
-        for (int snum = 0; snum < view.state.campaign.sceneAmount; snum++)
-        {
-            int sx = view.state.campaign.scenes[snum].MainEntranceX1;
-            int sy = view.state.campaign.scenes[snum].MainEntranceY1;
-            if (sx < 0 || sx >= 480 || sy < 0 || sy >= 480)
-            {
-                continue;
-            }
-
-            TPosition pos = getPositionOnScreen(sx, sy, view.state.exploration.worldX, view.state.exploration.worldY);
-            std::string name = cp950toutf8(view.state.campaign.scenes[snum].Name, sizeof(view.state.campaign.scenes[snum].Name));
-            if (drawLength(name) <= 0)
-            {
-                continue;
-            }
-            int nameWidth = drawLength(name) * 10 + 7;
-            const auto pan = cameraShift();
-            const auto anchor=worldView().onScreen({pos.x+18+pan.x,pos.y+pan.y});
-            int nameX = anchor.x - nameWidth / 2;
-            int nameY = anchor.y - 26;
-
-            if (nameX + nameWidth < 0 || nameX >= preferences.centerX * 2 || nameY + 28 < 0 || nameY >= preferences.centerY * 2)
-            {
-                continue;
-            }
-
-            drawTextWithRectNoUpdate(name, nameX, nameY, nameWidth, colColor(5), colColor(7));
-        }
+        const auto& scene = view.state.campaign.scenes[i];
+        const int sx = scene.MainEntranceX1, sy = scene.MainEntranceY1;
+        if (unsigned(sx) >= 480 || unsigned(sy) >= 480) continue;
+        const auto p = getPositionOnScreen(sx, sy, pos.worldX, pos.worldY);
+        const auto a = extent.onScreen({p.x + 18 + pan.x, p.y + pan.y});
+        // The fixed-width name field holds at most five full-width glyphs.
+        // Cull before converting potentially hundreds of offscreen names.
+        if (a.x < -60 || a.x >= screenWidth() + 60 || a.y < -2 || a.y >= screenHeight() + 26) continue;
+        const auto name = cp950toutf8(scene.Name, sizeof(scene.Name));
+        const int length = drawLength(name);
+        if (length <= 0) continue;
+        const int width = length * 9 + 16;
+        caption(name, a.x - width / 2, a.y - 26, width);
     }
 }
 
@@ -1661,48 +1746,39 @@ void GuiRenderer::drawScene(const SceneImage& image)
     }
 
     gui->scrolling=false;
-    if (image.event < 0)
+    // Dialogue and scripted cameras use the same resident page as walking.
+    // An event at the player's tile may already supply the character art.
+    const bool scripted = image.event >= 0;
+    const bool replaced = scripted && size_t(image.event) < std::size(image.objects) &&
+        image.objects[image.event][10] == image.x && image.objects[image.event][9] == image.y &&
+        image.objects[image.event][5] > 0;
+    const int cx = scripted ? image.cameraX : image.x, cy = scripted ? image.cameraY : image.y;
+    const auto pan = scripted ? TPosition{} : cameraShift();
+    if (gui->renderer && !preferences.bigPngTile && gui->hd.hasBase() && gui->environment.active())
     {
-        const auto pan = cameraShift();
-        if (gui->renderer && !preferences.bigPngTile && gui->hd.hasBase() && gui->environment.active())
+        const int w = screenWidth(), h = screenHeight();
+        int width = preferences.resolutionX, height = preferences.resolutionY;
+        SDL_GetRenderOutputSize(gui->renderer, &width, &height);
+        const int density = mapScale(width, height, w, h);
+        const int pic = scripted && image.picture > 0 ? image.picture : view.content.beginWalkPic + image.face * 7 + image.step;
+        const int rise = image.tiles[4][image.x][image.y] - (scripted ? 0 : animation.camera.heightOffset());
+        std::optional<TPosition> actor;
+        if (scripted) actor = TPosition{image.x, image.y};
+        gui->presenter.clear(gui->surfaces().screen);
+        gui->hd.setDensity(density);
+        gui->scrolling = gui->map.drawScene(gui->terrain, gui->sSprites, gui->hd, gui->environment,
+            preferences.environment, gui->presenter, {gui->imageWidth / 2, preferences.centerY + 9}, gui->aCol,
+            cx, cy, replaced ? -1 : pic, calBlock(image.x, image.y), rise, pan, w, h, density, actor);
+        gui->hd.setDensity(gui->terrain.density);
+        if (gui->scrolling)
         {
-            const int w=screenWidth(), h=screenHeight();
-            int width=preferences.resolutionX, height=preferences.resolutionY;
-            SDL_GetRenderOutputSize(gui->renderer,&width,&height);
-            const int density=mapScale(width,height,w,h);
-            const int pic=view.content.beginWalkPic+image.face*7+image.step;
-            const int rise=image.tiles[4][image.x][image.y]-animation.camera.heightOffset();
-            gui->presenter.clear(gui->surfaces().screen);
-            gui->hd.setDensity(density);
-            gui->scrolling=gui->map.drawScene(gui->terrain,gui->sSprites,gui->hd,gui->environment,
-                preferences.environment,gui->presenter,{gui->imageWidth/2,preferences.centerY+9},gui->aCol,
-                image.x,image.y,pic,calBlock(image.x,image.y),rise,pan,w,h,density);
-            gui->hd.setDensity(gui->terrain.density);
-            if (gui->scrolling)
-            {
-                drawVirtualKey();
-                return;
-            }
-        }
-        const auto lt = calLtPosOnImageByCenter(image.x, image.y);
-        loadScenePart(lt.x-pan.x, lt.y-pan.y);
-        drawRoleOnScene(image, image.x, image.y);
-    }
-    else
-    {
-        drawSceneWithoutRole(image.cameraX, image.cameraY);
-        if (image.objects[image.event][10] == image.x && image.objects[image.event][9] == image.y)
-        {
-            if (image.objects[image.event][5] <= 0)
-            {
-                drawRoleOnScene(image, image.cameraX, image.cameraY);
-            }
-        }
-        else
-        {
-            drawRoleOnScene(image, image.cameraX, image.cameraY);
+            drawVirtualKey();
+            return;
         }
     }
+    const auto lt = calLtPosOnImageByCenter(cx, cy);
+    loadScenePart(lt.x - pan.x, lt.y - pan.y);
+    if (!replaced) drawRoleOnScene(image, cx, cy);
     gui->presenter.environment(gui->environment);
     drawVirtualKey();
 }
@@ -2053,7 +2129,7 @@ void GuiRenderer::loadScenePart(int x1, int y1)
     blitTerrain(x1, y1, false);
 }
 
-void GuiRenderer::blitTerrain(int x, int y, bool battle, bool buildings, bool needEnv)
+void GuiRenderer::blitTerrain(int x, int y, bool battle, bool buildings)
 {
     SDL_Rect src = { x, y, screenWidth(), screenHeight() };
     SDL_Rect dst = { 0, 0, src.w, src.h };
@@ -2064,7 +2140,7 @@ void GuiRenderer::blitTerrain(int x, int y, bool battle, bool buildings, bool ne
     {
         src = gui->terrain.render(gui->hd, surfaces.mapGround, battle ? surfaces.mapBuildings.get() : nullptr,
             gui->blockImg.data(), gui->aCol, src, gui->imageWidth / 2, preferences.centerY + 9,
-            needEnv && (!battle || preferences.environment.battles()) && gui->environment.active() ? &gui->environment : nullptr);
+            (!battle || preferences.environment.battles()) && gui->environment.active() ? &gui->environment : nullptr);
         density = gui->terrain.density;
         cacheKey = gui->terrain.surfaceRevision();
     }
@@ -2121,7 +2197,7 @@ void GuiRenderer::drawRoleOnBfield(int x, int y, uint32_t mixColor, int mixAlpha
 }
 
 void GuiRenderer::drawBattleActorImage(const BattleActorImage& image, int x, int y, int cameraX, int cameraY,
-    int face, uint32_t mixColor, int mixAlpha, int alpha_, bool aiming)
+    int face, uint32_t mixColor, int mixAlpha, int alpha_, bool marked)
 {
     TPosition pos = getPositionOnScreen(x, y, cameraX, cameraY);
     int depth = calBlock(x, y);
@@ -2141,6 +2217,8 @@ void GuiRenderer::drawBattleActorImage(const BattleActorImage& image, int x, int
     }
     const int height = drawFighter(image, num, pos, alpha_, depth, mixColor, mixAlpha, wmp);
     const int hpOffset = std::max(52, height + 8);
+    if (marked)
+        panel({pos.x - 5, pos.y - hpOffset - (preferences.showBattleHp ? 13 : 7), 10, 11}, ui::Panel::Hit);
     if (preferences.showBattleHp != 0)
     {
         // HP bar above head
@@ -2148,25 +2226,13 @@ void GuiRenderer::drawBattleActorImage(const BattleActorImage& image, int x, int
         int curHP = image.role.CurrentHP;
         if (maxHP > 0)
         {
-            int hpAlpha = aiming ? 100 : 100 - mixAlpha;
+            int hpAlpha = 100 - mixAlpha;
             if (hpAlpha > 0)
             {
-                int bx = pos.x - 10, by = pos.y - hpOffset;
-                drawRectangleWithoutFrame(gui->surfaces().screen, bx, by, 20, 4, 0, hpAlpha);
-                int fw = 20 * curHP / maxHP;
-                if (fw < 0)
-                {
-                    fw = 0;
-                }
-                if (fw > 20)
-                {
-                    fw = 20;
-                }
-                if (fw > 0)
-                {
-                    uint32_t bc = (image.actor.Team == 0) ? colColor(0x30) : colColor(0x14);
-                    drawRectangleWithoutFrame(gui->surfaces().screen, bx, by, fw, 4, bc, hpAlpha);
-                }
+                const int bx = pos.x - 13, by = pos.y - hpOffset;
+                const int fw = curHP <= 0 ? 0 : std::clamp(24 * curHP / maxHP, 1, 24);
+                fill({bx, by, 26, 5}, ui::coal, hpAlpha * 9 / 10);
+                fill({bx + 1, by + 1, fw, 3}, image.actor.Team == 0 ? 0x99c8df : 0xef8469, hpAlpha);
             }
         }
     }
@@ -2246,7 +2312,7 @@ void GuiRenderer::initialBFieldPosition(const BattleMapImage& map, int x, int y)
     }
 }
 
-void GuiRenderer::loadBfieldPart(int cx, int cy, int noBuild)
+void GuiRenderer::loadBfieldPart(int cx, int cy)
 {
     battleCamera.x = cx;
     battleCamera.y = cy;
@@ -2255,7 +2321,7 @@ void GuiRenderer::loadBfieldPart(int cx, int cy, int noBuild)
     {
         return;
     }
-    if (noBuild == 0 && gui->renderer && !preferences.bigPngTile &&
+    if (gui->renderer && !preferences.bigPngTile &&
         gui->hd.hasBase() && preferences.environment.battles() && gui->environment.active())
     {
         const int w = screenWidth(), h = screenHeight();
@@ -2272,60 +2338,61 @@ void GuiRenderer::loadBfieldPart(int cx, int cy, int noBuild)
     }
     TPosition lt = calLtPosOnImageByCenter(cx, cy);
     gui->presenter.clear(gui->surfaces().screen);
-    blitTerrain(lt.x, lt.y, true, false, noBuild == 0);
-    if (noBuild == 0)
-    {
-        loadBFieldPart2(lt.x, lt.y, 0);
-        // Both terrain planes are complete. Keep sprites, HP, targeting,
-        // delayed effect cells and progress bars outside the weather pass.
-        if (preferences.environment.battles()) gui->presenter.environment(gui->environment);
-    }
+    blitTerrain(lt.x, lt.y, true);
+    blitTerrain(lt.x, lt.y, true, true);
+    if (preferences.environment.battles()) gui->presenter.environment(gui->environment);
 }
 
-void GuiRenderer::loadBFieldPart2(int x, int y, int alpha)
+int GuiRenderer::drawBattleCursor(const GuiBattleAim& request, int aimX, int aimY)
 {
-    if (!gui->surfaces().mapBuildings || !gui->surfaces().screen)
-    {
-        return;
-    }
-    SDL_SetSurfaceAlphaMod(gui->surfaces().mapBuildings, 255 - alpha * 255 / 100);
-    blitTerrain(x, y, true, true, alpha == 0);
-}
-
-void GuiRenderer::drawBattleCursor(const GuiBattleAim& request, int aimX, int aimY)
-{
-
     const auto effect = buildBattleEffectMask(view.state, request.originX, request.originY, aimX, aimY,
         request.area, request.range, request.radius);
-    const int step = request.area == 1 || request.area == 2 ? -1 : request.range;
-    // Pascal: LoadBfieldPart(x, y, 1) — ground only, no buildings
-    TPosition lt = calLtPosOnImageByCenter(request.originX, request.originY);
-    int x = lt.x, y = lt.y;
-    loadBfieldPart(request.originX, request.originY, 1);
-    // Dim the entire screen
-    transBlackScreen();
-    // Draw ground tiles: BField[4]>0 gets shadow=1 (highlight), BField[3]>=0 in step range gets shadow=0
-    for (int i1 = 0; i1 <= 63; i1++)
+    // The tile at the caster's feet connects the traces but never gains
+    // an arrowhead. All affected actors come from the rule mask below.
+    const bool trace = request.area == 1 || request.area == 2;
+    const auto origin = [&](int x, int y) { return x == request.originX && y == request.originY; };
+    const auto zone = [&](int x, int y) -> std::optional<ui::Panel> {
+        if (unsigned(x) >= 64 || unsigned(y) >= 64 || view.state.battle.battleField[0][x][y] <= 0)
+            return {};
+        if (trace && (origin(x, y) || effect.cells[x][y])) return ui::Panel::Trace;
+        if (request.area == 3 && effect.cells[x][y]) return ui::Panel::Effect;
+        if (!trace && request.selectable(x, y)) return ui::Panel::Reach;
+        return {};
+    };
+    loadBfieldPart(request.originX, request.originY);
+    fill({0, 0, screenWidth(), screenHeight()}, ui::coal, 26);
+    for (int x = 0; x < 64; ++x)
     {
-        for (int i2 = 0; i2 <= 63; i2++)
+        for (int y = 0; y < 64; ++y)
         {
-            if (view.state.battle.battleField[0][i1][i2] > 0)
+            const auto style = zone(x, y);
+            if (!style || (trace && origin(x, y))) continue;
+            const auto p = getPositionOnScreen(x, y, request.originX, request.originY);
+            if (p.x < -18 || p.x >= screenWidth() + 18 || p.y < -9 || p.y >= screenHeight() + 9) continue;
+            const SDL_Rect tile{p.x - 18, p.y - 9, 36, 18};
+            if (request.area == 3 && request.selectable(x, y))
             {
-                TPosition pos = getPositionOnScreen(i1, i2, request.originX, request.originY);
-                if (effect.cells[i1][i2] > 0)
-                {
-                    drawBPic(view.state.battle.battleField[0][i1][i2] / 2, pos.x, pos.y, 1);
-                }
-                else if (request.selection.distance[i1][i2] >= 0 && abs(i1 - request.originX) + abs(i2 - request.originY) <= step)
-                {
-                    drawBPic(view.state.battle.battleField[0][i1][i2] / 2, pos.x, pos.y, 0);
-                }
+                // Let selectable centres show through the affected area.
+                // Only the actual attack boundary receives an outline.
+                gui->presenter.panel(tile, ui::Panel::Reach, 0);
+                if (*style == ui::Panel::Reach) continue;
             }
+            Uint8 edges = 0;
+            if (zone(x, y - 1) != style) edges |= ui::NW;
+            if (zone(x - 1, y) != style) edges |= ui::NE;
+            if (zone(x, y + 1) != style) edges |= ui::SE;
+            if (zone(x + 1, y) != style) edges |= ui::SW;
+            gui->presenter.panel(tile, *style, edges);
         }
     }
-    // Overlay building layer with alpha
-    loadBFieldPart2(x, y, 35);
-    // Draw roles with highlight for enemies in BField[4] area
+    // A cross is always centred on the caster, even while inspecting a foe.
+    const auto cursor = getPositionOnScreen(request.area == 2 ? request.originX : aimX,
+        request.area == 2 ? request.originY : aimY, request.originX, request.originY);
+    panel({cursor.x - 22, cursor.y - 11, 44, 22}, ui::Panel::Aim);
+    // Keep fighters in their original colours and on the untinted sprite path.
+    const bool offensive = request.action == BattleAction::Attack || request.action == BattleAction::Poison ||
+                           request.action == BattleAction::Item;
+    int targets = 0;
     for (int i1 = 0; i1 <= 63; i1++)
     {
         for (int i2 = 0; i2 <= 63; i2++)
@@ -2333,21 +2400,17 @@ void GuiRenderer::drawBattleCursor(const GuiBattleAim& request, int aimX, int ai
             int bnum2 = view.state.battle.battleField[2][i1][i2];
             if (bnum2 >= 0 && view.state.battle.battleRoles[bnum2].Dead == 0)
             {
-                uint32_t mixcolor = 0;
-                int mixalpha = 0;
-                if (view.state.battle.battleRoles[bnum2].Team != view.state.battle.battleRoles[request.actor].Team && effect.cells[i1][i2] > 0)
-                {
-                    mixcolor = 0xFFFFFFFF;
-                    mixalpha = 20;
-                }
                 const auto& actor = view.state.battle.battleRoles[bnum2];
+                const bool marked = offensive && actor.Team != view.state.battle.battleRoles[request.actor].Team && effect.cells[i1][i2] > 0;
+                if (marked) ++targets;
                 drawBattleActorImage({actor, view.state.campaign.roles[actor.rnum]}, i1, i2,
-                                     request.originX, request.originY, actor.Face, mixcolor, mixalpha, 75, true);
+                                     request.originX, request.originY, actor.Face, 0, 0, 75, marked);
             }
         }
     }
     drawProgress();
     drawVirtualKey();
+    return targets;
 }
 
 // ---- 云、进度条、虚拟按键 ----
@@ -2380,46 +2443,30 @@ void GuiRenderer::drawProgress(std::span<const TBattleRole> actors)
 void GuiRenderer::drawProgress(std::span<const TBattleRole> actors, bool progressMode)
 {
 
-    // 绘制半即时制进度条 - 匹配Pascal版
-    if (!progressMode)
+    if (!progressMode || gui->progressHeads.size() != actors.size() || actors.empty()) return;
+
+    // Keep the turn order and 0..10000 scale visible between the menus.
+    // Draw the actor nearest the next turn last if portraits overlap.
+    constexpr int left = 139, span = 522, side = 36;
+    const int y = screenHeight() - 59;
+    panel({left - 9, y, span + 18, 49}, ui::Panel::Caption);
+    fill({left + 5, y + 24, span - 10, 1}, ui::rule, 60);
+    for (int i = 1; i < 10; ++i)
+        fill({left + i * span / 10, y + 22, 1, 5}, ui::rule, 75);
+
+    std::vector<const TBattleRole*> order;
+    order.reserve(actors.size());
+    for (const auto& actor : actors)
+        if (!actor.Dead && unsigned(actor.BHead) < gui->progressHeads.size()) order.push_back(&actor);
+    std::stable_sort(order.begin(), order.end(), [](const auto* a, const auto* b) {
+        return a->RealProgress < b->RealProgress;
+    });
+    for (const auto* actor : order)
     {
-        return;
-    }
-    int x = 50;
-    int y = preferences.centerY * 2 - 80;
-    drawRectangleWithoutFrame(gui->surfaces().screen, 0, preferences.centerY * 2 - 50, preferences.centerX * 2, 50, 0, 50);
-    if (gui->progressHeads.size() == actors.size() && !actors.empty())
-    {
-        std::vector<int> range(static_cast<int>(actors.size())), p(static_cast<int>(actors.size()));
-        for (int i = 0; i < static_cast<int>(actors.size()); i++)
-        {
-            range[i] = i;
-            p[i] = actors[i].RealProgress * 500 / 10000;
-        }
-        // 冒泡排序: 按进度从高到低
-        for (int i = 0; i < static_cast<int>(actors.size()) - 1; i++)
-        {
-            for (int j = i + 1; j < static_cast<int>(actors.size()); j++)
-            {
-                if (p[i] <= p[j])
-                {
-                    std::swap(p[i], p[j]);
-                    std::swap(range[i], range[j]);
-                }
-            }
-        }
-        for (int i = 0; i < static_cast<int>(actors.size()); i++)
-        {
-            if (actors[range[i]].Dead == 0)
-            {
-                const int bhead = actors[range[i]].BHead;
-                if (bhead >= 0 && bhead < int(gui->progressHeads.size()))
-                {
-                    const auto& [head, variant] = gui->progressHeads[bhead];
-                    drawHeadPic(head, p[i] + x, y + 60, variant);
-                }
-            }
-        }
+        const int x = left + std::clamp(int(actor->RealProgress), 0, 10000) * (span - side) / 10000;
+        const auto& [head, variant] = gui->progressHeads[actor->BHead];
+        portrait(head, {x, y + 6, side, side}, variant);
+        fill({x + 4, y + 41, side - 8, 2}, actor->Team == 0 ? ui::yin : ui::wounded);
     }
 }
 

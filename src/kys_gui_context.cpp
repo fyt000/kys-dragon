@@ -118,14 +118,13 @@ UiTask<void> GuiSession::start()
         render.cloudCreate(i);
     }
 
-    int x = preferences.titlePosition.x, y = preferences.titlePosition.y;
+    const ui::List layout{preferences.titlePosition.x - 24, preferences.titlePosition.y - 22, 132, 3, 32, 10};
     int menu = 0;
     auto paintTitle = [&]
     {
         if (view.state.control.location == 3)
         {
-            render.drawTitlePic(0, x, y);
-            render.drawTitlePic(menu + 1, x, y + menu * 20);
+            render.drawTitleMenu(layout, menu);
         }
     };
     auto titleLayer = render.layer(paintTitle);
@@ -147,16 +146,15 @@ UiTask<void> GuiSession::start()
             break;
         case UiActionKind::Confirm:
             if (!action->fromPointer()) selected = true;
-            else if (action->x > x && action->x < x + 80 && action->y > y && action->y < y + 60)
+            else if (const int row = layout.hit(action->x, action->y); row >= 0)
             {
                 selected = true;
-                menu = (int(action->y) - y) / 20;
+                menu = row;
             }
             break;
         case UiActionKind::PointerMove:
-            if (action->x > x && action->x < x + 80 && action->y > y && action->y < y + 60)
+            if (const int hovered = layout.hit(action->x, action->y); hovered >= 0)
             {
-                int hovered = (int(action->y) - y) / 20;
                 if (hovered != menu) { menu = hovered; render.requestFrame(); }
             }
             break;
@@ -168,9 +166,9 @@ UiTask<void> GuiSession::start()
             {
             case 2: co_return;
             case 1:
+                titleLayer.hide();
                 if (co_await menus.menuLoadAtBeginning() >= 0)
                 {
-                    titleLayer.hide();
                     if (view.state.control.location == 1)
                     {
                         // Restoring a save refreshes the map without running
@@ -218,10 +216,10 @@ UiTask<bool> GuiSession::acceptStartingStats(bool fixed)
     auto button = [&](int x, int index, const std::string& label)
     {
         const bool active = hovered == index;
-        render.drawRectangle(render.surfaces().screen, x, y, width, height, 0,
-            render.colColor(active ? 0x64 : 0xFF), 50);
-        render.drawShadowText(label, x + 10, y + 5,
-            render.colColor(active ? 0x64 : 0x05), render.colColor(active ? 0x66 : 0x07));
+        const SDL_Rect box{x, y, width, height};
+        render.panel(box, ui::Panel::Caption);
+        if (active) render.panel({x + 3, y + 3, width - 6, height - 6}, ui::Panel::Focus);
+        render.label(label, box, active ? ui::light : ui::ivory, 18, ui::Align::Center);
     };
     auto buttonLayer = render.layer([&]
         {
@@ -270,7 +268,7 @@ UiTask<void> GuiSession::driveGuiGameOperation()
         {
             auto titleLayer = render.layer([&]
                 {
-                    render.drawTextWithRectNoUpdate("請輸入主角之姓名", preferences.centerX - 83, preferences.centerY - 30, 166, render.colColor(0x21), render.colColor(0x23));
+                    render.caption("請輸入主角之姓名", preferences.centerX - 83, preferences.centerY - 30, 166);
                 });
             render.requestFrame();
             std::string name = creation->initial;
@@ -302,8 +300,12 @@ UiTask<bool> GuiSession::startNewGame()
 
 UiTask<int> GuiSession::menu(std::vector<std::string> options, int selected)
 {
-    co_return co_await menus.menu(preferences.centerX - 120, preferences.centerY - 50,
-        240, std::move(options), selected);
+    int width = 104;
+    for (const auto& option : options)
+        width = std::max(width, drawLength(option) * 10 + 32);
+    const int height = 18 + int(options.size()) * 28;
+    co_return co_await menus.menu(preferences.centerX - width / 2, preferences.centerY - height / 2,
+        width, std::move(options), selected);
 }
 
 UiTask<void> GuiSession::animate(SceneAnimationEvent animation)
@@ -344,54 +346,17 @@ UiTask<void> GuiSession::fade(bool out)
     }
 }
 
-void GuiSession::selectModeColor(int mode, uint32_t& color1, uint32_t& color2, std::string& str)
-{
-    switch (mode)
-    {
-    case 0:
-        color1 = render.colColor(0x10);
-        color2 = render.colColor(0x14);
-        str = "-%d";
-        break;
-    case 1:
-        color1 = render.colColor(0x50);
-        color2 = render.colColor(0x53);
-        str = "-%d";
-        break;
-    case 2:
-        color1 = render.colColor(0x30);
-        color2 = render.colColor(0x32);
-        str = "+%d";
-        break;
-    case 3:
-        color1 = render.colColor(0x07);
-        color2 = render.colColor(0x05);
-        str = "+%d";
-        break;
-    case 4:
-        color1 = render.colColor(0x91);
-        color2 = render.colColor(0x93);
-        str = "-%d";
-        break;
-    default:
-        color1 = render.colColor(0x10);
-        color2 = render.colColor(0x14);
-        str = "-%d";
-        break;
-    }
-}
-
 UiTask<void> GuiSession::playItemChange(const ItemChangeEvent& change)
 {
 
     const int x = change.inBattle ? 190 : preferences.centerX;
     auto itemChangePaint = [&]
     {
-        render.drawRectangle(render.surfaces().screen, x - 85, 98, 170, 76, 0, render.colColor(255), 50);
-        render.drawShadowText(change.amount >= 0 ? "得到物品" : "失去物品", x - 80, 100, render.colColor(0x21), render.colColor(0x23));
-        render.drawShadowText(change.name, x - 80, 125, render.colColor(0x05), render.colColor(0x07));
-        render.drawShadowText("數量", x - 80, 150, render.colColor(0x64), render.colColor(0x66));
-        render.drawEngShadowText(std::format(" {:5d}", change.amount), x, 150, render.colColor(0x64), render.colColor(0x66));
+        render.panel({x - 135, 83, 270, 72});
+        render.drawIPic(change.item, x - 118, 99);
+        render.label(change.amount >= 0 ? "得到物品" : "失去物品", {x - 63, 94, 126, 21}, ui::bronze, 16);
+        render.label(change.name, {x - 63, 116, 134, 25}, ui::light, 20);
+        render.label(std::format("{:+d}", change.amount), {x + 56, 95, 62, 46}, ui::change(change.amount), 20, ui::Align::Right);
     };
     auto itemChangeLayer = render.layer(itemChangePaint);
     render.requestFrame();
@@ -414,24 +379,28 @@ UiTask<void> GuiSession::playRoleProgress(const RoleProgressEvent& progress)
     {
         if (progress.kind == RoleProgressKind::Level)
         {
-            menus.showStatus(progress.roleId, progress.role, 97, 65);
-            render.drawTextWithRectNoUpdate("昇級", 58, preferences.centerY - 150, 46, render.colColor(0x23), render.colColor(0x21));
+            menus.showStatus(progress.roleId, progress.role, 40, 51);
+            render.caption("昇級", preferences.centerX - 45, 14, 90);
         }
         else if (progress.kind == RoleProgressKind::Experience)
         {
-            menus.showSimpleStatus(progress.roleId, progress.role, 100, 50);
-            render.drawRectangle(render.surfaces().screen, 100, 235, 145, 25, 0, render.colColor(255), 50);
-            render.drawShadowText("得經驗", 103, 237, render.colColor(0x23), render.colColor(0x21));
-            render.drawEngShadowText(std::format("{:5d}", progress.amount), 188, 237, render.colColor(0x66), render.colColor(0x64));
+            menus.showSimpleStatus(progress.roleId, progress.role, 28, 44);
+            render.panel({28, 336, 170, 34}, ui::Panel::Caption);
+            render.label("得經驗", {43, 336, 80, 34}, ui::paper, 18);
+            render.label(std::format("{:+d}", progress.amount), {116, 336, 67, 34}, ui::light, 19, ui::Align::Right);
         }
         else
         {
-            menus.showSimpleStatus(progress.roleId, progress.role, 440, 50);
-            const auto title = progress.kind == RoleProgressKind::Practice ? std::format("{} 練成{}次", progress.item, progress.amount) : progress.kind == RoleProgressKind::Consumed ? std::format("服用 {}", progress.item) :
-                                                                                                                                                                                        std::format("製藥成功 {} 數量{}", progress.item, progress.amount);
-            render.drawTextWithRectNoUpdate(title, 40, 70, std::max(320, drawLength(title) * 10 + 6), render.colColor(0x21), render.colColor(0x23));
+            menus.showSimpleStatus(progress.roleId, progress.role, 602, 44);
+            const auto title = progress.kind == RoleProgressKind::Practice
+                ? std::format("{} 練成{}次", progress.item, progress.amount)
+                : progress.kind == RoleProgressKind::Consumed ? std::format("服用 {}", progress.item)
+                : std::format("製藥成功 {} 數量{}", progress.item, progress.amount);
+            render.panel({40, 44, 432, progress.before ? 328 : 52});
+            render.label(title, {58, 56, 396, 28}, ui::light, 20);
             if (progress.before)
             {
+                render.fill({58, 92, 396, 1}, ui::rule, 48);
                 int row = 0;
                 for (size_t field = 0; field < std::size(ItemEffects); ++field)
                 {
@@ -440,13 +409,15 @@ UiTask<void> GuiSession::playRoleProgress(const RoleProgressEvent& progress)
                     {
                         continue;
                     }
-                    const auto line = std::format("{} {:+d}", ItemEffects[field].label, delta);
-                    render.drawShadowText(line, 43 + (row / 12) * 195, 110 + (row % 12) * 22, render.colColor(0x64), render.colColor(0x66));
+                    const int x = 58 + (row / 12) * 200, y = 98 + (row % 12) * 21;
+                    render.label(ItemEffects[field].label, {x, y, 110, 21}, ui::paper, 17);
+                    render.label(std::format("{:+d}", delta), {x + 110, y, 74, 21},
+                                 itemEffectColor(ItemEffects[field], delta), 17, ui::Align::Right);
                     ++row;
                 }
                 if (!row)
                 {
-                    render.drawShadowText("未增加屬性", 43, 110, render.colColor(5), render.colColor(7));
+                    render.label("未增加屬性", {58, 99, 230, 22}, ui::muted);
                 }
             }
         }
@@ -544,9 +515,9 @@ UiTask<void> GuiSession::playBattleEffect(const BattleEffectEvent& effect)
 }
 UiTask<void> GuiSession::playBattleNumbers(const BattleNumbersEvent& numbers)
 {
-    uint32_t color1, color2;
-    std::string format;
-    selectModeColor(numbers.mode, color1, color2, format);
+    constexpr Uint32 colors[]{ui::wounded, ui::poison, ui::recovery, ui::light, ui::yin};
+    const auto color = unsigned(numbers.mode) < std::size(colors) ? colors[numbers.mode] : ui::wounded;
+    const bool gain = numbers.mode == 2 || numbers.mode == 3;
     int frame = 0;
     auto frameBackground = render.background([&]
         {
@@ -554,10 +525,11 @@ UiTask<void> GuiSession::playBattleNumbers(const BattleNumbersEvent& numbers)
             for (const auto& image : numbers.scene.actors)
                 if (image.actor.ShowNumber > 0)
                 {
-                    char text[32];
-                    std::snprintf(text, sizeof(text), format.c_str(), image.actor.ShowNumber);
+                    const auto text = std::format("{}{}", gain ? "+" : "-", image.actor.ShowNumber);
                     const auto pos = render.getPositionOnScreen(image.actor.X, image.actor.Y, numbers.scene.cameraX, numbers.scene.cameraY);
-                    render.drawEngShadowText(text, pos.x - 10, pos.y - 40 - frame * 2, color1, color2);
+                    SDL_Rect box{pos.x - 40, pos.y - 74 - frame * 2, 80, 24};
+                    render.label(text, {box.x + 1, box.y + 1, box.w, box.h}, ui::coal, 20, ui::Align::Center);
+                    render.label(text, box, color, 20, ui::Align::Center);
                 }
         });
     for (; frame <= 10; ++frame)
@@ -653,14 +625,14 @@ UiTask<bool> GuiSession::answerGuiScriptInput()
     }
     else if (const auto* decision = std::get_if<ScriptNumberDecision>(&pending))
     {
-        int number = co_await enterNumber(decision->minimum, decision->maximum, preferences.centerX, preferences.centerY - 100, decision->initial);
+        int number = co_await enterNumber(decision->minimum, decision->maximum, preferences.centerX - 90, preferences.centerY - 100, decision->initial);
         owner.beginAction(AnswerScriptNumber{decision->id, number});
     }
     else if (const auto* decision = std::get_if<ScriptTextDecision>(&pending))
     {
         auto titleLayer = render.layer([&]
             {
-                render.drawTextWithRectNoUpdate(decision->title, preferences.centerX - 133, preferences.centerY - 30, 266, render.colColor(0x21), render.colColor(0x23));
+                render.caption(decision->title, preferences.centerX - 133, preferences.centerY - 30, 266);
             });
         std::string text = decision->initial;
         bool accepted = co_await menus.enterString(text, preferences.centerX - 43, preferences.centerY + 10, 86, 20);
@@ -739,16 +711,17 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
                     render.requestFrame();
                     auto skillPaint = [&]
                     {
-                        render.drawRectangle(render.surfaces().screen, 115, 98, 155, cue.skill == PartySkill::Medicine ? 76 : 51, 0, render.colColor(255), 30);
-                        render.drawShadowText(roleDisplayName(view, cue.recipient, cue.role), 120, 100, render.colColor(0x21), render.colColor(0x23));
-                        render.drawShadowText(cue.skill == PartySkill::Medicine ? "增加生命" : "減少中毒", 120, 125, render.colColor(5), render.colColor(7));
-                        render.drawEngShadowText(std::format("{:4d}", cue.amount), 220, 125, render.colColor(0x64), render.colColor(0x66));
-                        if (cue.skill == PartySkill::Medicine)
+                        const bool medicine = cue.skill == PartySkill::Medicine;
+                        menus.showSimpleStatus(cue.recipient, cue.role, 423, 67);
+                        render.panel({207, 67, 202, medicine ? 103 : 77});
+                        render.label(roleDisplayName(view, cue.recipient, cue.role), {225, 78, 166, 25}, ui::light, 20);
+                        render.label(medicine ? "增加生命" : "減少中毒", {225, 106, 104, 24}, ui::paper, 18);
+                        render.label(std::to_string(cue.amount), {329, 106, 62, 24}, ui::recovery, 20, ui::Align::Right);
+                        if (medicine)
                         {
-                            render.drawShadowText("減少受傷", 120, 150, render.colColor(5), render.colColor(7));
-                            render.drawEngShadowText(std::format("{:4d}", cue.injury), 220, 150, render.colColor(0x64), render.colColor(0x66));
+                            render.label("減少受傷", {225, 132, 104, 24}, ui::paper, 18);
+                            render.label(std::to_string(cue.injury), {329, 132, 62, 24}, ui::recovery, 20, ui::Align::Right);
                         }
-                        menus.showSimpleStatus(cue.recipient, cue.role, 350, 50);
                     };
                     auto skillLayer = render.layer(skillPaint);
                     render.requestFrame();
@@ -792,8 +765,10 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
                 {
                     auto messageLayer = render.layer([&]
                         {
-                            render.drawShadowText(" 勝敗乃兵家常事，但是……", preferences.centerX - 120, 340, render.colColor(255), render.colColor(255));
-                            render.drawShadowText(" 地球上又多了一失蹤人口", preferences.centerX - 110, 370, render.colColor(255), render.colColor(255));
+                            const int x = preferences.centerX - 158;
+                            render.panel({x, 324, 316, 86});
+                            render.label("勝敗乃兵家常事，但是……", {x + 12, 337, 292, 28}, ui::light, 21, ui::Align::Center);
+                            render.label("地球上又多了一失蹤人口", {x + 12, 367, 292, 28}, ui::ivory, 19, ui::Align::Center);
                         });
                     render.requestFrame();
                     co_await menus.key();
@@ -824,8 +799,7 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
                     auto captionLayer = render.layer([&]
                         {
                             const int length = drawLength(cue.text);
-                            render.drawTextWithRectNoUpdate(cue.text, preferences.centerX - length * 5, preferences.centerY - 150, length * 10 + 7,
-                                render.colColor(0x14), render.colColor(0x16));
+                            render.caption(cue.text, preferences.centerX - length * 5, preferences.centerY - 150, length * 10 + 7);
                         });
                     co_await battleFrame(500);
                 }
@@ -840,7 +814,7 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
                     auto captionLayer = render.layer([&]
                         {
                             const auto& actor = cue.scene.actors[cue.actor];
-                            menus.showSimpleStatus(actor.actor.rnum, actor.role, preferences.centerX + 100, 50);
+                            menus.showSimpleStatus(actor.actor.rnum, actor.role, render.screenWidth() - 198, 44);
                         });
                     co_await battleFrame(450);
                 }
@@ -897,7 +871,7 @@ UiTask<void> GuiSession::showGuiCommandRejection(const ActionResult& outcome)
     if (outcome.accepted) co_return;
     auto promptLayer = render.layer([&]
         {
-            render.drawTextWithRectNoUpdate(outcome.reason, 80, 230, 560, render.colColor(0x64), render.colColor(0x66));
+            render.caption(outcome.reason, 120, 230, 560);
         });
     render.requestFrame();
     co_await menus.waitAnyKey();
@@ -910,7 +884,7 @@ UiTask<int> GuiSession::chooseGuiPartyMember(const std::vector<PartyMemberChoice
     render.requestFrame();
     auto promptLayer = render.layer([&]
         {
-            render.drawTextWithRectNoUpdate(title, 80, 30, std::max(132, drawLength(title) * 10 + 6), render.colColor(0x21), render.colColor(0x23));
+            render.caption(title, 112, 34, 280);
         });
     render.requestFrame();
     std::vector<std::string> options;
@@ -921,7 +895,7 @@ UiTask<int> GuiSession::chooseGuiPartyMember(const std::vector<PartyMemberChoice
             if (field) line += std::format(" {:4d}", view.state.campaign.roles[member.role].*field);
         options.push_back(std::move(line));
     }
-    const int index = co_await menus.commonMenu(80, 65, 280, options);
+    const int index = co_await menus.commonMenu(112, 70, 280, options);
     co_return index >= 0 && index < static_cast<int>(members.size()) ? members[index].role : -1;
 }
 UiTask<bool> GuiSession::confirmGuiItem(const std::string& title)
@@ -929,11 +903,11 @@ UiTask<bool> GuiSession::confirmGuiItem(const std::string& title)
     render.requestFrame();
     auto promptLayer = render.layer([&]
         {
-            render.drawTextWithRectNoUpdate(title, 80, 30, 400, render.colColor(5), render.colColor(7));
+            render.caption(title, 112, 34, 280);
         });
     render.requestFrame();
     const std::string options[]{"取消", "繼續"};
-    co_return co_await menus.commonMenu(80, 65, 45, options) == 1;
+    co_return co_await menus.commonMenu(112, 70, 88, options) == 1;
 }
 UiTask<ActionResult> GuiSession::useGuiItem(int item)
 {
@@ -1043,24 +1017,20 @@ UiTask<void> GuiSession::playSceneAnimation(const SceneAnimationEvent& animation
 UiTask<void> GuiSession::playScriptNotice(const ScriptNoticeEvent& notice)
 {
     const bool hasName = !notice.name.empty();
-    const int width = hasName ? 145 : 220;
+    const int width = std::clamp(36 + 10 * std::max({drawLength(notice.name), drawLength(notice.detail),
+        drawLength(notice.label) + (notice.amount ? 7 : 0)}), 190, render.screenWidth() - 56);
     const int x = preferences.centerX - width / 2;
-    auto noticePaint = [&]
-    {
-        render.drawRectangle(render.surfaces().screen, x, 98, width, notice.detail.empty() ? (hasName ? 51 : 26) : 76, 0, render.colColor(255), 50);
-        if (hasName)
-        {
-            render.drawShadowText(notice.name, x + 5, 100, render.colColor(0x21), render.colColor(0x23));
-        }
-        render.drawShadowText(notice.label, x + 5, hasName ? 125 : 100, render.colColor(5), render.colColor(7));
+    auto noticePaint = [&] {
+        const int lines = 1 + hasName + !notice.detail.empty();
+        render.panel({x, 91, width, 24 * lines + 24});
+        if (hasName) render.label(notice.name, {x + 18, 103, width - 36, 24}, ui::bronze);
+        const int y = hasName ? 127 : 103;
+        render.label(notice.label, {x + 18, y, width - 36 - (notice.amount ? 65 : 0), 24}, ui::ivory, 19,
+                     notice.amount || hasName ? ui::Align::Left : ui::Align::Center);
         if (notice.amount)
-        {
-            render.drawEngShadowText(std::format("{:4d}", *notice.amount), x + width - 50, hasName ? 125 : 100, render.colColor(0x64), render.colColor(0x66));
-        }
+            render.label(std::to_string(*notice.amount), {x + width - 80, y, 62, 24}, ui::light, 19, ui::Align::Right);
         if (!notice.detail.empty())
-        {
-            render.drawShadowText(notice.detail, x + 5, 150, render.colColor(0x64), render.colColor(0x66));
-        }
+            render.label(notice.detail, {x + 18, y + 24, width - 36, 24}, ui::paper, 17);
     };
     auto noticeLayer = render.layer(noticePaint);
     render.requestFrame();
@@ -1089,47 +1059,14 @@ UiTask<int> GuiSession::waitDialogueAdvance()
 
 UiTask<void> GuiSession::dialogue(std::string talkstr, int headnum, int dismode, std::string variant)
 {
-    int headx, heady, diagx, diagy;
-    switch (dismode)
-    {
-    case 0:
-        headx = 40;
-        heady = 85;
-        diagx = 100;
-        diagy = 30;
-        break;
-    case 1:
-        headx = 546;
-        heady = preferences.centerY * 2 - 75;
-        diagx = 10;
-        diagy = preferences.centerY * 2 - 130;
-        break;
-    case 2:
-        headx = -1;
-        heady = -1;
-        diagx = 100;
-        diagy = 30;
-        break;
-    case 5:
-        headx = 40;
-        heady = preferences.centerY * 2 - 75;
-        diagx = 100;
-        diagy = preferences.centerY * 2 - 130;
-        break;
-    case 4:
-        headx = 546;
-        heady = 85;
-        diagx = 10;
-        diagy = 30;
-        break;
-    default:
-        headx = -1;
-        heady = -1;
-        diagx = 100;
-        diagy = preferences.centerY * 2 - 130;
-        break;
-    }
-    // 分行
+    const bool right = dismode == 1 || dismode == 4;
+    const bool top = dismode == 0 || dismode == 2 || dismode == 4;
+    const bool bust = headnum >= 0 && (right || dismode == 0 || dismode == 5);
+    const int y = top ? 30 : render.screenHeight() - 154;
+    const int width = render.screenWidth();
+    const SDL_Rect picture{right ? width - 166 : 34, y - 4, 132, 132};
+    const SDL_Rect box{bust ? (right ? 34 : 182) : 87, y, width - (bust ? 216 : 174), 124};
+
     std::vector<std::string> lines;
     std::string cur;
     int l = 0;
@@ -1172,15 +1109,13 @@ UiTask<void> GuiSession::dialogue(std::string talkstr, int headnum, int dismode,
     size_t pageStart = 0, visibleLines = 0;
     auto dialogueLayer = render.layer([&]
         {
-            render.drawRectangleWithoutFrame(render.surfaces().screen, 0, diagy - 10, preferences.centerX * 2, 120, 0, 60);
-            if (headx > 0)
-            {
-                render.drawHeadPic(headnum, headx, heady, variant);
-            }
+            render.panel(box);
+            if (bust) render.portrait(headnum, picture, variant);
+            const int inset = visibleLines == 4 ? 9 : 17;
             for (size_t row = 0; row < visibleLines; ++row)
-            {
-                render.drawShadowText(lines[pageStart + row], diagx + 20, diagy + int(row) * 22, render.colColor(255), render.colColor(0));
-            }
+                render.label(lines[pageStart + row], {box.x + 22, y + inset + int(row) * 26, box.w - 46, 26},
+                             ui::ivory, 22);
+            render.panel({box.x + box.w - 24, y + box.h - 18, 10, 6}, ui::Panel::Advance);
         });
     int li = 0;
     for (size_t i = 0; i < lines.size(); i++)
@@ -1233,7 +1168,7 @@ UiTask<int> GuiSession::enterNumber(int minValue, int maxValue, int x, int y, in
         buttons[i].w = 25;
         buttons[i].h = 23;
     }
-    str[10] = "  ±";
+    str[10] = "±";
     buttons[10].x = x + 20;
     buttons[10].y = y + 140;
     buttons[10].w = 60;
@@ -1261,14 +1196,14 @@ UiTask<int> GuiSession::enterNumber(int minValue, int maxValue, int x, int y, in
     int sure = 0;    // 1=键盘, 2=鼠标
     auto numberLayer = render.layer([&]
         {
-            render.drawRectangle(render.surfaces().screen, x, y, 180, 180, 0, render.colColor(255), 50);
-            render.drawRectangle(render.surfaces().screen, x + 20, y + 10, 140, 23, 0, render.colColor(255), 75);
-            render.drawTextWithRectNoUpdate(strv, x, y - 35, drawLength(strv) * 10 + 7, render.colColor(0x21), render.colColor(0x27));
-            render.drawShadowText(std::format("{:6d}", value), x + 80, y + 10, render.colColor(0x64), render.colColor(0x66));
+            render.panel({x, y - 26, 180, 208});
+            render.label(strv, {x + 14, y - 18, 152, 22}, ui::muted, 15, ui::Align::Center);
+            render.fill({x + 18, y + 8, 144, 28}, ui::coal, 58);
+            render.label(std::to_string(value), {x + 22, y + 8, 128, 28}, ui::light, 21, ui::Align::Right);
             for (int i = 0; i <= lastButton; ++i)
             {
-                render.drawRectangle(render.surfaces().screen, buttons[i].x, buttons[i].y, buttons[i].w, buttons[i].h, 0, render.colColor(i == menu ? 0x64 : 255), 50);
-                render.drawShadowText(str[i], buttons[i].x + 8, buttons[i].y + buttons[i].h / 2 - 11, render.colColor(5), render.colColor(7));
+                render.fill(buttons[i], ui::rule, i == menu ? 34 : 11);
+                render.label(str[i], buttons[i], i == menu || i == 13 ? ui::light : ui::ivory, 18, ui::Align::Center);
             }
         });
     render.requestFrame();
@@ -1356,13 +1291,35 @@ UiTask<int> GuiSession::enterNumber(int minValue, int maxValue, int x, int y, in
         auto msg = std::format("依據範圍自動調整為{}！", result);
         auto noticeLayer = render.layer([&]
             {
-                render.drawTextWithRectNoUpdate(msg, x, y, drawLength(msg) * 10 + 7, render.colColor(0x64), render.colColor(0x66));
+                render.caption(msg, x, y, drawLength(msg) * 10 + 7);
             });
         render.requestFrame();
         co_await menus.waitAnyKey();
     }
     input.cleanKeyValue();
     co_return result;
+}
+
+static void narrativePage(GuiRenderer& render, const std::vector<std::string>& lines)
+{
+    // Some scripts position prose on the DOS canvas with empty lines.
+    // Keep paragraph breaks, dropping only the page's outer padding.
+    const auto blank = [](const std::string& s) { return s.find_first_not_of(" \t\r\n") == std::string::npos; };
+    auto first = std::find_if_not(lines.begin(), lines.end(), blank);
+    if (first == lines.end()) return;
+    const auto last = std::find_if_not(lines.rbegin(), lines.rend(), blank).base();
+    const int rows = int(last - first);
+    int longest = 0;
+    for (auto it = first; it != last; ++it) longest = std::max(longest, drawLength(*it));
+    const int width = std::min(render.screenWidth() - 68, std::clamp(10 * longest + 64, 480, 684));
+    const int step = std::clamp((render.screenHeight() - 98) / rows, 1, 28);
+    const int height = std::max(126, step * rows + 48);
+    const int x = (render.screenWidth() - width) / 2, y = (render.screenHeight() - height) / 2;
+    render.panel({x, y, width, height});
+    const int top = y + (height - rows * step) / 2;
+    for (int row = 0; row < rows; ++row)
+        render.label(first[row], {x + 28, top + row * step, width - 56, step}, ui::ivory, 20);
+    render.panel({x + width - 25, y + height - 18, 10, 6}, ui::Panel::Advance);
 }
 
 UiTask<void> GuiSession::playEnding(const EndingEvent& ending)
@@ -1374,16 +1331,8 @@ UiTask<void> GuiSession::playEnding(const EndingEvent& ending)
         co_return;
     }
     int len = (int)str.size();
-    int x = 30, y = 80;
     std::vector<std::string> visible;
-    auto endingLayer = render.layer([&]
-        {
-            render.drawRectangleWithoutFrame(render.surfaces().screen, 0, 0, render.screenWidth(), render.screenHeight(), 0, 60);
-            for (size_t row = 0; row < visible.size(); ++row)
-            {
-                render.drawShadowText(visible[row], x, 80 + int(row) * 25, render.colColor(255), render.colColor(255));
-            }
-        });
+    auto endingLayer = render.layer([&] { narrativePage(render, visible); });
     std::string line;
     for (int i = 0; i <= len; i++)
     {
@@ -1393,7 +1342,6 @@ UiTask<void> GuiSession::playEnding(const EndingEvent& ending)
             {
                 visible.push_back(line);
                 render.requestFrame();
-                y += 25;
             }
             line.clear();
             if (i < len && str[i] == '\r' && i + 1 < len && str[i + 1] == '\n')
@@ -1405,7 +1353,6 @@ UiTask<void> GuiSession::playEnding(const EndingEvent& ending)
         {
             co_await menus.key();
             visible.clear();
-            y = 80;
         }
         else if (str[i] != '\n')
         {
@@ -1418,67 +1365,30 @@ UiTask<void> GuiSession::playEnding(const EndingEvent& ending)
 UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialogue)
 {
     const int headnum = dialogue.head, showhead = dialogue.showHead;
-    int place = dialogue.place, color = dialogue.color;
-    const int rowSpacing = 25;
-    const int colSpacing = 20;
-    const int maxRow = 5;
-    const int expressionMin = 412;
-    const int expressionMax = 429;
-    const std::string fullNameCode = "&&";
-    const std::string surNameCode = "$$";
-    const std::string givenNameCode = "%%";
+    int place = dialogue.place;
+    constexpr int rowSpacing = 25, colSpacing = 20, maxRow = 5;
     const std::string waitAnyKeyCode = "@@";
     const std::string delayCode = "##";
     const std::string nextLineCode = "**";
-    const std::string changeColorCode = "^";
+    const int maxCol = (render.screenWidth() - 268) / colSpacing;
 
-    int maxCol = 25;
-    maxCol = (int)((preferences.centerX * 2 - (768 - maxCol * colSpacing)) / colSpacing);
+    if (place > 2) place = 5 - place;
+    const bool bust = showhead == 0 && headnum >= 0;
+    const bool right = place == 1;
+    const int y = render.screenHeight() - 200;
+    const SDL_Rect picture{right ? render.screenWidth() - 166 : 34, y + 21, 132, 132};
+    const SDL_Rect box{bust ? (right ? 34 : 182) : 87, y, render.screenWidth() - (bust ? 216 : 174), 174};
+    const int talkX = box.x + 16, talkY = y + (dialogue.name.empty() ? 22 : 36);
+    const int talkW = maxCol, talkH = maxRow;
 
-    int frameX = 50;
-    int frameY = preferences.centerY * 2 - 180;
-    int talkX = frameX + 50;
-    int talkY = frameY + 35;
-    int talkW = maxCol;
-    int talkH = maxRow;
-    int nameX = talkX;
-    int nameY = frameY + 7;
-    int headX = 30, Head_Y = preferences.centerY * 2 - 120;
-
-    if (place > 2)
-    {
-        place = 5 - place;
-    }
-    if (place == 0)
-    {
-        headX = 30;
-        Head_Y = preferences.centerY * 2 - 120;
-    }
-    else if (place == 1)
-    {
-        headX = preferences.centerX * 2 - 200;
-        Head_Y = preferences.centerY * 2 - 120;
-        talkX = 30;
-        nameX = talkX;
-        nameY = frameY + 7;
-    }
-    else if (place == 2)
-    {
-        talkX = frameX + 70;
-    }
-
-    // 特殊颜色值
-    switch (color)
-    {
-    case 0: color = 28515; break;
-    case 1: color = 28421; break;
-    case 2: color = 28435; break;
-    case 3: color = 28563; break;
-    case 4: color = 28466; break;
-    case 5: color = 28450; break;
-    }
-    uint8_t foreGroundCol = color & 0xFF;
-    uint8_t backGroundCol = (color & 0xFF00) >> 8;
+    // The six shorthand colors follow the UI palette. Preserve both
+    // foreground and shadow indices for explicit mod palette pairs.
+    constexpr Uint32 colors[]{ui::ivory, ui::light, ui::wounded, ui::yin, ui::recovery, ui::yang};
+    const bool custom = unsigned(dialogue.color) >= std::size(colors);
+    const Uint32 initial = custom ? render.colColor(dialogue.color & 0xff) : colors[dialogue.color];
+    const Uint32 shadow = custom ? render.colColor((dialogue.color >> 8) & 0xff) : 0;
+    auto foreground = initial;
+    bool useShadow = custom;
 
     std::string talkStr = " " + dialogue.text;
     const auto& nameStr = dialogue.name;
@@ -1487,29 +1397,26 @@ UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialo
     {
         std::string text;
         int x, y;
-        uint32_t foreground, background;
+        uint32_t foreground;
+        bool useShadow;
     };
     std::vector<TextRun> visibleText;
     auto dialogueLayer = render.layer([&]
         {
-            render.drawRectangleWithoutFrame(render.surfaces().screen, 0, frameY, preferences.centerX * 2, 170, 0, 40);
-            if (showhead == 0 && headnum >= 0)
-            {
-                render.drawHeadPic(headnum, headX, Head_Y);
-            }
-            if (!nameStr.empty() || showhead != 0)
-            {
-                render.drawShadowText(nameStr, nameX, nameY, render.colColor(5), render.colColor(7));
-            }
+            render.panel(box);
+            if (bust) render.portrait(headnum, picture);
+            if (!nameStr.empty())
+                render.label(nameStr, {talkX + 5, y + 9, box.w - 40, 24}, ui::bronze, 20);
             for (const auto& run : visibleText)
             {
-                render.drawShadowText(run.text, run.x, run.y, run.foreground, run.background);
+                if (run.useShadow)
+                    render.label(run.text, {run.x + 1, run.y, colSpacing, rowSpacing}, shadow, 20);
+                render.label(run.text, {run.x, run.y, colSpacing, rowSpacing}, run.foreground, 20);
             }
+            render.panel({box.x + box.w - 24, y + box.h - 18, 10, 6}, ui::Panel::Advance);
         });
     // 显示对话
     render.requestFrame();
-    uint32_t drawForeGroundCol = render.colColor(foreGroundCol);
-    uint32_t drawBackGroundCol = render.colColor(backGroundCol);
     int len = (int)talkStr.size();
     int i = 0;    // 0-based index in C++
     input.cleanKeyValue();
@@ -1571,39 +1478,16 @@ UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialo
                 }
                 continue;
             }
-            // 检查颜色更换 ^0-^5
-            bool changed = false;
-            for (int i2 = 0; i2 <= 5; i2++)
+            if (i + 1 < len && talkStr[i] == '^')
             {
-                char code[3] = { '^', (char)('0' + i2), 0 };
-                if (i + 1 < len && talkStr.substr(i, 2) == code)
+                const char code = talkStr[i + 1];
+                if (code == '^' || (code >= '0' && code <= '5'))
                 {
-                    drawBackGroundCol = render.colColor(0x6F);
-                    switch (i2)
-                    {
-                    case 0: drawForeGroundCol = render.colColor(0x63); break;
-                    case 1: drawForeGroundCol = render.colColor(0x05); break;
-                    case 2: drawForeGroundCol = render.colColor(0x13); break;
-                    case 3: drawForeGroundCol = render.colColor(0x93); break;
-                    case 4: drawForeGroundCol = render.colColor(0x32); break;
-                    case 5: drawForeGroundCol = render.colColor(0x22); break;
-                    }
+                    foreground = code == '^' ? initial : colors[code - '0'];
+                    useShadow = code == '^' && custom;
                     i += 2;
-                    changed = true;
-                    break;
+                    continue;
                 }
-            }
-            if (changed)
-            {
-                continue;
-            }
-            // 检查^^ 恢复默认颜色
-            if (i + 1 < len && talkStr.substr(i, 2) == "^^")
-            {
-                drawBackGroundCol = render.colColor(backGroundCol);
-                drawForeGroundCol = render.colColor(foreGroundCol);
-                i += 2;
-                continue;
             }
             // 写字符
             if (i < len)
@@ -1613,7 +1497,7 @@ UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialo
                 int xtemp = talkX + colSpacing * ix;
                 // Pascal: uint16(tempstr[1]) < $1000 始终为真, 所有字符都 +5
                 xtemp += 5;
-                visibleText.push_back({ tempstr, xtemp, talkY + rowSpacing * iy, drawForeGroundCol, drawBackGroundCol });
+                visibleText.push_back({ tempstr, xtemp, talkY + rowSpacing * iy, foreground, useShadow });
                 i += len_utf8;
             }
             if (!skipSync && preferences.skipTalk == 0)
@@ -1654,10 +1538,6 @@ UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialo
     if (preferences.skipTalk == 0)
     {
         co_await waitDialogueAdvance();
-        if (false)
-        {
-            co_await waitDialogueAdvance();    // skipSync is local, already handled
-        }
     }
 }
 
@@ -1666,6 +1546,8 @@ UiTask<void> GuiSession::playIntroduction(std::string str)
 {
     co_await fade(true);
 
+    // The shipped UTF-8 prologue starts with a BOM on a padding line.
+    if (str.starts_with("\xef\xbb\xbf")) str.erase(0, 3);
     if (str.empty())
     {
         co_return;
@@ -1673,16 +1555,8 @@ UiTask<void> GuiSession::playIntroduction(std::string str)
     int len = (int)str.size();
     str.push_back('\r');
 
-    int x = 30, y = 80;
     std::vector<std::string> visible;
-    auto introductionLayer = render.layer([&]
-        {
-            render.drawRectangleWithoutFrame(render.surfaces().screen, 0, 0, render.screenWidth(), render.screenHeight(), 0, 60);
-            for (size_t row = 0; row < visible.size(); ++row)
-            {
-                render.drawShadowText(visible[row], x, 80 + int(row) * 25, render.colColor(255), render.colColor(255));
-            }
-        });
+    auto introductionLayer = render.layer([&] { narrativePage(render, visible); });
 
     int p = 0;
     for (int i = 0; i <= len; i++)
@@ -1696,13 +1570,11 @@ UiTask<void> GuiSession::playIntroduction(std::string str)
             std::string line = str.substr(p, i - p);
             visible.push_back(line);
             p = i + 1;
-            y += 25;
             render.requestFrame();
         }
         if (str[i] == '*')
         {
             str[i] = ' ';
-            y = 80;
             co_await menus.key();
             visible.clear();
         }

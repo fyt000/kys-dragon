@@ -64,6 +64,9 @@ Module.preRun.push(function () {
             }
         };
 
+        // A failed prefetch leaves the map, so the next real open can retry.
+        Module.artworkPending = name => packs.has(name) && !loadedPacks.has(name);
+
         Module.prepareMusic = function (track) {
             if (!Module.hasInteracted) return false;
             const mp3 = '/game/music/' + track + '.mp3';

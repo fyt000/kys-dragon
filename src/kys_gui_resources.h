@@ -15,36 +15,12 @@
 
 namespace kysppc
 {
-class SpriteCache
-{
-    std::vector<SurfaceHandle> images_;
-public:
-    SpriteCache() = default;
-    void resize(size_t n)
-    {
-        while (images_.size() < n)
-        {
-            images_.emplace_back();
-        }
-        if (n < images_.size()) images_.erase(images_.begin() + n, images_.end());
-    }
-    void push_back(SDL_Surface* image)
-    {
-        SurfacePtr incoming(image, SurfaceDeleter{ });
-        images_.emplace_back();
-        images_.back() = incoming.release();
-    }
-    size_t size() const { return images_.size(); }
-    bool empty() const { return images_.empty(); }
-    SurfaceHandle& operator[](size_t i) { return images_[i]; }
-    SDL_Surface* operator[](size_t i) const { return images_[i].get(); }
-};
-
 struct SurfaceResources
 {
-    SurfaceHandle titleLabels, screen, mapGround, mapBuildings, overview, virtualKeyU, virtualKeyD, virtualKeyL, virtualKeyR, virtualKeyA, virtualKeyB;
-    SpriteCache itemSurface;
-    std::map<int, SurfaceHandle> headSurface;
+    SurfaceHandle titleBackdrop, screen, mapGround, mapBuildings, virtualKeyU, virtualKeyD, virtualKeyL, virtualKeyR, virtualKeyA, virtualKeyB;
+    std::shared_ptr<SDL_Surface> titleLabels, overview;
+    bool titleLabelsLoaded = false;
+    std::map<int, std::shared_ptr<SDL_Surface>> itemSurface, headSurface, classicHeads;
     std::map<std::string, SurfaceHandle> images;
 };
 
@@ -103,7 +79,7 @@ public:
     HdPack hd;
     Environment environment;
     HdMapCache terrain;
-    SpriteGroup mSprites, sSprites, wSprites, eSprites, hSprites, cSprites, titleSprites;
+    SpriteGroup mSprites, sSprites, wSprites, eSprites, hSprites, cSprites;
     SpriteGroup fSprites[1000];
     // Release pending terrain work before its bound sprite groups.
     MapScroll map;
@@ -112,6 +88,10 @@ public:
     std::optional<uint64_t> travelStart;
 
     bool packedNinja = false, looseYouJu = false, packedInnkeeper = false;
+    bool looseItems = false;
+    bool headIndexLoaded = false;
+    std::vector<int> headEnds;
+    std::vector<uint8_t> headBytes;
     std::vector<std::pair<int, std::string>> progressHeads;
 
     std::vector<TCloud> cloud;

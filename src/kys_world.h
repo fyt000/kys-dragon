@@ -2,6 +2,7 @@
 #include "kys_environment.h"
 #include "kys_records.h"
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace kysppc
@@ -37,7 +38,7 @@ public:
                    const Environment& environment, const EnvironmentOptions& settings,
                    Presenter& presenter, TPosition origin, const uint8_t* palette,
                    int cx, int cy, int actor, int depth, int elevation, TPosition shift,
-                   int width, int height, int scale);
+                   int width, int height, int scale, std::optional<TPosition> scriptedActor = {});
     bool drawBattle(HdMapCache& terrain, const SpriteGroup& sprites, HdPack& art,
                     const Environment& environment, const EnvironmentOptions& settings,
                     Presenter& presenter, TPosition origin, const uint8_t* palette,

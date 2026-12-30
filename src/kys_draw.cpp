@@ -11,7 +11,7 @@ namespace kysppc
 
 WorldMapOverview::WorldMapOverview(int width, int height)
 {
-    scale = std::max(0.01f, std::min((width - 32.0f) / 958.0f, (height - 32.0f) / 479.0f));
+    scale = std::max(0.01f, std::min((width - 106.0f) / 958.0f, (height - 92.0f) / 479.0f));
     originX = width / 2.0f;
     originY = (height - 479 * scale) / 2.0f;
 }
@@ -32,6 +32,14 @@ TPosition WorldMapOverview::mapPosition(float x, float y) const
 
 void WorldMapOverview::draw(GuiRenderer& renderer) const
 {
+    // Only the markers change as the player moves. Keep the static terrain
+    // in one reusable texture, with transparent margins over the glass.
+    auto& image = renderer.gui->surfaces().overview;
+    const SDL_Rect bounds{50, 44, renderer.screenWidth() - 100, renderer.screenHeight() - 88};
+    auto draw = [&] { renderer.gui->presenter.picture({image, {}, {0, 0, bounds.w, bounds.h}}, bounds); };
+    if (image && image->w == bounds.w && image->h == bounds.h) return draw();
+    image.reset(SDL_CreateSurface(bounds.w, bounds.h, SDL_PIXELFORMAT_ARGB8888), SDL_DestroySurface);
+    if (!image) return;
     renderer.ensureMapTiles(MapTiles::World);
     // The overview is a single raster layer. Decode each terrain color once,
     // independently of the full-size sprite's offsets and clipping.
@@ -59,31 +67,32 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
             {
                 auto* row = static_cast<uint8_t*>(sprite.surface->pixels) + (i / sprite.surface->w) * sprite.surface->pitch;
                 int index = row[i % sprite.surface->w] * 3;
-                color |= renderer.gui->aCol[index] * 4 << 16 | renderer.gui->aCol[index + 1] * 4 << 8 | renderer.gui->aCol[index + 2] * 4;
+                const auto* rgb = &renderer.gui->aCol1[index];
+                // Keep the DOS terrain silhouette but mix the saturated
+                // palette toward paper and faded indigo.
+                const int luma = (rgb[0] * 3 + rgb[1] * 6 + rgb[2]) / 10;
+                if (rgb[2] > rgb[0] + 16 && rgb[2] > rgb[1] + 16)
+                    color |= (45 + luma) << 16 | (59 + luma) << 8 | (83 + luma);
+                else
+                    color |= (rgb[0] + 2 * luma + 58) << 16 | (rgb[1] + 2 * luma + 42) << 8 | (rgb[2] + 2 * luma + 30);
                 break;
             }
         }
         return color;
     };
-    auto& image = renderer.gui->surfaces().overview;
-    if (!image)
-    {
-        image = SDL_CreateSurface(renderer.screenWidth(), renderer.screenHeight(), SDL_PIXELFORMAT_ARGB8888);
-    }
-    SDL_FillSurfaceRect(image, nullptr, 0xff000000);
     for (int y = 0; y < image->h; y++)
     {
         auto* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(image->pixels) + y * image->pitch);
         for (int x = 0; x < image->w; x++)
         {
-            auto tile = mapPosition((float)x, (float)y);
+            auto tile = mapPosition(float(x + bounds.x), float(y + bounds.y));
             if (tile.x >= 0 && tile.x < 480 && tile.y >= 0 && tile.y < 480)
             {
                 row[x] = terrainColor(renderer.view.content.earth[tile.x][tile.y] / 2);
             }
         }
     }
-    renderer.blit(image, nullptr, renderer.surfaces().screen, nullptr);
+    draw();
 }
 
 int calBlock(int x, int y)

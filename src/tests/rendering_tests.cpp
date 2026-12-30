@@ -506,6 +506,106 @@ void mapLabelTests()
     p.shutdown();
 }
 
+void acrylicTests()
+{
+    const ui::List list{28,76,88,10,31,10};
+    for (int i=0;i<list.rows;++i)
+    {
+        const auto row=list.row(i);
+        check(list.hit(row.x,row.y)==i && list.hit(row.x+row.w-1,row.y+row.h-.1f)==i,"Menu hit follows the row");
+    }
+    check(list.hit(45,85)==-1 && list.hit(45,396)==-1 && list.hit(116,90)==-1,"Ignore menu borders");
+
+    auto screen=surface(320,180),page=surface(640,360),out=surface(640,360),cpu=surface(640,360);
+    SDL_SetSurfaceBlendMode(page,SDL_BLENDMODE_NONE);
+    RendererHandle renderer;
+    renderer=SDL_CreateSoftwareRenderer(out);
+    check(bool(renderer),"Acrylic test renderer");
+    Presenter p;
+    p.bindTarget(screen);
+    HdSample bust;
+    bust.image={SDL_CreateSurface(16,16,SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface};
+    bust.source={4,4,8,8};
+    SDL_FillSurfaceRect(bust.image.get(),nullptr,0xff408099);
+    SDL_FillSurfaceRect(bust.image.get(),&bust.source,0xff994020);
+    const SDL_Rect transparent{4,4,3,3};
+    SDL_FillSurfaceRect(bust.image.get(),&transparent,0);
+    const auto overlays=[&](bool blit,int revision) {
+        const SDL_Rect viewport{0,0,screen->w,screen->h};
+        if (blit) p.blitScaled(page,nullptr,screen,&viewport,true,revision);
+        else p.mapPage(page,{0,0,640,360},nullptr,{},{},revision);
+        const SDL_Rect clip{15,10,110,160};
+        SDL_SetSurfaceClipRect(screen,&clip);
+        p.panel({4,20,110,140},ui::Panel::Window);
+        SDL_SetSurfaceClipRect(screen,nullptr);
+        const SDL_Rect cover{0,50,320,130};
+        p.fill(screen,&cover,0xff802010);
+        p.panel({155,20,150,140},ui::Panel::Window);
+        p.panel({228,30,66,60},ui::Panel::Portrait);
+        p.picture(bust,{245,44,32,32});
+        p.panel({14,40,90,40},ui::Panel::Focus);
+        p.panel({20,100,60,28},ui::Panel::Caption);
+        p.panel({98,104,36,18},ui::Panel::Aim);
+        p.panel({8,132,36,18},ui::Panel::Reach,ui::NW|ui::NE|ui::SW);
+        p.panel({26,141,36,18},ui::Panel::Reach,ui::NE|ui::SE|ui::SW);
+        p.panel({66,132,36,18},ui::Panel::Effect);
+        p.panel({106,132,36,18},ui::Panel::Trace,ui::NE|ui::SW|ui::SE);
+        p.panel({140,137,10,11},ui::Panel::Hit);
+    };
+    for (const bool blit : {false,true})
+    {
+        Uint32 before=0;
+        for (int revision : {1,2})
+        {
+            const Uint32 color=revision==1 ? 0xff2449df : 0xffedce89;
+            SDL_FillSurfaceRect(page,nullptr,color);
+            // One blur texel at this output density. A translucent fill
+            // alone would leave a hard transition at x = 448.
+            const SDL_Rect stripe{448,0,16,page->h};
+            SDL_FillSurfaceRect(page,&stripe,0xffffead3);
+            overlays(blit,revision);
+            p.execute(cpu);
+            overlays(blit,revision);
+            check(p.present(renderer) && SDL_RenderPresent(renderer),"Draw the same UI over streamed and cached maps");
+            if (!blit) check(p.canStagePage(),"Acrylic must keep the GPU map path active");
+            check(!SDL_RenderClipEnabled(renderer) && !SDL_GetRenderTarget(renderer),"Restore clip and target after acrylic");
+            for (auto* image : {cpu.get(),out.get()})
+            {
+                check(pixel(image,12,72)==color && pixel(image,74,72)!=color,"Clip the glass to the UI command");
+                check(pixel(image,12,120)==0xff802010,"Panel clip does not leak into subsequent commands");
+                check(pixel(image,232,226)!=0xff802010 && pixel(image,198,209)==0xff802010,
+                        "Battle reticle has transparent corners");
+                const auto green = [&](int x,int y) { return (pixel(image,x,y)>>8)&255; };
+                check(green(52,282)>125 && green(34,274)>95 && green(70,288)<80,
+                      "Show the step and the outside edge, leave the shared edge clear");
+                check(green(70,291)>34 && green(70,291)<80,"Join adjacent cells without a gap or a double border");
+                check(green(248,282)>150 && green(168,282)<90,"Sword traces have a fine core, area attacks a light wash");
+                check(pixel(image,214,266)==0xff802010 && pixel(image,135,266)==0xff802010,
+                      "Field tiles stay inside their projected footprint");
+                check((pixel(image,290,285)&0xffffff)==0xd54e32 && pixel(image,281,275)==0xff802010,
+                      "Mark affected fighters without filling the marker corners");
+                check(green(500,97)>40 && green(500,97)<140 && green(500,97)>green(480,158),
+                      "Transparent portrait details reveal softly lit, smoked glass");
+                check((pixel(image,520,120)&0xffffff)==0x994020,"Keep the selected portrait region sharp");
+                check(pixel(image,410,170)!=color,"Tint the map through glass");
+                if (revision==1)
+                {
+                    check((pixel(image,410,170)&255)>50,"Second panel must sample the original blue map");
+                    const auto red = [&](int x) { return (pixel(image,x,220)>>16)&255; };
+                    check(red(410)<red(444) && red(444)<red(455),"Glass must diffuse the edge of a bright stripe");
+                }
+            }
+            for (int shift : {0,8,16})
+                check(std::abs(int(pixel(cpu,410,170)>>shift&255)-int(pixel(out,410,170)>>shift&255))<=4,
+                      "Acrylic tint must match in captured and presented frames");
+            check(pixel(out,410,170)!=before,"Refresh backdrop on a new page");
+            check(pixel(page,410,170)==color,"Do not modify map pixels");
+            before=pixel(out,410,170);
+        }
+    }
+    p.shutdown();
+}
+
 void transitionTests()
 {
     auto screen=surface(32,24), output=surface(64,48);
@@ -1166,6 +1266,18 @@ void travelCameraTests()
     check(!turns.step(31,6,7),"Walking past a shared route releases the centre");
     check(!turns.extend(31,6,0,-1,7),"No extension once the shared route is released");
 
+    // The cooperative WebGL build has an extra stride of guard space.
+    // Alternate one step beyond either end of a fourteen-step route.
+    PageTurns cooperative;
+    for (int x=12;x<=26;++x) cooperative.step(x,31,8);
+    for (int leg=0;leg<4;++leg)
+        for (int i=leg ? 1 : 2;i<=16;++i)
+        {
+            const int x=leg%2 ? 11+i : 27-i;
+            const auto anchor=cooperative.step(x,31,8);
+            check(anchor && anchor->x==19 && anchor->y==31,"One-stride overruns retain the cooperative page");
+        }
+
     // Sustained straight travel never establishes a short-route anchor or extension.
     PageTurns straight;
     for (int y=10;y<=35;++y)
@@ -1219,6 +1331,7 @@ int main()
         damageTests();
         widePageTests();
         mapLabelTests();
+        acrylicTests();
         tileBatchTests();
         travelCameraTests();
         packTests();

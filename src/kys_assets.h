@@ -11,5 +11,6 @@ SDL_Surface* loadSurfaceFromMem(const char* bytes, int length);
 bool usesAssetBundles();
 bool canReadAhead();
 bool assetReady(const std::string& path);
+bool assetPending(const std::string& path);
 void requestAssetFiles(const std::string& paths);
 }

@@ -73,9 +73,12 @@ public:
     bool enabled() const { return hasBase() || !packs[Fighters].root.empty() || !packs[Vfx].root.empty() || !packs[Portraits].root.empty(); }
     bool hasBase() const { return !packs[Base].root.empty(); }
     void setDensity(int density) { outputDensity = density > 0 ? density : 1; }
+    int density() const { return outputDensity; }
     void bind(const std::string& bank, const std::vector<int>& ends, const std::vector<uint8_t>& bytes, SpriteGroup& group);
     void prefetchWorld(const SpriteGroup& sprites,std::span<const TBuildInfo> tiles) const;
+    bool deferInventoryIcon(const HdRecord& record, Uint64& deadline) const;
     void prefetchGroup(const SpriteGroup& sprites) const;
+    void prefetchPortrait(int id);
     // Optional work beyond the next page. The main thread alone owns the
     // file cache. A decoder can run on the compressed bytes in isolation.
     class Lookahead
@@ -105,6 +108,7 @@ private:
         int divisor = 1;
     };
     enum Slot { Base, Fighters, Vfx, Portraits, SlotCount };
+    std::span<const HdRecord> bank(Slot slot, const std::string& name);
     struct Source
     {
         std::string root;

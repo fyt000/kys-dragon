@@ -63,9 +63,10 @@ std::vector<TBuildInfo> worldPlacements(const GameContent& content, const Sprite
 
 namespace
 {
-// Seven steps of overlap on each side. On slow machines start preparing
-// the next page before reaching the center of the current one.
-constexpr int padX=126, padY=63;
+// A cooperative bake cannot finish in the frame a turn exhausts the
+// margin. Leave it one more stride for the camera's interpolated step.
+constexpr int pageSteps = RasterJob::threaded(true) ? 7 : 8;
+constexpr int padX = pageSteps * 18, padY = pageSteps * 9;
 struct Source
 {
     HdPack& art;
@@ -839,15 +840,34 @@ struct MapScroll::Impl
         draw.blockWidth=terrain.surface->w;
         draw.blockHeight=terrain.surface->h;
         draw.blockScale=scale;
-        draw.alpha=sceneActorAlpha(draw.x+x,draw.y+y,draw.depth,draw.blocks,
-                                   draw.blockWidth,draw.blockHeight,scale);
+        if (!draw.alpha)
+            draw.alpha=sceneActorAlpha(draw.x+x,draw.y+y,draw.depth,draw.blocks,
+                                       draw.blockWidth,draw.blockHeight,scale);
         executeSprite(draw,patch.surface,float(scale),float(scale));
         patch.light.beginScenePatch(terrain.light,{x,y,visible.w,visible.h},draw);
         return patch.surface;
     }
 
+    // Submit the same crop and staging request with or without a traveller.
+    // During a script a scene event can replace the player, or a camera pan
+    // can leave the actor (including its shadow) completely out of frame.
+    void submit(Presenter& presenter, SDL_Rect view, SDL_Surface* pixels=nullptr,
+                SDL_Rect active={}, SDL_Rect dst={})
+    {
+        const auto& b=front.page->bounds;
+        const SDL_Rect src{(view.x-b.x)*scale,(view.y-b.y)*scale,view.w*scale,view.h*scale};
+        presenter.mapPage(front.pixels,src,pixels,active,dst,front.revision);
+        if (next.page && nextBaked && next.pixels && next.contains(view) && presenter.canStagePage(next.revision))
+        {
+            const auto& nb=next.page->bounds;
+            const SDL_Rect nextSrc{(view.x-nb.x)*scale,(view.y-nb.y)*scale,view.w*scale,view.h*scale};
+            presenter.stageMapPage(next.pixels,nextSrc,next.revision);
+        }
+    }
+
     bool draw(Presenter& presenter, SDL_Rect view, const HdDraw& actor)
     {
+        if (!actor.hd.image) { submit(presenter,view); return true; }
         // Use the page's exact weather, lighting clock and particle origin.
         // Include the shadow on the sun's far side, the mirror below the
         // feet, and a little space for the blur and refracted taps.
@@ -862,7 +882,11 @@ struct MapScroll::Impl
         const SDL_Rect dirty{actor.x-h.x+std::min(0,shadow)-8,actor.y-h.y-8,
                              w+std::abs(shadow)+16,reachY+16};
         SDL_Rect visible,clip;
-        if (!SDL_GetRectIntersection(&dirty,&view,&visible)) return false;
+        if (!SDL_GetRectIntersection(&dirty,&view,&visible))
+        {
+            submit(presenter,view);
+            return true;
+        }
         const auto& settings=front.settings;
         auto* landscape=front.pixels.get();
         auto* pixels=kind==MapKind::World ? worldPatch(actor,visible,clip,settings,landscape) :
@@ -873,36 +897,39 @@ struct MapScroll::Impl
         SDL_SetSurfaceClipRect(pixels,&clip);
         const SDL_Rect active=light.shadePatch(pixels,scale,front.view,b,settings,landscape,actor);
         SDL_SetSurfaceClipRect(pixels,nullptr);
-        const SDL_Rect src{(view.x-b.x)*scale,(view.y-b.y)*scale,view.w*scale,view.h*scale};
         const SDL_Rect dst{(visible.x-view.x)*scale+(active.x-clip.x),
                            (visible.y-view.y)*scale+(active.y-clip.y),
                            active.w,active.h};
-        presenter.mapPage(front.pixels,src,pixels,active,dst,front.revision);
-        if (next.page && nextBaked && next.pixels && next.contains(view) && presenter.canStagePage(next.revision))
-        {
-            const auto& nb=next.page->bounds;
-            const SDL_Rect nextSrc{(view.x-nb.x)*scale,(view.y-nb.y)*scale,view.w*scale,view.h*scale};
-            presenter.stageMapPage(next.pixels,nextSrc,next.revision);
-        }
+        submit(presenter,view,pixels,active,dst);
         return true;
     }
 
     bool render(const Source& source,const Environment& environment,const EnvironmentOptions& settings,
                 Presenter& presenter,int cx,int cy,int actor,int depth,int elevation,TPosition shift,
-                int width,int height,int density,bool backgroundJobs)
+                int width,int height,int density,bool backgroundJobs,std::optional<TPosition> scriptedActor={})
     {
-        if (!environment.active() || size_t(actor)>=source.sprites.size() || width<512 || height<288)
-            return false;
+        if (!environment.active() || width<512 || height<288) return false;
         HdDraw player;
-        player.sprite=&source.sprites[actor];
-        player.hd=source.art.sample(*player.sprite,cx,cy,source.world!=nullptr);
-        if (!player.hd.image) return false;
+        if (!(scriptedActor && actor==-1))
+        {
+            if (size_t(actor)>=source.sprites.size()) return false;
+            player.sprite=&source.sprites[actor];
+            player.hd=source.art.sample(*player.sprite,cx,cy,source.world!=nullptr);
+            if (!player.hd.image) return false;
+        }
         if (source.world && (player.hd.source.w/player.hd.scale>80 || player.hd.source.h/player.hd.scale>60 ||
             player.hd.x < -16 || player.hd.x>80 || player.hd.y < -16 || player.hd.y>80)) return false;
         player.x=(cy-cx)*18-shift.x;
         player.y=(cx+cy)*9-shift.y;
         player.depth=depth;
         const SDL_Rect view{player.x-width/2,player.y-height/2,width,height};
+        if (scriptedActor)
+        {
+            const int dx=scriptedActor->x-cx, dy=scriptedActor->y-cy;
+            player.x+=(dy-dx)*18;
+            player.y+=(dx+dy)*9;
+            player.alpha=100; // Scripted actors stay behind occluding scenery.
+        }
         player.y-=elevation;
         select(source,environment,density,view);
         const auto start=SDL_GetTicksNS();
@@ -922,20 +949,12 @@ struct MapScroll::Impl
         const SDL_Rect view{px-width/2,py-height/2,width,height};
         select(source,environment,density,view);
         if (!prepare(source,settings,presenter,view,cx,cy,backgroundJobs)) return false;
-        const auto& b=front.page->bounds;
         auto& terrain=underlays[1-back];
         terrain.light.beginView(view.x-terrain.bounds.x,view.y-terrain.bounds.y);
         terrain.light.clearFighters();
         battleView=view;
-        const SDL_Rect src{(view.x-b.x)*scale,(view.y-b.y)*scale,view.w*scale,view.h*scale};
-        presenter.mapPage(front.pixels,src,nullptr,{},{},front.revision);
+        submit(presenter,view);
         presenter.setBattleContacts(&terrain.light,front.settings,scale);
-        if (next.page && nextBaked && next.pixels && next.contains(view) && presenter.canStagePage(next.revision))
-        {
-            const auto& nb=next.page->bounds;
-            const SDL_Rect nextSrc{(view.x-nb.x)*scale,(view.y-nb.y)*scale,view.w*scale,view.h*scale};
-            presenter.stageMapPage(next.pixels,nextSrc,next.revision);
-        }
         return true;
     }
 };
@@ -971,12 +990,12 @@ bool MapScroll::drawScene(HdMapCache& terrain,const SpriteGroup& sprites,HdPack&
                           const Environment& environment,const EnvironmentOptions& settings,
                           Presenter& presenter,TPosition origin,const uint8_t* palette,
                           int cx,int cy,int actor,int depth,int elevation,TPosition shift,
-                          int width,int height,int scale)
+                          int width,int height,int scale,std::optional<TPosition> scriptedActor)
 {
     if (unsigned(cx)>=64 || unsigned(cy)>=64 || actor==1941) return false;
     if (!impl) impl=std::make_unique<Impl>();
     return impl->render({art,sprites,nullptr,&terrain,origin,palette},environment,settings,presenter,
-                        cx,cy,actor,depth,elevation,shift,width,height,scale,backgroundJobs);
+                        cx,cy,actor,depth,elevation,shift,width,height,scale,backgroundJobs,scriptedActor);
 }
 
 bool MapScroll::drawBattle(HdMapCache& terrain,const SpriteGroup& sprites,HdPack& art,

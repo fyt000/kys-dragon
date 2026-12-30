@@ -7,6 +7,8 @@ namespace kysppc
 {
 struct TPosition;
 struct TBuildInfo;
+struct ItemEffectDescriptor;
+Uint32 itemEffectColor(const ItemEffectDescriptor& effect, int delta);
 int regionParameter(int x, int x1, int x2);
 void quickSortB(TBuildInfo* a, int l, int r);
 

@@ -2494,11 +2494,26 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
         const float centerY = actor.count==2 ? (a[1]+z[1])*.5f : a[1];
         const float slope = actor.count==2 && std::abs(a[0]-z[0])>3 ?
             std::clamp((a[1]-z[1])/(a[0]-z[0]),-.52f,.52f) : 0.f;
+        // The contact box includes the entire possible reflection. Avoid
+        // evaluating every shadow tap and foot ellipse over that large area
+        // while the battle menus are open. Allow for tilted and raised feet.
+        constexpr float footSpan=14.f, bodyRadius=7.f, soleRadius=2.8f;
+        constexpr int waterPower=100;
+        constexpr float waterFade=1.5f;
+        const float tilt=std::abs(slope)*footSpan;
+        const float top=std::min(centerY-tilt-bodyRadius, std::min(a[1],z[1])-soleRadius);
+        const float bottom=std::max(centerY+tilt+bodyRadius, std::max(a[1],z[1])+soleRadius);
         for (int y=t; y<b; ++y)
         {
             auto* dst = row(target,y);
             const float ly = (y+.5f)/sy + offset.y;
             const float dy = ly - actor.y;
+            const bool sunRow=light.sun && dy>centerY && dy-centerY<by*reach;
+            // Round both limits outwards. Water has the longest reflection.
+            const bool shadeRow=sunRow || (dy>=top-1 && dy<=bottom+1);
+            const bool mirrorRow=options.reflections && dy>=centerY-tilt-1 &&
+                                 dy<=centerY+tilt+waterPower/waterFade+1;
+            if (!shadeRow && !mirrorRow) continue;
             const int iy = viewY+int(ly*K);
             for (int x=l; x<r; ++x)
             {
@@ -2507,30 +2522,33 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
                 if (!map.inside(ix,iy)) continue;
                 const auto& p = map.pixel(ix,iy);
                 if (!ground(p.kind) && p.kind!=Cave) continue;
-                const float dx = lx - actor.x;
-                const float foot = centerY + slope*std::clamp(dx-centerX,-14.f,14.f);
-                const float drop = dy-foot;
                 const bool wet = p.kind==Water;
                 const bool damp=caveFloor(p.finish);
-                if (options.reflections && drop>0 && (wet || damp || (p.kind==Floor && !cloth(p.finish)) ||
-                                                       (light.rain && p.kind==Paving)))
+                const bool reflects=mirrorRow && (wet || damp || (p.kind==Floor && !cloth(p.finish)) ||
+                                                   (light.rain && p.kind==Paving));
+                if (!shadeRow && !reflects) continue;
+                const float dx = lx - actor.x;
+                const float foot = centerY + slope*std::clamp(dx-centerX,-footSpan,footSpan);
+                const float drop = dy-foot;
+                if (reflects && drop>0)
                 {
                     const float wobble = wet ? 1.25f*std::sin(dy*.44f+float(light.tick%8000)*.00236f) : 0;
                     const auto mirror = sample(dx+wobble,foot-drop);
-                    int power = std::max(0,(wet ? 100 : 49)-int(drop*(wet ? 1.5f : 2.f)));
+                    int power = std::max(0,(wet ? waterPower : 49)-int(drop*(wet ? waterFade : 2.f)));
                     if (damp) power=power*std::min(128,kit.fields.wetness(ix+map.originX+12,iy+map.originY-9))>>7;
                     if (power) dst[x]=blend(dst[x],mirror,(int(mirror>>24)*power)>>8);
                 }
+                if (!shadeRow) continue;
                 // A diffuse patch under the body, with small, sharper occlusion
                 // under each planted sole. In a leap only the diffuse part stays.
                 auto ellipse = [](float u,float v) {
                     float f=std::max(0.f,1.f-u*u-v*v);
                     return f*f;
                 };
-                float shade = (actor.count ? 55.f : 34.f)*ellipse((dx-centerX)/21.f,drop/7.f);
+                float shade = (actor.count ? 55.f : 34.f)*ellipse((dx-centerX)/21.f,drop/bodyRadius);
                 for (int i=0; i<actor.count; ++i)
-                    shade += 115*ellipse((dx-actor.feet[i][0])/7.f,(dy-actor.feet[i][1])/2.8f);
-                if (!p.shelter && !indoor(p.kind) && light.sun && dy>centerY && dy-centerY<by*reach)
+                    shade += 115*ellipse((dx-actor.feet[i][0])/7.f,(dy-actor.feet[i][1])/soleRadius);
+                if (sunRow && !p.shelter && !indoor(p.kind))
                 {
                     const float height = (dy-centerY)/by;
                     const float u=dx-bx*height, v=centerY-height;

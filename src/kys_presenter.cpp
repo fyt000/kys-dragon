@@ -1,10 +1,12 @@
 #include "kys_presenter.h"
+#include "kys_acrylic.h"
 #include "kys_bands.h"
 #include "kys_environment.h"
 #include "kys_gui_resources.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <list>
 #include <map>
 #include <optional>
 #include <string>
@@ -26,12 +28,14 @@ struct Presenter::Impl
         SDL_Color modulation;
         SDL_ScaleMode mode;
         uint64_t cacheKey{};
+        std::shared_ptr<SDL_Surface> art;
     };
     struct Glyph
     {
         TTF_Font* font;
         std::string text;
         SDL_Color color;
+        float size{};
     };
     struct Rectangle
     {
@@ -50,14 +54,25 @@ struct Presenter::Impl
     struct Command
     {
         SDL_Rect destination, clip;
-        std::variant<Blit, Glyph, Rectangle, Uint32, SpriteDraw, Environment*, MapPage> operation;
+        std::variant<Blit, Glyph, Rectangle, ui::PanelDraw, Uint32, SpriteDraw, Environment*, MapPage> operation;
         SDL_Point viewport{}; // Zoomed map extent. Empty uses the UI dimensions.
     };
     std::vector<Command> commands;
     TileBatch tiles;
-    std::map<std::pair<TTF_Font*, int>, FontHandle> fonts;
-    struct GlyphImage { SurfaceHandle image; TextureHandle texture; };
-    std::map<std::tuple<TTF_Font*, int, std::string>, GlyphImage> glyphs;
+    struct SizedFont { FontHandle font; uint64_t used{}; };
+    std::map<std::pair<TTF_Font*, int>, SizedFont> fonts;
+    uint64_t fontUseTick{};
+    using GlyphKey = std::tuple<TTF_Font*, int, std::string>;
+    std::list<GlyphKey> recentGlyphs;
+    struct GlyphImage
+    {
+        SurfaceHandle image;
+        TextureHandle texture;
+        std::list<GlyphKey>::iterator recent;
+        size_t bytes() const { return image ? size_t(image->pitch)*image->h : 0; }
+    };
+    std::map<GlyphKey, GlyphImage> glyphs;
+    size_t glyphBytes{};
     struct FrameKey
     {
         int w{}, h{};
@@ -66,6 +81,7 @@ struct Presenter::Impl
         auto operator<=>(const FrameKey&) const = default;
     };
     std::map<FrameKey, TextureHandle> framePanels;
+    Acrylic acrylic;
     struct HdTexture
     {
         std::weak_ptr<SDL_Surface> owner;
@@ -279,19 +295,50 @@ struct Presenter::Impl
         if (stagingRowsDone>=stagingTarget.h) stagingReady=true;
     }
 
+    void clearText()
+    {
+        glyphs.clear();
+        recentGlyphs.clear();
+        glyphBytes=0;
+        fonts.clear();
+    }
+
     GlyphImage& glyphImage(const Glyph& draw,float sy)
     {
-        const int size=std::max(1,int(std::lround(TTF_GetFontSize(draw.font)*sy)));
-        auto& cached=glyphs[{draw.font,size,draw.text}];
+        const float logicalSize=draw.size>0 ? draw.size : TTF_GetFontSize(draw.font);
+        const int size=std::max(1,int(std::lround(logicalSize*sy)));
+        auto [it,fresh]=glyphs.try_emplace(GlyphKey{draw.font,size,draw.text});
+        auto& cached=it->second;
+        if (fresh)
+        {
+            recentGlyphs.push_front(it->first);
+            cached.recent=recentGlyphs.begin();
+        }
+        else recentGlyphs.splice(recentGlyphs.begin(),recentGlyphs,cached.recent);
         if (!cached.image)
         {
-            auto& font=fonts[{draw.font,size}];
+            auto& face=fonts[{draw.font,size}];
+            face.used=++fontUseTick;
+            auto& font=face.font;
             if (!font)
             {
+                if (fonts.size()>48)
+                    fonts.erase(std::min_element(fonts.begin(),fonts.end(),
+                        [](const auto& a,const auto& b) { return a.second.used < b.second.used; }));
                 font=TTF_CopyFont(draw.font);
-                if (!font || !TTF_SetFontSize(font,float(size))) return cached;
+                if (font && !TTF_SetFontSize(font,float(size))) font.reset();
             }
-            cached.image=TTF_RenderText_Blended(font,draw.text.c_str(),draw.text.size(),{255,255,255,255});
+            if (font) cached.image=TTF_RenderText_Blended(font,draw.text.c_str(),draw.text.size(),{255,255,255,255});
+            // An extended story or repeated resizes can visit thousands of
+            // glyphs. Bound the backing pixels and keep the current UI hot.
+            glyphBytes+=cached.bytes();
+            while (glyphs.size()>1 && (glyphs.size()>1536 || glyphBytes>24*1024*1024))
+            {
+                const auto victim=glyphs.find(recentGlyphs.back());
+                glyphBytes-=victim->second.bytes();
+                glyphs.erase(victim);
+                recentGlyphs.pop_back();
+            }
         }
         return cached;
     }
@@ -533,6 +580,7 @@ struct Presenter::Impl
 
     bool overlays(SDL_Renderer* renderer,size_t end,SDL_Rect frame,int width,int height)
     {
+        acrylic.beginFrame();
         const float uiX=float(width)/frame.w, uiY=float(height)/frame.h;
         bool clipped=false;
         for (size_t i=1;i<end;++i)
@@ -566,6 +614,11 @@ struct Presenter::Impl
                 rect.w=float(glyph.image->w);
                 rect.h=float(glyph.image->h);
                 if (!SDL_RenderTexture(renderer,glyph.texture,nullptr,&rect))
+                { if (clipped) SDL_SetRenderClipRect(renderer,nullptr); return false; }
+            }
+            else if (const auto* style=std::get_if<ui::PanelDraw>(&command.operation))
+            {
+                if (!acrylic.draw(renderer,frame,dst,scaled(command.clip,uiX,uiY),*style))
                 { if (clipped) SDL_SetRenderClipRect(renderer,nullptr); return false; }
             }
             else if (const auto* panel=std::get_if<Rectangle>(&command.operation))
@@ -616,6 +669,18 @@ struct Presenter::Impl
             else if (const auto* draw=std::get_if<Blit>(&command.operation))
             {
                 if (draw->source.w<=0 || draw->source.h<=0 || dst.w<=0 || dst.h<=0) continue;
+                if (draw->art)
+                {
+                    auto* texture=cachedHdTexture(renderer,draw->art);
+                    if (!texture) { if (clipped) SDL_SetRenderClipRect(renderer,nullptr); return false; }
+                    const auto& area=draw->source;
+                    const SDL_FRect src{float(area.x),float(area.y),float(area.w),float(area.h)};
+                    SDL_SetTextureColorMod(texture,draw->modulation.r,draw->modulation.g,draw->modulation.b);
+                    SDL_SetTextureAlphaMod(texture,255);
+                    if (!SDL_RenderTexture(renderer,texture,&src,&rect))
+                    { if (clipped) SDL_SetRenderClipRect(renderer,nullptr); return false; }
+                    continue;
+                }
                 if (draw->cacheKey)
                 {
                     auto* cached=cachedBlitTexture(renderer,*draw);
@@ -711,6 +776,7 @@ struct Presenter::Impl
                 composed=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_TARGET,width,height);
                 if (!composed) return false;
                 SDL_SetTextureBlendMode(composed,SDL_BLENDMODE_NONE);
+                SDL_SetTextureScaleMode(composed,SDL_SCALEMODE_LINEAR);
                 framePanels.clear();
             }
             auto* previous=SDL_GetRenderTarget(renderer);
@@ -760,6 +826,7 @@ struct Presenter::Impl
             composed=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_TARGET,width,height);
             if (!composed) return false;
             SDL_SetTextureBlendMode(composed,SDL_BLENDMODE_NONE);
+            SDL_SetTextureScaleMode(composed,SDL_SCALEMODE_LINEAR);
             framePanels.clear();
         }
         auto* previous=SDL_GetRenderTarget(renderer);
@@ -784,6 +851,7 @@ struct Presenter::Impl
     }
     void execute(SDL_Surface* target)
     {
+        acrylic.beginFrame();
         const float uiX = float(target->w) / screen->get()->w, uiY = float(target->h) / screen->get()->h;
         float sx=uiX, sy=uiY;
         SDL_Point extent{};
@@ -825,8 +893,6 @@ struct Presenter::Impl
             }
             else if (const auto* map = std::get_if<MapPage>(&command.operation))
             {
-                // Menus, script overlays and capture surfaces still use the
-                // normal physical-resolution presenter and its original UI.
                 SDL_BlitSurfaceScaled(map->page,&map->view,target,&dst,SDL_SCALEMODE_LINEAR);
                 if (map->patch && map->source.w>0 && map->source.h>0)
                 {
@@ -862,6 +928,10 @@ struct Presenter::Impl
             else if (const auto* color = std::get_if<Uint32>(&command.operation))
             {
                 SDL_FillSurfaceRect(target, &dst, *color);
+            }
+            else if (const auto* style = std::get_if<ui::PanelDraw>(&command.operation))
+            {
+                acrylic.draw(target,{0,0,screen->get()->w,screen->get()->h},dst,clip,*style);
             }
             else if (const auto* draw = std::get_if<Rectangle>(&command.operation))
             {
@@ -965,6 +1035,14 @@ bool Presenter::fill(SDL_Surface* target, const SDL_Rect* rect, Uint32 color)
 }
 void Presenter::rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed)
 { impl_->commands.push_back({ rect, impl_->bounds(), Impl::Rectangle{ inside, frame, alpha, framed } }); }
+void Presenter::panel(SDL_Rect rect, ui::Panel style, Uint8 edges)
+{ impl_->commands.push_back({rect,impl_->bounds(),ui::PanelDraw{style,edges}}); }
+void Presenter::picture(const HdSample& art, SDL_Rect rect, Uint32 color)
+{
+    if (!art.image) return;
+    impl_->commands.push_back({rect,impl_->bounds(),Impl::Blit{art.image.get(),art.source,SDL_BLENDMODE_BLEND,
+        {Uint8(color>>16),Uint8(color>>8),Uint8(color),255},SDL_SCALEMODE_LINEAR,0,art.image}});
+}
 void Presenter::environment(Environment& effect, SDL_Point viewport)
 {
     if (effect.active()) impl_->commands.push_back({ {}, impl_->bounds(), &effect, viewport });
@@ -1000,8 +1078,8 @@ void Presenter::sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport)
     }
     impl_->commands.push_back({ { }, impl_->bounds(), std::move(draw), viewport });
 }
-void Presenter::glyph(TTF_Font* font, const char* text, int x, int y, SDL_Color color)
-{ impl_->commands.push_back({ { x, y, 0, 0 }, impl_->bounds(), Impl::Glyph{ font, text, color } }); }
+void Presenter::glyph(TTF_Font* font, const char* text, int x, int y, SDL_Color color, float size)
+{ impl_->commands.push_back({ { x, y, 0, 0 }, impl_->bounds(), Impl::Glyph{ font, text, color, size } }); }
 void Presenter::clear(SDL_Surface* target)
 {
     if (impl_->screen && target == impl_->screen->get())
@@ -1017,9 +1095,9 @@ void Presenter::shutdown()
     impl_->heldSlot=nullptr;
     impl_->held.reset();
     impl_->commands.clear();
-    impl_->glyphs.clear();
-    impl_->fonts.clear();
+    impl_->clearText();
     impl_->framePanels.clear();
+    impl_->acrylic = {};
     impl_->hdTextures.clear();
     for (auto& entry : impl_->cachedBlits) entry={};
     impl_->spriteScratch.reset();
@@ -1121,8 +1199,7 @@ bool Presenter::present(SDL_Renderer* renderer)
             return false;
         }
         SDL_SetTextureBlendMode(impl_->texture,SDL_BLENDMODE_NONE);
-        impl_->glyphs.clear();
-        impl_->fonts.clear();
+        impl_->clearText();
     }
     impl_->execute(impl_->output);
     if (!SDL_UpdateTexture(impl_->texture, nullptr, impl_->output->pixels, impl_->output->pitch)

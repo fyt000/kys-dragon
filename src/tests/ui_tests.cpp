@@ -2,6 +2,7 @@
 #include "kys_ui_actions.h"
 #include "kys_backend.h"
 #include "kys_gui_context.h"
+#include "kys_gui_utils.h"
 #include <asio/experimental/awaitable_operators.hpp>
 #include <asio/post.hpp>
 #include <asio/this_coro.hpp>
@@ -514,8 +515,14 @@ void menuInput()
     };
 
     open(menus.commonMenu(100, 100, 100, options));
-    pointer(110, 126);
+    // The HD rows have a nine-unit inset and a 28-unit pitch.
+    pointer(110, 138);
     check(!ui.iterate() && result == 1, "basic menu selects the clicked row without preceding motion");
+    open(menus.commonMenu(100, 100, 100, options, 2));
+    pointer(110, 108);
+    check(ui.iterate() && result == -2, "a tap on the frame must not activate the first row");
+    pointer(110, 136);
+    check(!ui.iterate() && result == 0, "last pixel of the first menu row still selects it");
     open(menus.commonMenu(100, 100, 100, options, 2));
     pointer(20, 20);
     check(ui.iterate() && result == -2, "a click outside the basic menu leaves it open");
@@ -556,6 +563,42 @@ void menuInput()
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
     check(!ui.iterate() && result == 1, "phone-mode grid keeps keyboard navigation and confirmation");
     check(fixture.display.layers.empty(), "finished menus release their paint layers");
+
+    fixture.preferences.cellPhone = 0;
+    std::vector<std::string> longList(27, "Entry");
+    open(menus.commonMenu(100, 34, 100, longList, 26));
+    pointer(115, 42);
+    check(!ui.iterate() && result == 13, "pointer selects first visible row after scrolling");
+    open(menus.commonMenu(100, 34, 100, longList));
+    enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_UP);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    check(!ui.iterate() && result == 26, "wrapped keyboard selection reaches the last row");
+
+    GuiBattleAim request{0, 32, 32, 3};
+    GuiBattleAimResult aim;
+    auto chooseTile = [&]() -> UiTask<void> { aim = co_await menus.selectGuiBattleAim(request); };
+    ui.start(chooseTile());
+    check(ui.iterate(), "waiting for a target");
+    pointer(600, 280);
+    check(ui.iterate(), "a tap outside the range does not commit the old target");
+    pointer(382, 216);
+    check(!ui.iterate() && aim.accepted && aim.x == 32 && aim.y == 31,
+          "upper left tile accepts a direct click without prior motion");
+    check(!fixture.display.background, "targeting releases the battle background");
+
+    request.selection.distance[31][32] = -1;
+    check(!request.selectable(31,32) && request.selectable(32,29) && !request.selectable(32,28),
+          "Both the range and blocked cells constrain the movement preview");
+    request.area = 1;
+    check(request.selectable(31,32) && !request.selectable(32,32) && !request.selectable(31,31),
+          "Directional attacks select one of four adjacent tiles");
+    request.area = 2;
+    check(request.selectable(63,63) && !request.selectable(-1,32) && !request.selectable(32,64),
+          "A fixed cross allows inspection anywhere on the field");
+    const auto effect = [](ItemEffect id, int delta) { return itemEffectColor(ItemEffects[itemEffectIndex(id)],delta); };
+    check(effect(ItemEffect::Poison,-1)==ui::recovery && effect(ItemEffect::Injury,1)==ui::wounded &&
+          effect(ItemEffect::Attack,1)==ui::recovery && effect(ItemEffect::Speed,-1)==ui::wounded,
+          "Use the same benefit and penalty colours for status and item changes");
 }
 
 void frameOwnership()

@@ -130,12 +130,32 @@ def add_scene(out, sid, sp, folder, *, lossless=True, mask=True):
     out.add("scene", sid, sp, folder=folder, occlusion=occlusion, match_battle=True, lossless=lossless)
 
 
+def palace_panels(kits):
+    """Share one continuous carved elevation across each facing's three bays."""
+    v, u = np.mgrid[101:203, 27:45]
+    donor = np.where(u < 36, 53-u, 89-u)
+    for sid, picture, left, slope in ((851, 177, 54, -1), (854, 176, 20, 1)):
+        bay = kits.sprite("palace-estate", picture)
+        if bay.image.size != (148, 264):
+            raise ValueError("Unexpected palace bay registration")
+        # Work in the elevation of the 18x9 long face at 4x density.
+        # Extend each outer carving inward by reflection, replacing both
+        # rings and the meeting stiles from transom to sill in one piece.
+        rgb = np.array(bay.image)
+        rise = np.arange(72)[::slope]//2
+        rgb[v+rise[u], left+u, :3] = rgb[v+rise[donor], left+donor, :3]
+        panel = Sprite(Image.fromarray(rgb), bay.x, bay.y, bay.scale)
+        for offset in range(3):
+            yield sid+offset, panel
+
+
 def structures(data, out, kits):
     for table, kit, base in [(GARDEN, "mountain-sect", 32),
                              (HALL, "mountain-sect", 80)]:
         for sid, ports in table.items():
             if data.sprite("scene", sid):
                 add_scene(out, sid, kits.sprite(kit, base + mirror_mask(ports)), "walls")
-    for sid, picture in {851: 177, 852: 177, 853: 177, 854: 176, 855: 176, 856: 176,
-                        870: 170, 871: 165}.items():
+    for sid, panel in palace_panels(kits):
+        add_scene(out, sid, panel, "walls")
+    for sid, picture in {870: 170, 871: 165}.items():
         add_scene(out, sid, kits.sprite("palace-estate", picture), "walls")

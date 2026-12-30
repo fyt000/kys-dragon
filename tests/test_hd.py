@@ -15,6 +15,7 @@ except ImportError as exc:
     raise unittest.SkipTest("Install tools/hd/requirements.txt for art tests") from exc
 
 from tools.hd.assemble import Part, split_assembly
+from tools.hd.biome import structures
 from tools.hd.legacy import HEADER, Sprite, decode, drawable, header
 from tools.hd.numbered import archive_numbered, grouped_parts, numbered
 from tools.hd.pack import Pack, Writer
@@ -43,6 +44,40 @@ class Source:
 
 
 class ArtTests(unittest.TestCase):
+    def test_palace_panels_share_carvings_by_facing_and_keep_bay_masks(self):
+        class Kit:
+            def sprite(self, kit, picture):
+                if picture == 199:
+                    raise AssertionError("Wall bays must not use the freestanding pillar")
+                wood = (60, 40, 30, 255) if picture == 177 else (90, 60, 45, 255)
+                image = Image.new("RGBA", (148, 264), wood)
+                image.putpixel((0, 0), (0, 0, 0, 154))
+                if picture in (176, 177):
+                    left = 54 if picture == 177 else 20
+                    # Mark both ring pulls and the central door joint.
+                    for u in (31, 35, 36, 41):
+                        image.putpixel((left+u, 166), (255, 215, 0, 255))
+                return Sprite(image, 17, 62, 4)
+
+        with tempfile.TemporaryDirectory() as temp:
+            writer = Writer(Source(), Path(temp))
+            structures(writer.data, writer, Kit())
+            records = writer.entries["scene"]
+            self.assertNotEqual(records[851]["image"], records[854]["image"])
+            for i in range(851, 857):
+                entry = records[i]
+                self.assertEqual(entry["image"], records[851 if i < 854 else 854]["image"])
+                self.assertEqual(entry, writer.entries["battle"][i])
+                self.assertEqual((entry["x"], entry["y"], entry["scale"]), (17, 62, 4))
+                with Image.open(writer.output/entry["image"]) as image:
+                    self.assertEqual(image.size, (148, 264))
+                    pixels = np.array(image)
+                self.assertFalse(np.any(np.all(pixels[:, :, :3] == [255, 215, 0], axis=2)))
+                with Image.open(writer.output/entry["occlusion"]) as mask:
+                    expected = np.full((264, 148), 255, np.uint8)
+                    expected[0, 0] = 0
+                    np.testing.assert_array_equal(np.array(mask.convert("L")), expected)
+
     def test_count_indices_and_skip_transparency(self):
         data = Source()
         self.assertEqual(header(data.record), (6, 1, 1, 3))

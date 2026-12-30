@@ -1016,13 +1016,25 @@ void GuiRenderer::loadInterfaceAssets()
     gui->hd.open(view.content.appPath, preferences.artwork, preferences.combat,
                  view.content.beginBattleRolePic, view.content.itemBeginPic);
     preferences.environment.discover(view.content.appPath, gui->hd.hasBase());
-    gui->environment.open(preferences.environment);
+    // Discover the kit at startup, but keep its images off the web title path.
+    environmentPending = true;
+    if (!usesAssetBundles()) ensureEnvironment();
     constexpr size_t paletteByteCount = 256 * 3;
     readFileInto(std::as_writable_bytes(std::span{gui->aCol}.first(paletteByteCount)), view.content.appPath + "resource/mmap.col");
     memcpy(gui->aCol1, gui->aCol, 768);
     memcpy(gui->aCol2, gui->aCol, 768);
 
     readTiles();
+}
+
+void GuiRenderer::ensureEnvironment()
+{
+    if (!environmentPending) return;
+#ifdef __EMSCRIPTEN__
+    EM_ASM({ Module.prepareMap(); });
+#endif
+    gui->environment.open(preferences.environment);
+    environmentPending = false;
 }
 
 void GuiRenderer::writePalette(const PaletteWriteEvent& cue)
@@ -1596,6 +1608,7 @@ static int mapScale(int width,int height,int w,int h)
 
 void GuiRenderer::drawMMap()
 {
+    ensureEnvironment();
     ensureMapTiles(MapTiles::World);
     if (!gui->surfaces().screen) return;
     const auto& pos=view.state.exploration;
@@ -1863,6 +1876,7 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
         return;
     }
 
+    ensureEnvironment();
     ensureMapTiles(MapTiles::Scene);
     SDL_LockMutex(gui->mutex);
     preferences.loadingScene = true;
@@ -2225,6 +2239,7 @@ void GuiRenderer::initialBFieldImage()
 
 void GuiRenderer::initialBFieldImage(const BattleMapImage& map)
 {
+    ensureEnvironment();
     if (!gui->surfaces().mapGround)
     {
         return;

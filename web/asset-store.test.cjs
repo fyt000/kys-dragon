@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {createHash} = require('node:crypto');
 const {readFileSync} = require('node:fs');
 const {runInNewContext} = require('node:vm');
-const {create, openZip} = require('./asset-store.js');
+const {create, openZip, PackUnavailable} = require('./asset-store.js');
 const hash = data => createHash('sha256').update(data).digest('base64');
 const base = 'https://dragon.example/test/?local';
 const data = {a:'first', b:'second'};
@@ -29,6 +29,30 @@ function storage() {
 }
 const offline = async () => { throw new Error('unexpected download'); };
 const text = async bytes => new TextDecoder().decode(await bytes);
+
+test('missing or mismatched site packs signal reload for play, prefetch and installation', async () => {
+  for (const status of [404,410,200]) {
+    const db=storage();
+    const store=await create(manifest(),base,async()=>{
+      if (status===200) return new Blob(['wrong']).arrayBuffer();
+      throw Object.assign(Error('missing'),{status});
+    },db);
+    const unavailable=error=>error instanceof PackUnavailable && error.pack==='a';
+    await assert.rejects(store.read('a'),unavailable);
+    await assert.rejects(store.read('a',false),unavailable);
+    await assert.rejects(store.install(null),PackUnavailable);
+    assert.equal(db.records.size,0);
+  }
+});
+
+test('network interruptions and damaged local ZIPs do not trigger update prompts', async () => {
+  for (const error of [new TypeError('offline'),Object.assign(Error('busy'),{status:503})]) {
+    const store=await create(manifest(),base,async()=>{throw error;},storage());
+    await assert.rejects(store.read('b'),reason=>reason===error);
+    await store.useZip(zip(data,'[0,5]','firstbroken'));
+    await assert.rejects(store.read('b'),reason=>!(reason instanceof PackUnavailable) && /校验失败/.test(reason.message));
+  }
+});
 
 test('cache hits survive reopening, and only changed bundles are downloaded', async () => {
   const db = storage(), calls=[];

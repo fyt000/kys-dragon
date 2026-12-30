@@ -18,10 +18,66 @@ Module.preRun.push(function () {
 
         const foregroundPacks = new Set();
         const loadedPacks = new Set();
+        // Visible UI and map dependencies remain eligible even with Save-Data.
+        // Only read ahead while the foreground is idle. Never enqueue a second
+        // fetch when a synchronous open overtakes a background request.
+        const visible = new Set(), predictions = new Set();
+        const device = globalThis.navigator || {};
+        const connection = device.connection;
+        const MiB = 1024 * 1024;
+        let inFlight = 0, active = 0, rate;
+        Module.sampleTransfer = (bytes, ms) => {
+            // Measure network reads only. Tiny requests and local cache hits
+            // mostly measure latency and would destabilize the budget.
+            if (bytes < 128 * 1024 || ms < 30) return;
+            const sample = bytes * 1000 / ms;
+            rate = rate === undefined ? sample : 0.7 * rate + 0.3 * sample;
+        };
+        function pump() {
+            if (foregroundPacks.size) return;
+            const slow = connection?.saveData || device.deviceMemory <= 2 ||
+                ['slow-2g','2g','3g'].includes(connection?.effectiveType) || rate < MiB;
+            const fast = !slow && device.deviceMemory >= 8 && rate >= 4 * MiB;
+            const limit = slow ? 1 : fast ? 6 : 3;
+            const budget = (slow ? 2 : fast ? 12 : 6) * MiB;
+            if (connection?.saveData) predictions.clear();
+            while (active < limit) {
+                const queue = visible.size ? visible : predictions;
+                if (!queue.size || (queue === predictions && (globalThis.document?.hidden ||
+                    ['slow-2g','2g'].includes(connection?.effectiveType)))) return;
+                const name = queue.values().next().value;
+                const size = manifest.sizes[name];
+                // Allow a single oversized dependency to make progress.
+                if (active && inFlight + size > budget) return;
+                queue.delete(name);
+                ++active;
+                inFlight += size;
+                loadPack(name, false).catch(()=>{}).finally(() => {
+                    inFlight -= size;
+                    --active;
+                    pump();
+                });
+            }
+        }
+        function enqueue(name, speculative = false) {
+            if (packs.has(name) || visible.has(name) || retryAfter.get(name) > Date.now()) return;
+            if (speculative) {
+                if (connection?.saveData || predictions.has(name)) return;
+                // Bound stale camera hints when moving faster than downloads.
+                if (predictions.size >= 24) predictions.delete(predictions.values().next().value);
+                predictions.add(name);
+            } else {
+                predictions.delete(name);
+                visible.add(name);
+            }
+        }
+        connection?.addEventListener?.('change', pump);
+        globalThis.document?.addEventListener('visibilitychange', pump);
         let retryAfter = new Map(), redrawAt = Infinity;
         Module.resetArtworkRetries = () => {
             // An old source's outstanding reads can only update its own map.
             retryAfter = new Map();
+            predictions.clear();
             redrawAt = 0;
         };
         Module.artworkRefreshDue = () => {
@@ -37,6 +93,8 @@ Module.preRun.push(function () {
 
         function loadPack(name, foreground = true) {
             if (loadedPacks.has(name)) return Promise.resolve();
+            predictions.delete(name);
+            visible.delete(name);
             const label = packLabel(name);
             if (foreground && !foregroundPacks.has(name)) {
                 foregroundPacks.add(name);
@@ -57,20 +115,22 @@ Module.preRun.push(function () {
                     }
                     loadedPacks.add(name);
                     retryAfter.delete(name);
-                    if (foregroundPacks.delete(name)) Module.assetFinished(name,label);
+                    if (foregroundPacks.delete(name)) {
+                        Module.assetFinished(name,label);
+                        pump();
+                    }
                 })().catch(error => {
                     // An optional look-ahead request may fail off screen.
                     // Allow an actual file open to retry it.
                     packs.delete(name);
-                    if (foregroundPacks.has(name)) Module.onAbort(error);
-                    else retries.set(name, Date.now() + 10000);
+                    if (!foregroundPacks.has(name)) retries.set(name, Date.now() + 10000);
                     throw error;
                 }));
             }
             return packs.get(name);
         }
 
-        Module.prefetchArtwork = function (paths) {
+        Module.prefetchArtwork = function (paths, speculative = false) {
             // Matches ArtworkStatus. A missing optional file is safe to open
             // normally (ENOENT). Only registered, cold bundles can suspend FS.open.
             let status = 0;
@@ -89,10 +149,11 @@ Module.preRun.push(function () {
                         status = 2;
                         continue;
                     }
-                    loadPack(name, false).catch(()=>{});
+                    enqueue(name, speculative);
                 }
                 if (!status) status = 1;
             }
+            pump();
             return status;
         };
 
@@ -106,9 +167,10 @@ Module.preRun.push(function () {
                 try { node = FS.lookupPath(path).node; } catch (_) { continue; }
                 if (!node.dragonLoaded) {
                     complete = false;
-                    loadPack(node.dragonBundle,false).catch(()=>{});
+                    enqueue(node.dragonBundle);
                 }
             }
+            pump();
             return complete;
         };
 
@@ -118,30 +180,32 @@ Module.preRun.push(function () {
         FS.open = function (path, flags, mode) {
             let node;
             try { node = FS.lookupPath(path, {follow: true}).node; } catch (_) {}
-            if (node && node.dragonBundle) {
-                if (!node.dragonLoaded) {
-                    Asyncify.handleAsync(() => loadPack(node.dragonBundle));
-                } else if (Asyncify.state === 2) {
-                    Asyncify.handleAsync(() => Promise.resolve());
-                }
+            if (node?.dragonBundle && (!node.dragonLoaded || Asyncify.state === 2)) {
+                // Only resume a native open with real bytes. On failure the
+                // launcher owns recovery and the suspended game stays stopped.
+                Asyncify.handleSleep(wake => {
+                    loadPack(node.dragonBundle).then(() => wake(), Module.onAbort);
+                });
             }
             return open.call(this, path, flags, mode);
         };
 
         // These are normal first-open requests, started together. Do not
         // block the game or make optional art mandatory if a request fails.
-        for (const name of manifest.preload) loadPack(name,false).catch(()=>{});
+        for (const name of manifest.preload) enqueue(name);
+        pump();
 
-        // Wait for actual title input. Merely viewing the title or opening
-        // the ZIP manager should not download either map.
-        function preparePlay() {
-            Module.canvas.removeEventListener('keydown',preparePlay,true);
-            Module.canvas.removeEventListener('pointerdown',preparePlay,true);
-            if (navigator.connection?.saveData) return;
-            for (const name of manifest.play) loadPack(name,false).catch(()=>{});
-        }
-        Module.canvas.addEventListener('keydown',preparePlay,true);
-        Module.canvas.addEventListener('pointerdown',preparePlay,true);
+        // Native menu decisions distinguish character creation from hovering,
+        // browsing saves or cancelling. A confirmed map needs the entire kit.
+        Module.preparePlay = () => {
+            for (const name of manifest.play) enqueue(name, true);
+            pump();
+        };
+        Module.cancelPlay = () => predictions.clear();
+        Module.prepareMap = () => {
+            for (const name of manifest.biomes) enqueue(name);
+            pump();
+        };
 
         // Keep player data separate from the packaged fresh-game templates.
         FS.mkdirTree('/persist');

@@ -2,3 +2,4 @@ Pillow
 fonttools
 numpy
 soundfile>=0.13
+Brotli>=1.1

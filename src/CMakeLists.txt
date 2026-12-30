@@ -18,6 +18,8 @@ endif()
 
 if(EMSCRIPTEN AND WASM_DEPS_DIR)
     option(KYS_WEB_THREADS "Schedule raster jobs on Emscripten pthread workers" OFF)
+    option(KYS_WEB_DEVELOPMENT "Optimize web rebuild time" OFF)
+    set(KYS_WEB_OUTPUT "${CMAKE_BINARY_DIR}/engine" CACHE PATH "Web engine build products")
     if(KYS_WEB_THREADS)
         add_compile_options(-pthread)
     endif()
@@ -168,18 +170,25 @@ if(KYS_BUILD_GUI)
         endif()
         target_link_libraries(kys_gui PUBLIC bz2 brotlidec brotlicommon)
         target_link_directories(kys PRIVATE "${WASM_DEPS_DIR}/lib")
-        target_compile_options(kys_backend PRIVATE -O3 -fexceptions)
-        target_compile_options(kys_gui PRIVATE -O3 -fexceptions)
-        target_compile_options(kys_ui PRIVATE -O3 -fexceptions)
+        if(KYS_WEB_DEVELOPMENT)
+            set(web_compile -Os)
+            set(web_link -O1)
+        else()
+            set(web_compile -O3)
+            set(web_link -O3)
+        endif()
+        foreach(target IN ITEMS kys_backend kys_gui kys_ui kys)
+            target_compile_options(${target} PRIVATE ${web_compile} -fexceptions)
+        endforeach()
         target_link_options(kys PRIVATE
-            -O3 -sASYNCIFY -sASYNCIFY_STACK_SIZE=262144 -sSTACK_SIZE=1048576
+            ${web_link} -sASYNCIFY -sASYNCIFY_STACK_SIZE=262144 -sSTACK_SIZE=1048576
             -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728
             -sFORCE_FILESYSTEM=1 -lidbfs.js -sASYNCIFY_IMPORTS=__syscall_openat
             -sNO_DISABLE_EXCEPTION_CATCHING -sASSERTIONS=1
             "-sEXPORTED_RUNTIME_METHODS=['FS','IDBFS','ccall','UTF8ToString','stringToUTF8']"
             --pre-js "${CMAKE_CURRENT_SOURCE_DIR}/../web/runtime.js")
         set_target_properties(kys PROPERTIES OUTPUT_NAME ${web_name} SUFFIX .js
-            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../web/dist"
+            RUNTIME_OUTPUT_DIRECTORY "${KYS_WEB_OUTPUT}"
             LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../web/runtime.js")
     endif()
 endif()

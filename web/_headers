@@ -5,15 +5,21 @@
   Cache-Control: no-cache
 /index.html
   Cache-Control: no-cache
+/dragon-version.json
+  Cache-Control: no-store
 /dragon-sw-*.js
   Cache-Control: no-cache
 /kys-dragon.js
   Cache-Control: no-cache
 /kys-dragon.wasm.gz
   Cache-Control: no-cache
+/kys-dragon.wasm
+  Cache-Control: no-cache
 /kys-dragon-mt.js
   Cache-Control: no-cache
 /kys-dragon-mt.wasm.gz
+  Cache-Control: no-cache
+/kys-dragon-mt.wasm
   Cache-Control: no-cache
 /assets/manifest.json
   Cache-Control: no-cache

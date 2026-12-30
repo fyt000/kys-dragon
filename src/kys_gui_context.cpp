@@ -178,6 +178,9 @@ UiTask<void> GuiSession::start()
                 break;
             case 0:
                 titleLayer.hide();
+#ifdef __EMSCRIPTEN__
+                EM_ASM({ Module.preparePlay(); });
+#endif
                 if (co_await startNewGame())
                 {
                     if (view.state.control.location == 1) co_await exploration.walkInScene();
@@ -185,6 +188,9 @@ UiTask<void> GuiSession::start()
                 }
                 break;
             }
+#ifdef __EMSCRIPTEN__
+            EM_ASM({ Module.cancelPlay(); });
+#endif
             owner.beginAction(ReturnToTitleAction{});
             titleLayer.show(paintTitle);
             render.requestFrame();

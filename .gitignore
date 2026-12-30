@@ -5,6 +5,7 @@
 /out/
 /output/
 /web/dist/
+/web/dist-dev/
 /.cloudflare/
 /.wrangler/
 /.vscode/

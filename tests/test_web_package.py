@@ -35,6 +35,8 @@ class WebAssets(unittest.TestCase):
         self.game = Path(scratch.name) / "game"
         self.output = self.game.parent / "dist"
         self.output.mkdir()
+        self.engine = self.game.parent / "engine"
+        self.engine.mkdir()
         self.put("kysmod.ini", b"settings")
         self.put("resource/title.grp", b"title")
         self.put("resource/open.png", b"")
@@ -42,7 +44,7 @@ class WebAssets(unittest.TestCase):
         Image.new("RGBA", (2, 1)).save(self.game / "resource/open.png")
         for stem in ("kys-dragon", "kys-dragon-mt"):
             for suffix in (".wasm", ".js"):
-                (self.output / (stem + suffix)).write_bytes((stem + suffix).encode() + b"KHD1")
+                (self.engine / (stem + suffix)).write_bytes((stem + suffix).encode() + b"KHD1")
 
     def png(self, color):
         stream = io.BytesIO()
@@ -59,10 +61,17 @@ class WebAssets(unittest.TestCase):
         self.put(f"{root}/{bank}/index.json",
                  dict(version=1, bank=bank, sprites=sprites, tilesets=tilesets))
 
+    def read_manifest(self):
+        manifest = json.loads((self.output / "assets/manifest.json").read_bytes())
+        self.assertNotIn("files", manifest)
+        manifest["files"] = {path: [name, length] for name, entries in manifest["bundles"].items()
+                             for path, _, length in entries}
+        return manifest
+
     def bundle(self, **kwargs):
-        pack.package(self.game, self.output, **kwargs)
+        pack.package(self.game, self.output, engine=self.engine, **kwargs)
         assets = self.output / "assets"
-        manifest = json.loads((assets / "manifest.json").read_bytes())
+        manifest = self.read_manifest()
         decoded = {}
         for name, members in manifest["bundles"].items():
             compressed = (assets / name).read_bytes()
@@ -181,7 +190,7 @@ class WebAssets(unittest.TestCase):
         self.assertEqual(len(list(archive.glob("*.json"))), 2)
         with self.assertRaisesRegex(ValueError, "Private source archive"):
             self.bundle(source_archive=self.output / "assets/sources")
-        (self.output / "kys-dragon.js").write_bytes(b"old engine")
+        (self.engine / "kys-dragon.js").write_bytes(b"old engine")
         with self.assertRaisesRegex(ValueError, "Rebuild"):
             self.bundle()
 
@@ -264,11 +273,34 @@ class WebAssets(unittest.TestCase):
         self.assertEqual(decoded["/game/save/ranger.grp"], b"fresh game")
         html = (self.output / "index.html").read_text(encoding="utf-8")
         for stem in ("kys-dragon", "kys-dragon-mt"):
-            wasm = (self.output / (stem + ".wasm")).read_bytes()
+            wasm = (self.engine / (stem + ".wasm")).read_bytes()
             self.assertEqual(gzip.decompress((self.output / (stem + ".wasm.gz")).read_bytes()), wasm)
-            version = pack.hashlib.sha256((self.output / (stem + ".js")).read_bytes() + wasm).hexdigest()[:16]
-            self.assertIn(f"'{stem}.wasm.gz?v={version}'", html)
-            self.assertIn(f"'{stem}.js?v={version}'", html)
+            for suffix in (".wasm.gz", ".js"):
+                version = hashlib.sha256((self.output / (stem + suffix)).read_bytes()).hexdigest()[:16]
+                self.assertIn(f"'{stem}{suffix}?v={version}'", html)
+
+    def test_launcher_only_and_compressed_representations(self):
+        import brotli
+        self.bundle()
+        site = self.output
+        original = (site / "index.html").read_text(encoding="utf-8")
+        version = json.loads((site / "dragon-version.json").read_bytes())
+        self.assertIn("dragon-sw-" + version + ".js", original)
+        (self.engine / "kys-dragon.js").write_bytes(b"changed glue")
+        pack.write_launcher(site, self.engine)
+        updated = (site / "index.html").read_text(encoding="utf-8")
+        for path in ("kys-dragon.wasm.gz", "kys-dragon-mt.js", "assets/manifest.json"):
+            self.assertIn(re.search(re.escape(path) + r"\?v=\w+", original)[0], updated)
+        self.assertNotIn(version, updated)
+        pack.write_launcher(site, self.engine, brotli=True)
+        self.assertIn("'kys-dragon.wasm?v=", (site / "index.html").read_text(encoding="utf-8"))
+        for path in ("index.html", "assets/manifest.json", "kys-dragon.js", "kys-dragon.wasm"):
+            self.assertGreaterEqual((site / (path + ".br")).stat().st_mtime_ns, (site / path).stat().st_mtime_ns)
+            self.assertEqual(brotli.decompress((site / (path + ".br")).read_bytes()), (site / path).read_bytes())
+            self.assertEqual(gzip.decompress((site / (path + ".gz")).read_bytes()), (site / path).read_bytes())
+        pack.write_launcher(site, self.engine, development=True)
+        self.assertFalse((site / "kys-dragon.wasm").exists())
+        self.assertFalse((site / "index.html.br").exists())
 
     def test_startup_reads_battle_layouts_without_the_sprite_bank(self):
         self.put("resource/war.sta", b"table")
@@ -279,6 +311,7 @@ class WebAssets(unittest.TestCase):
         self.put("resource/kdef.idx", b"event index")
         self.install("hd", "world", [])
         self.put("biomes/biome.json", dict(version=1))
+        self.put("biomes/relief.png", b"mask")
         manifest, _ = self.bundle()
         def name(path):
             return manifest["files"]["/game/" + path][0]
@@ -286,7 +319,10 @@ class WebAssets(unittest.TestCase):
             self.assertIn(name(path), manifest["startup"])
         self.assertNotIn(name("resource/wmp"), manifest["startup"] + manifest["preload"])
         self.assertEqual(set(manifest["preload"]), {name(path) for path in
-            ("resource/kdef.idx", "resource/talk.idx", "hd/pack.json", "biomes/biome.json")})
+            ("resource/kdef.idx", "resource/talk.idx", "hd/pack.json")})
+        self.assertEqual(len(manifest["biomes"]), 2)
+        self.assertTrue(set(manifest["biomes"]) <= set(manifest["play"]))
+        self.assertFalse(set(manifest["biomes"]) & set(manifest["startup"] + manifest["preload"]))
 
     def test_zip_direct_reads_and_launcher_integrity(self):
         self.put("save/r1.grp", b"private")
@@ -295,7 +331,7 @@ class WebAssets(unittest.TestCase):
         def digest(data):
             return b64encode(hashlib.sha256(data).digest()).decode("ascii")
         def build():
-            pack.package(self.game, self.output, target)
+            pack.package(self.game, self.output, target, engine=self.engine)
             html = (self.output / "index.html").read_text(encoding="utf-8")
             worker = re.search(r"'(dragon-sw-[a-f0-9]{16}\.js)'", html)[1]
             source = (self.output / worker).read_text(encoding="utf-8")
@@ -310,7 +346,7 @@ class WebAssets(unittest.TestCase):
 
         worker, data = build()
         assets = self.output / "assets"
-        manifest = json.loads((assets / "manifest.json").read_bytes())
+        manifest = self.read_manifest()
         names = sorted(manifest["bundles"])
         self.assertNotIn("/game/save/r1.grp", manifest["files"])
         self.assertEqual(data[-4:], b"KYS1")
@@ -328,7 +364,7 @@ class WebAssets(unittest.TestCase):
                 self.assertEqual(blob, (assets / name).read_bytes())
                 self.assertEqual(manifest["hashes"][name], digest(blob))
         self.assertEqual(build(), (worker, data))
-        (self.output / "kys-dragon-mt.js").write_bytes(b"engine update")
+        (self.engine / "kys-dragon-mt.js").write_bytes(b"engine update")
         new_worker, same_zip = build()
         self.assertNotEqual(new_worker, worker)
         self.assertEqual(same_zip, data)
@@ -343,6 +379,23 @@ class WebAssets(unittest.TestCase):
                 self.install("hd", bank, [dict(id=1, image=image)])
                 with self.assertRaises(ValueError):
                     pack.runtime_art(self.game)
+
+    def test_rebuild_keeps_only_current_packs_and_worker(self):
+        self.bundle()
+        old = self.read_manifest()["files"]["/game/kysmod.ini"][0]
+        self.put("kysmod.ini", b"updated")
+        manifest, _ = self.bundle()
+        site = self.output
+        self.assertNotIn(old, manifest["bundles"])
+        self.assertEqual({p.name for p in (site / "assets").glob("*.pack.gz")}, set(manifest["bundles"]))
+        self.assertTrue((site / "kys-dragon.wasm.gz").exists())
+        self.assertFalse((site / "kys-dragon.wasm").exists())
+        (site / "dragon-sw-0123456789abcdef.js").write_text("old")
+        (site / "assets/old-0123456789abcdef.pack.gz").write_bytes(b"old")
+        pack.write_launcher(site, self.engine)
+        revision = json.loads((site / "dragon-version.json").read_bytes())
+        self.assertEqual([p.name for p in site.glob("dragon-sw-*.js")], [f"dragon-sw-{revision}.js"])
+        self.assertEqual({p.name for p in (site / "assets").glob("*.pack.gz")}, set(manifest["bundles"]))
 
     def test_native_soundfont_is_on_demand_and_byte_identical(self):
         data = b"original instrument bank"
@@ -401,8 +454,8 @@ class WebAssets(unittest.TestCase):
             (root / bank / "index.json").write_text(
                 json.dumps(dict(version=1, bank=bank, sprites=[dict(id=1, image=rel)])))
             (root / rel).write_bytes(payload)
-        pack.package(self.game, self.output, fighters=ext_f, vfx=ext_v)
-        manifest2 = json.loads((self.output / "assets/manifest.json").read_bytes())
+        pack.package(self.game, self.output, engine=self.engine, fighters=ext_f, vfx=ext_v)
+        manifest2 = self.read_manifest()
         def read_entry(path):
             bname, _ = manifest2["files"][path]
             raw = gzip.decompress((self.output / "assets" / bname).read_bytes())

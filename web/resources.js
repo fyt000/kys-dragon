@@ -105,7 +105,10 @@ function setupDragonResources(assetStore, startGame) {
           result = '资源已缓存，下次打开游戏仍需联网。';
         }
       }
-    } catch (error) { result = error.message || '无法安装资源。'; }
+    } catch (error) {
+      Module.offerReload?.(error);
+      result = error.message || '无法安装资源。';
+    }
     operation = null;
     pause.hidden = true;
     buttons(false);

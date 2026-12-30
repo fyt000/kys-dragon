@@ -12,5 +12,5 @@ bool usesAssetBundles();
 bool canReadAhead();
 bool assetReady(const std::string& path);
 enum class ArtworkStatus { Ready, Loading, Failed };
-ArtworkStatus requestAssetFiles(const std::string& paths);
+ArtworkStatus requestAssetFiles(const std::string& paths, bool speculative = false);
 }

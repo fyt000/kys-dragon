@@ -273,7 +273,7 @@ void HdPack::prefetch(Range&& placements, Select select) const
             paths+=packs[record->packIndex].root+*path+'\n';
         }
     }
-    if (!paths.empty()) requestAssetFiles(paths);
+    if (!paths.empty()) requestAssetFiles(paths, true);
 }
 
 void HdPack::prefetchWorld(const SpriteGroup& sprites,std::span<const TBuildInfo> tiles) const

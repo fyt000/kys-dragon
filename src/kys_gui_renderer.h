@@ -149,6 +149,8 @@ private:
                             uint32_t mixColor, int mixAlpha);
     void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int depth, int layer = 0);
     void initialBPic(int num, int px, int py, SDL_Surface* img, bool useDepth, int depth);
+    bool environmentPending = false;
+    void ensureEnvironment();
     void textCells(const std::string& word, int x, int y, Uint32 color, int size);
     void headPicture(int num, int px, int py, std::string_view variant, const SDL_Rect* box);
     ArtworkStatus preparePortraits(int head);

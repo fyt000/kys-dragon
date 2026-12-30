@@ -6,7 +6,7 @@ const {gzipSync} = require('node:zlib');
 
 // Exercise the actual pre-JS hooks with controllable bundle reads. Only
 // FS.open may enter Asyncify, including when it joins a background request.
-async function runtime() {
+async function runtime({navigator={},sizes={faces:2,icons:1,scene:1}}={}) {
   let now = 100;
   const files = {'/portrait':['faces',1], '/variant':['faces',1], '/item':['icons',1], '/tile':['scene',1]};
   const bundles = {faces:[['/portrait',0,1],['/variant',1,1]], icons:[['/item',0,1]], scene:[['/tile',0,1]]};
@@ -29,23 +29,69 @@ async function runtime() {
     }
   };
   const Module = {
-    assetManifest:{files,bundles,startup:[],preload:[]}, startupPacks:new Map(),
+    assetManifest:{files,bundles,sizes,startup:[],preload:[],play:['scene','icons'],biomes:['scene']}, startupPacks:new Map(),
     canvas:{addEventListener:noop}, assetStarted:name=>foreground.push(name),
     assetDecoding:noop, assetFinished:noop,
     readPack:(name,visible)=>new Promise((resolve,reject)=>reads.push({name,visible,resolve,reject}))
   };
-  const Asyncify = {handleAsync:fn=>suspensions.push(fn())};
+  const Asyncify = {handleSleep:fn=>suspensions.push(new Promise(fn))};
   await new Promise((resolve,reject)=>{
     Module.onAbort=reject;
     runInNewContext(readFileSync(require.resolve('./runtime.js'),'utf8'),{
-      Module, FS, Asyncify, IDBFS:{}, Blob, Response, DecompressionStream, Date:{now:()=>now},
+      Module, FS, Asyncify, navigator, IDBFS:{}, Blob, Response, DecompressionStream, Date:{now:()=>now},
       addRunDependency:noop, removeRunDependency:resolve
     });
     Module.preRun[0]();
   });
-  return {FS,nodes,reads,foreground,suspensions,prepare:Module.prefetchArtwork,
+  return {Module,FS,nodes,reads,foreground,suspensions,prepare:Module.prefetchArtwork,
     reset:Module.resetArtworkRetries, due:Module.artworkRefreshDue, advance:ms=>{now+=ms;}};
 }
+
+test('data saver skips predictions but permits visible art, required opens and the confirmed map', async () => {
+  const {Module,prepare,reads,nodes} = await runtime({navigator:{connection:{saveData:true}}});
+  Module.preparePlay();
+  prepare('/tile',true);
+  assert.deepEqual(reads,[]);
+  prepare('/portrait');
+  Module.prepareMap();
+  assert.deepEqual(reads.map(r=>r.name),['faces']);
+  reads[0].resolve(gzipSync('ab'));
+  await nodes.get('/portrait').loaded;
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(reads.map(r=>r.name),['faces','scene']);
+});
+
+test('measured slow link prioritizes visible UI and drops cancelled title predictions', async () => {
+  const {Module,prepare,reads,nodes} = await runtime();
+  Module.sampleTransfer(256*1024, 1000);
+  Module.preparePlay();
+  prepare('/portrait');
+  assert.deepEqual(reads.map(r=>r.name),['scene']);
+  Module.cancelPlay();
+  reads[0].resolve(gzipSync('t'));
+  await nodes.get('/tile').loaded;
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(reads.map(r=>r.name),['scene','faces']);
+});
+
+test('byte budget limits parallel reads, fast devices expand it, and required opens bypass it', async () => {
+  const opts={sizes:{faces:4<<20,icons:4<<20,scene:4<<20},navigator:{deviceMemory:8}};
+  const {Module,reads,prepare,FS,suspensions} = await runtime(opts);
+  prepare('/portrait\n/item',true);
+  assert.equal(reads.length,1);
+  FS.open('/item');
+  assert.deepEqual(reads.map(r=>r.visible),[false,true]);
+  Module.sampleTransfer(4<<20,500);
+  prepare('/tile',true);
+  assert.equal(reads.length,2);
+  reads[1].resolve(gzipSync('i'));
+  await suspensions[0];
+  assert.deepEqual(reads.map(r=>r.name),['faces','icons','scene']);
+  const fast=await runtime(opts);
+  fast.Module.sampleTransfer(4<<20,500);
+  fast.prepare('/portrait\n/item\n/tile',true);
+  assert.equal(fast.reads.length,3);
+});
 
 test('UI files share silent background reads and become ready independently', async () => {
   const {FS,nodes,reads,foreground,suspensions,prepare} = await runtime();
@@ -78,6 +124,21 @@ test('required scene opens still suspend and promote an in-flight prefetch', asy
   assert.equal(prepare('/tile'),0);
   FS.open('/tile');
   assert.equal(suspensions.length,1);
+});
+
+test('failed required open reports once and never resumes with an empty file', async () => {
+  const {Module,FS,reads,suspensions,prepare}=await runtime();
+  const failures=[];
+  Module.onAbort=error=>failures.push(error);
+  prepare('/tile',true);
+  FS.open('/tile');
+  let resumed=false;
+  suspensions[0].then(()=>{resumed=true;});
+  const missing=Error('missing');
+  reads[0].reject(missing);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(failures,[missing]);
+  assert.equal(resumed,false);
 });
 
 test('failed artwork stops spinning without suppressing a required retry', async () => {

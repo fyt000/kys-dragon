@@ -51,6 +51,30 @@ python -B web/serve.py
 
 仅有原版数据或希望保留原版角色、地图和特效图库时加 `-AllowClassicFallback`。只更新资源用 `-PackageOnly`，首次升级到 KHD1 需完整构建一次。输出目录为 `web/dist/`。多线程依赖[跨源隔离响应头](../web/_headers)和共享内存，条件不足时自动使用单线程。
 
+### 网页开发与发布
+
+首次使用分组环境包时先运行一次完整构建，同时更新引擎、清单和离线 ZIP。开发版单独输出到 `web/dist-dev/`，使用 `-Os` 编译、`-O1` 链接和一级 gzip，不覆盖发布版 ZIP。已装 ccache 且未指定 `EM_COMPILER_WRAPPER` 时自动复用编译缓存。
+
+```powershell
+./web/build.ps1 -Development
+./web/build.ps1 -Development -CodeOnly
+python -B web/serve.py --development
+```
+
+仅修改代码时可在对应构建加 `-CodeOnly`，复用已有依赖和资源，重新生成启动页及校验值。改动依赖、游戏内容或需要新增中文字形时请完整构建。
+
+同时发布整个站点，保留查询参数参与缓存键。入口页和服务工作线程每次重验证，`dragon-version.json` 禁止缓存。页面按各文件独立的 SHA-256 请求脚本、Wasm 和清单。发现旧页面或启动校验失败时，联网状态下自动重试一次。已安装的离线版本保留到玩家完成新版安装。配置 CSP 时脚本和工作线程需要允许 `blob:`，并保留原有的内联脚本和 WebAssembly 权限。
+
+默认直接请求 `.wasm.gz`，应用自行解压。请将 `.wasm.gz` 和 `.pack.gz` 当作普通二进制文件返回，不给这些 URL 添加 `Content-Encoding: gzip`。HTML、JS 和 JSON 生成了预压缩副本。服务器可按 `Accept-Encoding` 协商，使用原始 MIME 类型、对应的 `Content-Encoding` 和 `Vary: Accept-Encoding`。静态托管也可启用平台自带的文本压缩。
+
+支持预压缩协商的服务器可使用 `./web/build.ps1 -Brotli`，之后的增量构建也要带上这个参数。此模式请求 `.wasm`，由服务器优先返回对应的 `.br`，回退到 gzip 或原始字节。两种模式都可用本地服务器验证。上线前检查实际响应头，避免直接把压缩副本当原文件返回。
+
+将 `web/dist/` 直接作为静态站点目录上传。每次成功打包会移除已不在清单中的旧资源包和旧服务工作线程。已打开的旧页面若请求了已下线的资源，游戏会提示玩家重新加载。可选资源缺失时可先关闭提示并存档，必需资源缺失时游戏会停止等待重新加载。
+
+### 按需加载
+
+标题页不读取环境材质。选择新游戏后可在创建角色期间预读地图，取消时丢弃未开始的预测请求。读档进入地图时按需打开材质。可见界面和确定需要的资源优先，前台打开文件会立即发起或接管已有请求。后台队列根据设备内存、连接提示和实测下载速率选择 1、3 或 6 个并发请求，在途压缩数据预算分别为 2、6 或 12 MiB。超出预算的单个包可独占队列。省流量模式、极慢连接或页面隐藏时不启动预测请求，必需文件仍可正常读取。
+
 ### 网页美术与原件
 
 网页打包时将高清包中的彩色贴图转为 WebP Q80，保留透明度。环境材质和遮挡图按原字节打包。本地输入文件保持原样。图号、原图 CRC32 和高清图尺寸匹配时，用 12 字节的 KHD1 记录替换原版像素，保留索引顺序。没有匹配高清图的在用角色仍使用原版图。已替换的图号在网页端没有低清副本可回退。
@@ -86,7 +110,7 @@ $index.files.Values | Where-Object { $_.packaged -eq $path } | ForEach-Object {
 ctest --test-dir build/Release --output-on-failure
 python -m pip install -r tools/hd/requirements.txt -r web/requirements.txt
 python -B -m unittest discover -s tests
-node --test web/asset-store.test.cjs web/runtime.test.cjs web/save-backup.test.cjs
+node --test web/asset-store.test.cjs web/runtime.test.cjs web/save-backup.test.cjs web/launcher.test.cjs
 ```
 
 缺少程序或资源时，相关测试会跳过。`KYS_BIN` 指定程序目录，`KYS_BIOMES`、`KYS_FIGHTERS`、`KYS_VFX` 分别指定环境、角色和招式特效包。

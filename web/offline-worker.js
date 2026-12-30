@@ -12,7 +12,7 @@ self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(name);
     await cache.addAll(Array.from(files, ([url, integrity]) =>
-      new Request(url, {integrity, cache:'no-cache'})));
+      new Request(url, {integrity, cache:url === index ? 'no-cache' : 'force-cache'})));
   })());
 });
 
@@ -41,6 +41,7 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (request.mode === 'navigate') {
+    const refreshing = url.searchParams.has('dragon-refresh');
     url.search = '';
     if (url.href !== scope && url.href !== index) return;
     // Discover updates online. A disconnected launch uses its matching
@@ -51,12 +52,18 @@ self.addEventListener('fetch', event => {
       // Disconnected hosts can leave a navigation pending for many seconds.
       // Allow an ordinary online update, but bound the wait if we can play.
       try {
-        const response = await fetch(request, {signal:AbortSignal.timeout?.(600)});
+        const response = await fetch(request, {
+          cache:refreshing ? 'reload' : 'no-cache',
+          signal:AbortSignal.timeout?.(refreshing ? 5000 : 600)
+        });
         if (response.ok) return response;
       } catch (_) {}
       return cached;
     })());
   } else if (files.has(url.href)) {
+    // A retry may itself have fallen back to this installed page. Exact URL
+    // matches were verified at install, while the origin may now serve a
+    // different engine at the old query URL. New hashes bypass this branch.
     event.respondWith((async () => await caches.match(url.href, {cacheName:name}) || fetch(request))());
   }
 });

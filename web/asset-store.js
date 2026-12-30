@@ -2,6 +2,13 @@
 // The local ZIP supplies only bytes. The installed game's manifest is the sole
 // authority for names, sizes and hashes. Executable code always comes from the site.
 const DragonAssets = (() => {
+  class PackUnavailable extends Error {
+    constructor(name) {
+      super('当前版本的游戏资源缺失或不匹配。请重新加载页面。');
+      this.pack = name;
+    }
+  }
+
   async function hash(bytes) {
     const result = await crypto.subtle.digest('SHA-256', bytes);
     return btoa(String.fromCharCode(...new Uint8Array(result)));
@@ -77,8 +84,14 @@ const DragonAssets = (() => {
       if (local && !required) return local(name);
       const hit = await cached(name);
       if (hit) return hit;
-      const bytes = await download(name, foreground);
-      if (!await valid(name, bytes)) throw new Error('下载的游戏资源校验失败。');
+      let bytes;
+      try { bytes = await download(name, foreground); }
+      catch (error) {
+        if (error.status === 404 || error.status === 410) throw new PackUnavailable(name);
+        throw error;
+      }
+      // Some static hosts return the homepage with HTTP 200 for missing URLs.
+      if (!await valid(name, bytes)) throw new PackUnavailable(name);
       if (cache && epoch === generation) await store(name, bytes, required);
       return bytes;
     }
@@ -145,6 +158,6 @@ const DragonAssets = (() => {
     return {read, install, status, clear, useZip, get usingZip() { return !!local; }};
   }
 
-  return {create, openZip};
+  return {create, openZip, PackUnavailable};
 })();
 if (typeof module !== 'undefined') module.exports = DragonAssets;

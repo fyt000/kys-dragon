@@ -132,6 +132,13 @@
   <button class="float" id="menu" aria-label="存档管理" title="存档管理"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 3h13l4 4v14H3V3zM7 3v6h10V3M7 21v-8h10v8"/></svg></button>
   </nav>
   <div id="busy" role="status" hidden></div>
+  <dialog id="missing-asset" aria-labelledby="missing-title" aria-describedby="missing-detail">
+    <h2 id="missing-title" tabindex="-1" autofocus>游戏资源无法加载</h2>
+    <p id="missing-detail">当前页面需要的资源已缺失或与版本不符，游戏可能已更新。是否重新加载页面？</p>
+    <p>重新加载会丢失未保存的进度，已有存档会保留。</p>
+    <button id="reload-game">重新加载</button>
+    <button id="reload-later">稍后再说</button>
+  </dialog>
   <dialog id="resources" aria-labelledby="resource-title">
     <h2 id="resource-title">游戏资源</h2>
     <p>选择本机的 KYS-Dragon-assets.zip 即可按需读取，无需解压或复制。下次打开游戏需重新选择。</p>
@@ -171,7 +178,9 @@
   <!-- ASSET_STORE_SCRIPT -->
   <!-- RESOURCES_SCRIPT -->
   <!-- TOUCH_CONTROLS_SCRIPT -->
+  <!-- LAUNCHER_SCRIPT -->
   <script>
+    const launch = createDragonLauncher('DRAGON_REVISION', DRAGON_INTEGRITY);
     const canvas = document.getElementById('canvas');
     const overlay = document.getElementById('overlay');
     const statusEl = document.getElementById('status');
@@ -179,6 +188,8 @@
     const settings = document.getElementById('settings');
     const nameDialog = document.getElementById('name-dialog');
     const nameInput = document.getElementById('name-input');
+    const missing = document.getElementById('missing-asset');
+    const later = document.getElementById('reload-later');
     const suppressedKeyUps = new Set();
     const transfers = new Map();
     const mobile = matchMedia('(pointer:coarse)').matches;
@@ -187,15 +198,39 @@
     let lastWidth = 0, lastHeight = 0;
     let loadingLabel = '', awaitingPresentation = false;
     const pendingAssets = new Set();
+    let deferredReload = false;
+
+    function offerReload(error) {
+      if (!(error instanceof DragonAssets.PackUnavailable)) return;
+      // One warning for background misses. If a required open later blocks
+      // play, surface it even when the player dismissed the earlier warning.
+      if (deferredReload && !failed) return;
+      later.hidden = failed;
+      if (!missing.open) missing.showModal();
+    }
+    document.getElementById('reload-game').onclick = launch.reload;
+    later.onclick = () => missing.close();
+    missing.oncancel = event => {
+      event.preventDefault();
+      suppressedKeyUps.add('Escape');
+      if (!failed) missing.close();
+    };
+    missing.onclose = () => { deferredReload = true; };
+
+    function engineFailed(error) {
+      if (!launch.refresh()) fail(error);
+    }
 
     function fail(error) {
+      if (failed) return;
       failed = true;
+      offerReload(error);
       overlay.classList.remove('hidden');
       document.getElementById('spinner').hidden = true;
       document.getElementById('progress').hidden = true;
       document.getElementById('retry').hidden = false;
       document.getElementById('choose-pack').hidden = !haveManifest;
-      statusEl.textContent = '加载失败，请重试。' + (error?.message || '');
+      statusEl.textContent = '加载失败，请重试。' + (error?.message || '') + ' · ' + launch.revision.slice(0,8);
       console.error(error);
     }
 
@@ -225,6 +260,7 @@
       print: console.log,
       printErr: console.error,
       onAbort: fail,
+      offerReload,
       hasInteracted: false,
       beginLoading(label) {
         loadingLabel = label;
@@ -241,6 +277,7 @@
         }
       },
       gameReady(width, height) {
+        launch.started();
         gameWidth = width; gameHeight = height;
         ready = true;
         overlay.classList.add('hidden');
@@ -279,38 +316,38 @@
           nameDialog.showModal(); nameInput.focus(); nameInput.select();
         });
       },
-      async fetchResponse(url, expected = 0, foreground = true) {
-        // Speculative reads and the explicit installer have their own
-        // progress. Avoid a DOM update for every chunk of a background fetch.
-        if (!foreground) {
-          const response = await fetch(url);
-          if (!response.ok) throw new Error('资源下载失败');
+      async fetchResponse(url, expected = 0, foreground = true, options = {}) {
+        async function request() {
+          const response = await fetch(url, foreground ? options : {...options, priority:'low'});
+          if (!response.ok) throw Object.assign(new Error('资源下载失败'), {status:response.status});
           return response;
         }
+        // Speculative reads and the explicit installer have their own
+        // progress. Avoid a DOM update for every chunk of a background fetch.
+        if (!foreground) return request();
         const transfer = {loaded:0,total:expected,done:false};
         transfers.set(url, transfer);
         updateLoading();
         try {
-          const response = await fetch(url);
-          if (!response.ok) throw new Error('资源下载失败');
-          transfer.total = expected || Number(response.headers.get('content-length')) || 0;
+          const response = await request();
+          transfer.total = expected || (!response.headers.get('content-encoding') && Number(response.headers.get('content-length'))) || 0;
           const stream = response.body.pipeThrough(new TransformStream({
             transform(chunk, controller) { transfer.loaded += chunk.length; updateLoading(); controller.enqueue(chunk); },
             flush() { transfer.total = transfer.loaded; transfer.done = true; updateLoading(); }
           }));
           return new Response(stream,{headers:response.headers});
-        } catch (error) { fail(error); throw error; }
+        } catch (error) { transfers.delete(url); throw error; }
       },
       async readPack(name, foreground = true) {
-        return (await assetStore).read(name, foreground);
+        try { return await (await assetStore).read(name, foreground); }
+        catch (error) {
+          if (!foreground) offerReload(error);
+          throw error;
+        }
       },
       instantiateWasm(imports, success) {
-        (async () => {
-          const response = await Module.fetchResponse(gameWasm);
-          const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
-          const result = await WebAssembly.instantiateStreaming(new Response(stream,{headers:{'Content-Type':'application/wasm'}}),imports);
-          success(result.instance,result.module);
-        })().catch(fail);
+        launch.instantiate(gameWasm, imports, (url, options) => Module.fetchResponse(url,0,true,options))
+          .then(result => success(result.instance,result.module), engineFailed);
         return {};
       }
     };
@@ -333,16 +370,16 @@
     }
 
     let haveManifest = false;
-    Module.assetManifest = fetch('assets/manifest.json',{cache:'no-cache'}).then(response=>{
-      if (!response.ok) throw new Error('无法读取游戏资源目录');
-      return response.json();
-    });
+    Module.assetManifest = launch.manifest('assets/manifest.json');
     const assetStore = Module.assetManifest.then(manifest => {
       haveManifest = true;
-      return DragonAssets.create(manifest, location.href, async (name,foreground) =>
-        (await Module.fetchResponse('assets/'+name, manifest.sizes[name], foreground)).arrayBuffer());
+      return DragonAssets.create(manifest, location.href, async (name,foreground) => {
+        const start = performance.now();
+        const bytes = await (await Module.fetchResponse('assets/'+name, manifest.sizes[name], foreground)).arrayBuffer();
+        Module.sampleTransfer?.(bytes.byteLength, performance.now() - start);
+        return bytes;
+      });
     });
-    assetStore.catch(fail);
     Module.startupPacks = new Map();
 
     for (const type of ['keydown','pointerdown','touchstart']) addEventListener(type,()=>{ Module.hasInteracted = true; },{once:true,capture:true});
@@ -370,7 +407,7 @@
     document.getElementById('close').onclick = closeSettings;
     settings.addEventListener('close',()=>canvas.focus());
     settings.addEventListener('cancel',event=>{ event.preventDefault(); suppressedKeyUps.add('Escape'); closeSettings(); });
-    for (const element of [settings,nameDialog,document.getElementById('resources'),document.getElementById('toolbar'),
+    for (const element of [settings,nameDialog,missing,document.getElementById('resources'),document.getElementById('toolbar'),
                            document.getElementById('pad-options'),document.getElementById('controls')]) {
       for (const type of ['keydown','keyup','keypress','pointerdown','pointerup','mousedown','mouseup','mousemove','click','dblclick','touchstart','touchend','touchmove','wheel']) element.addEventListener(type,event=>event.stopPropagation());
     }
@@ -407,6 +444,7 @@
     };
 
     function startGame() {
+      if (failed) return;
       Module.assetManifest.then(manifest=>{
         for (const name of manifest.startup) {
           const promise = Module.readPack(name);
@@ -415,12 +453,19 @@
         }
       }).catch(fail);
       const script=document.createElement('script');
-      script.src=gameScript;
-      script.onerror=()=>fail(new Error('游戏程序下载失败。'));
-      document.body.appendChild(script);
+      launch.scriptURL(gameScript).then(url => {
+        if (workers) Module.mainScriptUrlOrBlob = url;
+        script.src=url;
+        script.onerror=()=>engineFailed(new Error('游戏程序下载失败。'));
+        document.body.appendChild(script);
+      }).catch(engineFailed);
     }
-    if (!window.DecompressionStream || !window.WebAssembly) fail(new Error('请使用较新的浏览器。'));
-    else setupDragonResources(assetStore, startGame);
+    // Do not boot an engine after a failed or mismatched manifest.
+    launch.ready(assetStore).then(current => {
+      if (!current || failed) return;
+      if (!window.DecompressionStream || !window.WebAssembly) fail(new Error('请使用较新的浏览器。'));
+      else setupDragonResources(assetStore, startGame);
+    }, engineFailed);
   </script>
 </body>
 </html>

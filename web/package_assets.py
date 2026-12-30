@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import sys
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 from fontTools import subset
@@ -23,6 +24,19 @@ PACK_ROOTS = ("hd", "portraits", "fighters", "vfx")
 ART_ROOTS = {*PACK_ROOTS, "biomes"}
 BIOME_FIELDS = ("masks relief rims lotus accents meadow dunes powder waves canopy cloud "
                 "glints mist ridges frost foam puddles embers slate ochre crag basalt").split()
+
+
+def biome_group(name: str) -> str:
+    # Keep stable boundaries so changing a material only invalidates its family.
+    if name == "relief.png":
+        return "biomes-relief"
+    if name in ("interiors.json", "embers.png", "slate.png", "ochre.png", "crag.png", "basalt.png"):
+        return "biomes-interiors"
+    if name in ("meadow.png", "dunes.png", "powder.png", "canopy.png", "ridges.png", "frost.png"):
+        return "biomes-ground"
+    if name in ("waves.png", "cloud.png", "glints.png", "mist.png", "foam.png", "puddles.png"):
+        return "biomes-weather"
+    return "biomes-base"
 
 
 def stance_range(source: Path) -> tuple[int, int]:
@@ -97,7 +111,7 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
         for name in ["biome.json", "interiors.json", *(f"{field}.png" for field in BIOME_FIELDS)]:
             biome_file = source / "biomes" / name
             if biome_file.is_file():
-                files[f"biomes/{name}"] = (biome_file, "biomes")
+                files[f"biomes/{name}"] = (biome_file, biome_group(name))
     return files
 
 
@@ -107,7 +121,7 @@ def add_art(encoded: dict, groups: dict) -> int:
     total = 0
     for art in encoded.values():
         relative, group_name, data = art.name, art.group, art.data
-        if group_name not in ("art-index", "fighters-index", "vfx-index", "biomes"):
+        if group_name not in ("art-index", "fighters-index", "vfx-index") and not group_name.startswith("biomes-"):
             if group_name.startswith("portraits-"):
                 limit = 512 * 1024
             elif group_name.startswith(("fighters-", "vfx-")):
@@ -259,12 +273,11 @@ def omit_original(relative: str, omitted: set[str]) -> bool:
 
 def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: bool = False,
             fighters: Path | None = None, vfx: Path | None = None,
-            source_archive: Path | None = None, keep_classic: bool = False) -> None:
+            source_archive: Path | None = None, keep_classic: bool = False,
+            engine: Path, development: bool = False, brotli: bool = False) -> None:
     if not (source / "kysmod.ini").is_file():
         raise ValueError(f"Game data is missing: {source / 'kysmod.ini'}")
     assets = output / "assets"
-    # Running tabs still request bundles from their original manifest.
-    # Keep prior content-hashed bundles available across deployments.
     assets.mkdir(parents=True, exist_ok=True)
     groups = defaultdict(list)
     overrides = {}
@@ -276,7 +289,7 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
     encoded, compact, omitted = prepare_runtime(source, overrides, sources, keep_classic=keep_classic)
     if compact:
         for stem in ("kys-dragon", "kys-dragon-mt"):
-            if b"KHD1" not in (output / (stem + ".js")).read_bytes():
+            if b"KHD1" not in (engine / (stem + ".js")).read_bytes():
                 raise ValueError("Rebuild the web engine without -PackageOnly for KHD1 sprite support")
     original_bytes = add_art(encoded, groups)
     webp_bytes_saved = sum(art.original_bytes - len(art.data) for art in encoded.values() if art.size)
@@ -328,7 +341,7 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
             members.append([path, len(raw), len(data)])
             raw.extend(data)
         level = 0 if name.startswith(("hd-", "portraits-", "fighters-", "vfx-")) and not name.endswith("-index") else 9
-        compressed = gzip.compress(raw, compresslevel=level, mtime=0)
+        compressed = gzip.compress(raw, compresslevel=min(level, 1) if development else level, mtime=0)
         filename = f"{name}-{hashlib.sha256(compressed).hexdigest()[:16]}.pack.gz"
         (assets / filename).write_bytes(compressed)
         manifest["bundles"][filename] = members
@@ -344,61 +357,110 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
     manifest["startup"] = sorted({manifest["files"]["/game/" + name][0] for name in startup})
     # GameContent opens the script tables and the renderer discovers the
     # installed packs before the menu. Overlap these reads with initialization.
-    early = ("resource/kdef.idx", "resource/talk.idx", "biomes/biome.json",
+    early = ("resource/kdef.idx", "resource/talk.idx",
              *(f"{root}/pack.json" for root in PACK_ROOTS))
     manifest["preload"] = sorted({manifest["files"][f"/game/{name}"][0] for name in early
                                   if f"/game/{name}" in manifest["files"]} - set(manifest["startup"]))
-    # Once the player uses the title menu, resolve the first map's data and
-    # opening poses while they choose a slot. Leave terrain to the camera.
+    # These are hints for character creation. Map opens remain authoritative.
     play = ("/game/resource/chinese.ttf", "/game/save/ranger.grp",
             "/game/resource/mmap.grp", "/game/resource/smp")
     manifest["play"] = sorted({manifest["files"][path][0] for path in play if path in manifest["files"]}
                               | {name for name in manifest["bundles"]
                                  if name.startswith(("hd-walk-0-", "hd-travel-0-"))})
+    manifest["biomes"] = [n for n in manifest["bundles"] if n.startswith("biomes-")]
+    manifest["play"].extend(manifest["biomes"])
+    # Reconstruct this reverse lookup from the member table at load time.
+    file_count = len(manifest.pop("files"))
     manifest_bytes = json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode()
     sources.snapshot(manifest_bytes)
     (assets / "manifest.json").write_bytes(manifest_bytes)
     if player_zip is not None:
         write_player_zip(assets, manifest, player_zip)
+    write_launcher(output, engine, development=development, brotli=brotli)
+    fallback = sum(size for name, size in manifest["sizes"].items() if name.startswith("font-fallback-"))
+    print(f"{file_count} files -> {len(groups)} compressed bundles")
+    print(f"Game data: {original_bytes:,} source bytes -> {total - fallback:,} compressed bytes + {fallback:,} optional font bytes")
+    print(f"Title data: {sum(manifest['sizes'][name] for name in manifest['startup']):,} compressed bytes; WebP q80 saves {webp_bytes_saved:,} bytes")
+    print(f"Chinese font subsetting saves {font_bytes_saved:,} uncompressed bytes")
+
+
+def write_launcher(output: Path, engine: Path, *, development=False, brotli=False):
+    level = 1 if development else 9
+    if brotli:
+        from brotli import compress
+
+    def precompress(path, source=None):
+        data = (source or path).read_bytes()
+        if source and brotli:
+            # Write the negotiated original before its sidecars so servers
+            # checking modification times recognize both as current.
+            path.write_bytes(data)
+        Path(str(path) + ".gz").write_bytes(gzip.compress(data, compresslevel=level, mtime=0))
+        sidecar = Path(str(path) + ".br")
+        if brotli:
+            sidecar.write_bytes(compress(data, quality=6))
+        else:
+            sidecar.unlink(missing_ok=True)
+
     html = Path(__file__).with_name("index.html").read_text(encoding="utf-8")
-    for script in ("save-backup", "asset-store", "resources", "touch-controls"):
+    for script in ("save-backup", "asset-store", "resources", "touch-controls", "launcher"):
         marker = "<!-- " + script.upper().replace("-", "_") + "_SCRIPT -->"
         html = html.replace(marker, "<script>\n" +
                             Path(__file__).with_name(script + ".js").read_text(encoding="utf-8") + "\n</script>")
     launcher = {}
-    def versioned(path: str, version: str):
+    def versioned(path: str):
         nonlocal html
+        data = (output / path).read_bytes()
+        version = hashlib.sha256(data).hexdigest()[:16]
         url = f"{path}?v={version}"
+        if html.count("'" + path + "'") != 1:
+            raise ValueError(f"Expected one launcher reference for {path}")
         html = html.replace("'" + path + "'", "'" + url + "'")
-        launcher[url] = "sha256-" + digest((output / path).read_bytes())
+        launcher[url] = "sha256-" + digest(data)
 
-    versioned("assets/manifest.json", hashlib.sha256((assets / "manifest.json").read_bytes()).hexdigest()[:16])
-    # Shared and ordinary Wasm memory require different link targets.
-    # Version each JS/Wasm pair independently. Both use the same assets and saves.
+    precompress(output / "assets/manifest.json")
+    versioned("assets/manifest.json")
     for stem in ("kys-dragon", "kys-dragon-mt"):
-        wasm = (output / (stem + ".wasm")).read_bytes()
-        (output / (stem + ".wasm.gz")).write_bytes(gzip.compress(wasm, compresslevel=9, mtime=0))
-        version = hashlib.sha256((output / (stem + ".js")).read_bytes() + wasm).hexdigest()[:16]
-        for name in (stem + ".js", stem + ".wasm.gz"):
-            versioned(name, version)
+        shutil.copyfile(engine / (stem + ".js"), output / (stem + ".js"))
+        precompress(output / (stem + ".js"))
+        binary = output / (stem + ".wasm")
+        precompress(binary, engine / binary.name)
+        versioned(stem + ".js")
+        # A negotiating host sends br/gzip for .wasm. Fetch exposes decoded
+        # bytes. The portable static build instead verifies explicit gzip bytes.
+        wasm = stem + ".wasm.gz"
+        if brotli:
+            html = html.replace("'" + wasm + "'", "'" + stem + ".wasm'")
+            wasm = stem + ".wasm"
+        versioned(wasm)
+    html = html.replace("DRAGON_INTEGRITY", json.dumps(launcher))
     # Pin an installed offline launcher until the player finishes installing
     # its replacement. An automatic update check must never switch the game
     # to a manifest whose bundles the player has not acquired.
     worker = Path(__file__).with_name("offline-worker.js").read_text(encoding="utf-8")
     revision = hashlib.sha256((json.dumps(launcher) + worker + html).encode()).hexdigest()[:16]
     script = f"dragon-sw-{revision}.js"
-    html = html.replace("'dragon-sw.js'", f"'{script}'")
+    html = html.replace("'dragon-sw.js'", f"'{script}'").replace("DRAGON_REVISION", revision)
     (output / "index.html").write_text(html, encoding="utf-8")
+    precompress(output / "index.html")
     launcher["index.html"] = "sha256-" + digest((output / "index.html").read_bytes())
     (output / script).write_text(
         f"const revision = '{revision}';\nconst launcher = {json.dumps(launcher)};\n" + worker,
         encoding="utf-8")
     shutil.copyfile(Path(__file__).with_name("_headers"), output / "_headers")
-    fallback = sum(size for name, size in manifest["sizes"].items() if name.startswith("font-fallback-"))
-    print(f"{len(manifest['files'])} files -> {len(groups)} compressed bundles")
-    print(f"Game data: {original_bytes:,} source bytes -> {total - fallback:,} compressed bytes + {fallback:,} optional font bytes")
-    print(f"Title data: {sum(manifest['sizes'][name] for name in manifest['startup']):,} compressed bytes; WebP q80 saves {webp_bytes_saved:,} bytes")
-    print(f"Chinese font subsetting saves {font_bytes_saved:,} uncompressed bytes")
+    (output / "dragon-version.json").write_text(json.dumps(revision), encoding="ascii")
+    # Remove obsolete generated files only after publishing the new launcher.
+    assets = output / "assets"
+    keep = json.loads((assets / "manifest.json").read_bytes())["bundles"]
+    for path in assets.glob("*.pack.gz"):
+        if path.name not in keep and re.search(r"-[a-f0-9]{16}\.pack\.gz$", path.name):
+            path.unlink()
+    for path in output.glob("dragon-sw-*.js"):
+        if path.name != script and re.fullmatch(r"dragon-sw-[a-f0-9]{16}\.js", path.name):
+            path.unlink()
+    if not brotli:
+        for stem in ("kys-dragon", "kys-dragon-mt"):
+            (output / (stem + ".wasm")).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
@@ -406,6 +468,10 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--player-zip", type=Path)
+    parser.add_argument("--development", action="store_true")
+    parser.add_argument("--code-only", action="store_true")
+    parser.add_argument("--brotli", action="store_true")
+    parser.add_argument("--engine", required=True, type=Path)
     parser.add_argument("--source-archive", type=Path, default=Path.home() / ".kys-dragon/web-sources",
                         help="Private content-addressed backup of original artwork")
     parser.add_argument("--keep-classic", action="store_true", help="Retain the full classic sprite banks")
@@ -413,7 +479,13 @@ if __name__ == "__main__":
     parser.add_argument("--vfx", type=Path, help="Override the EFT VFX HD pack directory")
     parser.add_argument("--sf3", action="store_true", help="Shrink the MIDI instrument bank at the cost of slower track changes")
     args = parser.parse_args()
+    if args.code_only:
+        if "biomes" not in json.loads((args.output / "assets/manifest.json").read_bytes()):
+            parser.error("Repackage assets for the current engine before using --code-only")
+        write_launcher(args.output.resolve(), args.engine, development=args.development, brotli=args.brotli)
+        sys.exit(0)
     package(args.source.resolve(), args.output.resolve(), args.player_zip, sf3=args.sf3,
+            engine=args.engine, development=args.development, brotli=args.brotli,
             source_archive=args.source_archive, keep_classic=args.keep_classic,
             fighters=args.fighters.resolve() if args.fighters else None,
             vfx=args.vfx.resolve() if args.vfx else None)

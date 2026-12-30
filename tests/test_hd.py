@@ -73,6 +73,25 @@ class WallKit:
 
 
 class ArtTests(unittest.TestCase):
+    def test_blocking_grass_keeps_its_silhouette_and_footing(self):
+        # The two sides of the 金龙帮 entrance and the line on 钓鱼岛
+        # need the same coverage as isolated flowering tufts in battle.
+        original = Sprite(Image.new("RGBA", (33, 30)), 14, 32)
+        art = Image.new("RGBA", (132, 120))
+        art.paste("green", (12, 8, 120, 120))
+
+        def silhouette(sprite):
+            # Exclude the soft shadow and compare relative to the map anchor.
+            pixels = np.argwhere(np.asarray(sprite.image.getchannel("A")) >= 155)
+            return pixels - np.array([sprite.y, sprite.x]) * sprite.scale
+
+        expected = silhouette(Sprite(art, original.x, original.y, 4))
+        data = Source()
+        with patch.object(data, "sprite", return_value=original):
+            for sid in range(1143, 1164):
+                with self.subTest(sid=sid):
+                    np.testing.assert_array_equal(silhouette(scene_cutout(data, sid, art)[sid]), expected)
+
     def test_courtyard_keeps_straight_eaves_across_an_uneven_legacy_skyline(self):
         old = Image.new("RGBA",(36,24))
         old.paste("black",(0,5,36,24))

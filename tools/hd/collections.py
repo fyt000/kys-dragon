@@ -116,21 +116,13 @@ def scene_cutout(data, sid, art, *, scale=4):
         actor = Sprite(im,src.x-x,src.y-y,scale)
         return {sid:contact(actor,width=.84,intensity=108,depth=.34,lift=2)}
     if 1143 <= sid <= 1163:
-        # 1143 is used as continuous ground cover in several maps. Keep it
-        # low and let the lawn show through even at maximum planting density.
+        # These tufts form solid barriers, including the single-tile gates at
+        # 金龙帮 and 钓鱼岛. Keep the painted silhouette and original footing
+        # so adjacent clumps meet and a missing clump reads as an opening.
         w,h = src.image.size
-        h = max(7, round(h*(.49 if sid<1154 else .70)))
-        w = max(8, round(w*.93))
         im = im.resize((w*scale,h*scale),Image.Resampling.LANCZOS)
-        import numpy as np
-        a = np.asarray(im).astype(np.float32)
-        v = np.linspace(0,1,h*scale)[:,None]
-        a[:,:,:3] = a[:,:,:3]*[.68,.80,.81] + [5,5,5]
-        a[:,:,3] *= np.clip(2.8*(1-v),.15,1)*(.75 if sid<1154 else .92)
-        if sid in (1143,1144):
-            return {sid:meadow_blades(a,src,sid,scale)}
-        return {sid:Sprite(Image.fromarray(a.clip(0,255).astype("uint8")),
-                           src.x - (src.image.width-w)//2, h+2, scale)}
+        tuft = Sprite(ImageEnhance.Brightness(im).enhance(.78),src.x,src.y,scale)
+        return {sid:contact(tuft,width=.85,depth=.28)}
     if sid in TREES:
         # The source contains very wide crowns. Avoid exceeding their
         # original footprint on roads, bridges and around the doors.
@@ -148,24 +140,7 @@ def scene_cutout(data, sid, art, *, scale=4):
     return split_assembly(pieces(data,PARTS.get(sid,sid)),im,scale,shadow=shadow)
 
 
-def meadow_blades(a,source,sid,k):
-    """Scatter small groups of blades, keeping a gentle value range on mass plantings."""
-    import numpy as np
-    # Keep the sparse tips but disperse the original centered dark root.
-    h,w=a.shape[:2]
-    art=Image.new("RGBA",(36*k,19*k))
-    p=np.array(a)
-    p[:,:,:3]=p[:,:,:3]*.59+[31,40,24]
-    p[:,:,3]*=.63
-    blade=Image.fromarray(p.clip(0,255).astype("uint8"))
-    groups=[(0,4,12,6),(14,0,15,7),(11,10,9,4),(26,8,9,6),(2,14,6,4)]
-    for i,(x,y,dx,dy) in enumerate(groups):
-        l,r=(0,w//2) if i%2 else (w//3,w)
-        tip=blade.crop((l,0,r,h)).resize((dx*k,dy*k),Image.Resampling.LANCZOS)
-        if sid==1144:
-            x,y=36-x-dx,18-y-dy
-        art.alpha_composite(tip,(x*k,y*k))
-    return Sprite(art,source.x+1,19,k)
+MUD_BASE = (102,76,52)
 
 
 def stepping_stone(data,sid,im,k):
@@ -178,7 +153,7 @@ def stepping_stone(data,sid,im,k):
     w,h = src.image.size
     x,y = coordinates(w,h,k)
     v = np.abs(x-18)*.5+np.abs(y-(h-9))
-    color = (38,89,89) if sid==494 else (102,76,52)
+    color = (38,89,89) if sid==494 else MUD_BASE
     base = rgba(np.broadcast_to(color,(*v.shape,3)),(v<=9.4)*255)
     if sid==493:
         base.alpha_composite(im.resize(base.size,Image.Resampling.LANCZOS))

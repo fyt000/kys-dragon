@@ -2511,6 +2511,46 @@ void turfJoints(Kit& kit)
     }
 }
 
+void marshSurface()
+{
+    Kit kit;
+    auto manifest=kit.manifest;
+    manifest.insert(manifest.rfind(']'),R"(,
+        {"id":495,"kind":13,"source":605789923,"mask":[0,0,160,90]},
+        {"id":497,"kind":5,"source":50889301},
+        {"id":637,"kind":5,"source":637,"mask":[0,0,2,1]},
+        {"id":662,"kind":5,"source":50889301})");
+    kit.write(manifest);
+    auto mask=image(2048,91,0xff050505);
+    for (int i=0;i<16;++i) pixel(mask.get(),i,90)=0xff000000+0x010101*i;
+    for (int y=25;y<65;++y)
+        for (int x=40;x<120;++x) pixel(mask.get(),x,y)=0xff0d0d0d;
+    kit.save("masks",mask);
+    auto options=kit.options;
+    options.details=false;
+    options.weather=Weather::Clear;
+    Environment env;
+    env.open(options);
+    auto render=[&](int id,bool reflect) {
+        Picture tile(id,0,0,80,45);
+        if (id==497 || id==662) tile.record.source=50889301;
+        if (id==495) tile.record.source=605789923;
+        options.reflections=reflect;
+        env.setOptions(options);
+        env.beginScene(80,45,0,0);
+        env.place(tile.draw);
+        env.beginView(0,0);
+        return paint(env);
+    };
+    const auto wet=render(662,true);
+    require(wet==render(497,true),"Marsh highlights must not reveal the submerged path");
+    require(wet!=render(662,false),"Marsh reflections respond to the reflection switch");
+    const auto raised=render(495,true);
+    require(raised[0]==wet[0] && raised[45*160+80]!=wet[45*160+80],
+            "Raising a stone must expose rock without replacing the marsh around it");
+    require(render(27,true)==render(27,false),"Dry soil must stay dry outside the marsh");
+}
+
 void courtyardMaterials()
 {
     Kit kit;
@@ -2949,6 +2989,7 @@ int main()
         wallProjection(kit);
         wallLighting(kit);
         turfJoints(kit);
+        marshSurface();
         courtyardMaterials();
         interiors(kit);
         return 0;

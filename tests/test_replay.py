@@ -107,6 +107,31 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(state["in_ship"], ship)
         self.verify(len(out))
 
+    def test_heilongtan_reveals_six_stepping_stones_and_resets_on_exit(self):
+        crossing = [{"tool": "inspect_scene", "arguments": {"scene": 21, "x": 25, "y": y}}
+                    for y in range(41, 47)]
+        commands = [
+            *self.actions[:3],
+            {"tool": "debug", "arguments": {"scene": 21, "x": 25, "y": 55}},
+            {"tool": "interact", "arguments": {"slot": 1}},  # K440
+            {"tool": "navigate", "arguments": {"x": 25, "y": 48}},
+            *crossing,
+            *({"tool": "interact", "arguments": {"slot": slot}}
+              for slot in (8, 1, 6, 3, 7, 4, 9, 2)),  # K448 raises the stones
+            *crossing,
+            {"tool": "step", "arguments": {"direction": 2, "count": 4}},
+            {"tool": "step", "arguments": {"direction": 2, "count": 4}},
+            {"tool": "navigate", "arguments": {"x": 25, "y": 57}},
+            *crossing,
+        ]
+        out, _ = self.invoke("--debug", commands=commands)
+        tiles = [row["tile"] for row in out if "tile" in row]
+        self.assertEqual([(t["layers"][0] // 2, t["keyboard_passable"]) for t in tiles],
+                         [(662, False)] * 6 + [(495, True)] * 6 + [(662, False)] * 6)
+        actions = [row for row in out if "action_result" in row]
+        self.assertEqual([row["state"]["xy"] for row in actions[-3:-1]], [[25, 44], [25, 40]])
+        self.assertEqual(actions[-1]["state"]["where"], 0)
+
     def test_timed_battle_presentation(self):
         if not (BIN / ("kys-dragon" + EXE)).is_file():
             self.skipTest("The headless CLI has no renderer")

@@ -119,6 +119,36 @@ class BiomeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Stale"):
                 binding(data, None, bank, sid, entry)
 
+    def test_marsh_banks_follow_the_painted_edge(self):
+        class Marsh(Sources):
+            def sprite(self, bank, sid):
+                im = Image.new("RGBA", (36,18), (112,84,76,255))
+                if sid in (636,637):
+                    im.paste((96,104,56,255), (0,0,15,18))
+                return Sprite(im,17,16)
+
+        data = Marsh()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Writer(data,Path(tmp))
+            for sid in (497,636,637,662):
+                out.add("scene",sid,Sprite(Image.new("RGBA",(144,72),"white"),17,16,4),folder="paving")
+            stone = Image.new("RGBA",(144,76),(102,76,52,255))
+            stone.paste((60,58,53,255),(32,12,112,55))
+            out.add("scene",495,Sprite(stone,17,17,4),folder="props")
+            out.finish("Marsh banks")
+            pack = Pack(out.output)
+            _,mask = binding(data,pack,"scene",495,pack.entries["scene",495])
+            self.assertEqual(KINDS[mask[30,72]],"rock")
+            self.assertEqual(KINDS[mask[60,72]],"soil")
+            for sid in (497,636,637,662):
+                record,mask = binding(data,pack,"scene",sid,pack.entries["scene",sid])
+                self.assertEqual(KINDS[record["kind"]],"soil")
+                if sid == 637:
+                    self.assertTrue(np.all(mask[:,:60] == KINDS.index("grass")))
+                    self.assertTrue(np.all(mask[:,60:] == KINDS.index("soil")))
+                else:
+                    self.assertIsNone(mask, "Keep both mud tiles and the puzzle marker intact")
+
     def test_indoor_materials_match_the_registered_kind(self):
         data = Sources()
         for sid,kind,finish in ((587,"floor","hearth"),(694,"floor","hearth"),(579,"floor","carpet"),

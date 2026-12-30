@@ -255,7 +255,7 @@ using biome::KitIndex;
 enum class Finish : uint8_t
 {
     Plain, Stone, Wood, Carpet, Hearth, Ochre, Slate, OchreFace, SlateFace, Paper, Grille,
-    HotRock, Void
+    HotRock, Void, Marsh
 };
 constexpr std::array<std::string_view,11> finishes{
     "", "stone", "wood", "carpet", "hearth", "ochre", "slate", "ochreFace", "slateFace", "paper", "grille"
@@ -432,6 +432,17 @@ struct Kit
         bind(index.world,world,true);
         bind(index.scene,scene,false);
         bind(index.battle,battle,false);
+        // Dragon's hidden path (497) and deep mud (662) have identical art.
+        // Keep the v1 soil fallback for older kits without mixed banks.
+        if (scene.size()>662 && scene[497].source==50889301u && scene[662].source==scene[497].source &&
+            scene[637].mask[2])
+        {
+            for (auto& b : scene)
+                if ((b.id==497 || (b.id>=637 && b.id<=674)) && (b.kind==Soil || b.kind==Grass))
+                    b.finish=Finish::Marsh;
+            if (scene[495].source==605789923u && scene[495].mask[2])
+                scene[495].finish=Finish::Marsh;
+        }
         fields.load(root+"meadow.png",fields.meadow);
         fields.load(root+"dunes.png",fields.dunes);
         fields.load(root+"powder.png",fields.powder);
@@ -654,6 +665,7 @@ struct Grid
                 const bool mounted=on==Wall || on==Object;
                 if (p.kind!=on && !(on==Object && ground(p.kind) && !p.shelter)) continue;
                 if (p.stone || (p.shelter && !mounted) || p.fixture) continue;
+                if (on==Soil && p.finish==Finish::Marsh) continue; // No dry gravel on the water.
                 auto color=src[(2*u+1)*64/size];
                 if ((color>>24)>16)
                 {
@@ -2143,6 +2155,22 @@ struct Daylight
         pulse = int(18*std::sin(tick*.0027)+8*std::sin(tick*.0073));
     }
 };
+
+// Mud and duckweed are fixed in map space. Only the broken sky reflection
+// moves. A continuous surface keeps the submerged route hidden at every zoom.
+uint32_t marshColor(const Fields& f,int u,int v,int wave,bool reflect,bool details)
+{
+    const int silt=f.cloud[Fields::at(u/2+v/3,v-u/5)];
+    const int drift=f.mist[Fields::at(u+v/5+silt/3,v*2-u/7+silt/5)];
+    const int depth=clamp8(silt+drift/2+32);
+    const int grain=(green(f.waves[Fields::at(u+drift/8,v*2)])-117)/4;
+    const auto water=blend(0xff644a30,0xff1c4040,depth);
+    const int speck=f.foam[Fields::at(u*2+v,v*3)];
+    const int weed=details ? clamp8((drift+speck/3-silt/3-90)*5) : 0;
+    const auto surface=blend(water,0xff708539,weed);
+    const int sky=reflect ? (f.glints[Fields::at(u+wave/3,v*2-wave/7)]*depth*(256-weed)>>18) : 0;
+    return rgb(red(surface)+grain+sky,green(surface)+grain+sky,blue(surface)+grain+sky);
+}
 
 void cavernColor(const Receiver& p,const Fields& f,const Daylight& light,
                   int u,int v,int cloud,int shadow,int clearance,bool details,bool reflect,int& r,int& g,int& b)
@@ -4299,9 +4327,22 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
                     const int amount=coverage*115>>8;
                     for (auto& [r,g,b,base] : samples)
                     {
+                        if (p.finish==Finish::Marsh)
+                        {
+                            // Match the open meadow beyond the cut bank.
+                            r=82; g=104; b=60;
+                        }
                         r=lerp8(r,red(grass)-12,amount)+(texture*coverage>>9);
                         g=lerp8(g,green(grass)-5,amount)+(texture*coverage>>9);
                         b=lerp8(b,blue(grass)-14,amount)+(texture*coverage>>10);
+                    }
+                }
+                else if (p.finish==Finish::Marsh && k==Soil)
+                {
+                    const auto mud=marshColor(f,u,v,wave,reflect,options.details);
+                    for (auto& [r,g,b,base] : samples)
+                    {
+                        r=red(mud); g=green(mud); b=blue(mud);
                     }
                 }
                 else if (surface==Sand)
@@ -4373,7 +4414,15 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
                     const int noise=f.canopy[Fields::at(u,v)]+f.cloud[Fields::at(u>>1,v)]-256;
                     int contact=0, amount=0;
                     uint32_t tint=0;
-                    if (neighbor==Water)
+                    if (p.finish==Finish::Marsh && (neighbor==Grass || neighbor==Soil))
+                    {
+                        // A ragged wet lip straddles the actual grass/mud
+                        // contour, including the narrow fingers of the bank.
+                        tint=blend(0xff392915,0xff797633,f.foam[Fields::at(u,v*2)]);
+                        amount=std::clamp(250-40*d+noise/3,0,230);
+                        contact=std::max(0,60-12*d);
+                    }
+                    else if (neighbor==Water)
                     {
                         tint=0xff144a60;
                         amount=18*(2*K+1-d);
@@ -4599,6 +4648,7 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
             }
             else if (night && !cavern)
             {
+                const bool stone=p.stone || (k==Rock && p.finish==Finish::Marsh);
                 const int keep = k==Person ? (world ? 116 : 161) : k==Lily ? 190 : k==Object ? 117 : k==Wall ? 76 : 0;
                 for (auto& [r,g,b,base] : samples)
                 {
@@ -4611,9 +4661,9 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
                         g+=moonGlint;
                         b+=moonGlint+moonGlint/3;
                     }
-                    else if (k==Lily || k==Object || k==Person || p.stone)
+                    else if (k==Lily || k==Object || k==Person || stone)
                     {
-                        const int moon=(night*(k==Lily ? 110 : k==Object ? 53 : p.stone ? 88 : 25))>>8;
+                        const int moon=(night*(k==Lily ? 110 : k==Object ? 53 : stone ? 88 : 25))>>8;
                         r+=red(base)*moon>>8;
                         g+=green(base)*moon>>8;
                         b+=blue(base)*moon>>8;

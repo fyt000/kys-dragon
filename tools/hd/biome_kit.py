@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from .architecture import CAVES, WINDOW, WOOD_WINDOW, vault_ceiling, wall_line
+from .collections import MUD_BASE
 from .landscape import shore_cases
 from .overworld import LANDMARKS
 from .pack import Pack, checked_path, write_changed, write_json
@@ -207,6 +208,12 @@ def classify_ground(data,bank,sid,size):
 def classify(data,pack,bank,sid,entry):
     folder = entry["image"].split("/")[1]
     if bank=="scene":
+        if sid==495 and folder=="props":
+            # K448 raises individual stones. The flat mud backing belongs
+            # to the same continuous marsh as the surrounding ground.
+            rgb = np.asarray(pack.image(entry["image"]).convert("RGB"),np.int16)
+            mud = np.max(np.abs(rgb-MUD_BASE),axis=2) <= 10
+            return np.where(mud,KINDS.index("soil"),KINDS.index("rock")).astype(np.uint8)
         # Opaque black void fillers must stay black, including at night.
         if sid in (0,1702,1941,2115,3529):
             return "none"
@@ -223,7 +230,17 @@ def classify(data,pack,bank,sid,entry):
                 return "cave"
             if (306<=sid<=313 or sid in (330,694) or 544<=sid<=551 or 565<=sid<=591 or 621<=sid<=623):
                 return "floor"
-            if (sid==497 or 636<=sid<=674 or 521<=sid<=530):
+            if 637<=sid<=674:
+                # The marsh painter follows the DOS green edge inside the
+                # diamond. Compare both weights so transparent padding cannot
+                # introduce a dark outline along a shared grass edge.
+                src = np.asarray(data.sprite(bank,sid).image)
+                land = src[:,:,1] > src[:,:,0]
+                solid = src[:,:,3] > 0
+                size = entry["width"],entry["height"]
+                return np.where(soften(land&solid,size,.4) > soften(~land&solid,size,.4),
+                                KINDS.index("grass"), KINDS.index("soil")).astype(np.uint8)
+            if sid in (497,636) or 521<=sid<=530:
                 return "soil"
             return "paving"
         if folder in ("building","bamboo","walls"):

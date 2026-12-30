@@ -5,6 +5,7 @@
 #include "kys_travel_camera.h"
 #include "kys_map_overlap.h"
 #include "kys_content_io.h"
+#include "dragon_fixture.h"
 #include "mods/dragon_fighters.h"
 #include "mods/mod.h"
 #include <SDL3_image/SDL_image.h>
@@ -1402,6 +1403,79 @@ void travelCameraTests()
     check(!c.advance(1033) && !c.shift().x && !c.shift().y, "Teleports do not scroll through the map");
 }
 
+void standingPoseTests()
+{
+    namespace fs = std::filesystem;
+    dragon_test::Scratch scratch;
+    const auto& root = scratch.dir;
+    fs::create_directories(root/"resource");
+    fs::create_directories(root/"fight");
+    fs::create_directories(root/"fighters/battle");
+    fs::create_directories(root/"fighters/art/test");
+    std::string palette(768, '\0');
+    for (int i = 1; i <= 4; ++i) palette[i * 3 + 1] = char(i * 12);
+    std::ofstream(root/"resource/mmap.col", std::ios::binary) << palette;
+    auto write = [&](const char* file, const auto& data) {
+        std::ofstream(root/file, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), data.size() * sizeof(data[0]));
+    };
+    // Head 0 has a valid pose, a missing page, a 1x1 placeholder and an empty slot.
+    // Head 1 has a standing pose but no fight archive.
+    write("resource/wdx", std::array<int32_t, 6>{0, 12, 24, 33, 33, 45});
+    std::ofstream(root/"resource/wmp", std::ios::binary)
+        .write("\0\0\0\0KHD1\x0a\0\0\0", 12)
+        .write("\0\0\0\0KHD1\x0b\0\0\0", 12)
+        .write("\1\0\1\0\0\0\0\0\0", 9)
+        .write("\0\0\0\0KHD1\x0c\0\0\0", 12);
+    std::ofstream(root/"fighters/pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"battle":3}})";
+    std::ofstream(root/"fighters/battle/index.json") << R"({"version":1,"bank":"battle","sprites":[
+        {"id":1,"source":10,"x":0,"y":0,"scale":1,"image":"art/test/pose.png"},
+        {"id":2,"source":11,"x":0,"y":0,"scale":1,"image":"art/test/missing.png"},
+        {"id":5,"source":12,"x":0,"y":0,"scale":1,"image":"art/test/pose.png"}]})";
+    auto pose = surface(2, 2);
+    SDL_FillSurfaceRect(pose, nullptr, 0xffff0000);
+    check(IMG_SavePNG(pose, (root/"fighters/art/test/pose.png").string().c_str()), "write standing pose");
+    // Only the opening frame of each two-frame direction is populated.
+    write("fight/fight000.idx", std::array<int32_t, 8>{18,18,36,36,54,54,72,72});
+    std::vector<uint8_t> frames;
+    for (uint8_t color = 1; color <= 4; ++color)
+        frames.insert(frames.end(), {2,0,2,0,1,0,1,0, 4,0,2,color,color, 4,0,2,color,color});
+    write("fight/fight000.grp", frames);
+
+    Game game;
+    const auto view = game.view();
+    auto content = std::make_unique<GameContent>();
+    content->appPath = root.string() + "/";
+    content->beginBattleRolePic = 1;
+    GuiPreferences preferences;
+    GuiDisplayState display;
+    GuiAnimationState animation;
+    AudioPlayer audio;
+    GuiRenderer render({view.state, view.campaign, *content, view.derived}, display, animation, preferences, audio);
+    render.loadInterfaceAssets();
+    render.initializeSurfaces();
+    BattleStartedEvent start{};
+    start.scene.actors.resize(2);
+    start.scene.actors[0].role.AmiFrameNum[2] = 2;
+    start.scene.actors[1].role.HeadNum = 1;
+    render.prepareBattleAssets(start);
+    auto output = surface(800, 450);
+    auto capture = [&](int head, int face) {
+        auto background = render.background([&] { render.drawBattleActorImage(start.scene.actors[head], 1, 1, 1, 1, face); });
+        render.captureFrame(output);
+        return pixel(output, preferences.centerX, preferences.centerY) & 0xffffff;
+    };
+    check(capture(1, 0) == 0xff0000, "standing pose works without a fight archive");
+    check(capture(0, 0) == 0xff0000, "zero-height standing pose takes priority over action frames");
+    check(capture(0, 1) == 0x006000, "missing compact standing art falls back to the first action in the same direction");
+    check(capture(0, 2) == 0x009000 && capture(0, 3) == 0x00c000, "skip placeholder and empty poses");
+    check(capture(0, 4) == 0 && capture(1, -1) == 0, "invalid directions cannot borrow another head's pose");
+    content->itemBeginPic = 1;
+    check(capture(0, 0) == 0x003000, "never use an item as a standing pose");
+    content->itemBeginPic = 6;
+    content->beginBattleRolePic = -3;
+    check(capture(1, 0) == 0, "negative stance base cannot select unrelated WMP art");
+}
+
 void fpsCounterTests()
 {
     auto output = surface(800, 450);
@@ -1484,6 +1558,7 @@ int main()
         tileBatchTests();
         travelCameraTests();
         packTests();
+        standingPoseTests();
         dragonHiddenWeapon();
         dragonFootPivots();
         std::cout << "Rendering pixel and frame-command checks passed\n";

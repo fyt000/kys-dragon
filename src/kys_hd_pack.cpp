@@ -290,6 +290,11 @@ void HdPack::prefetchGroup(const SpriteGroup& sprites) const
     prefetch(sprites,[](const CachedSprite& sprite) { return sprite.hd; });
 }
 
+void HdPack::prefetchPoses(std::span<const HdRecord* const> poses) const
+{
+    prefetch(poses, [](const HdRecord* pose) { return pose; });
+}
+
 namespace
 {
 int divisorFor(int scale,int density)

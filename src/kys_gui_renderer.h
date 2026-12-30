@@ -10,6 +10,7 @@
 #include "kys_text.h"
 #include "kys_travel_camera.h"
 #include "kys_view.h"
+#include <optional>
 #include <span>
 namespace kysppc
 {
@@ -142,7 +143,8 @@ public:
     void stopTextInput();
 private:
     struct SpriteOptions;
-    int drawSprite(const SpriteGroup& pictures, int num, int px, int py, const SpriteOptions& options);
+    // Classic sprites and HD poses with a zero pivot both draw successfully at height zero.
+    std::optional<int> drawSprite(const SpriteGroup& pictures, int num, int px, int py, const SpriteOptions& options);
     void drawMPic(int num, int px, int py);
     void drawSceneActor(int num, int px, int py, int alpha, int depth);
     int drawStandingFighter(const BattleActorImage& image, int face, TPosition pos, int alpha, int depth,

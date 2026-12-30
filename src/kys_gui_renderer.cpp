@@ -284,11 +284,6 @@ void GuiRenderer::drawRectangleWithoutFrame(SDL_Surface* sur, int x, int y, int 
     }
 }
 
-static bool drawableSurface(const SDL_Surface* surface)
-{
-    return surface && (surface->format != SDL_PIXELFORMAT_INDEX8 || surface->w > 1 || surface->h > 1);
-}
-
 struct GuiRenderer::SpriteOptions
 {
     SDL_Surface* target = nullptr;
@@ -302,18 +297,18 @@ struct GuiRenderer::SpriteOptions
     std::string_view fighter{};
 };
 
-int GuiRenderer::drawSprite(const SpriteGroup& pictures, int num, int px, int py, const SpriteOptions& options)
+std::optional<int> GuiRenderer::drawSprite(const SpriteGroup& pictures, int num, int px, int py, const SpriteOptions& options)
 {
     if (num < 0 || num >= int(pictures.size()))
     {
-        return 0;
+        return std::nullopt;
     }
     SDL_Surface* target = options.target ? options.target : gui->surfaces().screen.get();
     const auto viewport = options.viewport;
     const auto* blocks = options.useDepth ? gui->blockImg.data() : nullptr;
     if (!target)
     {
-        return 0;
+        return std::nullopt;
     }
     if (gui->hd.hasBase() && (target == gui->surfaces().mapGround || target == gui->surfaces().mapBuildings))
     {
@@ -415,7 +410,9 @@ int GuiRenderer::drawSprite(const SpriteGroup& pictures, int num, int px, int py
     }
     if (!draw.hd.image)
     {
-        if (!drawableSurface(draw.sprite->surface)) return 0;
+        const auto* base = draw.sprite->surface.get();
+        if (!base || (base->format == SDL_PIXELFORMAT_INDEX8 && base->w <= 1 && base->h <= 1))
+            return std::nullopt;
         std::memcpy(draw.palette.data(), gui->aCol, draw.palette.size());
     }
     const int height = draw.hd.image ? draw.hd.y : 0;
@@ -815,9 +812,36 @@ void GuiRenderer::advanceSceneAnimation()
     changeCol();
 }
 
+static int standingPoseIndex(const GameContent& content, int head, int face)
+{
+    if (head < 0 || face < 0 || face >= 4 || content.beginBattleRolePic < 0) return -1;
+    const auto id = int64_t(content.beginBattleRolePic) + int64_t(head) * 4 + face;
+    return id > 0 && id < content.itemBeginPic ? int(id) : -1;
+}
+
 void GuiRenderer::prepareBattleAssets(const BattleStartedEvent& started)
 {
     gui->presenter.clear(gui->surfaces().screen);
+    if (usesAssetBundles() && canReadAhead())
+    {
+        ensureMapTiles(MapTiles::Battle);
+        std::vector<const HdRecord*> poses;
+        for (const auto& image : started.scene.actors)
+        {
+            const auto variant = mods::dragonFighterVariant(image);
+            for (int face = 0; face < 4; ++face)
+            {
+                const int id = standingPoseIndex(view.content, image.role.HeadNum, face);
+                if (size_t(id) >= gui->wSprites.size()) continue;
+                if (const auto* pose = gui->wSprites[id].hd)
+                {
+                    const auto* alternate = pose->fighter(variant);
+                    poses.push_back(alternate ? alternate : pose);
+                }
+            }
+        }
+        gui->hd.prefetchPoses(poses);
+    }
     // Captures prepare successive action and effect snapshots. Keep only
     // banks shared by the current roster instead of decoding them per event.
     std::array<bool, std::extent_v<decltype(gui->fSprites)>> used{};
@@ -1343,7 +1367,7 @@ int GuiRenderer::drawFighter(const BattleActorImage& image, int num, TPosition p
     if (size_t(head) >= std::size(gui->fSprites)) return 0;
     return drawSprite(gui->fSprites[head], num, pos.x, pos.y,
         {.useDepth = true, .depth = depth, .alpha = alpha, .mixColor = mixColor, .mixAlpha = mixAlpha,
-         .fighter = mods::dragonFighterVariant(image)});
+         .fighter = mods::dragonFighterVariant(image)}).value_or(0);
 }
 
 // ---- 主绘制调度 ----
@@ -2161,15 +2185,14 @@ int GuiRenderer::drawStandingFighter(const BattleActorImage& image, int face, TP
 {
     // Some Dragon roles have all four standing poses but no fight archive.
     ensureMapTiles(MapTiles::Battle);
-    const int head = image.role.HeadNum;
-    const int stance = view.content.beginBattleRolePic + head * 4 + face;
-    if (head >= 0 && stance > 0 && stance < view.content.itemBeginPic && size_t(stance) < gui->wSprites.size())
+    if (face < 0 || face >= 4) return 0;
+    const int stance = standingPoseIndex(view.content, image.role.HeadNum, face);
+    if (stance >= 0)
     {
-        const auto& pose = gui->wSprites[stance];
-        if (pose.hd || drawableSurface(pose.surface))
-            return drawSprite(gui->wSprites, stance, pos.x, pos.y,
-                {.useDepth = true, .depth = depth, .alpha = alpha, .mixColor = mixColor, .mixAlpha = mixAlpha,
-                 .fighter = mods::dragonFighterVariant(image)});
+        const auto height = drawSprite(gui->wSprites, stance, pos.x, pos.y,
+            {.useDepth = true, .depth = depth, .alpha = alpha, .mixColor = mixColor, .mixAlpha = mixAlpha,
+             .fighter = mods::dragonFighterVariant(image)});
+        if (height) return *height;
     }
     int frame = 0;
     for (int count : image.role.AmiFrameNum)

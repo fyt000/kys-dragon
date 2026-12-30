@@ -80,6 +80,7 @@ public:
     ArtworkStatus prepareUiImage(const HdRecord& record, std::string_view portrait = {},
                                  Uint64* iconDeadline = nullptr) const;
     void prefetchGroup(const SpriteGroup& sprites) const;
+    void prefetchPoses(std::span<const HdRecord* const> poses) const;
     void prefetchPortrait(int id);
     // Optional work beyond the next page. The main thread alone owns the
     // file cache. A decoder can run on the compressed bytes in isolation.

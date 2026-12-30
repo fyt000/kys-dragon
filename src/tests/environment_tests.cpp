@@ -330,6 +330,41 @@ void forecasts(Kit& kit)
     for (size_t i=0;i<peak.size();++i)
         core+=int(peak[i]>>16&255)-int(idle[i]>>16&255)>100;
     require(core>30 && core<600,"A narrow bright bolt must stand out from the gentle ambient pulse");
+
+    // A roof spanning the frame cuts the trunk and any active forks. A
+    // second roof at the skyline suppresses the bolt entirely, giving us
+    // an ambient-only reference for the grass below the first roof.
+    Picture grass(4,0,0,80,45), roof(3,0,8,80,3), ceiling(3,0,0,80,2);
+    LightningPath bolt;
+    auto courtyard=[&](bool enclosed,const SDL_Rect* clip=nullptr) {
+        env.beginMapArea(area,options,MapKind::Scene);
+        env.place(grass.draw);
+        env.place(roof.draw);
+        if (enclosed) env.place(ceiling.draw);
+        env.finishMap();
+        auto frame=image(160,90,base);
+        SDL_SetSurfaceClipRect(frame.get(),clip);
+        env.shadeMap(frame.get(),2,area,area,options,nullptr,nullptr,&bolt);
+        require(enclosed ? bolt.start<0 : bolt.start>0 && bolt.stop[0]==16,
+                "Lightning must enter from open sky and stop at the first roof");
+        return pixels(frame.get());
+    };
+    const SDL_Rect below{0,24,160,66};
+    const auto closed=courtyard(true), clipped=courtyard(false,&below), full=courtyard(false);
+    const auto first=below.y*160;
+    require(std::equal(full.begin()+first,full.end(),closed.begin()+first) &&
+            std::equal(full.begin()+first,full.end(),clipped.begin()+first),
+            "A clipped strike reappeared below a sheltered band");
+
+    Environment patch;
+    patch.shareKit(env);
+    patch.copyMapArea(env,{0,12,80,33});
+    patch.finishMap();
+    auto crop=image(160,66,base);
+    patch.shadePatch(crop.get(),2,area,area,options,nullptr,grass.draw,bolt);
+    const auto part=pixels(crop.get());
+    require(std::equal(part.begin()+4*160,part.end(),full.begin()+first+4*160),
+            "Traveller crop lost the roof above its material grid");
 }
 
 void scrollingWater(Kit& kit)

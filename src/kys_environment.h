@@ -36,6 +36,13 @@ std::string_view sunlightName(Sunlight light);
 
 struct WorldCoast;
 
+// Frame-local bolt geometry shared with crops that cannot see the skyline.
+struct LightningPath
+{
+    float start{};
+    int stop[4]{}; // First hidden row of the trunk and its three forks.
+};
+
 // Pure presentation state. Fields follow the original ordered placements in
 // the padded scene cache or in the current world viewport. They never own
 // gameplay collision, sprite order, or the campaign's random number generator.
@@ -70,9 +77,11 @@ public:
     // buffer without first copying the whole map. Strips span the active
     // surface clip and deposit its particles once, after the last strip.
     Weather shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas,
-                     const EnvironmentOptions& settings, SDL_Surface* source=nullptr, const SDL_Rect* strip=nullptr);
+                     const EnvironmentOptions& settings, SDL_Surface* source=nullptr, const SDL_Rect* strip=nullptr,
+                     LightningPath* lightning=nullptr);
     SDL_Rect shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
-                        const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor);
+                        const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor,
+                        LightningPath lightning={});
     bool hasReflections(SDL_Rect area) const;
     void paletteChanged();
     SDL_Surface* worldBackdrop(int width, int height) const;

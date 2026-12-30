@@ -2309,8 +2309,8 @@ struct Environment::Impl
     void contacts(SDL_Surface* target,float sx,float sy,const Daylight& light,const SDL_Rect& clip,
                   SDL_Point offset={});
     void render(SDL_Surface* target,float sx,float sy,Weather weather,SDL_Surface* source=nullptr,
-                const SDL_Rect* strip=nullptr);
-    void strike(SDL_Surface* target,float sx,float sy,SDL_Rect clip,const Daylight& light);
+                const SDL_Rect* strip=nullptr,LightningPath* lightning=nullptr);
+    void strike(SDL_Surface* target,float sx,float sy,SDL_Rect clip,const Daylight& light,LightningPath& path);
     void particles(SDL_Surface* target, float sx, float sy, Weather weather, const Daylight& light);
 };
 
@@ -2469,7 +2469,8 @@ int Environment::shadowReach(const EnvironmentOptions& settings, int height, Map
 }
 
 Weather Environment::shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas,
-                              const EnvironmentOptions& settings, SDL_Surface* source, const SDL_Rect* strip)
+                              const EnvironmentOptions& settings, SDL_Surface* source, const SDL_Rect* strip,
+                              LightningPath* lightning)
 {
     impl->options=settings;
     impl->mapView=viewport;
@@ -2477,14 +2478,16 @@ Weather Environment::shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport,
     const auto weather=impl->climate();
     if (impl->player.draw.sprite) impl->player.apply(impl->map,impl->kit);
     if (impl->player.litPage) impl->player.measure(impl->map,settings.reflections);
-    impl->render(target,float(scale),float(scale),weather,source,strip);
+    if (lightning) *lightning={};
+    impl->render(target,float(scale),float(scale),weather,source,strip,lightning);
     if (impl->player.litPage) impl->player.keepLandscape(target,scale);
     if (impl->player.draw.sprite) impl->player.restore(impl->map);
     return weather;
 }
 
 SDL_Rect Environment::shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
-                                 const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor)
+                                 const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor,
+                                 LightningPath lightning)
 {
     auto& patch=impl->player;
     const int x=(impl->map.originX+impl->viewX)/K, y=(impl->map.originY+impl->viewY)/K;
@@ -2511,7 +2514,7 @@ SDL_Rect Environment::shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport
     }
     if (active.w>0 && active.h>0)
     {
-        impl->render(target,float(scale),float(scale),weather,nullptr,nullptr);
+        impl->render(target,float(scale),float(scale),weather,nullptr,nullptr,&lightning);
         if (patch.litPage) patch.keepLandscape(target,scale);
     }
     if (patch.draw.sprite) patch.restore(impl->map);
@@ -3186,7 +3189,7 @@ void Environment::paintHorizon(SDL_Surface* target, SDL_Color sky)
 }
 
 void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather weather,SDL_Surface* source,
-                               const SDL_Rect* strip)
+                               const SDL_Rect* strip,LightningPath* lightning)
 {
     const Daylight light(options,weather);
     const auto& f = kit.fields;
@@ -3865,7 +3868,10 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
     // Illuminate the completed clip once, including rain. The unlit page,
     // its receivers and the cached shadow layout remain untouched.
     if (light.flash && (map.world || (!map.interiors.underground && !map.interiors.cavern)))
-        strike(target,sx,sy,surfaceClip,light);
+    {
+        LightningPath local;
+        strike(target,sx,sy,surfaceClip,light,lightning ? *lightning : local);
+    }
     if (map.world && !mapCanvas.w)
     {
         auto settings=options;
@@ -3893,7 +3899,7 @@ uint32_t visualHash(uint32_t x)
 }
 }
 
-void Environment::Impl::strike(SDL_Surface* target,float sx,float sy,SDL_Rect clip,const Daylight& light)
+void Environment::Impl::strike(SDL_Surface* target,float sx,float sy,SDL_Rect clip,const Daylight& light,LightningPath& path)
 {
     // Use the original page's coordinates even for a tiny traveller crop.
     // Battle references include the full padded canvas in both renderers.
@@ -3909,7 +3915,7 @@ void Environment::Impl::strike(SDL_Surface* target,float sx,float sy,SDL_Rect cl
     const int width=frame.w ? int(std::lround(frame.w*sx)) : target->w;
     const int height=frame.h ? int(std::lround(frame.h*sy)) : target->h;
     const auto seed=light.strikeSeed;
-    const float start=width*(.29f+(seed%440)*.001f);
+    const bool replay=path.start!=0;
     const float reach=height*(.62f+(seed>>16)%15*.01f);
     const int direction=(seed&1) ? -1 : 1;
     auto exposed=[&](int x,int y)->const Receiver* {
@@ -3918,35 +3924,50 @@ void Environment::Impl::strike(SDL_Surface* target,float sx,float sy,SDL_Rect cl
         const auto& p=map.pixel(ix,iy);
         return p.shelter || p.kind==None || p.kind==Cave ? nullptr : &p;
     };
+    if (!replay)
+    {
+        // Probe the whole skyline, independent of the destination clip.
+        // Keep the first candidate on ties so open vistas retain their bolt.
+        int best=0;
+        path.start=-1;
+        for (int i=0;i<7 && best<height;++i)
+        {
+            const float x=width*(i ? .08f+(i-1)*.16f+(visualHash(seed+i)%60)*.001f :
+                                      .29f+(seed%440)*.001f);
+            int y=0;
+            while (y<height && exposed(ox+int(x),oy+y)) ++y;
+            if (y>best) { best=y; path.start=x; }
+        }
+        std::fill_n(path.stop,4,height);
+    }
+    const float start=path.start;
     const int flash=light.flash;
     rasterBands(clip.h,32,[&](int first,int last) {
         for (int y=clip.y+first;y<clip.y+last;++y)
         {
             auto* dst=row(target,y);
-            const int line=y-oy;
-            const auto shimmer=visualHash(seed+uint32_t(line/2));
-            const float glint=start+direction*reach*.12f+(int(shimmer%17)-8)*sx;
             for (int x=clip.x;x<clip.x+clip.w;++x)
             {
-                const auto* p=exposed(x,y);
-                if (!p) continue;
-                int power=flash/3;
-                if (p->kind==Water && line>=reach && line<height)
-                {
-                    const float fade=std::max(0.f,1-std::abs(x-ox-glint)/(22*sx));
-                    power+=int(fade*flash*((shimmer>>8)&63)/96);
-                }
-                dst[x]=screenLight(dst[x],0xffadcfff,power);
+                if (exposed(x,y)) dst[x]=screenLight(dst[x],0xffadcfff,flash/3);
             }
         }
     });
 
+    if (start<0) return;
+
     // Draw in frame-local coordinates so floating-point rounding of thin
     // edges is independent of clip position. Each fork shares a trunk node.
-    auto stroke=[&](float ax,float ay,float bx,float by,float radius,int intensity) {
-        const int first=std::max(clip.y-oy,int(std::ceil(ay)));
-        const int last=std::min(clip.y+clip.h-oy,int(std::ceil(by)));
+    auto stroke=[&](int branch,float ax,float ay,float bx,float by,float radius,int intensity) {
+        const int begin=int(std::ceil(ay)), end=int(std::ceil(by));
         const float slope=(bx-ax)/(by-ay);
+        auto& stop=path.stop[branch];
+        // Trace the centre line even above the clip. A roof terminates this
+        // branch permanently, including on a later traveller patch.
+        if (!replay)
+            for (int y=begin;y<end;++y)
+                if (!exposed(ox+int(ax+slope*(y-ay)),oy+y)) { stop=y; break; }
+        const int first=std::max(clip.y-oy,begin);
+        const int last=std::min({clip.y+clip.h-oy,end,stop});
         const float scale=radius*sx*std::sqrt(1+slope*slope);
         for (int y=first;y<last;++y)
         {
@@ -3964,27 +3985,48 @@ void Environment::Impl::strike(SDL_Surface* target,float sx,float sy,SDL_Rect cl
                 c=blend(c,0xffeffaff,int(std::clamp(1.45f-d,0.f,1.f)*intensity));
             }
         }
+        return stop>=end;
     };
+    int branch=0;
     float x=start,y=0;
     for (int i=1;i<=40;++i)
     {
         const auto h=visualHash(seed+uint32_t(i));
         const float ny=reach*i/40;
         const float nx=start+direction*ny*.12f+(int(h%23)-11)*reach/310;
-        stroke(x,y,nx,ny,.73f,flash*5/2);
+        if (!stroke(0,x,y,nx,ny,.73f,flash*5/2)) break;
         if (i==8 || i==19 || i==27)
         {
+            ++branch;
             float fx=nx,fy=ny;
             const float drift=((h>>8)&1 ? 1.f : -1.f)*(.55f+(h%7)*.09f);
             for (int j=1;j<=10;++j)
             {
                 const float ty=ny+j*reach/46;
                 const float tx=nx+(ty-ny)*drift+(int(visualHash(h+j)%15)-7)*reach/300;
-                stroke(fx,fy,tx,ty,.42f,flash*(12-j)/6);
+                if (!stroke(branch,fx,fy,tx,ty,.42f,flash*(12-j)/6)) break;
                 fx=tx; fy=ty;
             }
         }
         x=nx; y=ny;
+    }
+    if (path.stop[0]<height) return;
+    // Only a visible strike can leave a silver glint below its tip.
+    for (int line=std::max(clip.y-oy,int(std::ceil(reach)));line<std::min(height,clip.y+clip.h-oy);++line)
+    {
+        const auto shimmer=visualHash(seed+uint32_t(line/2));
+        const float glint=start+direction*reach*.12f+(int(shimmer%17)-8)*sx;
+        auto* dst=row(target,oy+line);
+        const int left=std::max(clip.x-ox,int(glint-22*sx));
+        const int right=std::min(clip.x+clip.w-ox,int(glint+22*sx)+1);
+        for (int col=left;col<right;++col)
+        {
+            const auto* p=exposed(ox+col,oy+line);
+            if (!p || p->kind!=Water) continue;
+            const float fade=std::max(0.f,1-std::abs(col-glint)/(22*sx));
+            auto& c=dst[ox+col];
+            c=screenLight(c,0xffadcfff,int(fade*flash*((shimmer>>8)&63)/96));
+        }
     }
 }
 

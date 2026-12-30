@@ -290,6 +290,7 @@ struct Frame
     std::shared_ptr<const Layout> page;
     SDL_Rect view{};
     EnvironmentOptions settings;
+    LightningPath lightning;
     SurfaceHandle pixels;
     std::shared_ptr<const WorldCoast> coast;
     uint64_t revision{}, sceneRevision{};
@@ -526,7 +527,8 @@ struct MapScroll::Impl
             const SDL_Rect clip{area.x,area.y+row,area.w,std::min(rows,area.h-row)};
             // Resolve automatic weather once for this page. Every later
             // slice and the foreground use the very same weather.
-            next.settings.weather=background.light.shadeMap(next.pixels,scale,next.view,page.bounds,next.settings,src,&clip);
+            next.settings.weather=background.light.shadeMap(next.pixels,scale,next.view,page.bounds,next.settings,src,&clip,
+                                                            &next.lightning);
             row+=clip.h;
         } while (row<area.h && !yield(350'000));
         if (row<area.h) return false;
@@ -899,7 +901,7 @@ struct MapScroll::Impl
         const auto& b=front.page->bounds;
         auto& light=patch.light;
         SDL_SetSurfaceClipRect(pixels,&clip);
-        const SDL_Rect active=light.shadePatch(pixels,scale,front.view,b,settings,landscape,actor);
+        const SDL_Rect active=light.shadePatch(pixels,scale,front.view,b,settings,landscape,actor,front.lightning);
         SDL_SetSurfaceClipRect(pixels,nullptr);
         const SDL_Rect dst{(visible.x-view.x)*scale+(active.x-clip.x),
                            (visible.y-view.y)*scale+(active.y-clip.y),

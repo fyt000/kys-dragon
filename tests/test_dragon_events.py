@@ -1,5 +1,6 @@
 """Check staged DOS 1.2 event data without distributing it or writing to player slots."""
 
+from itertools import accumulate
 import os
 from pathlib import Path
 import shutil
@@ -13,7 +14,9 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from tools.fix_dragon_events import CHECKED, UnknownScripts, check_map, patched_events, patched_rescue, repair
+from tools.fix_dragon_events import (CHECKED, CORRECTED, ORIGINAL, UnknownScripts, check_map,
+                                     patched_events, patched_rescue, repair, signature)
+from tools.fix_shaolin import patched_scripts
 from tools.stage_game import stage
 
 GAME = Path(os.getenv("KYS_GAME", ROOT / "work/game")).resolve()
@@ -25,6 +28,28 @@ def records(index, data):
     return [data[a:b] for a, b in zip(ends, ends[1:])]
 
 
+def original_events(index, group):
+    # Exercise installation and rollback even when the installed copy is fixed.
+    # Reconstruct only known DOS 1.2 edits in memory and verify the original
+    # fingerprint before using the result in the temporary game.
+    scripts = records(index, group)
+    if signature(scripts) != CORRECTED:
+        return index, group
+    for k, pc in ((219, 112), (285, 0), (393, 15), (518, 13), (589, 138),
+                  (691, 551), (890, 576), (911, 591)):
+        words = 9 if k == 285 else 14
+        scripts[k] = scripts[k][:2 * pc] + scripts[k][2 * (pc + words):]
+    # Original branch distances, Zhiguang's item action and Huo Du's old spot.
+    for k, pc, value in ((393, 7, 81), (518, 12, 90), (589, 5, 264), (589, 124, 125),
+                         (589, 129, 99), (584, 11, 303), (590, 97, 70),
+                         (590, 103, 7040), (590, 104, 7040), (590, 105, 7040)):
+        scripts[k] = scripts[k][:2 * pc] + struct.pack("<h", value) + scripts[k][2 * (pc + 1):]
+    if signature(scripts) != ORIGINAL:
+        raise AssertionError("Could not reconstruct the original DOS 1.2 events")
+    ends = b"".join(struct.pack("<I", end) for end in accumulate(map(len, scripts)))
+    return ends, b"".join(scripts)
+
+
 @unittest.skipUnless(AVAILABLE, "Provide Dragon data with KYS_GAME")
 class DragonEventTests(unittest.TestCase):
     def setUp(self):
@@ -32,24 +57,24 @@ class DragonEventTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.game = self.root / "game"
-        for name in ("resource/kdef.idx", "resource/kdef.grp", "save/allsin.grp", "save/alldef.grp"):
-            dest = self.game / name
-            dest.parent.mkdir(exist_ok=True, parents=True)
-            shutil.copyfile(GAME / name, dest)
+        for directory in ("resource", "save"):
+            (self.game / directory).mkdir(parents=True)
+        for name in ("save/allsin.grp", "save/alldef.grp"):
+            shutil.copyfile(GAME / name, self.game / name)
         self.paths = [self.game / "resource" / name for name in ("kdef.idx", "kdef.grp")]
-        self.original = tuple(p.read_bytes() for p in self.paths)
+        self.installed = tuple((GAME / "resource" / p.name).read_bytes() for p in self.paths)
+        self.original = original_events(*self.installed)
+        for path, data in zip(self.paths, self.original):
+            path.write_bytes(data)
         self.backup = self.root / "original"
 
     def test_record_offsets_and_installation(self):
         updated = patched_events(*self.original)
+        self.assertEqual(updated, patched_events(*self.installed))
         self.assertEqual(patched_events(*updated), updated)
         before, after = records(*self.original), records(*updated)
         self.assertEqual(len(before), len(after))
         changed = {k for k in range(len(before)) if before[k] != after[k]}
-        if not changed:
-            self.assertFalse(repair(self.game, self.backup))
-            self.assertFalse(self.backup.exists())
-            return
         self.assertEqual(changed, {219, 285, 393, 518, 584, 589, 590, 691, 890, 911})
         for k in changed:
             self.assertEqual(len(after[k]) - len(before[k]), {285: 18, 584: 0, 590: 0}.get(k, 28))
@@ -63,6 +88,28 @@ class DragonEventTests(unittest.TestCase):
         self.assertFalse(repair(self.game, self.backup))
         self.assertEqual(tuple(p.read_bytes() for p in self.paths), updated)
         self.assertEqual(tuple((self.backup / p.name).read_bytes() for p in self.paths), self.original)
+        self.assertFalse(repair(self.game, self.root / "unused"))
+        self.assertFalse((self.root / "unused").exists())
+
+    def test_shaolin_and_event_repairs_in_either_order(self):
+        index, group = self.original
+        raw = bytearray(group)
+        for k, pc in ((702, 35), (885, 271)):
+            start, = struct.unpack_from("<I", index, 4 * (k - 1))
+            item = start + 2 * (pc + 6)
+            self.assertIn(struct.unpack_from("<h", raw, item)[0], (0, -2))
+            struct.pack_into("<h", raw, item, 0)
+        raw = bytes(raw)
+        shaolin = patched_scripts(index, raw)
+        self.assertNotEqual(shaolin, raw)
+        first = patched_events(index, shaolin)
+        shifted, events = patched_events(index, raw)
+        self.assertNotEqual(shifted, index)
+        both = patched_scripts(shifted, events)
+        self.assertNotEqual(both, events)
+        self.assertEqual(first, (shifted, both))
+        self.assertEqual(patched_scripts(*first), both)
+        self.assertEqual(patched_events(*first), first)
 
     def test_reject_unknown_maps_scripts_and_offsets(self):
         idx, grp = self.original
@@ -84,8 +131,7 @@ class DragonEventTests(unittest.TestCase):
         self.assertEqual(tuple(p.read_bytes() for p in self.paths), self.original)
 
     def test_index_failure_restores_group(self):
-        if not repair(self.game):
-            self.skipTest("Already corrected data")
+        self.assertTrue(repair(self.game))
         replace = Path.replace
 
         def fail_index(path, dest):

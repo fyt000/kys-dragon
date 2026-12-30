@@ -107,29 +107,36 @@ void formations(Game& game, const Scratch& temp, CampaignData& data)
     std::cout << battles.size() << " formations checked, two duplicate starts and eight blocked starts separated\n";
 }
 
+enum class BattleResult { Win = 1, Loss = 2 };
+
 // Replay actual combat. Check occupancy after movement, reordering and deaths,
-// including enemy turns between decisions.
-void fight(Game& game, int number, int mask)
+// including enemy turns between decisions. A zero mask denotes a fixed roster.
+void fight(Game& game, int number, int mask, BattleResult expected = BattleResult::Win)
 {
     const auto roster = game.battleRoster();
-    check(roster && game.state().battle.currentBattle == number, "expected battle " + std::to_string(number));
-    auto result = game.beginAction(AnswerBattleRoster{roster->id, mask});
-    check(result.accepted, result.reason);
     const auto& b = game.state().battle;
+    check(b.battleOperation && b.currentBattle == number && roster.has_value() == (mask != 0),
+          "expected battle " + std::to_string(number));
+    if (roster)
+    {
+        const auto result = game.beginAction(AnswerBattleRoster{roster->id, mask});
+        check(result.accepted, result.reason);
+    }
     for (int n = 0; n < 100000; ++n)
     {
         const auto tick = game.advanceAutomatic({1});
         if (b.battleControl && b.battleControl->stage != BattleControlStage::Cycle) checkPositions(b);
         if (!b.battleOperation)
         {
-            check(b.battleResult == 1, "lost battle " + std::to_string(number));
+            check(b.battleResult == int(expected),
+                  std::format("battle {} returned {}, expected {}", number, b.battleResult, int(expected)));
             complete(game, {});
             return;
         }
         if (tick.state == WorkState::NeedsInput)
         {
             const auto choice = std::get<BattleCommandDecision>(game.pendingDecision());
-            result = game.beginAction(SubmitBattleAction{choice.id, {BattleAction::AiTurn}});
+            const auto result = game.beginAction(SubmitBattleAction{choice.id, {BattleAction::AiTurn}});
             check(result.accepted, result.reason);
         }
     }
@@ -557,31 +564,45 @@ void sword(Game& game, const Scratch& temp, CampaignData& data)
     fight(game, 157, 1);
 }
 
-void tiantai(Game& game, const Scratch& temp, CampaignData& data)
+// On either route, carry the actual head from Cheng Kun to Zhiguang before
+// visiting the intended recipient. K584 used to install the abbot's K303 here.
+void tiantai(Game& game)
 {
-    data.scenes[100].EnCondition = 0;
-    data.roles[0].Ethics = 75;
-    auto item = std::ranges::find_if(data.inventory, [](auto& i) { return i.Number == -1; });
-    check(item != data.inventory.end(), "fixture inventory space");
-    *item = {219, 1};
-    data.sceneEvents[28][12][3] = 303; // The real Shaolin hand-in is pending.
-    temp.loadWorld(game, data);
+    const auto& events = game.state().campaign.sceneEvents;
+    const int abbotItem = events[28][12][3];
+    const int xieItem = events[11][109][3];
     enter(game, 100);
     interact(game, 3);
     interact(game, 3);
     const auto& campaign = game.view().campaign;
     check(campaign.itemQuantity(160) == 1, "Zhiguang gives Mercy Blade once");
     complete(game, game.interact(3, 219).outcome);
-    check(campaign.itemQuantity(219) == 1 && campaign.itemQuantity(155) == 0 &&
-          game.state().campaign.sceneEvents[28][12][3] == 303,
-          std::format("Zhiguang accepted the abbot's item, head={}, book={}",
+    check(campaign.itemQuantity(219) == 1 && campaign.itemQuantity(155) == 0 && events[100][3][3] == 0 &&
+          events[28][12][3] == abbotItem && events[11][109][3] == xieItem,
+          std::format("Zhiguang interfered with the hand-in, head={}, book={}",
                       campaign.itemQuantity(219), campaign.itemQuantity(155)));
+    exitScene(game);
+}
+
+void offerSilver(Game& game, int slot, int handIn)
+{
+    const auto& campaign = game.view().campaign;
+    const int money = game.view().content.moneyId;
+    const int silver = campaign.itemQuantity(money);
+    const int heads = campaign.itemQuantity(219);
+    const auto& event = game.state().campaign.sceneEvents[game.state().exploration.currentScene][slot];
+    const auto offer = game.interact(slot, money);
+    complete(game, offer.outcome);
+    check(offer.interacted && silver > 0 && campaign.itemQuantity(money) == silver &&
+          campaign.itemQuantity(219) == heads && campaign.itemQuantity(155) == 0 && event[3] == handIn,
+          std::format("K{} changed the quest or inventory when offered silver", handIn));
 }
 
 void xieXun(Game& game, const Scratch& temp, CampaignData& data)
 {
     // K257 opens the entrance. K281 brings Xie Xun to Bright Peak.
-    data.scenes[9].EnCondition = data.scenes[11].EnCondition = 0;
+    data.scenes[9].EnCondition = data.scenes[11].EnCondition = data.scenes[100].EnCondition = 0;
+    data.roles[0].Ethics = 75;
     data.sceneTiles[11][1][47][29] = 0;
     data.teamList[1] = 9;
     data.teamList[2] = 66;
@@ -597,29 +618,137 @@ void xieXun(Game& game, const Scratch& temp, CampaignData& data)
     walkIn(game, 11);
     interact(game, 109);
     check(trigger[3] == 285 && campaign.itemQuantity(219) == 0, "K282 must request the head");
-    const int money = game.view().content.moneyId;
-    const int silver = campaign.itemQuantity(money);
-    check(silver > 0, "need silver for the wrong-item test");
-    auto offerSilver = [&] {
-        const auto offer = game.interact(109, money);
-        complete(game, offer.outcome);
-        check(offer.interacted && trigger[3] == 285 && campaign.itemQuantity(155) == 0 &&
-              campaign.itemQuantity(money) == silver, "Xie Xun gave the book for silver");
-    };
-    offerSilver();
+    check(!game.interact(109, 219).outcome.accepted, "Xie Xun accepted an unowned head");
+    offerSilver(game, 109, 285);
     exitScene(game);
     walkIn(game, 9);
     complete(game, game.navigate(24, 28).outcome);
     fight(game, 13, 7);
     check(campaign.itemQuantity(219) == 1, "K284 must give the head");
     exitScene(game);
+    tiantai(game);
     walkIn(game, 11);
-    offerSilver();
+    offerSilver(game, 109, 285);
     complete(game, game.interact(109, 219).outcome);
     check(trigger[2] == 287 && trigger[3] == 0 && campaign.itemQuantity(219) == 0 &&
           campaign.itemQuantity(155) == 1, "K285 must exchange exactly one head for the book");
     interact(game, 109);
-    check(campaign.itemQuantity(155) == 1, "the hand-in must be one time");
+    check(!game.interact(109, 219).outcome.accepted && campaign.itemQuantity(155) == 1,
+          "the hand-in must be one time");
+}
+
+enum class HandIn { BeforeTalk, DuringRescue, AfterRescue };
+
+void shaolinHead(Game& game, const Scratch& temp, CampaignData& data, HandIn order)
+{
+    // Start with K300's invitation and K883's inn encounter. Earn the head
+    // and both of the abbot's actions through the live scripts.
+    data.sceneEvents[28][36][5] = 2286;
+    data.sceneEvents[1][15][4] = 884;
+    data.teamList[1] = 38;
+    data.teamList[2] = 35;
+    strengthen(data.roles[38]);
+    strengthen(data.roles[35]);
+    auto& hero = data.roles[0];
+    hero.Level = 30;
+    hero.Attack = 100;
+    hero.Ethics = 80;
+    // Only the battle outcomes matter here. W80 and W218 reuse monks
+    // whose health is restored between encounters.
+    for (int battle : {80, 13, 218, 197, 198, 199, 200, 81})
+        for (int enemy : game.view().content.battles[battle].Enemy)
+            if (enemy >= 0) data.roles[enemy].CurrentHP = data.roles[enemy].MaxHP = 1;
+    if (order == HandIn::BeforeTalk)
+        hero.CurrentHP = hero.Speed = 1; // Send the hero alone to lose W80.
+    if (order == HandIn::DuringRescue)
+    {
+        data.teamList[3] = 49;
+        data.sceneEvents[28][38][5] = data.sceneEvents[28][37][5] = 2286;
+    }
+    temp.loadWorld(game, data);
+    const auto& campaign = game.view().campaign;
+    const auto& events = game.state().campaign.sceneEvents;
+    const auto& abbot = events[28][12];
+    auto approach = [&] { complete(game, game.debug({.scene=28, .x=28, .y=15}).outcome); };
+    auto gate = [&] {
+        complete(game, game.debug({.scene=28, .x=19, .y=55}).outcome);
+        complete(game, game.navigate(19, 54).outcome); // K304 re-arms K301.
+        complete(game, game.navigate(19, 53).outcome);
+    };
+    auto inn = [&] {
+        const int pending = abbot[3];
+        complete(game, game.debug({.scene=1}).outcome);
+        complete(game, game.navigate(26, 22).outcome);
+        check(abbot[2] == 885 && events[1][15][4] == 0, "K884 must enable the rescue");
+        check(abbot[3] == pending, "K884 changed the hand-in");
+    };
+    approach();
+    complete(game, game.interact(12, 234).outcome);
+    check(abbot[2] == 702 && abbot[3] == 0, "K701 must enable the blade lesson");
+    if (order == HandIn::DuringRescue)
+    {
+        inn();
+        gate();
+        check(!campaign.isPartyMember(49) && events[28][36][5] == 2286 && abbot[3] == 0,
+              "Xuzhu should leave before the other two Shaolin stories");
+    }
+    const int pendingTalk = abbot[2];
+    gate();
+    if (order == HandIn::BeforeTalk) fight(game, 80, 1, BattleResult::Loss);
+    else fight(game, 80, 7);
+    check(events[9][0][4] == 302 && abbot[3] == 303 && events[28][36][5] == 0,
+          "K301 must activate both Cheng Kun and the abbot");
+    check(abbot[2] == pendingTalk, "K301 changed the abbot's dialogue");
+    approach();
+    check(!game.interact(12, 219).outcome.accepted, "abbot accepted an unowned head");
+    offerSilver(game, 12, 303);
+    auto deliver = [&] {
+        complete(game, game.debug({.scene=9}).outcome);
+        complete(game, game.navigate(24, 28).outcome);
+        fight(game, 13, campaign.isPartyMember(35) ? 7 : 3);
+        check(events[9][0][4] == 0 && campaign.itemQuantity(219) == 1, "K302 must grant one head");
+        check(game.saveSlot(temp.dir, 2).accepted, "save after defeating Cheng Kun");
+        complete(game, game.loadSlot(temp.dir, 2));
+        exitScene(game);
+        tiantai(game);
+        if (order == HandIn::DuringRescue)
+        {
+            gate();
+            for (int battle : {197, 198, 199, 200}) fight(game, battle, 0); // Fixed rosters.
+            fight(game, 81, 7);
+            check(campaign.itemQuantity(147) == 1 && abbot[2] == 885 && abbot[3] == 303,
+                  "Tianlong finale displaced the rescue or the hand-in");
+        }
+        approach();
+        offerSilver(game, 12, 303);
+        const int talk = abbot[2];
+        complete(game, game.interact(12, 219).outcome);
+        check(abbot[2] == talk && abbot[3] == 0 && campaign.itemQuantity(219) == 0 &&
+              campaign.itemQuantity(155) == 1, "K303 must exchange the head without changing dialogue");
+    };
+    if (order == HandIn::BeforeTalk) deliver();
+    if (order != HandIn::DuringRescue)
+    {
+        interact(game, 12);
+        check(campaign.itemQuantity(137) == 1 && abbot[2] == 886 &&
+              abbot[3] == (order == HandIn::BeforeTalk ? 0 : 303), "K702 changed the hand-in");
+        inn();
+    }
+    if (order == HandIn::DuringRescue) deliver();
+    approach();
+    interact(game, 12);
+    fight(game, 218, 7);
+    check(events[93][26][4] == 887 && abbot[2] == 886 &&
+          abbot[3] == (order == HandIn::AfterRescue ? 303 : 0), "K885 changed the hand-in");
+    complete(game, game.debug({.scene=93, .x=30, .y=15}).outcome);
+    complete(game, game.navigate(30, 14).outcome);
+    check(campaign.itemQuantity(114) == 1, "K887 must finish the rescue");
+    if (order == HandIn::AfterRescue) deliver();
+    gate();
+    approach();
+    interact(game, 12);
+    check(abbot[3] == 0 && events[9][0][4] == 0 && !game.interact(12, 219).outcome.accepted &&
+          campaign.itemQuantity(219) == 0 && campaign.itemQuantity(155) == 1, "Shaolin hand-in reopened");
 }
 
 void spiders(Game& game, const Scratch& temp, CampaignData& data)
@@ -689,8 +818,10 @@ try
     run("rescue", [&](auto& data) { rescue(game, temp, data); });
     run("temple", [&](auto& data) { temple(game, temp, data); });
     run("sword", [&](auto& data) { sword(game, temp, data); });
-    run("Tiantai", [&](auto& data) { tiantai(game, temp, data); });
     run("Xie Xun", [&](auto& data) { xieXun(game, temp, data); });
+    run("Shaolin before talk", [&](auto& data) { shaolinHead(game, temp, data, HandIn::BeforeTalk); });
+    run("Shaolin during rescue", [&](auto& data) { shaolinHead(game, temp, data, HandIn::DuringRescue); });
+    run("Shaolin after rescue", [&](auto& data) { shaolinHead(game, temp, data, HandIn::AfterRescue); });
     run("spiders", [&](auto& data) { spiders(game, temp, data); });
     return failures ? 1 : 0;
 }

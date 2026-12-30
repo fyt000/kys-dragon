@@ -203,6 +203,12 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN)
         add_test(NAME dragon_events COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/../tests/test_dragon_events.py" "$<TARGET_FILE:kys_event_tests>")
         set_tests_properties(dragon_events PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+        foreach(suite IN ITEMS dragon_events fix_shaolin)
+            add_test(NAME ${suite}_tools COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover
+                -s "${CMAKE_CURRENT_SOURCE_DIR}/../tests" -p "test_${suite}.py")
+            set_tests_properties(${suite}_tools PROPERTIES
+                ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/.." TIMEOUT 30)
+        endforeach()
     endif()
 endif()
 if(BUILD_TESTING AND KYS_BUILD_GUI AND NOT EMSCRIPTEN)

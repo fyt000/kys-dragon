@@ -3,7 +3,8 @@
 A C++23 implementation of the Dragon RPG, derived from the C++ port in
 [kys-pascal](https://github.com/fyt000/kys-pascal). The `dragon-reference` tag
 retains the original checkout at `fcbca3e`. The engine targets Dragon DOS 1.2
-with [documented fixes and growth settings](docs/苍龙逐日.md). Event bytecode,
+with [documented fixes and growth settings](docs/苍龙逐日.md). See the
+[player changelog](docs/更新日志.md#玩家更新日志) for game data corrections. Event bytecode,
 map layers, item and role records, and packed player saves keep their legacy
 semantics. See [engine ownership](docs/cpp-ownership-and-style.md) and
 [UI coroutines](docs/cpp-ui-coroutines.md).

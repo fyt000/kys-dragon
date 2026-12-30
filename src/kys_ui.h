@@ -39,7 +39,7 @@ public:
         std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
     UiTask<void> nextFrame();
     void setFrameHandler(std::function<void()> handler) { frameHandler = std::move(handler); }
-    void setRefreshRate(int hz);
+    void setRefreshRate(int hz); // Zero lets SDL pace frames, one per iteration.
     void start(UiTask<void> task);
     bool iterate();
     void enqueueEvent(const SDL_Event& event);

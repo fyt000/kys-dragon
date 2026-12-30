@@ -141,7 +141,7 @@ void UiLoop::dispatch(SDL_Event event)
 
 void UiLoop::setRefreshRate(int hz)
 {
-    refreshRate = std::clamp(hz, 60, 240);
+    refreshRate = hz == 0 ? 0 : std::clamp(hz, 60, 240);
 }
 
 void UiLoop::poll()
@@ -154,16 +154,20 @@ bool UiLoop::iterate()
     try
     {
         const auto now = std::chrono::steady_clock::now();
+        const bool frameDue = refreshRate == 0 || now >= frameTime;
         // Only waiters from an earlier SDL iteration can receive this frame.
-        auto ready = now >= frameTime ? std::exchange(frames, {}) : decltype(frames){};
+        auto ready = frameDue ? std::exchange(frames, {}) : decltype(frames){};
         poll();
-        if (running && now >= frameTime)
+        if (running && frameDue)
         {
-            // Count from the previous deadline. A slightly late callback
-            // must not discard the next refresh. After a stall, allow at
-            // most one shortened interval before resuming the display clock.
-            const auto period = std::chrono::nanoseconds(1'000'000'000 / refreshRate);
-            frameTime = std::max(frameTime + period, now + period / 4);
+            if (refreshRate)
+            {
+                // Count from the previous deadline. A slightly late callback
+                // must not discard the next refresh. After a stall, allow at
+                // most one shortened interval before resuming the display clock.
+                const auto period = std::chrono::nanoseconds(1'000'000'000 / refreshRate);
+                frameTime = std::max(frameTime + period, now + period / 4);
+            }
             if (frameHandler) frameHandler();
             for (auto& entry : ready) if (auto wait = entry.lock()) wait->wake.cancel();
             poll();

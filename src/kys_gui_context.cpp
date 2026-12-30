@@ -80,6 +80,9 @@ void GuiSession::initialize(bool phoneMode)
     // File opens still use the runtime's own Asyncify hook.
     SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "0");
     SDL_SetHint(SDL_HINT_EMSCRIPTEN_ASYNCIFY, "0");
+    // SDL already calls us once per requestAnimationFrame. A second clock
+    // would drop callbacks on fast displays and on slightly early refreshes.
+    input.tasks().setRefreshRate(0);
 #else
     SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "60");
 #endif

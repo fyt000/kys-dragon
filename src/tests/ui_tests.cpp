@@ -205,6 +205,28 @@ UiTask<void> frameFlow(UiLoop& ui, int& frames)
     check(frames > waiting && event, "session frames continue while a modal waits for input");
     co_await ui.nextFrame();
 }
+void sdlPacedFrames()
+{
+    UiLoop ui;
+    ui.setRefreshRate(0);
+    int frames = 0, resumed = 0;
+    ui.setFrameHandler([&] { ++frames; });
+    auto flow = [&]() -> UiTask<void> {
+        for (int i = 0; i < 4; ++i)
+        {
+            co_await ui.nextFrame();
+            ++resumed;
+        }
+    };
+    ui.start(flow());
+    // Back-to-back callbacks must neither wait for a 60 Hz deadline nor
+    // resume a waiter registered during the same callback.
+    for (int i = 0; i <= 4; ++i)
+    {
+        check(ui.iterate() == (i < 4), "SDL-paced loop completes on the last requested frame");
+        check(frames == i + 1 && resumed == i, "one frame per SDL callback, including fast refreshes");
+    }
+}
 UiTask<void> ignoreAnimationInput(UiLoop& ui)
 {
     key(SDLK_SPACE);
@@ -1171,6 +1193,7 @@ int main(int argc, char** argv)
         }
         menuInput();
         frameOwnership();
+        sdlPacedFrames();
         inputLifecycle();
         repeatedClose();
         {

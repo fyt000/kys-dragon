@@ -23,9 +23,11 @@ private:
     bool sampled = false;
     std::array<Layer, 4> blur;
     std::array<Layer, static_cast<size_t>(ui::Panel::Count)> skins;
-    // Four exposed edges give at most 16 variants of each field tile.
-    std::array<Layer, 16> reach, effect, trace;
-    Layer& skin(ui::PanelDraw draw);
+    // At fractional scales a tile can round up or down on each axis.
+    using BattleSkin = std::array<Layer, 4>;
+    BattleSkin aim, hit, skillMark;
+    std::array<BattleSkin, 16> reach, effect, trace;
+    Layer& skin(ui::PanelDraw draw, SDL_Rect dst);
     bool sample(SDL_Renderer* renderer, SDL_Rect frame);
     void sample(SDL_Surface* target, SDL_Rect frame);
 };

@@ -16,6 +16,46 @@ bool glass(Panel style) { return style == Panel::Window || style == Panel::Capti
 
 Uint32 rgba(Uint32 rgb, int a) { return rgb | (Uint32(std::clamp(a, 0, 255)) << 24); }
 
+float falloff(float distance, float radius)
+{
+    const float t = std::max(0.f, 1.f - distance / radius);
+    return t * t;
+}
+
+// The rim follows the ground plane. The four points sit just beyond it,
+// leaving a clear centre even when the fighter covers the back arc.
+Uint32 aimInk(float x, float y)
+{
+    const float a = std::abs(x), b = std::abs(2 * y);
+    const float r = std::sqrt(a * a + b * b);
+    const float d = std::abs(r - 15.f);
+    const float tip = std::abs(std::max(a, b) - 18.f) + std::min(a, b) * (a > b ? 1.15f : 1.65f);
+    if (tip < 3.3f) return tip < 1.35f ? 0xfffffae2 : 0xffffce77;
+    if (tip < 4.f) return rgba(0x542919, 161);
+    const float front = std::clamp(.5f + y / 15.f, 0.f, 1.f);
+    const float width = .72f + .48f * front;
+    if (d < width)
+        return rgba(0xff0000 | (int(192 + 55 * front) << 8) | int(95 + 104 * front), 250);
+    if (d < width + .7f) return rgba(0x512619, 137);
+    const float halo = falloff(d, 6.f);
+    return rgba(0xffa029, int(144 * halo + (r < 15 ? 14 : 0)));
+}
+
+Uint32 diamondInk(Panel style, float x, float y)
+{
+    const float d = std::abs(x) + std::abs(y);
+    if (style == Panel::SkillMark)
+    {
+        if (d < .31f) return 0xfffff6d5;
+        if (d < .63f) return y < 0 ? 0xffffdd95 : 0xffeba04e;
+        return rgba(0xffad39, int(132 * falloff(x * x + y * y, 1.f)));
+    }
+    if (d > 1.f) return 0;
+    if (d > .84f) return rgba(0x391d1d, 190);
+    if (d > .62f) return y < 0 ? 0xffffedc3 : 0xffffbc65;
+    return y < std::abs(x) * .5f - .28f ? 0xffff7954 : 0xffd54e32;
+}
+
 // A narrow sword stroke down a line of affected tiles. At the end of
 // each arm the wash tapers into a small pointed nib on the last tile.
 Uint32 swordTrace(float along, float across, float coverage)
@@ -23,13 +63,12 @@ Uint32 swordTrace(float along, float across, float coverage)
     const float taper = std::clamp(1.f - along, 0.f, 1.f);
     const float d = std::abs(across);
     if (d > 18 * taper) return 0;
-    const float brush = std::max(0.f, 1.f - d / 17);
     const float tip = std::max(0.f, 1.f - std::abs(along - .13f) * 2.f);
     const float stroke = 1.2f * taper + 4.f * tip;
     const float a = coverage * std::min(1.f, taper * 4);
-    if (d < stroke) return rgba(0xffdf98, int(a * (204 + tip * 50)));
-    if (d < stroke + 1.35f) return rgba(0x633124, int(a * 149));
-    return rgba(0xf17c42, int(a * (24 + 120 * brush * brush)));
+    if (d < stroke) return rgba(0xffefb2, int(a * (221 + tip * 33)));
+    if (d < stroke + 1.2f) return rgba(0x713622, int(a * 130));
+    return rgba(0xff8f32, int(a * 156 * falloff(d, 18)));
 }
 
 // The two axes of a ground diamond project to (-18,9) and (18,9).
@@ -37,8 +76,6 @@ Uint32 swordTrace(float along, float across, float coverage)
 // round to different device pixel widths at a fractional display scale.
 Uint32 fieldInk(ui::PanelDraw draw, float x, float y)
 {
-    x -= 18;
-    y -= 9;
     const float u = x + 2 * y, v = x - 2 * y;
     const float du = 18 - std::abs(u), dv = 18 - std::abs(v);
     if (du < -2 || dv < -2) return 0;
@@ -57,18 +94,58 @@ Uint32 fieldInk(ui::PanelDraw draw, float x, float y)
             return swordTrace(mask & ui::NW ? -u / 18.f : mask & ui::SE ? u / 18.f : -1, v, coverage);
         return swordTrace(mask & ui::SW ? -v / 18.f : mask & ui::NE ? v / 18.f : -1, u, coverage);
     }
-    const float feather = std::max(0.f, 1.f - edge / 6.f);
-    if (edge < .45f) return rgba(ui::coal, int(155 * coverage));
-    if (edge < 1.15f) return rgba(attack ? 0xffc184 : 0xe1d7b8, int((attack ? 202 : 170) * coverage));
+    if (edge < .38f) return rgba(ui::coal, int(108 * coverage));
+    if (edge < 1.18f) return rgba(attack ? 0xffca82 : 0xf6e7c8, int((attack ? 215 : 156) * coverage));
     if (!attack)
     {
-        // Quiet step marks retain tile precision without a checkerboard.
-        float point = std::abs(x) + 1.55f * std::abs(y);
-        if (point < 1.75f) return rgba(ui::ivory, 184);
-        if (point < 2.55f) return rgba(ui::coal, 114);
+        const float point = x * x + 1.5f * y * y;
+        if (point < 1.2f) return rgba(ui::ivory, 151);
+        if (point < 5.f) return rgba(ui::coal, int(95 * falloff(point - 1.2f, 5.f)));
     }
-    return attack ? rgba(0xeb8050, int((42 + 94 * feather * feather) * coverage))
-                  : rgba(0xc3c4d9, int((32 + 80 * feather * feather) * coverage));
+    const float feather = falloff(edge, 6.f);
+    return attack ? rgba(0xff8346, int((42 + 104 * feather) * coverage))
+                  : rgba(0xc3d6ed, int((26 + 66 * feather) * coverage));
+}
+
+// Bilinear filtering alone can miss entire strokes when a small marker is
+// shrunk. Integrate coverage at the destination size once per cached skin,
+// weighting colour by alpha before converting back to SDL's straight alpha.
+Uint32 battlePixel(ui::PanelDraw draw, int x, int y, int w, int h)
+{
+    const bool field = draw.style == Panel::Reach || draw.style == Panel::Effect || draw.style == Panel::Trace;
+    if (field)
+    {
+        // Bound the whole pixel in the same projected coordinates as fieldInk.
+        // Empty corners need no samples. Inside the rim, only the centre dot
+        // and the sword stroke need more than a single sample of the wash.
+        const float px = (x + .5f) * 36 / w - 18, py = (y + .5f) * 18 / h - 9;
+        const float distance = std::abs(px) + 2 * std::abs(py);
+        const float halfPixel = 18.f / w + 18.f / h;
+        if (distance - halfPixel >= 20) return 0;
+        if (draw.style != Panel::Trace && distance + halfPixel < 15 &&
+            (draw.style == Panel::Effect || distance - halfPixel > 5))
+            return fieldInk(draw, px, py);
+    }
+    constexpr int samples = 4;
+    int a = 0, r = 0, g = 0, b = 0;
+    for (int j = 0; j < samples; ++j)
+    {
+        const float v = (y + (j + .5f) / samples) * 2 / h - 1;
+        for (int i = 0; i < samples; ++i)
+        {
+            const float u = (x + (i + .5f) / samples) * 2 / w - 1;
+            const Uint32 color = field ? fieldInk(draw, u * 18, v * 9) :
+                                 draw.style == Panel::Aim ? aimInk(u * 22, v * 11) : diamondInk(draw.style, u, v);
+            const int alpha = color >> 24;
+            a += alpha;
+            r += alpha * ((color >> 16) & 255);
+            g += alpha * ((color >> 8) & 255);
+            b += alpha * (color & 255);
+        }
+    }
+    if (!a) return 0;
+    constexpr int count = samples * samples;
+    return rgba(((r / a) << 16) | ((g / a) << 8) | (b / a), (a + count / 2) / count);
 }
 
 Uint32 ink(Panel style, float x, float y)
@@ -79,31 +156,6 @@ Uint32 ink(Panel style, float x, float y)
 
     if (style == Panel::Advance)
         return std::abs(x - side / 2) <= (side - y) * .5f ? rgba(ui::light, 240) : 0;
-    if (style == Panel::Aim)
-    {
-        // A foreshortened brush ring with four small gold points. Leave the
-        // centre clear enough for both the footing and the ground texture.
-        const float a = 1.f - dx / (side / 2), b = 1.f - dy / (side / 2);
-        const float r = std::hypot(a, b);
-        const float end = std::min(a, b);
-        const float tip = std::abs(std::max(a, b) - .78f) + end * (a > b ? 1.25f : 2.f);
-        if (tip < .17f) return 0xffffdfa0;
-        if (tip < .21f) return rgba(0x38201a, 218);
-        const float weight = (.033f + .023f * a + .012f * t) * std::min(1.f, end * 4);
-        if (end > .12f && std::abs(r - .69f) < weight) return rgba(t < .5f ? 0xffc179 : 0xffecb4, 253);
-        if (end > .11f && std::abs(r - .69f) < weight + .035f) return rgba(0x321d19, 206);
-        if (r > .69f) return 0;
-        return rgba(0xf8a34f, int(25 + 116 * r * r));
-    }
-    if (style == Panel::Hit)
-    {
-        // Vermilion lozenge over an affected opponent, even with HP hidden.
-        const float d = std::abs(x - side / 2) + std::abs(y - side / 2);
-        if (d > side / 2) return 0;
-        if (d > 23) return 0xff391d1d;
-        if (d > 17) return 0xffffd499;
-        return 0xffd54e32;
-    }
     if (style == Panel::Focus)
     {
         // A brush of amber, with a hairline that tapers into the margins.
@@ -174,16 +226,27 @@ Slice layout(SDL_Rect dst, float scale, Panel style)
 SDL_FRect asFloat(SDL_Rect r) { return {float(r.x), float(r.y), float(r.w), float(r.h)}; }
 } // namespace
 
-Acrylic::Layer& Acrylic::skin(ui::PanelDraw draw)
+Acrylic::Layer& Acrylic::skin(ui::PanelDraw draw, SDL_Rect dst)
 {
     const auto style = draw.style;
-    auto* variants = style == Panel::Reach ? &reach : style == Panel::Effect ? &effect :
-                     style == Panel::Trace ? &trace : nullptr;
-    auto& layer = variants ? (*variants)[draw.edges & ui::AllEdges] : skins[static_cast<size_t>(style)];
-    if (!layer.pixels)
+    const auto edges = draw.edges & ui::AllEdges;
+    BattleSkin* battle = nullptr;
+    switch (style)
     {
-        const int w = variants ? 36 * density : pixels;
-        const int h = variants ? 18 * density : pixels;
+    case Panel::Reach: battle = &reach[edges]; break;
+    case Panel::Effect: battle = &effect[edges]; break;
+    case Panel::Trace: battle = &trace[edges]; break;
+    case Panel::Aim: battle = &aim; break;
+    case Panel::Hit: battle = &hit; break;
+    case Panel::SkillMark: battle = &skillMark; break;
+    default: break;
+    }
+    const int w = battle ? dst.w : pixels, h = battle ? dst.h : pixels;
+    // Rounded dimensions differ by at most one pixel along either axis.
+    auto& layer = battle ? (*battle)[(w & 1) + 2 * (h & 1)] : skins[static_cast<size_t>(style)];
+    if (!layer.pixels || layer.pixels->w != w || layer.pixels->h != h)
+    {
+        layer.texture.reset();
         layer.pixels = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
         if (!layer.pixels) return layer;
         for (int y = 0; y < h; ++y)
@@ -191,8 +254,8 @@ Acrylic::Layer& Acrylic::skin(ui::PanelDraw draw)
             auto* row = static_cast<Uint32*>(layer.pixels->pixels) + y * (layer.pixels->pitch / 4);
             for (int x = 0; x < w; ++x)
             {
-                const float px = (x + .5f) / density, py = (y + .5f) / density;
-                row[x] = variants ? fieldInk(draw, px, py) : ink(style, px, py);
+                row[x] = battle ? battlePixel(draw, x, y, w, h) :
+                                  ink(style, (x + .5f) / density, (y + .5f) / density);
             }
         }
         SDL_SetSurfaceBlendMode(layer.pixels, SDL_BLENDMODE_BLEND);
@@ -252,7 +315,7 @@ bool Acrylic::draw(SDL_Renderer* renderer, SDL_Rect frame, SDL_Rect dst, SDL_Rec
             if (!SDL_SetRenderClipRect(renderer, clipped ? &clip : nullptr) || !drawn) return false;
         }
     }
-    auto& layer = skin(draw);
+    auto& layer = skin(draw, dst);
     if (!layer.texture && layer.pixels)
     {
         layer.texture = SDL_CreateTextureFromSurface(renderer, layer.pixels);
@@ -313,7 +376,7 @@ void Acrylic::draw(SDL_Surface* target, SDL_Rect frame, SDL_Rect dst, SDL_Rect c
             SDL_SetSurfaceClipRect(target, &clip);
         }
     }
-    if (auto* image = skin(draw).pixels.get())
+    if (auto* image = skin(draw, dst).pixels.get())
     {
         const auto slice = layout(dst, float(target->h) / frame.h, style);
         const int b = slice.border;

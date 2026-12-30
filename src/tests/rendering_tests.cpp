@@ -581,6 +581,7 @@ void acrylicTests()
         p.picture(bust,{245,44,32,32});
         p.panel({14,40,90,40},ui::Panel::Focus);
         p.panel({20,100,60,28},ui::Panel::Caption);
+        p.panel({84,104,12,14},ui::Panel::SkillMark);
         p.panel({98,104,36,18},ui::Panel::Aim);
         p.panel({8,132,36,18},ui::Panel::Reach,ui::NW|ui::NE|ui::SW);
         p.panel({26,141,36,18},ui::Panel::Reach,ui::NE|ui::SE|ui::SW);
@@ -612,6 +613,10 @@ void acrylicTests()
                 check(pixel(image,232,226)!=0xff802010 && pixel(image,198,209)==0xff802010,
                         "Battle reticle has transparent corners");
                 const auto green = [&](int x,int y) { return (pixel(image,x,y)>>8)&255; };
+                check(green(180,222)>210 && green(180,213)>32 && pixel(image,168,208)==0xff802010,
+                      "The skill marker has a bright core, translucent halo and clear corners");
+                check(green(232,226)<55 && green(232,241)>180,
+                      "Keep the ground visible inside the bright targeting ring");
                 check(green(52,282)>125 && green(34,274)>95 && green(70,288)<80,
                       "Show the step and the outside edge, leave the shared edge clear");
                 check(green(70,291)>34 && green(70,291)<80,"Join adjacent cells without a gap or a double border");
@@ -620,6 +625,10 @@ void acrylicTests()
                       "Field tiles stay inside their projected footprint");
                 check((pixel(image,290,285)&0xffffff)==0xd54e32 && pixel(image,281,275)==0xff802010,
                       "Mark affected fighters without filling the marker corners");
+                const auto red = [&](int x,int y) { return (pixel(image,x,y)>>16)&255; };
+                check(red(289,275)<red(289,274) && red(289,274)<red(288,274) &&
+                      red(289,274)==red(290,274),
+                      "The enemy diamond tip partially covers both pixels on its centreline");
                 check(green(500,97)>40 && green(500,97)<140 && green(500,97)>green(480,158),
                       "Transparent portrait details reveal softly lit, smoked glass");
                 check((pixel(image,520,120)&0xffffff)==0x994020,"Keep the selected portrait region sharp");
@@ -627,8 +636,7 @@ void acrylicTests()
                 if (revision==1)
                 {
                     check((pixel(image,410,170)&255)>50,"Second panel must sample the original blue map");
-                    const auto red = [&](int x) { return (pixel(image,x,220)>>16)&255; };
-                    check(red(410)<red(444) && red(444)<red(455),"Glass must diffuse the edge of a bright stripe");
+                    check(red(410,220)<red(444,220) && red(444,220)<red(455,220),"Glass must diffuse the edge of a bright stripe");
                 }
             }
             for (int shift : {0,8,16})

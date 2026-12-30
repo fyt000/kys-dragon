@@ -29,7 +29,7 @@ inline constexpr Uint32 energy(int type) { return type == 0 ? yin : type == 1 ? 
 inline constexpr Uint32 change(int delta) { return delta > 0 ? recovery : delta < 0 ? wounded : ivory; }
 
 enum class Align { Left, Center, Right };
-enum class Panel { Window, Caption, Portrait, Focus, Cursor, Advance, Aim, Hit, Reach, Effect, Trace, Count };
+enum class Panel { Window, Caption, Portrait, Focus, Cursor, Advance, Aim, Hit, Reach, Effect, Trace, SkillMark, Count };
 
 // Isometric edges in screen space. Two neighbouring battle cells share
 // their wash, with an ink line only along the outside of the entire area.

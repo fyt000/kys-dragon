@@ -2230,8 +2230,12 @@ UiTask<int> GuiMenus::selectMagic(int rnum)
         {
             const auto& move = view.state.campaign.magics[role.Magic[slots[i]]];
             const auto row = layout.row(i);
-            if (i == menu) render.panel(row, ui::Panel::Focus);
-            render.label(cp950toutf8(move.Name, sizeof(move.Name)), {row.x + 10, row.y, 132, row.h},
+            if (i == menu)
+            {
+                render.panel(row, ui::Panel::Focus);
+                render.panel({row.x + 2, row.y + 8, 12, 14}, ui::Panel::SkillMark);
+            }
+            render.label(cp950toutf8(move.Name, sizeof(move.Name)), {row.x + 17, row.y, 125, row.h},
                          i == menu ? ui::light : ui::technique, 19);
             render.label(std::to_string(role.MagLevel[slots[i]] / 100 + 1), {row.x + 142, row.y, 24, row.h},
                          ui::bronze, 19, ui::Align::Right);

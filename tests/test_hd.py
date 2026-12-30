@@ -25,6 +25,7 @@ from tools.hd.overworld import landmark
 from tools.hd.pack import Pack, Writer
 from tools.hd.palette import INDICES, histogram, report
 from tools.hd.surfaces import coordinates, slab_mask
+from tools.hd.travelers import scene_walk
 from tools.hd.verify_world import ground_coverage, potential_offsets, touching
 from tools.hd.world_atlas import candidates, neighborhood
 from tools.hd.world_map import SIDE, World, depth_offset, placements, sort_buildings
@@ -112,6 +113,24 @@ class ArtTests(unittest.TestCase):
                 np.testing.assert_array_equal(mask, (alpha >= 155) * 255)
                 self.assertTrue(alpha[144:].any())
                 self.assertFalse(mask[144:].any())
+
+    def test_scene_walk_preserves_head_and_foot_line(self):
+        # The same palette index marks the hair and the ground shadow.
+        data = Source()
+        hair = bytes([4, 1, 2, 114, 114])
+        body = bytes([6, 0, 4, 73, 73, 73, 73])
+        data.record = HEADER.pack(4, 12, 3, 13) + hair * 2 + body * 8 + hair * 2
+        # A wide stride extends to the right of the painted head.
+        art = Image.new("RGBA", (24, 40))
+        art.paste("red", (4, 0, 12, 8))
+        art.paste("brown", (0, 8, 24, 40))
+        sprite = scene_walk(data, 2501, art)
+        alpha = np.asarray(sprite.image)[:, :, 3]
+        ys, xs = np.nonzero(alpha > 180)
+        self.assertEqual(sprite.scale, 4)
+        self.assertEqual((xs.max() + 1 - xs.min(), ys.max() + 1 - ys.min()), (24, 40))
+        self.assertEqual(ys.max() + 1 - sprite.y * 4, -8)
+        self.assertEqual(np.median(xs[ys < 8]) + .5, sprite.x * 4)
 
     def test_lacquer_columns_ignore_wall_returns(self):
         painter = Elevations.__new__(Elevations)

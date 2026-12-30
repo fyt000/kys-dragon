@@ -1,31 +1,10 @@
 """Recipes for 小村, the opening script and the road to 青城派."""
 from __future__ import annotations
 
-from io import BytesIO
-from zipfile import ZipFile
-
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 from .assemble import DETAILS, FURNITURE, split_grid, pieces, split_assembly
 from .biome import add_scene, contact, fit, registered
-
-
-def index_text(archive):
-    return {int(key): tuple(map(int, values.split(","))) for key, values in
-            (line.split(":") for line in archive.read("index.txt").decode("utf-8-sig").splitlines() if ":" in line)}
-
-
-def walking(data, out, kits):
-    with ZipFile(kits.root / "chess-walk.zip") as walks:
-        anchors = index_text(walks)
-        if "sprites@2x" not in walks.namelist() or len(anchors) != 28:
-            raise ValueError("Expected four 7-frame walking strips at 2x")
-        for frame, (x, y) in anchors.items():
-            im = Image.open(BytesIO(walks.read(f"{frame}.webp"))).convert("RGBA")
-            sp = contact(registered(im, x*2, y*2+7), width=.86, intensity=122, depth=.36, lift=3)
-            sid = data.walk_start + frame
-            if data.sprite("scene", sid):
-                out.add("scene", sid, sp, folder="walk", lossless=False)
 
 
 def candle(table, frame):

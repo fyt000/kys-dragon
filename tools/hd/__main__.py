@@ -142,7 +142,7 @@ def bake(data, opts):
     from .world_surface import bake_world_surface
     from .surfaces import bake_ground
     from .terrain import bake_terrain
-    from .village import village, walking
+    from .village import village
     from tempfile import TemporaryDirectory
 
     target = opts.destination
@@ -155,7 +155,6 @@ def bake(data, opts):
         bake_collections(data,out,opts.masters)
         bamboo(data,out,opts.masters)
         village(data,out,opts.masters,kits)
-        walking(data,out,kits)
         bake_overworld(data,out,opts.masters)
         bake_world_surface(data,out,opts.masters)
         bake_travelers(data,out,opts.masters)

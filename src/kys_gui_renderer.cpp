@@ -1296,7 +1296,9 @@ void GuiRenderer::headPicture(int num, int px, int py, std::string_view variant,
     // file belongs to R111, whose physical fight archive is actually H140.
     if (num == 111 && gui->packedInnkeeper && view.content.dialoguePortraits && packed())
         return draw({});
-    if (!blitLoose(num) && packed()) draw({});
+    if (blitLoose(num)) return;
+    if (packed()) return draw({});
+    if (usesAssetBundles() && sprite && sprite->hd) artworkIndicator(bounds, ArtworkStatus::Failed);
 }
 
 void GuiRenderer::drawIPic(int num, int px, int py, Uint64* decodeDeadline)
@@ -1337,6 +1339,7 @@ void GuiRenderer::drawIPic(int num, int px, int py, Uint64* decodeDeadline)
         if (status == ArtworkStatus::Loading) return artworkIndicator(bounds, status);
         if (status == ArtworkStatus::Failed)
         {
+            if (!sprite.surface) return artworkIndicator(bounds, status);
             SpriteDraw draw;
             draw.sprite = &sprite;
             draw.x = px;

@@ -6,12 +6,33 @@
 #include <vector>
 #ifdef __EMSCRIPTEN__
 #include "kys_web.h"
+#include <emscripten.h>
 #endif
 
 namespace kysppc
 {
 using AudioHandle = ResourceHandle<MIX_Audio, MIX_DestroyAudio>;
 using MixerHandle = ResourceHandle<MIX_Mixer, MIX_DestroyMixer>;
+
+#ifdef __EMSCRIPTEN__
+extern "C" EMSCRIPTEN_KEEPALIVE void web_audio_focus(MIX_Mixer* mixer, int active)
+{
+    MIX_SetMixerGain(mixer, active ? 1.0f : 0.0f);
+}
+
+// Browser events still run when the game loop is throttled in a background tab.
+EM_JS(void, watchAudioFocus, (MIX_Mixer* mixer), {
+    Module.audioFocusController?.abort();
+    if (!mixer) return;
+    const controller = Module.audioFocusController = new AbortController();
+    const options = {signal: controller.signal};
+    const update = () => _web_audio_focus(mixer, !document.hidden && document.hasFocus());
+    document.addEventListener('visibilitychange', update, options);
+    window.addEventListener('blur', update, options);
+    window.addEventListener('focus', update, options);
+    update();
+});
+#endif
 
 struct AudioPlayer::Impl
 {
@@ -46,6 +67,9 @@ int AudioPlayer::currentMusic() const { return impl_->nowMusic; }
 bool AudioPlayer::available() const { return impl_->mixer.get() != nullptr; }
 void AudioPlayer::reset()
 {
+#ifdef __EMSCRIPTEN__
+    if (impl_->mixer) watchAudioFocus(nullptr);
+#endif
     // The mixer owns its tracks, which borrow audio from the caches.
     impl_->mixer.reset();
     impl_->musicTrack = nullptr;
@@ -144,6 +168,9 @@ void AudioPlayer::initialize(std::string appPath, std::string commonPath)
     spec.channels = 2;
     impl_->mixer = MIX_CreateMixerDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
     if (!impl_->mixer) return;
+#ifdef __EMSCRIPTEN__
+    watchAudioFocus(impl_->mixer);
+#endif
     impl_->musicTrack = MIX_CreateTrack(impl_->mixer);
     for (int i = 0; i < 10; i++)
     {

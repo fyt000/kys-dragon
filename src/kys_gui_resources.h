@@ -86,6 +86,7 @@ public:
     MapScroll map;
     bool scrolling = false;
     size_t travelLayer{};
+    bool waitingForWorld{};
     std::optional<uint64_t> travelStart;
 
     bool packedNinja = false, looseYouJu = false, packedInnkeeper = false;

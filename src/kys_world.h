@@ -34,9 +34,14 @@ public:
     ~MapScroll();
     void reset();
     void setOverlayOpen(bool open);
-    bool drawWorld(const GameContent& content, const SpriteGroup& sprites, HdPack& art,
+    // Only a transition with a held outgoing frame may defer the first draw.
+    // Pending queues nothing. Call again to advance the same terrain job.
+    // As for a resident page, reset the cache when changing environment options.
+    enum class WorldDraw { Fallback, Pending, Ready };
+    WorldDraw drawWorld(const GameContent& content, const SpriteGroup& sprites, HdPack& art,
               const Environment& environment, const EnvironmentOptions& settings,
-              Presenter& presenter, int cx, int cy, int actor, TPosition shift, int width, int height, int scale);
+              Presenter& presenter, int cx, int cy, int actor, TPosition shift, int width, int height, int scale,
+              bool defer=false);
     bool drawScene(HdMapCache& terrain, const SpriteGroup& sprites, HdPack& art,
                    const Environment& environment, const EnvironmentOptions& settings,
                    Presenter& presenter, TPosition origin, const uint8_t* palette,

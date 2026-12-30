@@ -146,6 +146,7 @@ public:
     void presentFrame();
     bool beginMapTransition();
     bool mapTransitionActive() const;
+    bool mapTransitionTimedOut(uint64_t requestedAt) const;
     void endMapTransition();
     void applyRenderScale();
     int screenWidth();

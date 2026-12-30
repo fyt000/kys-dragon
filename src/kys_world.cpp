@@ -370,7 +370,9 @@ struct MapScroll::Impl
     Underlay underlays[2];
     int back{};
     bool relight{},publishedTerrain{},underlayReady{},nextBaked{};
-    Frame front, next, parkedWorld;
+    Frame front, next;
+    std::shared_ptr<const Layout> parkedWorld;
+    uint64_t parkedMotion{};
     WorldWeather worldWeather;
     std::optional<WorldWeather> nextWeather;
     MapKind kind{};
@@ -415,10 +417,12 @@ struct MapScroll::Impl
     {
         const auto mode=source.battle ? MapKind::Battle : source.scene ? MapKind::Scene : MapKind::World;
         const auto revision=source.scene ? source.scene->layoutRevision() : 0;
-        const auto fits=[&](const Frame& frame,int k) {
-            return k==density && frame.view.w==view.w && frame.view.h==view.h;
+        const auto fits=[&](const std::shared_ptr<const Layout>& page,int k) {
+            return page && k==density && page->bounds.w==view.w+2*padX && page->bounds.h==view.h+2*padY;
         };
-        if (mode==kind && layout==revision && fits(front,scale)) return;
+        if (mode==kind && layout==revision &&
+            (fits(front.page,scale) || (!front.page && fits(next.page,scale) && SDL_RectsEqual(&next.view,&view))))
+            return;
         patchCache.valid=false;
         if (next.page)
         {
@@ -429,26 +433,23 @@ struct MapScroll::Impl
             nextBaked=false;
             stageWaits=0;
         }
-        // Save just the last lit world page for the return trip. There is
-        // still only one active raster job and one lookahead decoder.
+        // The dissolve repeats the first frame back. Keep the layout and
+        // particle clock, but never present weather baked before the visit.
         if (kind==MapKind::World && mode!=MapKind::World)
         {
-            parkedWorld=std::move(front);
+            parkedWorld=std::move(front.page);
+            parkedMotion=front.settings.motionTime.value_or(motion);
             parkedScale=scale;
         }
+        if (mode==MapKind::World && (!fits(parkedWorld,parkedScale) || !parkedWorld->contains(view)))
+            parkedWorld.reset();
         front={};
-        if (mode==MapKind::World)
-        {
-            if (fits(parkedWorld,parkedScale)) front=std::move(parkedWorld);
-            parkedWorld={};
-        }
         kind=mode;
         layout=revision;
         scale=density;
         reserve=4;
         walk={};
         submitted=lastDraw=lastMove=0;
-        motion=front.settings.motionTime.value_or(0);
         lastView=view;
         plannedX=plannedY=-1;
         back=0;
@@ -511,6 +512,9 @@ struct MapScroll::Impl
         const auto elapsed=[&] { return SDL_GetTicksNS()-frameStart; };
         // On one thread leave time for the measured actor pass, SDL
         // upload and input. A worker never reads the foreground estimate.
+        // Group enough rows to use four raster bands on the first world
+        // page. Keep the shorter cancellation interval for predictions.
+        const bool loading=!drain && !front.page;
         uint64_t budget=drain ? 0 : 10'000'000-std::clamp<uint64_t>(foreground,2'000'000,7'000'000);
         if (!drain && front.page && front.contains(next.view) && (!lastMove || SDL_GetTicks()>=lastMove+100))
             budget=std::min<uint64_t>(budget,3'000'000);
@@ -545,7 +549,7 @@ struct MapScroll::Impl
             {
                 if (obsolete.load(std::memory_order_relaxed)) return true;
                 if (yield()) return false;
-                const int end=drain ? height : std::min(row+32,height);
+                const int end=drain ? height : std::min(row+(loading ? 96 : 32),height);
                 background.batch.flushRows(float(scale),float(scale),row,end);
                 row=end;
                 background.painted=end;
@@ -597,7 +601,7 @@ struct MapScroll::Impl
             // Check between strips on every job. A reversal can invalidate
             // a terrain shift just as easily as an in-place relight.
             if (obsolete.load(std::memory_order_relaxed)) return true;
-            const int rows=drain ? 256 : 16;
+            const int rows=drain ? 256 : loading ? 32 : 16;
             const SDL_Rect clip{area.x,area.y+row,area.w,std::min(rows,area.h-row)};
             background.light.shadeMap(next.pixels,scale,next.view,page.bounds,next.settings,src,&clip,&next.lightning);
             row+=clip.h;
@@ -609,16 +613,26 @@ struct MapScroll::Impl
     }
 
     bool prepare(const Source& source,const EnvironmentOptions& settings,const Presenter& presenter,
-                 SDL_Rect view, int cx, int cy, bool backgroundJobs)
+                 SDL_Rect view, int cx, int cy, bool backgroundJobs, bool defer=false)
     {
         const auto frameStart=SDL_GetTicksNS(), now=frameStart/1'000'000;
+        const auto render=[this,frameStart](bool drain) { return bake(drain,frameStart); };
+        if (!front.page && next.page)
+        {
+            // The outgoing scene covers the first world bake. A modal or
+            // cancelled dissolve can still demand the finished frame now.
+            if (!pending.advance(!defer,false,render)) return true;
+            setReserve(settings.fixedTime.has_value());
+            publish();
+            lastDraw=now;
+            return true;
+        }
         // A sliced bake spans several draw calls. Only a gap between actual
         // draws (such as a scene visit) should pause waves and particles.
         const auto elapsed=now-lastDraw;
-        if (!front.page) motion=now;
+        if (!front.page) motion=source.world && parkedWorld ? parkedMotion+33 : now;
         else motion+=elapsed>=150 ? 33 : elapsed;
         lastDraw=now;
-        const auto render=[this,frameStart](bool drain) { return bake(drain,frameStart); };
         const int vx=view.x-lastView.x, vy=view.y-lastView.y;
         lastView=view;
         if (vx || vy) lastMove=now;
@@ -783,7 +797,8 @@ struct MapScroll::Impl
             cx=front.page->x;
             cy=front.page->y;
         }
-        next.page=preload || animated || shifted ? collect(source,cx,cy,view.w,view.h,background.light) : front.page;
+        if (source.world && parkedWorld) next.page=std::move(parkedWorld);
+        else next.page=preload || animated || shifted ? collect(source,cx,cy,view.w,view.h,background.light) : front.page;
         if (!next.page) return false;
         // Do not give the unlit raster to a prediction while the path to
         // it still has a hole. A long prediction starts ten steps ahead,
@@ -847,7 +862,7 @@ struct MapScroll::Impl
         underlayReady=false;
         nextBaked=false;
         obsolete.store(false,std::memory_order_relaxed);
-        if (visible && !seek)
+        if ((visible && !seek) || (!front.page && defer))
         {
             pending.start(backgroundJobs,render);
             return true;
@@ -1019,7 +1034,8 @@ struct MapScroll::Impl
 
     bool render(const Source& source,const Environment& environment,const EnvironmentOptions& settings,
                 Presenter& presenter,int cx,int cy,int actor,int depth,int elevation,TPosition shift,
-                int width,int height,int density,bool backgroundJobs,std::optional<TPosition> scriptedActor={})
+                int width,int height,int density,bool backgroundJobs,std::optional<TPosition> scriptedActor={},
+                bool defer=false)
     {
         if (!environment.active() || width<512 || height<288) return false;
         HdDraw player;
@@ -1046,7 +1062,8 @@ struct MapScroll::Impl
         player.y-=elevation;
         select(source,environment,density,view);
         const auto start=SDL_GetTicksNS();
-        if (!prepare(source,settings,presenter,view,cx,cy,backgroundJobs)) return false;
+        if (!prepare(source,settings,presenter,view,cx,cy,backgroundJobs,defer)) return false;
+        if (!front.page) return true;
         const auto beforeActor=SDL_GetTicksNS();
         if (!draw(presenter,view,player)) return false;
         foreground=(foreground*3+std::min<uint64_t>(SDL_GetTicksNS()-beforeActor,16'000'000))/4;
@@ -1094,14 +1111,17 @@ bool MapScroll::active() const
     return impl->lastMove && now>=impl->lastMove && now-impl->lastMove<100;
 }
 
-bool MapScroll::drawWorld(const GameContent& content,const SpriteGroup& sprites,HdPack& art,
+MapScroll::WorldDraw MapScroll::drawWorld(const GameContent& content,const SpriteGroup& sprites,HdPack& art,
                           const Environment& environment,const EnvironmentOptions& settings,
-                          Presenter& presenter,int cx,int cy,int actor,TPosition shift,int width,int height,int scale)
+                          Presenter& presenter,int cx,int cy,int actor,TPosition shift,int width,int height,int scale,
+                          bool defer)
 {
-    if (unsigned(cx)>=480 || unsigned(cy)>=480) return false;
+    if (unsigned(cx)>=480 || unsigned(cy)>=480) return WorldDraw::Fallback;
     if (!impl) impl=std::make_unique<Impl>();
-    return impl->render({art,sprites,&content},environment,settings,presenter,cx,cy,actor,actorDepth(cx,cy),0,
-                        shift,width,height,scale,backgroundJobs);
+    if (!impl->render({art,sprites,&content},environment,settings,presenter,cx,cy,actor,actorDepth(cx,cy),0,
+                      shift,width,height,scale,backgroundJobs,{},defer))
+        return WorldDraw::Fallback;
+    return impl->front.page ? WorldDraw::Ready : WorldDraw::Pending;
 }
 
 bool MapScroll::drawScene(HdMapCache& terrain,const SpriteGroup& sprites,HdPack& art,

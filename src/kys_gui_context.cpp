@@ -331,7 +331,7 @@ UiTask<void> GuiSession::changeMap()
     auto transition=render.layer([] {});
     if (!render.beginMapTransition()) co_return;
     const auto start = SDL_GetTicks();
-    while (render.mapTransitionActive() && SDL_GetTicks() - start < 400)
+    while (render.mapTransitionActive() && !render.mapTransitionTimedOut(start))
         co_await input.tasks().nextFrame();
     render.endMapTransition();
 }

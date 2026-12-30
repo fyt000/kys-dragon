@@ -1398,9 +1398,11 @@ void worldTravel(Kit& kit,bool backgroundJobs)
     screen=SDL_CreateSurface(512,320,SDL_PIXELFORMAT_ARGB8888);
     presenter.bindTarget(screen);
     MapScroll scroll(backgroundJobs);
+    using WorldDraw=MapScroll::WorldDraw;
     auto draw=[&](int x,int y,TPosition shift) {
         auto surface=image(1024,640,0);
-        require(scroll.drawWorld(*content,sprites,art,env,settings,presenter,x,y,1,shift,512,320,2),"Padded map render");
+        require(scroll.drawWorld(*content,sprites,art,env,settings,presenter,x,y,1,shift,512,320,2)==WorldDraw::Ready,
+                "Padded map render");
         presenter.execute(surface.get());
         return surface;
     };
@@ -1434,7 +1436,7 @@ void worldTravel(Kit& kit,bool backgroundJobs)
     require(pixels(returned.get())==pixels(first.get()),"Returning across a pending page must restore the full scene");
     auto changeView=[&](int w,int h) {
         auto frame=image(2*w,2*h,0);
-        require(scroll.drawWorld(*content,sprites,art,env,settings,presenter,100,100,1,{},w,h,2),
+        require(scroll.drawWorld(*content,sprites,art,env,settings,presenter,100,100,1,{},w,h,2)==WorldDraw::Ready,
                 "Keep the fast renderer at every world zoom");
         presenter.execute(frame.get());
         return frame;
@@ -1456,6 +1458,89 @@ void worldTravel(Kit& kit,bool backgroundJobs)
     draw(100,100,{});
     draw(80,90,{});   // A jump must never display the pending page.
     scroll.reset();
+
+    // The dissolve repeats the first world frame. Simulate weather changing
+    // indoors with a live lighting clock and deterministic particle motion.
+    draw(100,100,{});
+    HdMapCache scene;
+    scene.begin(false);
+    scene.add({&sprites[3],0,32*18,0,false,false,0});
+    scene.finish();
+    std::array<uint8_t,768> palette{};
+    auto enterScene=[&] {
+        require(scroll.drawScene(scene,sprites,art,env,settings,presenter,{},palette.data(),
+                32,32,1,9,0,{},512,320,2),"Enter a subscene from the world");
+        presenter.execute(full.get());
+    };
+    auto stepReturn=[&](int x,int y) {
+        return scroll.drawWorld(*content,sprites,art,env,settings,presenter,x,y,1,{},512,320,2,true);
+    };
+    auto returnWorld=[&](int x,int y) {
+        auto result=stepReturn(x,y);
+        require(result==WorldDraw::Pending,"Return must defer the first world bake");
+        const auto start=SDL_GetTicks();
+        while (result==WorldDraw::Pending && SDL_GetTicks()-start<5000)
+        {
+            require(!presenter.commandCount() && scroll.weather()==Weather::Auto,
+                    "No partial weather or terrain may replace the held scene");
+            if (backgroundJobs) SDL_Delay(1);
+            result=stepReturn(x,y);
+        }
+        require(result==WorldDraw::Ready,"Deferred world did not finish");
+        auto surface=image(1024,640,0);
+        presenter.execute(surface.get());
+        return pixels(surface.get());
+    };
+    enterScene();
+    settings.fixedTime.reset();
+    settings.motionTime=kit.options.fixedTime;
+    settings.weather=Weather::Rain;
+    const auto arrival=returnWorld(100,100);
+    require(scroll.weather()==Weather::Rain,"First frame back from a subscene must use current weather");
+    scroll.reset();
+    require(arrival==pixels(draw(100,100,{}).get()),
+            "First world frame after a subscene must match a fresh rainy draw");
+
+    // Seed the last visible motion time, then let the live clock resume it.
+    // Neither time in battle nor time spent advancing the job should leak in.
+    require(scroll.drawBattle(scene,sprites,art,env,settings,presenter,{},palette.data(),
+            32,32,512,320,2),"Enter battle from the world");
+    presenter.clear(screen);
+    settings.motionTime.reset();
+    const auto resumed=returnWorld(100,100);
+    scroll.reset();
+    settings.motionTime=*kit.options.fixedTime+33;
+    require(resumed==pixels(draw(100,100,{}).get()),"World particle phase jumped after battle");
+
+    enterScene();
+    const auto jumped=returnWorld(80,90);
+    scroll.reset();
+    require(jumped==pixels(draw(80,90,{}).get()),"A distant exit reused the previous world layout");
+    enterScene();
+    require(stepReturn(80,90)==WorldDraw::Pending,"Start a return before resizing");
+    const auto resized=changeView(512,288);
+    scroll.reset();
+    require(pixels(resized.get())==pixels(changeView(512,288).get()),"Resize must discard a pending return");
+
+    scroll.reset();
+    settings=kit.options;
+    settings.weather=Weather::Auto;
+    settings.fixedTime=239999;
+    draw(100,100,{});
+    require(scroll.weather()==Weather::Clear,"Expected clear skies before entering the scene");
+    enterScene();
+    settings.fixedTime=245000;
+    const auto forecast=returnWorld(100,100);
+    require(scroll.weather()==Weather::Rain,"Automatic forecast did not advance during the scene visit");
+    scroll.reset();
+    require(forecast==pixels(draw(100,100,{}).get()),"First frame must include the current forecast blend");
+    enterScene();
+    require(stepReturn(100,100)==WorldDraw::Pending,"Start a return before interrupting the dissolve");
+    require(forecast==pixels(draw(100,100,{}).get()),"Interrupted dissolve must finish the same world job");
+    scroll.reset();
+    settings=kit.options;
+    settings.weather=Weather::Clear;
+
     if (!backgroundJobs)
     {
         // Keep the visible weather and pixels coherent while a rainy page
@@ -1533,7 +1618,7 @@ void worldTravel(Kit& kit,bool backgroundJobs)
     }
     scroll.reset();
     sprites[0].hd=nullptr;
-    require(!scroll.drawWorld(*content,sprites,art,env,settings,presenter,100,100,1,{},512,320,2),
+    require(scroll.drawWorld(*content,sprites,art,env,settings,presenter,100,100,1,{},512,320,2)==WorldDraw::Fallback,
             "A missing replacement must use the ordinary fallback renderer");
 }
 

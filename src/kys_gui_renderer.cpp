@@ -101,10 +101,20 @@ bool GuiRenderer::beginMapTransition()
 
 bool GuiRenderer::mapTransitionActive() const { return gui->travelLayer!=0; }
 
+bool GuiRenderer::mapTransitionTimedOut(uint64_t requestedAt) const
+{
+    // Give slow, sliced loads their own watchdog. The 200 ms dissolve
+    // gets its full duration even after a long first terrain upload.
+    const auto now=SDL_GetTicks();
+    return gui->travelStart ? now-*gui->travelStart>=400 : now-requestedAt>=5000;
+}
+
 void GuiRenderer::endMapTransition()
 {
+    if (gui->waitingForWorld) requestFrame();
     gui->presenter.releaseFrame();
     gui->travelLayer=0;
+    gui->waitingForWorld=false;
     gui->travelStart.reset();
 }
 
@@ -141,6 +151,9 @@ void GuiRenderer::presentFrame()
     {
         if (gui->hd.enabled()) ensureTerrainResolution();
         repaint();
+        // Leave the last presented frame untouched. The active transition
+        // requests another draw on the next tick, including on WebGL.
+        if (gui->waitingForWorld) return;
         if (!gui->presenter.present(gui->renderer))
         {
             endMapTransition();
@@ -1539,6 +1552,7 @@ void GuiRenderer::repaint()
         GuiDisplayState& s;
         ~Reset() { s.painting = false; }
     } reset{ display };
+    gui->waitingForWorld=false;
     gui->presenter.clear(gui->surfaces().screen);
     if (display.background)
     {
@@ -1547,6 +1561,7 @@ void GuiRenderer::repaint()
     else
     {
         redraw();
+        if (gui->waitingForWorld) return;
         // Only keyboard changes set a notice. Keep it behind script text and
         // menus, and out of native captures and scripted background frames.
         const int location = view.state.control.location;
@@ -1700,10 +1715,18 @@ void GuiRenderer::drawMMap()
     const int density=mapScale(width,height,w,h);
     if (gui->hd.hasBase()) gui->hd.setDensity(density);
     gui->map.setOverlayOpen(!display.layers.empty());
-    gui->scrolling=gui->renderer && !preferences.bigPngTile && gui->environment.active() &&
-        gui->map.drawWorld(view.content,gui->mSprites,gui->hd,gui->environment,preferences.environment,
-                        gui->presenter,pos.worldX,pos.worldY,worldActorPicture(),pan,
-                        w,h,density);
+    auto result=MapScroll::WorldDraw::Fallback;
+    if (gui->renderer && !preferences.bigPngTile && gui->environment.active())
+        result=gui->map.drawWorld(view.content,gui->mSprites,gui->hd,gui->environment,preferences.environment,
+                                  gui->presenter,pos.worldX,pos.worldY,worldActorPicture(),pan,
+                                  w,h,density,mapTransitionActive() && !gui->travelStart);
+    gui->scrolling=result==MapScroll::WorldDraw::Ready;
+    if (result==MapScroll::WorldDraw::Pending)
+    {
+        if (gui->hd.hasBase()) gui->hd.setDensity(gui->terrain.density);
+        gui->waitingForWorld=true;
+        return;
+    }
     if (!gui->scrolling)
     {
         gui->environment.beginWorld(w,h,pos.worldX,pos.worldY,worldActorPicture(),pan.x,pan.y);

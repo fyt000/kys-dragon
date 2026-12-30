@@ -343,6 +343,7 @@ struct Frame
     std::shared_ptr<const Layout> page;
     SDL_Rect view{};
     EnvironmentOptions settings;
+    std::optional<RainMask> rain;
     LightningPath lightning;
     SurfaceHandle pixels;
     std::shared_ptr<const WorldCoast> coast;
@@ -381,6 +382,8 @@ struct MapScroll::Impl
     uint64_t submitted{}, lastDraw{}, lastMove{}, motion{};
     SDL_Rect lastView{}, battleView{};
     HdDraw traveller;
+    RainMask actorRain;
+    uint64_t rainTime{};
     enum class Stage { Queue, Color, Material, Filter, Light };
     Stage stage{};
     int row{}, stageWaits{};
@@ -439,7 +442,7 @@ struct MapScroll::Impl
         if (kind==MapKind::World && mode!=MapKind::World)
         {
             parkedWorld=std::move(front.page);
-            parkedMotion=front.settings.motionTime.value_or(motion);
+            parkedMotion=front.rain ? rainTime : front.settings.motionTime.value_or(motion);
             parkedScale=scale;
         }
         if (mode==MapKind::World && (!fits(parkedWorld,parkedScale) || !parkedWorld->contains(view)))
@@ -493,7 +496,7 @@ struct MapScroll::Impl
             if (!clip.w || !clip.h) return;
             SDL_SetSurfaceClipRect(front.pixels,&clip);
             background.light.shadeMap(front.pixels,scale,front.view,front.page->bounds,
-                                      front.settings,background.surface);
+                                      front.settings,background.surface,nullptr,nullptr,front.rain ? &*front.rain : nullptr);
         };
         shade({b.x,b.y,b.w,a.y-b.y});
         shade({b.x,a.y+a.h,b.w,b.y+b.h-a.y-a.h});
@@ -596,6 +599,8 @@ struct MapScroll::Impl
         {
             SDL_SetSurfaceClipRect(next.pixels,&area);
             background.light.resolveForecast(next.settings,next.view,nextWeather ? &*nextWeather : nullptr);
+            const auto& weather=*next.settings.pageForecast;
+            if (!weather.weight(Weather::Rain) && !weather.weight(Weather::Storm)) next.rain.reset();
         }
         do
         {
@@ -604,7 +609,8 @@ struct MapScroll::Impl
             if (obsolete.load(std::memory_order_relaxed)) return true;
             const int rows=drain ? 256 : loading ? 32 : 16;
             const SDL_Rect clip{area.x,area.y+row,area.w,std::min(rows,area.h-row)};
-            background.light.shadeMap(next.pixels,scale,next.view,page.bounds,next.settings,src,&clip,&next.lightning);
+            background.light.shadeMap(next.pixels,scale,next.view,page.bounds,next.settings,src,&clip,&next.lightning,
+                                      next.rain ? &*next.rain : nullptr);
             row+=clip.h;
         } while (row<area.h && !yield(350'000));
         if (row<area.h) return false;
@@ -849,6 +855,10 @@ struct MapScroll::Impl
             SDL_GetRectIntersection(&next.page->bounds,&close,&next.lit);
         }
         next.settings=settings;
+        // Fixed captures composite directly at output resolution. During play
+        // only the slow ripples and lighting wait for the next terrain page.
+        if (settings.fixedTime) next.rain.reset();
+        else if (!next.rain) next.rain.emplace();
         // A discarded prediction must never advance the visible forecast.
         // Fixed captures always resolve from terrain and clock alone.
         nextWeather.reset();
@@ -957,7 +967,11 @@ struct MapScroll::Impl
         const auto& b=front.page->bounds;
         const SDL_Rect src{(view.x-b.x)*scale,(view.y-b.y)*scale,view.w*scale,view.h*scale};
         const auto sky=kind==MapKind::World ? Environment::horizon(front.settings) : SDL_Color{};
-        presenter.mapPage(front.pixels,src,pixels,active,dst,front.revision,sky,patchRevision);
+        RainLayer rain;
+        if (front.rain)
+            rain={&*front.rain,pixels && active.w && active.h ? &actorRain : nullptr,
+                  view,kind==MapKind::World,*front.settings.pageForecast,rainTime};
+        presenter.mapPage(front.pixels,src,pixels,active,dst,front.revision,sky,patchRevision,&rain);
         if (next.page && nextBaked && next.pixels && next.contains(view) && presenter.canStagePage(next.revision))
         {
             const auto& nb=next.page->bounds;
@@ -1011,7 +1025,8 @@ struct MapScroll::Impl
         const auto& b=front.page->bounds;
         auto& light=patch.light;
         SDL_SetSurfaceClipRect(pixels,&clip);
-        const SDL_Rect active=light.shadePatch(pixels,scale,front.view,b,settings,landscape,actor,front.lightning);
+        const SDL_Rect active=light.shadePatch(pixels,scale,front.view,b,settings,landscape,actor,front.lightning,
+                                               front.rain ? &actorRain : nullptr);
         SDL_SetSurfaceClipRect(pixels,nullptr);
         const SDL_Rect dst{(visible.x-view.x)*scale+(active.x-clip.x),
                            (visible.y-view.y)*scale+(active.y-clip.y),
@@ -1065,6 +1080,7 @@ struct MapScroll::Impl
         const auto start=SDL_GetTicksNS();
         if (!prepare(source,settings,presenter,view,cx,cy,backgroundJobs,defer)) return false;
         if (!front.page) return true;
+        rainTime=settings.motionTime.value_or(motion);
         const auto beforeActor=SDL_GetTicksNS();
         if (!draw(presenter,view,player)) return false;
         traveller=player;
@@ -1081,6 +1097,7 @@ struct MapScroll::Impl
         const SDL_Rect view{px-width/2,py-height/2,width,height};
         select(source,environment,density,view);
         if (!prepare(source,settings,presenter,view,cx,cy,backgroundJobs)) return false;
+        rainTime=settings.motionTime.value_or(motion);
         auto& terrain=underlays[1-back];
         terrain.light.beginView(view.x-terrain.bounds.x,view.y-terrain.bounds.y);
         terrain.light.clearFighters();
@@ -1137,6 +1154,7 @@ bool MapScroll::active() const
 {
     if (!impl || !impl->front.page) return false;
     if (impl->next.page) return true;
+    if (impl->front.rain && !impl->overlayOpen) return true;
     const auto now=SDL_GetTicks();
     return impl->lastMove && now>=impl->lastMove && now-impl->lastMove<100;
 }

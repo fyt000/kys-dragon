@@ -1027,6 +1027,31 @@ void worldFoundations(Kit& kit)
     const auto lit=worldPlacements(*content,sprites,100,100,640,360,2,false,0,0,&env);
     require(classic.size()==1 && classic.front().b==2,"Preserve classic anchor replacement");
     require(lit.size()==2 && lit.front().b==9 && lit.back().b==2,"Keep the landmark at a walkable anchor");
+
+    // A compact KHD1 archive binds the HD records without allocating classic surfaces.
+    for (int id : {2, 9})
+    {
+        sprites[id].surface.reset();
+        sprites[id].coverage.clear();
+        sprites[id].anchorX = sprites[id].anchorY = 0;
+        records[id].scale = 4;
+        records[id].width = 144;
+        records[id].height = 72;
+        records[id].x = 17;
+        records[id].y = 16;
+    }
+    const auto packed = worldPlacements(*content,sprites,100,100,640,360,2,false,0,0,&env);
+    require(packed.size()==2 && packed[0].b==9 && packed[0].c==lit[0].c && packed[1].b==2,
+            "HD-only maps retain both the landmark and traveller at the same anchor");
+    records[9].y = 25;
+    const auto raised = worldPlacements(*content,sprites,100,100,640,360,-1,false);
+    require(raised.size()==1 && raised[0].c==lit[0].c-1024, "Convert HD pivots to one-based depth keys");
+    bx=by=100;
+    content->earth[101][100]=8;
+    records[9].world = std::make_shared<WorldTileInfo>();
+    require(ground()==0, "A compact landmark opening leaves the water exposed");
+    records[9].world->coveredCells.push_back({0,0});
+    require(ground()==4, "Compact landmarks retain ground coverage without an RLE buffer");
 }
 
 void worldDepthTies()

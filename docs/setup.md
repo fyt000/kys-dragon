@@ -79,7 +79,9 @@ python -B web/serve.py --development
 
 网页打包时将高清包中的彩色贴图转为 WebP Q80，保留透明度。环境材质和遮挡图按原字节打包。本地输入文件保持原样。图号、原图 CRC32 和高清图尺寸匹配时，用 12 字节的 KHD1 记录替换原版像素，保留索引顺序。没有匹配高清图的在用角色仍使用原版图。已替换的图号在网页端没有低清副本可回退。
 
-高清包将地图中不绘制的 1×1 占位图留空。苍龙 DOS 1.2 的 WMP 另有 11 组空闲站姿（头像号 30、111、261、301–305、307–309，每组四向）。仅在原图库、战场布局、剧情脚本与核对版本一致时清空这些图号，初始角色表中使用的头像号仍保留。旧存档或自定义数据需要这些站姿时可用 `-AllowClassicFallback`。
+大地图按高清图的逻辑尺寸和锚点计算建筑绘制顺序。打包时会核对原图的尺寸和锚点，在高清索引中保留缩略地图的色号和建筑覆盖的地格。若模组改变了裁切或锚点，则保留对应的原版记录。地图中不绘制的 1×1 占位图通常留空，参与大地图深度排序的占位图保留锚点和空行。
+
+苍龙 DOS 1.2 的 WMP 另有 11 组空闲站姿（头像号 30、111、261、301–305、307–309，每组四向）。仅在原图库、战场布局、剧情脚本与核对版本一致时清空这些图号，初始角色表中使用的头像号仍保留。旧存档或自定义数据需要这些站姿时可用 `-AllowClassicFallback`。
 
 桌面和网页均已移除大地图的旧式飘云。网页包不再包含 `resource/cloud.idx` 和 `resource/cloud.grp`。[环境系统](artwork/BIOMES.md)仍读取独立的 `biomes/cloud.png`。关闭环境时也不再叠加旧式飘云。
 
@@ -112,5 +114,7 @@ python -m pip install -r tools/hd/requirements.txt -r web/requirements.txt
 python -B -m unittest discover -s tests
 node --test web/asset-store.test.cjs web/runtime.test.cjs web/save-backup.test.cjs web/launcher.test.cjs
 ```
+
+构建桌面版和网页高清包后，可运行 `python -B -m unittest discover -s tests -p test_replay.py -k packaged_world -v`。测试从 `web/dist` 提取资源，用同一套 WebP 图片对比压缩前后的大地图，检查五个地点在开启和关闭环境系统时的画面。
 
 缺少程序或资源时，相关测试会跳过。`KYS_BIN` 指定程序目录，`KYS_BIOMES`、`KYS_FIGHTERS`、`KYS_VFX` 分别指定环境、角色和招式特效包。

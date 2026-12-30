@@ -1,6 +1,7 @@
 """Exercise the real CLI and stdio server against a supplied Dragon data directory."""
 from __future__ import annotations
 
+import gzip
 import json
 import os
 from pathlib import Path
@@ -33,9 +34,9 @@ class ReplayTests(unittest.TestCase):
         self.record = self.root / "test.replay.jsonl"
         self.actions = [json.loads(line) for line in (ROOT / "examples/qingcheng.jsonl").read_text().splitlines()]
 
-    def invoke(self, *args, commands=(), mcp=False, expected=0):
+    def invoke(self, *args, commands=(), mcp=False, expected=0, mod=GAME):
         exe = BIN / (("kys_mcp" if mcp else "kys_cli") + EXE)
-        result = subprocess.run([str(exe), "--mod", str(GAME), "--save-dir", str(self.root / "slots"),
+        result = subprocess.run([str(exe), "--mod", str(mod), "--save-dir", str(self.root / "slots"),
                                  *map(str, args)], input=lines(commands), text=True, encoding="utf-8",
                                 capture_output=True, timeout=45)
         self.assertEqual(result.returncode, expected, result.stderr or result.stdout[-600:])
@@ -310,6 +311,54 @@ class ReplayTests(unittest.TestCase):
         self.compare_world_zoom("daylight", "--light", "day", "--weather", "clear")
         # Repeat the same tour with the normal light and regional weather.
         self.compare_world_zoom("horizon")
+
+    def test_packaged_world_matches_original_map_bank(self):
+        # Compare the actual shipped WebP art on both sides. Switching only
+        # the MMAP bank exposes lost placements that two compact replays miss.
+        assets = ROOT / "web/dist/assets"
+        if not (assets / "manifest.json").is_file() or not (BIN / ("kys-dragon" + EXE)).is_file():
+            self.skipTest("Build the web release and native renderer first")
+        manifest = json.loads((assets / "manifest.json").read_bytes())
+        if manifest.get("spriteFormat") != "KHD1":
+            self.skipTest("Requires a compact HD release")
+        game = self.root / "packed"
+        for name, entries in manifest["bundles"].items():
+            self.assertEqual(Path(name).name, name)
+            # A world-only tour needs no combat, portrait, or audio payloads.
+            files = [(path, start, size) for path, start, size in entries
+                     if path.startswith(("/game/kysmod.ini", "/game/resource/", "/game/save/",
+                                         "/game/list/", "/game/hd/", "/game/biomes/", "/game/cc/"))]
+            if not files:
+                continue
+            raw = gzip.decompress((assets / name).read_bytes())
+            for path, start, size in files:
+                dest = (game / path.removeprefix("/game/")).resolve()
+                self.assertTrue(dest.is_relative_to(game.resolve()))
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(raw[start:start+size])
+        self.assertIn(b"KHD1", (game / "resource/mmap.grp").read_bytes())
+        tour = self.actions[:6] + [{"tool":"navigate","arguments":{"x":x,"y":y}}
+                                   for x,y in [(267,220),(333,225),(60,58),(330,83)]]
+        def render(label, *options):
+            folder = self.root / label
+            self.invoke("--capture", folder, "--steps", "6,7,8,9,10", "--world-view", "wide",
+                        "--size", "1280x720", *options, commands=tour, mod=game)
+            return [(folder / f"{step:04}.png").read_bytes() for step in range(6, 11)]
+
+        modes = {"plain": ("--no-biomes",)}
+        if (game / "biomes/biome.json").exists():
+            modes["lit"] = ("--at-ms", "1250", "--weather", "clear", "--light", "day")
+        compact = {mode: render(mode, *opts) for mode, opts in modes.items()}
+        for name in ("mmap.idx", "mmap.grp"):
+            shutil.copyfile(GAME / "resource" / name, game / "resource" / name)
+        index = game / "hd/world/index.json"
+        data = json.loads(index.read_bytes())
+        for row in data["sprites"]:
+            row.pop("world", None)
+        index.write_text(json.dumps(data), encoding="utf-8")
+        for mode, opts in modes.items():
+            for step, frame in enumerate(render(mode+"-original", *opts), 6):
+                self.assertTrue(compact[mode][step-6] == frame, f"World placement changed at step {step} ({mode})")
 
     def compare_world_zoom(self, mode, *lighting):
         try:

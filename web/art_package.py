@@ -9,11 +9,18 @@ import json
 from pathlib import Path
 import re
 import struct
+import sys
 from tempfile import NamedTemporaryFile
 from threading import Lock
 import zlib
 
 from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    from tools.hd import legacy
+finally:
+    sys.path.pop(0)
 
 
 class ArtSources:
@@ -146,6 +153,30 @@ def unused_stances(source: Path, stances: tuple[int, int]) -> set[int]:
     return {stances[0] + head * 4 + face for head in unused for face in range(4)}
 
 
+def world_tile_info(raw: bytes, row: dict) -> dict | None:
+    """Keep the overview swatch and the opaque cell centres used by worldGround."""
+    if raw.startswith(legacy.PNG) or not legacy.drawable(raw):
+        return None
+    w, h, x, y = legacy.header(raw)
+    # A mod may have recropped the HD artwork. Retain the original registration
+    # in that case so its depth sort and ground checks remain unchanged.
+    if (w * row["scale"], h * row["scale"], x, y) != (row["width"], row["height"], row["x"], row["y"]):
+        return None
+    pixels = legacy.decode_indices(raw)
+    opaque = pixels[pixels < 256]
+    # Original indices are one-based. Sample (dy-dx)*18 and (dx+dy)*9
+    # relative to the same diamond centre as Environment::worldGround.
+    cells = []
+    origin_u, origin_v = x + 1, y + 1 - 8
+    for v in range(origin_v % 9, h, 9):
+        total = (v - origin_v) // 9
+        for u in range(origin_u % 18, w, 18):
+            delta = (u - origin_u) // 18
+            if (total - delta) % 2 == 0 and pixels[v, u] < 256:
+                cells.append([(total - delta) // 2, (total + delta) // 2])
+    return dict(overviewIndex=int(opaque[0]) if opaque.size else -1, coveredCells=cells)
+
+
 def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int, int]):
     """Keep verified HD source signatures and preserve the numbering of empty slots."""
     sizes = {art.name: art.size for art in encoded.values() if art.size}
@@ -202,6 +233,10 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
         offsets = (source / idx).read_bytes()
         raw = (source / grp).read_bytes()
         unused = unused_stances(source, stances) if bank == "battle" else set()
+        buildings = source / "resource/building.002"
+        sort_ids = set()
+        if bank == "world" and buildings.is_file():
+            sort_ids = {value // 2 for value, in struct.iter_unpack("<h", buildings.read_bytes()) if value > 0}
         result, ends = bytearray(), bytearray()
         start = 0
         for sid, (end,) in enumerate(struct.iter_unpack("<I", offsets)):
@@ -210,16 +245,21 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
             record = raw[start:end]
             row = rows.get(sid)
             if record and row and zlib.crc32(record) == row.get("source"):
-                record = struct.pack("<4x4sI", b"KHD1", row["source"])
-                count += 1
-                if bank == "head":
-                    removed_heads.add(sid)
+                info = world_tile_info(record, row) if bank == "world" else None
+                if info is not None:
+                    row["world"] = info
+                if bank != "world" or info is not None:
+                    record = struct.pack("<4x4sI", b"KHD1", row["source"])
+                    count += 1
+                    if bank == "head":
+                        removed_heads.add(sid)
             elif sid in unused and row is None:
                 record = b""
                 dropped += 1
             elif bank in ("world", "scene", "battle") and row is None and record[:4] == b"\x01\0\x01\0":
-                # Both map renderers already skip Dragon's 1x1 RLE placeholders.
-                record = b""
+                # Even invisible landmarks participate in the original depth
+                # partition. Keep their anchor and an empty row, without pixels.
+                record = record[:8] + b"\0" if sid in sort_ids else b""
             result.extend(record)
             ends.extend(struct.pack("<I", len(result)))
             start = end
@@ -227,6 +267,9 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
             raise ValueError(f"Unexpected trailing sprite data in {grp}")
         if raw != result:
             compact[idx], compact[grp] = bytes(ends), bytes(result)
+            if bank == "world":
+                name = "hd/world/index.json"
+                encoded[name].data = json.dumps(indexes[name], separators=(",", ":")).encode()
     # The special portrait fallback uses these three loose files together.
     if not {93, 111, 140} <= removed_heads:
         removed_heads.difference_update({93, 111, 140})

@@ -45,6 +45,27 @@ namespace
 {
 constexpr int groundDepth = std::numeric_limits<int>::min();
 int actorDepth(int x,int y) { return (x+y)*1024+y; }
+
+// MMAP's original sort key uses the one-based RLE anchor. A compact HD
+// record retains the logical bounds but its pivot is zero-based.
+std::optional<int> buildingDepth(const CachedSprite& sprite, int x, int y)
+{
+    int w, h, anchorY;
+    if (sprite.surface)
+    {
+        w = sprite.surface->w;
+        h = sprite.surface->h;
+        anchorY = sprite.anchorY;
+    }
+    else if (const auto* hd = sprite.hd; hd && hd->scale > 0 && hd->width > 0 && hd->height > 0)
+    {
+        w = hd->width / hd->scale;
+        h = hd->height / hd->scale;
+        anchorY = hd->y + 1;
+    }
+    else return std::nullopt;
+    return (x + y - (w + 35) / 36 - (anchorY - h + 1) / 9) * 1024 + y;
+}
 }
 
 std::vector<TBuildInfo> worldPlacements(const GameContent& content, const SpriteGroup& sprites,
@@ -78,17 +99,16 @@ std::vector<TBuildInfo> worldPlacements(const GameContent& content, const Sprite
             }
             if (actor>=0 && x==cx && y==cy)
             {
-                if (actor>0 && size_t(actor)<sprites.size() && sprites[actor].surface)
+                if (actor>0 && size_t(actor)<sprites.size() && (sprites[actor].hd || sprites[actor].surface))
                     buildings.push_back({actorDepth(x,y),actor,x,y});
                 // Some landmarks have walkable anchors. Match the biome
                 // page, where the actor never replaces a static landmark.
                 if (!biomes) continue;
             }
             const int id=content.building[x][y]/2;
-            if (id<=0 || size_t(id)>=sprites.size() || !sprites[id].surface) continue;
-            const auto& sprite=sprites[id];
-            const int depth=(x+y-(sprite.surface->w+35)/36-(sprite.anchorY-sprite.surface->h+1)/9)*1024+y;
-            buildings.push_back({depth,visible ? id : 0,x,y});
+            if (id<=0 || size_t(id)>=sprites.size()) continue;
+            if (const auto depth = buildingDepth(sprites[id], x, y))
+                buildings.push_back({*depth,visible ? id : 0,x,y});
         }
     quickSortB(buildings.data(),0,int(buildings.size())-1);
     for (const auto& building : buildings)

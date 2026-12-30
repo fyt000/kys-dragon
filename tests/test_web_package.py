@@ -136,15 +136,18 @@ class WebAssets(unittest.TestCase):
         for path in private + ["hd/art/trees/missing.png"]:
             self.assertNotIn("/game/" + path, decoded)
 
+    # 4x3 RLE, first covered pixel is palette index zero at the diamond centre.
+    world_tile = struct.pack("<4h", 4, 3, 1, 8) + bytes([5, 1, 3, 0, 3, 4, 0, 0])
+
     def test_android_uses_web_hd_banks_without_classic_duplicates_or_saves(self):
         for name in package_android.REQUIRED:
             if not (self.game / name).exists():
                 self.put(name, b"fixture")
-        raw = b"original"
+        raw = self.world_tile
         self.put("hd/art/tree/new.png", self.png("green"))
-        self.install("hd", "world", [dict(id=0, image="art/tree/new.png", x=0, y=0, scale=4,
+        self.install("hd", "world", [dict(id=0, image="art/tree/new.png", x=0, y=7, scale=4,
                                            width=16, height=12, source=zlib.crc32(raw))])
-        self.put("resource/mmap.idx", struct.pack("<2I", 8, 16))
+        self.put("resource/mmap.idx", struct.pack("<2I", 16, 32))
         self.put("resource/mmap.grp", raw * 2)
         self.put("resource/cloud.idx", b"old")
         self.put("resource/cloud.grp", b"old")
@@ -153,7 +156,9 @@ class WebAssets(unittest.TestCase):
         package_android.package_android(self.game, target, self.game.parent / "private", {})
         with ZipFile(target) as game:
             self.assertEqual(game.read("resource/mmap.grp"), struct.pack("<4x4sI", b"KHD1", zlib.crc32(raw)) + raw)
-            self.assertEqual(struct.unpack("<2I", game.read("resource/mmap.idx")), (12, 20))
+            self.assertEqual(struct.unpack("<2I", game.read("resource/mmap.idx")), (12, 28))
+            self.assertEqual(json.loads(game.read("hd/world/index.json"))["sprites"][0]["world"],
+                             dict(overviewIndex=0, coveredCells=[[0, 0]]))
             self.assertIn("hd/art/tree/new.webp", game.namelist())
             for name in ("resource/title.grp", "resource/cloud.idx", "resource/cloud.grp",
                          "save/r1.grp", "hd/art/tree/new.png"):
@@ -161,20 +166,23 @@ class WebAssets(unittest.TestCase):
         self.assertEqual((self.game / "resource/mmap.grp").read_bytes(), raw * 2)
 
     def test_verified_replacements_and_private_originals(self):
-        raw = b"original"
+        raw = self.world_tile
         art = self.png((10, 100, 225, 210))
         self.put("hd/art/tree/new.png", art)
         self.install("hd", "world", [
-            dict(id=i, image="art/tree/" + name, x=0, y=0, scale=4, width=16, height=12, source=crc)
+            dict(id=i, image="art/tree/" + name, x=0, y=7, scale=4, width=16, height=12, source=crc)
             for i, (name, crc) in enumerate([("new.png", zlib.crc32(raw)), ("new.png", 1),
                                              ("missing.png", zlib.crc32(raw))])])
-        self.put("resource/mmap.idx", struct.pack("<4I", 8, 16, 24, 24))
+        self.put("resource/mmap.idx", struct.pack("<4I", 16, 32, 48, 48))
         self.put("resource/mmap.grp", raw * 3)
         archive = self.game.parent / "private"
         manifest, decoded = self.bundle(source_archive=archive)
         self.assertEqual(manifest["spriteFormat"], "KHD1")
         self.assertEqual(decoded["/game/resource/mmap.grp"], struct.pack("<4x4sI", b"KHD1", zlib.crc32(raw)) + raw * 2)
-        self.assertEqual(struct.unpack("<4I", decoded["/game/resource/mmap.idx"]), (12, 20, 28, 28))
+        self.assertEqual(struct.unpack("<4I", decoded["/game/resource/mmap.idx"]), (12, 28, 44, 44))
+        records = json.loads(decoded["/game/hd/world/index.json"])["sprites"]
+        self.assertEqual(records[0]["world"], dict(overviewIndex=0, coveredCells=[[0, 0]]))
+        self.assertNotIn("world", records[1])
         self.assertNotIn("/game/resource/title.grp", decoded)
         snapshot = json.loads(next(archive.glob("*.json")).read_bytes())
         entry = snapshot["files"]["hd/art/tree/new.png"]
@@ -208,6 +216,19 @@ class WebAssets(unittest.TestCase):
             self.assertNotIn("/game/" + name, decoded)
             self.assertIsNone(files[name]["packaged"])
             self.assertEqual((archive / files[name]["original"]).read_bytes(), (self.game / name).read_bytes())
+
+    def test_world_keeps_sort_anchors_and_recropped_mod_registration(self):
+        self.put("hd/art/tree/new.png", self.png("green"))
+        self.install("hd", "world", [
+            dict(id=0, image="art/tree/new.png", x=0, y=0, scale=4, width=16, height=12,
+                 source=zlib.crc32(self.world_tile))])
+        placeholder = struct.pack("<4h4B", 1, 1, 6, 15, 3, 0, 1, 1)
+        self.put("resource/mmap.grp", self.world_tile + placeholder * 2)
+        self.put("resource/mmap.idx", struct.pack("<3I", 16, 28, 40))
+        self.put("resource/building.002", struct.pack("<h", 2))
+        _, decoded = self.bundle()
+        self.assertEqual(decoded["/game/resource/mmap.grp"], self.world_tile + placeholder[:8] + b"\0")
+        self.assertEqual(struct.unpack("<3I", decoded["/game/resource/mmap.idx"]), (16, 25, 25))
 
     def test_only_unassigned_reviewed_battle_slots_are_emptied(self):
         self.put("kysmod.ini", b"BEGIN_BATTLE_ROLE_PIC=2553\nITEM_BEGIN_PIC=4131")

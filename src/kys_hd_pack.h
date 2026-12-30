@@ -23,6 +23,13 @@ struct CombatArtwork
     void validate(const std::optional<std::string>& base) const;
     static constexpr const char* usage = "[--fighters DIRECTORY | --no-fighters] [--vfx DIRECTORY | --no-vfx] [--vfx-extras] [--portraits DIRECTORY]";
 };
+// Only world records need these samples after removing the indexed artwork.
+struct WorldTileInfo
+{
+    int overviewIndex = -1;
+    std::vector<std::array<int, 2>> coveredCells;
+};
+
 // Pivots and tile coordinates are logical, relative to the original map point.
 // A record is attached only after checking the original archive bytes.
 struct HdRecord
@@ -42,6 +49,7 @@ struct HdRecord
     // Fighter alternatives inherit the archive binding but have their own
     // crop, pivot and sole contacts.
     std::shared_ptr<std::map<std::string, HdRecord, std::less<>>> fighters;
+    std::shared_ptr<WorldTileInfo> world;
     const HdRecord* fighter(std::string_view key) const;
 };
 

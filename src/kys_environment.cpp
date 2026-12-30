@@ -2526,12 +2526,20 @@ int Environment::worldGround(const GameContent& content,const SpriteGroup& sprit
     const auto& sprite=sprites[object];
     const auto* feature=impl->kit.get(sprite.hd,true);
     const auto* filler=impl->kit.get(sprites[0].hd,true);
-    if (!feature || feature->kind!=Object || !filler || filler->kind!=Water || !sprite.surface) return id;
-    // Test the centre of the original diamond in the owner's RLE mask.
-    const int u=(y-by-x+bx)*18+sprite.anchorX, v=(x-bx+y-by)*9+sprite.anchorY-8;
-    const int w=sprite.surface->w, h=sprite.surface->h;
-    if (unsigned(u)>=unsigned(w) || unsigned(v)>=unsigned(h) ||
-        sprite.coverage.size()!=size_t(w)*h || !sprite.coverage[v*w+u]) return id;
+    if (!feature || feature->kind!=Object || !filler || filler->kind!=Water) return id;
+    // Compact packs store just the covered diamond centres relative to the owner.
+    if (sprite.hd && sprite.hd->world)
+    {
+        if (!std::ranges::contains(sprite.hd->world->coveredCells, std::array{x-bx,y-by})) return id;
+    }
+    else
+    {
+        if (!sprite.surface) return id;
+        const int u=(y-by-x+bx)*18+sprite.anchorX, v=(x-bx+y-by)*9+sprite.anchorY-8;
+        const int w=sprite.surface->w, h=sprite.surface->h;
+        if (unsigned(u)>=unsigned(w) || unsigned(v)>=unsigned(h) ||
+            sprite.coverage.size()!=size_t(w)*h || !sprite.coverage[v*w+u]) return id;
+    }
     int foundation=id;
     for (auto [i,j] : {TPosition{x+1,y}, {x,y+1}, {x-1,y}, {x,y-1}})
     {

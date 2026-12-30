@@ -57,27 +57,25 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
         }
         color = 0xff000000;
         const auto& sprite = renderer.gui->mSprites[num];
-        if (!sprite.surface)
+        int index = sprite.hd && sprite.hd->world ? sprite.hd->world->overviewIndex : -1;
+        if (index < 0 && sprite.surface)
         {
-            return color;
-        }
-        for (size_t i = 0; i < sprite.coverage.size(); ++i)
-        {
-            if (sprite.coverage[i])
+            const auto first = std::ranges::find(sprite.coverage, 1);
+            if (first != sprite.coverage.end())
             {
+                const auto i = first - sprite.coverage.begin();
                 auto* row = static_cast<uint8_t*>(sprite.surface->pixels) + (i / sprite.surface->w) * sprite.surface->pitch;
-                int index = row[i % sprite.surface->w] * 3;
-                const auto* rgb = &renderer.gui->aCol1[index];
-                // Keep the DOS terrain silhouette but mix the saturated
-                // palette toward paper and faded indigo.
-                const int luma = (rgb[0] * 3 + rgb[1] * 6 + rgb[2]) / 10;
-                if (rgb[2] > rgb[0] + 16 && rgb[2] > rgb[1] + 16)
-                    color |= (45 + luma) << 16 | (59 + luma) << 8 | (83 + luma);
-                else
-                    color |= (rgb[0] + 2 * luma + 58) << 16 | (rgb[1] + 2 * luma + 42) << 8 | (rgb[2] + 2 * luma + 30);
-                break;
+                index = row[i % sprite.surface->w];
             }
         }
+        if (unsigned(index) >= 256) return color;
+        const auto* rgb = &renderer.gui->aCol1[index * 3];
+        // Mix the saturated palette toward paper and faded indigo.
+        const int luma = (rgb[0] * 3 + rgb[1] * 6 + rgb[2]) / 10;
+        if (rgb[2] > rgb[0] + 16 && rgb[2] > rgb[1] + 16)
+            color |= (45 + luma) << 16 | (59 + luma) << 8 | (83 + luma);
+        else
+            color |= (rgb[0] + 2 * luma + 58) << 16 | (rgb[1] + 2 * luma + 42) << 8 | (rgb[2] + 2 * luma + 30);
         return color;
     };
     for (int y = 0; y < image->h; y++)

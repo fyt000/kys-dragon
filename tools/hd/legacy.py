@@ -63,12 +63,9 @@ class Sprite:
         return (-self.x, -self.y, self.image.width / self.scale - self.x, self.image.height / self.scale - self.y)
 
 
-def decode(raw: bytes, palette: np.ndarray) -> Sprite | None:
-    if not drawable(raw):
-        return None
-    if raw.startswith(PNG):
-        return Sprite(Image.open(BytesIO(raw)).convert("RGBA"), 0, 0)
-    w, h, x, y = header(raw)
+def decode_indices(raw: bytes) -> np.ndarray:
+    """Decode an indexed RLE record. Value 256 denotes transparent pixels."""
+    w, h, _, _ = header(raw)
     if w * h > 4096 * 4096:
         raise ValueError("Implausible legacy sprite dimensions")
     # Index zero is a real color. Only pixels outside runs are transparent.
@@ -97,7 +94,16 @@ def decode(raw: bytes, palette: np.ndarray) -> Sprite | None:
             indices[row, column:column + length] = np.frombuffer(raw, dtype=np.uint8, count=length, offset=pos)
             pos += length
             column += length
-    return Sprite(Image.fromarray(palette[indices]), x, y)
+    return indices
+
+
+def decode(raw: bytes, palette: np.ndarray) -> Sprite | None:
+    if not drawable(raw):
+        return None
+    if raw.startswith(PNG):
+        return Sprite(Image.open(BytesIO(raw)).convert("RGBA"), 0, 0)
+    _, _, x, y = header(raw)
+    return Sprite(Image.fromarray(palette[decode_indices(raw)]), x, y)
 
 
 @dataclass(frozen=True)

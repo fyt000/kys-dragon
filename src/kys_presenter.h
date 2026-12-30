@@ -7,6 +7,7 @@ namespace kysppc
 {
 class Environment;
 struct EnvironmentOptions;
+struct RainLayer;
 class Presenter
 {
 public:
@@ -29,7 +30,7 @@ public:
     // A nonzero revision identifies immutable lit pixels, even when the
     // same surface is reused after a page swap. Zero always refreshes.
     void mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination,
-               uint64_t revision = 0, SDL_Color sky = {}, uint64_t patchRevision = 0);
+               uint64_t revision = 0, SDL_Color sky = {}, uint64_t patchRevision = 0,const RainLayer* rain=nullptr);
     // Optional battle contact shadow/reflection overlay rendered over the
     // resident map page before dynamic fighter sprites.
     void setBattleContacts(Environment* light, const EnvironmentOptions& settings, int scale);

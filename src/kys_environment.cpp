@@ -2409,6 +2409,12 @@ struct Environment::Impl
     const Kit& kit;
     EnvironmentOptions options;
     WorldWeather directWeather;
+    Weather outside=Weather::Auto, biome=Weather::Clear;
+    struct Visit
+    {
+        int scene=-1;
+        Weather sky=Weather::Auto;
+    } visit;
     Region map;
     PlayerPatch player;
     struct Fighter
@@ -2546,6 +2552,8 @@ void Environment::invalidate() { if (impl) impl->ready=false; }
 void Environment::setOptions(const EnvironmentOptions& options)
 {
     if (!impl) return;
+    if (options.weather!=impl->options.weather || options.fixedTime!=impl->options.fixedTime)
+        impl->directWeather={};
     if (options.enabled != impl->options.enabled || options.details != impl->options.details ||
         options.battles() != impl->options.battles()) invalidate();
     impl->options = options;
@@ -2559,6 +2567,9 @@ void Environment::shareKit(const Environment& source, MapKind kind)
     // never consult the mutable game tiles while preparing the next page.
     if (kind!=MapKind::World)
     {
+        impl->visit=source.impl->visit;
+        impl->biome=source.impl->biome;
+        impl->outside=source.impl->outside;
         impl->groundIds=source.impl->groundIds;
         impl->map.interiors=source.impl->map.interiors;
         impl->combat=kind==MapKind::Battle;
@@ -2765,6 +2776,7 @@ void Environment::beginWorld(int width, int height, int cx, int cy, int actor, i
 {
     if (!active()) return;
     auto& m = impl->map;
+    if (!m.world) impl->directWeather={};
     // The direct renderer has no padded scroll page. Include material
     // outside the visible edge for the 7 × 5 shadow filter (K = 2).
     constexpr int guard=2;
@@ -2811,12 +2823,62 @@ bool Environment::finishMap(const WorldCoast* coast,int lines)
 }
 bool Environment::collectingWorld() const { return active() && impl->collecting && impl->map.world; }
 
-void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle, GroundMode mode)
+namespace
+{
+constexpr uint64_t forecastPeriod=240000, forecastFade=12000;
+
+Weather classifyTerrain(int count,int snow,int sand,int trees)
+{
+    return snow*5>count ? Weather::Snow : sand*2>count ? Weather::Dust :
+           trees*5>count ? Weather::Mist : Weather::Clear;
+}
+
+Weather forecastAt(Weather biome,uint32_t phase,bool world,uint32_t seed=0)
+{
+    if (!phase) return biome;
+    // World forests share precipitation with nearby grassland.
+    const auto roll=visualHash(seed+phase*4u+(biome==Weather::Snow ? 1u : biome==Weather::Dust ? 2u :
+                                        biome==Weather::Mist && !world ? 3u : 0u))%100;
+    if (biome==Weather::Snow) return roll<65 ? Weather::Snow : Weather::Clear;
+    if (biome==Weather::Dust) return roll<60 ? Weather::Dust : Weather::Clear;
+    if (biome==Weather::Mist && !world)
+        return roll<40 ? Weather::Mist : roll<70 ? Weather::Clear : roll<90 ? Weather::Rain : Weather::Storm;
+    return roll<(biome==Weather::Mist ? 32 : 58) ? Weather::Clear :
+           roll<72 ? Weather::Mist : roll<92 ? Weather::Rain : Weather::Storm;
+}
+
+Weather sceneSky(Weather outside,Weather biome,int scene,uint64_t tick)
+{
+    if (outside==Weather::Auto)
+        return forecastAt(biome,uint32_t(tick/forecastPeriod),false,visualHash(uint32_t(scene)));
+    if (biome==Weather::Snow && (outside==Weather::Rain || outside==Weather::Storm))
+        return Weather::Snow;
+    if (biome==Weather::Dust)
+    {
+        if (outside==Weather::Storm || outside==Weather::Mist) return Weather::Dust;
+        if (outside==Weather::Rain || outside==Weather::Snow) return Weather::Clear;
+    }
+    return outside;
+}
+}
+
+void Environment::leaveScene(Forecast outside)
+{
+    if (!impl) return;
+    impl->visit={};
+    // Pick the dominant sky actually on screen, even during a world fade.
+    impl->outside=outside.mix<128 ? outside.previous : outside.next;
+}
+
+void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle, GroundMode mode,
+                         int sceneId)
 {
     // F6 can be off while the user enters a different room.
     if (!impl) return;
+    impl->directWeather={};
     impl->combat=battle;
     auto& interiors=impl->map.interiors;
+    int count=0, snow=0, sand=0, trees=0;
     std::vector<int> water;
     auto lookup=[&](int word) -> const Binding* {
         if (word<0 || size_t(word/2)>=sprites.size()) return nullptr;
@@ -2839,6 +2901,13 @@ void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& spri
             c.occupied=tiles[1][i][j]>=2;
             c.wall=c.occupied ? lookup(tiles[1][i][j]) : nullptr;
             c.blocked=c.occupied && (!c.wall || c.wall->kind==Wall || c.wall->kind==Cave || c.wall->kind==None);
+            if (c.floor!=Finish::Void && (word>0 || c.occupied))
+            {
+                ++count;
+                snow+=b && b->kind==Snow;
+                sand+=b && b->kind==Sand;
+                trees+=c.wall && c.wall->kind==Tree;
+            }
         }
     // A full water tile doubles as the center of a garden pond or lake.
     // Flood from all natural banks together, leaving isolated ponds alone.
@@ -2857,6 +2926,13 @@ void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& spri
     }
     interiors.connect();
     interiors.rockVoid=mode!=GroundMode::Disabled && (interiors.cavern || mode!=GroundMode::Open);
+    impl->biome=classifyTerrain(count,snow,sand,trees);
+    if (!battle && sceneId>=0 && impl->visit.scene!=sceneId)
+    {
+        const auto tick=impl->options.fixedTime.value_or(SDL_GetTicks());
+        const auto outside=impl->options.fixedTime ? Weather::Auto : impl->outside;
+        impl->visit={sceneId,interiors.underground ? Weather::Clear : sceneSky(outside,impl->biome,sceneId,tick)};
+    }
 }
 bool Environment::wallHanging(const HdRecord* support,const HdRecord* ornament) const
 {
@@ -3599,7 +3675,10 @@ void Environment::paint(SDL_Surface* target,float sx,float sy)
     // metadata reads, before an actor temporarily covers any tree samples.
     auto weather=impl->climate();
     if (impl->map.world && impl->options.weather==Weather::Auto && !impl->options.fixedTime)
+    {
         weather=impl->directWeather.advance(weather,SDL_GetTicks());
+        leaveScene(weather);
+    }
     else impl->directWeather={};
     impl->player.apply(impl->map,impl->kit);
     impl->render(target,sx,sy,weather);
@@ -3608,8 +3687,6 @@ void Environment::paint(SDL_Surface* target,float sx,float sy)
 
 namespace
 {
-constexpr uint64_t forecastPeriod=240000, forecastFade=12000;
-
 Forecast fadeWeather(Weather from,Weather to,uint64_t elapsed,uint64_t duration)
 {
     if (from==to || elapsed>=duration) return to;
@@ -3662,43 +3739,36 @@ Forecast Environment::Impl::climate() const
     if (options.pageForecast) return *options.pageForecast;
     if (options.weather!=Weather::Auto) return options.weather;
     if (!ready || (!map.world && map.interiors.underground)) return Weather::Clear;
-    const int cx=mapView.w ? (mapView.x+mapView.w/2)*K-map.originX : viewX+400*K;
-    const int cy=mapView.h ? (mapView.y+mapView.h/2)*K-map.originY : viewY+225*K;
-    // Sample a wider neighborhood on the world map at the same cost.
-    // Keep it inside even the closest zoom, independent of screen size.
-    const int rx=map.world ? 200 : 130, ry=map.world ? 96 : 60, stride=map.world ? 8 : 5;
-    int count=0, snow=0, sand=0, greenery=0;
-    for (int y=cy-ry*K; y<=cy+ry*K; y+=stride*K)
-        for (int x=cx-rx*K; x<=cx+rx*K; x+=stride*K)
-        {
-            if (!map.inside(x,y)) continue;
-            int kind = map.pixel(x,y).substrate;
-            snow += kind==Snow;
-            sand += kind==Sand;
-            greenery += map.pixel(x,y).kind==Tree;
-            ++count;
-        }
-    const auto biome=snow*5>count ? Weather::Snow : sand*2>count ? Weather::Dust :
-                     greenery*5>count ? Weather::Mist : Weather::Clear;
+    auto region=biome;
+    if (!map.world)
+    {
+        if (visit.sky!=Weather::Auto) return visit.sky;
+        if (combat && outside!=Weather::Auto) return outside;
+    }
+    else
+    {
+        // Only world travel crosses climate boundaries within one map.
+        const int cx=mapView.w ? (mapView.x+mapView.w/2)*K-map.originX : viewX+400*K;
+        const int cy=mapView.h ? (mapView.y+mapView.h/2)*K-map.originY : viewY+225*K;
+        int count=0, snow=0, sand=0, trees=0;
+        for (int y=cy-96*K; y<=cy+96*K; y+=8*K)
+            for (int x=cx-200*K; x<=cx+200*K; x+=8*K)
+            {
+                if (!map.inside(x,y)) continue;
+                const auto& p=map.pixel(x,y);
+                snow+=p.substrate==Snow;
+                sand+=p.substrate==Sand;
+                trees+=p.kind==Tree;
+                ++count;
+            }
+        region=classifyTerrain(count,snow,sand,trees);
+    }
     const auto tick=options.fixedTime.value_or(SDL_GetTicks());
     const auto window=uint32_t(tick/forecastPeriod);
-    auto forecast=[&](uint32_t phase) {
-        if (!phase) return biome;
-        // An open field and the trees on its edge share precipitation.
-        // A forest can still collect mist under an otherwise clear sky.
-        const auto roll=visualHash(phase*4u+(biome==Weather::Snow ? 1u : biome==Weather::Dust ? 2u :
-                                           biome==Weather::Mist && !map.world ? 3u : 0u))%100;
-        if (biome==Weather::Snow) return roll<65 ? Weather::Snow : Weather::Clear;
-        if (biome==Weather::Dust) return roll<60 ? Weather::Dust : Weather::Clear;
-        if (biome==Weather::Mist && !map.world)
-            return roll<40 ? Weather::Mist : roll<70 ? Weather::Clear : roll<90 ? Weather::Rain : Weather::Storm;
-        return roll<(biome==Weather::Mist ? 32 : 58) ? Weather::Clear :
-               roll<72 ? Weather::Mist : roll<92 ? Weather::Rain : Weather::Storm;
-    };
-    const Weather next=forecast(window);
+    const Weather next=forecastAt(region,window,map.world);
     const auto offset=tick%forecastPeriod;
     if (!window || offset>=forecastFade) return next;
-    return fadeWeather(forecast(window-1),next,offset,forecastFade);
+    return fadeWeather(forecastAt(region,window-1,map.world),next,offset,forecastFade);
 }
 
 void Environment::resolveForecast(EnvironmentOptions& settings,SDL_Rect viewport,WorldWeather* travel)

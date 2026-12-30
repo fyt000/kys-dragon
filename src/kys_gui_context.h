@@ -53,7 +53,7 @@ private:
     {
         display.script.clear();
         exploration.reset();
-        render.invalidateMap();
+        render.resetMapVisit();
     }
     UiTask<void> playSceneAnimation(const SceneAnimationEvent& animation);
     UiTask<void> playScriptNotice(const ScriptNoticeEvent& notice);

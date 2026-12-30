@@ -26,6 +26,13 @@ struct GuiDisplayState
     size_t nextId = 0;
     bool painting = false;
     bool frameRequested = true;
+
+    // The walking cursor and touch stick live on the floor for the entire
+    // visit. Only an interface above the map should slow its animation.
+    bool hasOverlay() const
+    {
+        return std::ranges::any_of(layers, [](const Layer& layer) { return !layer.floor; });
+    }
 };
 class GuiLayer
 {

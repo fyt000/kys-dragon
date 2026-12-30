@@ -1624,7 +1624,7 @@ void GuiRenderer::drawMMap()
     // The zoomed map may need a sharper mip than menus or scene terrain.
     const int density=mapScale(width,height,w,h);
     if (gui->hd.hasBase()) gui->hd.setDensity(density);
-    gui->map.setOverlayOpen(!display.layers.empty());
+    gui->map.setOverlayOpen(display.hasOverlay());
     auto result=MapScroll::WorldDraw::Fallback;
     if (gui->renderer && gui->environment.active())
         result=gui->map.drawWorld(view.content,gui->mSprites,gui->hd,gui->environment,preferences.environment,
@@ -1791,7 +1791,7 @@ void GuiRenderer::drawScene(const SceneImage& image)
         if (scripted) actor = TPosition{image.x, image.y};
         gui->presenter.clear(gui->surfaces().screen);
         gui->hd.setDensity(density);
-        gui->map.setOverlayOpen(!display.layers.empty());
+        gui->map.setOverlayOpen(display.hasOverlay());
         gui->scrolling = gui->map.drawScene(gui->terrain, gui->sSprites, gui->hd, gui->environment,
             preferences.environment, gui->presenter, {gui->imageWidth / 2, preferences.centerY + 9}, gui->aCol,
             cx, cy, replaced ? -1 : pic, calBlock(image.x, image.y), rise, pan, w, h, density, actor);
@@ -2326,7 +2326,7 @@ void GuiRenderer::loadBfieldPart(int cx, int cy)
         const int density = mapScale(width, height, w, h);
         gui->presenter.clear(gui->surfaces().screen);
         gui->hd.setDensity(density);
-        gui->map.setOverlayOpen(!display.layers.empty());
+        gui->map.setOverlayOpen(display.hasOverlay());
         gui->scrolling = gui->map.drawBattle(gui->terrain, gui->wSprites, gui->hd, gui->environment,
             preferences.environment, gui->presenter, {gui->imageWidth / 2, preferences.centerY + 9},
             gui->aCol, cx, cy, w, h, density);

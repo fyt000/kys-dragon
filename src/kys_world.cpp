@@ -403,6 +403,7 @@ struct MapScroll::Impl
     {
         std::swap(front,next);
         if (!relight) back=1-back;
+        if (kind==MapKind::Battle) underlays[1-back].light.setOptions(front.settings);
         publishedTerrain=true;
         next.page.reset();
         next.coast.reset();
@@ -517,7 +518,11 @@ struct MapScroll::Impl
         auto* src=background.surface.get();
         allocate(next.pixels,src->w,src->h);
         const SDL_Rect area=next.pixelsFor(next.lit,scale);
-        if (!row) SDL_SetSurfaceClipRect(next.pixels,&area);
+        if (!row)
+        {
+            SDL_SetSurfaceClipRect(next.pixels,&area);
+            background.light.resolveForecast(next.settings,next.view);
+        }
         do
         {
             // Check between strips on every job. A reversal can invalidate
@@ -525,10 +530,7 @@ struct MapScroll::Impl
             if (obsolete.load(std::memory_order_relaxed)) return true;
             const int rows=drain ? 256 : 16;
             const SDL_Rect clip{area.x,area.y+row,area.w,std::min(rows,area.h-row)};
-            // Resolve automatic weather once for this page. Every later
-            // slice and the foreground use the very same weather.
-            next.settings.weather=background.light.shadeMap(next.pixels,scale,next.view,page.bounds,next.settings,src,&clip,
-                                                            &next.lightning);
+            background.light.shadeMap(next.pixels,scale,next.view,page.bounds,next.settings,src,&clip,&next.lightning);
             row+=clip.h;
         } while (row<area.h && !yield(350'000));
         if (row<area.h) return false;

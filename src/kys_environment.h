@@ -12,6 +12,15 @@ enum class MapKind { World, Scene, Battle };
 enum class Weather { Auto, Clear, Rain, Storm, Snow, Mist, Dust };
 enum class Sunlight { Golden, Day, Night, Cycle };
 
+struct Forecast
+{
+    Weather previous, next;
+    int mix; // Smoothstep weight in 256ths.
+    Forecast(Weather w) : previous(w), next(w), mix(256) {}
+    Forecast(Weather from, Weather to, int weight) : previous(from), next(to), mix(weight) {}
+    int weight(Weather w) const { return (previous==w ? 256-mix : 0)+(next==w ? mix : 0); }
+};
+
 struct EnvironmentOptions
 {
     std::string directory;
@@ -23,6 +32,8 @@ struct EnvironmentOptions
     // The scrolling renderer may pause waves and particles while its
     // map is hidden. Sun position still follows the presentation clock.
     std::optional<uint64_t> motionTime;
+    // Frozen on the resident page so small crops never resample the biome.
+    std::optional<Forecast> pageForecast;
     bool parse(int& index, int argc, char** argv);
     void discover(const std::string& mod, bool hasBase);
     bool battles() const { return !directory.empty() && battleLighting.value_or(true); }
@@ -40,7 +51,7 @@ struct WorldCoast;
 struct LightningPath
 {
     float start{};
-    int stop[4]{}; // First hidden row of the trunk and its three forks.
+    int stop[5]{}; // First hidden row of the trunk and up to four forks.
 };
 
 // Pure presentation state. Fields follow the original ordered placements in
@@ -76,6 +87,7 @@ public:
     // Supply an unlit surface of the same size to shade into a back
     // buffer without first copying the whole map. Strips span the active
     // surface clip and deposit its particles once, after the last strip.
+    void resolveForecast(EnvironmentOptions& settings,SDL_Rect viewport);
     Weather shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas,
                      const EnvironmentOptions& settings, SDL_Surface* source=nullptr, const SDL_Rect* strip=nullptr,
                      LightningPath* lightning=nullptr);

@@ -1927,26 +1927,36 @@ struct Region : Grid
     }
 };
 
-// One strike per 13 s, with a 0–3 s offset. Each pulse rises over
-// 32 ms and fades quadratically. Use the presentation clock even when
-// scrolling holds the motion clock for waves and precipitation.
-int lightning(uint64_t ms)
+// The opening strike is fixed for captures. Later slots can be silent or
+// contain a second, more distant bolt. Neither depends on gameplay RNG.
+int lightning(uint64_t ms,uint32_t& seed)
 {
-    const int age=int(ms%13000)-4500-int(visualHash(uint32_t(ms/13000))%3001);
+    const auto slot=uint32_t(ms/13000);
+    seed=visualHash(slot);
+    const auto pattern=visualHash(seed+73);
+    if (slot && pattern%100<27) return 0;
+    int age=int(ms%13000)-4500-int(seed%3001);
+    int power=slot ? 55+int((pattern>>8)%46) : 100;
+    if (slot && age>=3000 && (pattern>>16)%100<23)
+    {
+        age-=3000+int(visualHash(seed+17)%1001);
+        seed=visualHash(seed+97);
+        power=power*2/3;
+    }
     auto pulse=[](int t,int duration,int peak) {
         if (t<-32 || t>=duration) return 0;
         if (t<0) return (t+32)*peak/32;
         return peak*(duration-t)*(duration-t)/(duration*duration);
     };
-    return pulse(age,120,96)+pulse(age-120,160,72);
+    return (pulse(age,120,96)+pulse(age-120,160,72))*power/100;
 }
 
 struct Daylight
 {
-    int sun{}, night{}, warm{}, haze{}, rain{}, pulse{}, flash{};
+    int sun{}, night{}, warm{}, haze{}, rain{}, storm{}, pulse{}, flash{};
     uint64_t tick{};
     uint32_t strikeSeed{};
-    explicit Daylight(const EnvironmentOptions& options, Weather weather)
+    explicit Daylight(const EnvironmentOptions& options, Forecast weather)
     {
         tick = options.fixedTime.value_or(SDL_GetTicks()) % 86400000;
         if (options.light==Sunlight::Night) night = 256;
@@ -1958,20 +1968,24 @@ struct Daylight
             night = clamp8(int((.15-noon)*520));
             warm = clamp8(int((.55-std::abs(noon-.22))*650));
         }
-        int strength = 255;
-        switch (weather)
-        {
-        case Weather::Storm:
-            strength=8; haze=78; rain=1;
-            flash=lightning(tick);
-            strikeSeed=visualHash(uint32_t(tick/13000));
-            break;
-        case Weather::Rain: strength=24; haze=62; rain=1; break;
-        case Weather::Snow: strength=138; haze=49; break;
-        case Weather::Dust: strength=175; haze=88; break;
-        case Weather::Mist: strength=156; haze=96; break;
-        default: break;
-        }
+        struct Sky { int strength,haze; };
+        auto sky=[](Weather w)->Sky {
+            switch (w)
+            {
+            case Weather::Storm: return {8,78};
+            case Weather::Rain: return {24,62};
+            case Weather::Snow: return {138,49};
+            case Weather::Dust: return {175,88};
+            case Weather::Mist: return {156,96};
+            default: return {255,0};
+            }
+        };
+        const auto a=sky(weather.previous), b=sky(weather.next);
+        const int strength=lerp8(a.strength,b.strength,weather.mix);
+        haze=lerp8(a.haze,b.haze,weather.mix);
+        storm=weather.weight(Weather::Storm);
+        rain=storm+weather.weight(Weather::Rain);
+        if (storm>192) flash=lightning(tick,strikeSeed)*(storm-192)/64;
         sun = strength*(256-night)/256;
         warm = warm*sun/256;
         if (options.motionTime) tick=*options.motionTime % 86400000;
@@ -2305,13 +2319,14 @@ struct Environment::Impl
         return kit.slots[code];
     }
 
-    Weather climate() const;
+    Forecast climate() const;
     void contacts(SDL_Surface* target,float sx,float sy,const Daylight& light,const SDL_Rect& clip,
                   SDL_Point offset={});
-    void render(SDL_Surface* target,float sx,float sy,Weather weather,SDL_Surface* source=nullptr,
+    void render(SDL_Surface* target,float sx,float sy,Forecast weather,SDL_Surface* source=nullptr,
                 const SDL_Rect* strip=nullptr,LightningPath* lightning=nullptr);
     void strike(SDL_Surface* target,float sx,float sy,SDL_Rect clip,const Daylight& light,LightningPath& path);
-    void particles(SDL_Surface* target, float sx, float sy, Weather weather, const Daylight& light);
+    void particles(SDL_Surface* target, float sx, float sy, Weather weather, const Daylight& light,
+                   int weight,bool ambient);
 };
 
 Environment::Environment() = default;
@@ -2482,7 +2497,7 @@ Weather Environment::shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport,
     impl->render(target,float(scale),float(scale),weather,source,strip,lightning);
     if (impl->player.litPage) impl->player.keepLandscape(target,scale);
     if (impl->player.draw.sprite) impl->player.restore(impl->map);
-    return weather;
+    return weather.next;
 }
 
 SDL_Rect Environment::shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
@@ -2799,11 +2814,6 @@ void Environment::fighter(SpriteDraw& draw, std::span<const std::array<float,2>>
             draw.mixColor=fill>96 ? 0xffffb460 : 0xff493129;
             draw.mixAlpha=fill>96 ? 6+fill/24 : 22-fill/6;
         }
-        else if (!night && weather==Weather::Clear && light.warm)
-        {
-            draw.mixColor=0xffffbb62;
-            draw.mixAlpha=light.warm*10>>8;
-        }
         if (draw.mixAlpha) return;
     }
     if (night)
@@ -2811,10 +2821,15 @@ void Environment::fighter(SpriteDraw& draw, std::span<const std::array<float,2>>
         draw.mixColor = 0xff122559;
         draw.mixAlpha = night * 23 / 256;
     }
-    else if (weather==Weather::Mist || light.rain)
+    else
     {
-        draw.mixColor=0xffa8c5db;
-        draw.mixAlpha=weather==Weather::Mist ? 9 : 6;
+        const int cool=9*weather.weight(Weather::Mist)+6*light.rain;
+        const int gold=map.inside(x,y) ? (light.warm*10>>8)*weather.weight(Weather::Clear) : 0;
+        if (cool+gold)
+        {
+            draw.mixColor=blend(0xffffbb62,0xffa8c5db,cool*256/(cool+gold));
+            draw.mixAlpha=(cool+gold+128)>>8;
+        }
     }
 }
 void Environment::battleEffect(const HdDraw& draw)
@@ -3026,6 +3041,7 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
                     const float wobble = wet ? 1.25f*std::sin(dy*.44f+float(light.tick%8000)*.00236f) : 0;
                     const auto mirror = sample(dx+wobble,foot-drop);
                     int power = std::max(0,(wet ? waterPower : 49)-int(drop*(wet ? waterFade : 2.f)));
+                    if (p.kind==Paving) power=power*light.rain>>8;
                     if (damp) power=power*std::min(128,kit.fields.wetness(ix+map.originX+12,iy+map.originY-9))>>7;
                     if (power) dst[x]=blend(dst[x],mirror,(int(mirror>>24)*power)>>8);
                 }
@@ -3118,8 +3134,9 @@ void Environment::paint(SDL_Surface* target,float sx,float sy)
     impl->player.restore(impl->map);
 }
 
-Weather Environment::Impl::climate() const
+Forecast Environment::Impl::climate() const
 {
+    if (options.pageForecast) return *options.pageForecast;
     if (options.weather!=Weather::Auto) return options.weather;
     if (!ready || (!map.world && map.interiors.underground)) return Weather::Clear;
     const int cx=mapView.w ? (mapView.x+mapView.w/2)*K-map.originX : viewX+400*K;
@@ -3137,27 +3154,58 @@ Weather Environment::Impl::climate() const
         }
     const auto biome=snow*5>count ? Weather::Snow : sand*2>count ? Weather::Dust :
                      greenery*5>count ? Weather::Mist : Weather::Clear;
-    const auto window=uint32_t(options.fixedTime.value_or(SDL_GetTicks())/240000);
-    if (!window) return biome;
-    const auto roll=visualHash(window*4u+(biome==Weather::Snow ? 1u : biome==Weather::Dust ? 2u :
-                                        biome==Weather::Mist ? 3u : 0u))%100;
-    if (biome==Weather::Snow) return roll<65 ? Weather::Snow : Weather::Clear;
-    if (biome==Weather::Dust) return roll<60 ? Weather::Dust : Weather::Clear;
-    if (biome==Weather::Mist)
-        return roll<40 ? Weather::Mist : roll<70 ? Weather::Clear : roll<90 ? Weather::Rain : Weather::Storm;
-    return roll<58 ? Weather::Clear : roll<72 ? Weather::Mist : roll<92 ? Weather::Rain : Weather::Storm;
+    const auto tick=options.fixedTime.value_or(SDL_GetTicks());
+    const auto window=uint32_t(tick/240000);
+    auto forecast=[&](uint32_t phase) {
+        if (!phase) return biome;
+        const auto roll=visualHash(phase*4u+(biome==Weather::Snow ? 1u : biome==Weather::Dust ? 2u :
+                                           biome==Weather::Mist ? 3u : 0u))%100;
+        if (biome==Weather::Snow) return roll<65 ? Weather::Snow : Weather::Clear;
+        if (biome==Weather::Dust) return roll<60 ? Weather::Dust : Weather::Clear;
+        if (biome==Weather::Mist)
+            return roll<40 ? Weather::Mist : roll<70 ? Weather::Clear : roll<90 ? Weather::Rain : Weather::Storm;
+        return roll<58 ? Weather::Clear : roll<72 ? Weather::Mist : roll<92 ? Weather::Rain : Weather::Storm;
+    };
+    const Weather next=forecast(window);
+    const auto offset=tick%240000;
+    if (!window || offset>=12000) return next;
+    const Weather previous=forecast(window-1);
+    if (previous==next) return next;
+    const float s=float(offset)/12000.f;
+    return {previous,next,int(256*s*s*(3-2*s)+.5f)};
 }
-Weather Environment::weather() const { return active() ? impl->climate() : Weather::Clear; }
+
+void Environment::resolveForecast(EnvironmentOptions& settings,SDL_Rect viewport)
+{
+    impl->mapView=viewport;
+    impl->options=settings;
+    settings.pageForecast=impl->climate();
+    settings.weather=settings.pageForecast->next;
+}
+
+Weather Environment::weather() const { return active() ? impl->climate().next : Weather::Clear; }
+
+static SDL_Color horizonColor(const EnvironmentOptions& settings,Forecast weather)
+{
+    auto color=[&](Weather w)->SDL_Color {
+        if (w==Weather::Storm) return {68,82,124,38};
+        const Daylight light(settings,w);
+        const bool mist=w==Weather::Mist, dust=w==Weather::Dust;
+        const int veil=mist ? 26 : dust ? 23 : (light.night*22+light.warm*18)>>8;
+        const auto sky=mist ? blend(0xffd9e7ec,0xff7682b0,light.night) :
+            dust ? 0xffeac58b : blend(0xffffd79b,0xff6575b0,light.night);
+        return {Uint8(red(sky)),Uint8(green(sky)),Uint8(blue(sky)),Uint8(veil)};
+    };
+    const auto b=color(weather.next);
+    if (weather.mix==256) return b;
+    const auto a=color(weather.previous);
+    auto channel=[&](int x,int y){ return Uint8(lerp8(x,y,weather.mix)); };
+    return {channel(a.r,b.r),channel(a.g,b.g),channel(a.b,b.b),channel(a.a,b.a)};
+}
 
 SDL_Color Environment::horizon(const EnvironmentOptions& settings)
 {
-    const Daylight light(settings,settings.weather);
-    if (settings.weather==Weather::Storm) return {68,82,124,38};
-    const bool mist=settings.weather==Weather::Mist, dust=settings.weather==Weather::Dust;
-    const int veil=mist ? 26 : dust ? 23 : (light.night*22+light.warm*18)>>8;
-    const auto sky=mist ? blend(0xffd9e7ec,0xff7682b0,light.night) :
-        dust ? 0xffeac58b : blend(0xffffd79b,0xff6575b0,light.night);
-    return {Uint8(red(sky)),Uint8(green(sky)),Uint8(blue(sky)),Uint8(veil)};
+    return horizonColor(settings,settings.pageForecast.value_or(settings.weather));
 }
 
 void Environment::paintHorizon(SDL_Surface* target, SDL_Color sky)
@@ -3188,7 +3236,7 @@ void Environment::paintHorizon(SDL_Surface* target, SDL_Color sky)
     });
 }
 
-void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather weather,SDL_Surface* source,
+void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast weather,SDL_Surface* source,
                                const SDL_Rect* strip,LightningPath* lightning)
 {
     const Daylight light(options,weather);
@@ -3196,10 +3244,14 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
     const int sun = light.sun, warm = light.warm, night = light.night;
     const int time = int(light.tick), breeze = time/87, drift = time/131, wave = time/56;
     const int flicker = int(9*std::sin(time*.010)+6*std::sin(time*.021));
-    const bool storm=weather==Weather::Storm;
-    const bool raining = light.rain, dust = weather==Weather::Dust;
+    const int rain=light.rain, storm=light.storm, snow=weather.weight(Weather::Snow);
+    const int dustWeight=weather.weight(Weather::Dust), calmWeight=256-rain-dustWeight;
+    const bool raining=rain!=0, dust=dustWeight!=0;
+    const int shallows=lerp8(map.world ? 58 : 48,22,snow);
+    const int wetR=256-((44*rain+54*storm)>>8), wetG=256-((14*rain+53*storm)>>8);
+    const int wetB=256-(31*storm>>8), blueLift=6*rain>>8;
     const bool reflect = options.reflections;
-    const int daylight=(256-night)*(raining ? 112 : 256)>>8;
+    const int daylight=(256-night)*(256-(144*rain>>8))>>8;
     SDL_Rect clip;
     SDL_GetSurfaceClipRect(target,&clip);
     // A sliced pass may cover just the camera corridor. Deposit weather
@@ -3318,7 +3370,6 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
             {
                 const bool pool=p.pond && !world;
                 const int distance = filter ? filter[ix].distance : p.distance;
-                const bool alpine = weather==Weather::Snow;
                 const int patch = f.cloud[Fields::at((u>>1)+v, v*2+wave/6)];
                 // Bend the wash and shallows together. Masonry rims stay fixed.
                 const int reach=pool ? distance : std::max(0,distance+
@@ -3330,7 +3381,7 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
                 const auto sea = f.waves[Fields::at(u+shift+wave/4,v*2+wave/3)];
                 const auto sea2 = f.waves[Fields::at((u>>1)-wave/4,v-wave/5)];
                 const int surface = ((green(sea)+green(sea2)-230)*(pool ? 75 : 154))>>8;
-                const int shallow = shore*(pool || alpine ? 22 : world ? 58 : 48)>>8;
+                const int shallow = shore*(pool ? 22 : shallows)>>8;
                 const int sky = (patch*3+cloud)>>2;
                 if (pool)
                 {
@@ -3352,8 +3403,9 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
                         r = 5 + skyFill/4 + surface/2 + sky/19 + shallow/7;
                         const int openSea = world ? 13 : 0;
                         const int depth=world ? std::clamp(g-58,-30,34) : lakeDepth;
-                        g = 68 + skyFill + surface + sky/6 + (alpine ? -8 : depth) + shallow*4/5 - openSea;
-                        b = 92 + skyFill*5/4 + surface + sky/6 + (alpine ? 2 : depth) + shallow/2 - openSea;
+                        const int wash=surface+sky/6-openSea;
+                        g = 68 + skyFill + wash + (snow ? lerp8(depth,-8,snow) : depth) + shallow*4/5;
+                        b = 92 + skyFill*5/4 + wash + (snow ? lerp8(depth,2,snow) : depth) + shallow/2;
                     }
                 }
                 if (reflect)
@@ -3396,7 +3448,8 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
                     const int width=(world ? 13 : 23)+((patch+green(sea)+ripple)>>4);
                     const int edge=std::max(0,width-reach);
                     const int wash=world ? edge : (edge*(12+edge)>>6);
-                    foam=wash*(lace+14+ripple/3)>>(alpine ? 6 : 5);
+                    foam=wash*(lace+14+ripple/3)>>5;
+                    if (snow) foam=lerp8(foam,foam/2,snow);
                 }
                 const int sparkle=(pool || !world) ? 0 : std::max(0,ripple+ripple2-85)*sun*(cloud+30)>>16;
                 const int flare = world && reflect ?
@@ -3669,14 +3722,14 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
                 {
                     for (auto& [r,g,b,base] : samples)
                     {
-                        r=(r*(storm ? 158 : 212))>>8;
-                        g=(g*(storm ? 189 : 242))>>8;
-                        b=(b*(storm ? 225 : 256)>>8)+6;
+                        r=r*wetR>>8;
+                        g=g*wetG>>8;
+                        b=(b*wetB>>8)+blueLift;
                     }
                     if (k==Paving || k==Road || k==Soil || k==Grass || apron)
                     {
                         const int wet = f.wetness(u,v);
-                        const int sheen=wet*(94+cloud)*(apron ? apron : 256)>>(world ? 16 : 17);
+                        const int sheen=(wet*(94+cloud)*(apron ? apron : 256)>>(world ? 16 : 17))*rain>>8;
                         for (auto& [r,g,b,base] : samples) { r+=sheen/2; g+=sheen*3/4; b+=sheen; }
                     }
                 }
@@ -3722,11 +3775,11 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
                     {
                         nr+=moonGlint/2; ng+=moonGlint; nb+=moonGlint;
                     }
-                    else if ((k==Grass || k==Tree || apron) && !raining && !dust)
+                    else if ((k==Grass || k==Tree || apron) && calmWeight)
                     {
                         const int mist=f.mist[Fields::at(u+drift*3,v+u/3+cloud/6+drift/3)];
-                        const int wisp=std::max(0,mist+cloud/4-108)*(k==Tree ? 29 : 56)>>8;
-                        const int shadow=shadeLevel>>5;
+                        const int wisp=std::max(0,mist+cloud/4-108)*(k==Tree ? 29 : 56)*calmWeight>>16;
+                        const int shadow=shadeLevel*calmWeight>>13;
                         nr+=wisp/2-shadow/2; ng+=wisp-shadow; nb+=wisp*3/2-shadow;
                     }
                     if (k==Road) { nr+=9; ng+=4; nb+=4; }
@@ -3775,11 +3828,11 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
             }
             if (p.lamp || p.sconce || p.glow || p.lit)
             {
-                const int glowLevel=world ? night*(114+flicker/2)/256 : 8+night/3+raining*16;
+                const int glowLevel=world ? night*(114+flicker/2)/256 : 8+night/3+(rain>>4);
                 const int fire=std::max(p.lamp,p.sconce)*(62+night/2+flicker);
                 const int lamp = ((k==Person ? fire/4 : fire)+p.glow*glowLevel)>>8;
                 const int emission = p.lit*(world ? night*5/4 :
-                    pane(p.finish) ? 14+warm/6+night*3/4 : night+20+raining*40)>>8;
+                    pane(p.finish) ? 14+warm/6+night*3/4 : night+20+(rain*40>>8))>>8;
                 for (auto& [r,g,b,base] : samples)
                 {
                     r += (lamp*(r+177)>>8) + emission;
@@ -3821,7 +3874,7 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
                 for (auto& [r,g,b,base] : samples)
                 {
                     const int speckle=(cloud+leaf+green(base))/3;
-                    int n=p.pool*(world ? night/2 : night+warm/8+raining*20)*(speckle+85)>>16;
+                    int n=p.pool*(world ? night/2 : night+warm/8+(rain*20>>8))*(speckle+85)>>16;
                     if (caveFloor(p.finish)) n=p.pool*(140+flicker)*(speckle+85)>>16;
                     // Leave the texture joints dark under the highlight.
                     if (k==Floor || k==Paving) n=n*(clamp8((green(base)-32)*5)+21)>>8;
@@ -3864,7 +3917,9 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
     if (player.litPage) bands(0,rows);
     else rasterBands(rows,grouped ? 4 : 8,bands);
     if (strip && bottom!=surfaceClip.y+surfaceClip.h) return;
-    particles(target,sx,sy,weather,light);
+    // Ambient motes and lamps belong to the frame, precipitation to each layer.
+    if (weather.mix<256) particles(target,sx,sy,weather.previous,light,256-weather.mix,true);
+    if (weather.mix) particles(target,sx,sy,weather.next,light,weather.mix,weather.mix==256);
     // Illuminate the completed clip once, including rain. The unlit page,
     // its receivers and the cached shadow layout remain untouched.
     if (light.flash && (map.world || (!map.interiors.underground && !map.interiors.cavern)))
@@ -3873,11 +3928,7 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
         strike(target,sx,sy,surfaceClip,light,lightning ? *lightning : local);
     }
     if (map.world && !mapCanvas.w)
-    {
-        auto settings=options;
-        settings.weather=weather;
-        Environment::paintHorizon(target,Environment::horizon(settings));
-    }
+        Environment::paintHorizon(target,horizonColor(options,weather));
     // Cached battle terrain already contains weather. Keep the same blend
     // order here, including where pollen or rain crosses a cast shadow.
     if (combat && (!fighters.empty() || !pools.empty()))
@@ -3938,7 +3989,7 @@ void Environment::Impl::strike(SDL_Surface* target,float sx,float sy,SDL_Rect cl
             while (y<height && exposed(ox+int(x),oy+y)) ++y;
             if (y>best) { best=y; path.start=x; }
         }
-        std::fill_n(path.stop,4,height);
+        path.stop[0]=height;
     }
     const float start=path.start;
     const int flash=light.flash;
@@ -3987,7 +4038,14 @@ void Environment::Impl::strike(SDL_Surface* target,float sx,float sy,SDL_Rect cl
         }
         return stop>=end;
     };
-    int branch=0;
+    const int forks=seed ? 1+int(visualHash(seed+11)%4) : 3;
+    auto attachment=[&](int n) {
+        constexpr int opening[]={8,19,27};
+        // Give each branch its own interval so it cannot overlap another root.
+        const int span=29/forks;
+        return seed ? 4+n*span+int(visualHash(seed+31+n)%span) : opening[n];
+    };
+    int branch=0, nextFork=attachment(0);
     float x=start,y=0;
     for (int i=1;i<=40;++i)
     {
@@ -3995,9 +4053,11 @@ void Environment::Impl::strike(SDL_Surface* target,float sx,float sy,SDL_Rect cl
         const float ny=reach*i/40;
         const float nx=start+direction*ny*.12f+(int(h%23)-11)*reach/310;
         if (!stroke(0,x,y,nx,ny,.73f,flash*5/2)) break;
-        if (i==8 || i==19 || i==27)
+        if (i==nextFork)
         {
             ++branch;
+            if (branch<forks) nextFork=attachment(branch);
+            if (!replay) path.stop[branch]=height;
             float fx=nx,fy=ny;
             const float drift=((h>>8)&1 ? 1.f : -1.f)*(.55f+(h%7)*.09f);
             for (int j=1;j<=10;++j)
@@ -4030,10 +4090,11 @@ void Environment::Impl::strike(SDL_Surface* target,float sx,float sy,SDL_Rect cl
     }
 }
 
-void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather weather,const Daylight& light)
+void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather weather,const Daylight& light,
+                                   int weight,bool ambient)
 {
     const bool storm=weather==Weather::Storm;
-    const bool rain=light.rain, snow=weather==Weather::Snow, dust=weather==Weather::Dust;
+    const bool rain=storm || weather==Weather::Rain, snow=weather==Weather::Snow, dust=weather==Weather::Dust;
     const bool calm=!rain && !snow && !dust;
     const int count=storm ? 2420 : rain ? 1890 : snow ? 780 : dust ? 420 : 92;
     const int w=int(std::lround(target->w/sx)), h=int(std::lround(target->h/sy));
@@ -4061,6 +4122,7 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
             amount/=2;
         }
         if (p.kind==Person) amount/=3;
+        amount=amount*weight>>8;
         for (int yy=std::max(y,clip.y); yy<std::min(clip.y+clip.h,y+radiusY); ++yy)
         {
             auto* line=row(target,yy);
@@ -4092,8 +4154,8 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
         return (x+dx)*sx+radiusX>=clip.x && (x-dx)*sx<clip.x+clip.w &&
                (y+dy)*sy+radiusY>=clip.y && (y-dy)*sy<clip.y+clip.h;
     };
-    const int haloLevel=std::max({light.night,rain ? 176 : 0,!map.world && map.interiors.cavern ? 148 : 0});
-    if (options.details && haloLevel && !map.halos.empty())
+    const int haloLevel=std::max({light.night,light.rain*176>>8,!map.world && map.interiors.cavern ? 148 : 0});
+    if (ambient && options.details && haloLevel && !map.halos.empty())
         for (const auto& h : map.halos)
         {
             const float x=float(h.x-originX), y=float(h.y-originY), radius=float(h.radius);
@@ -4107,7 +4169,7 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
                 out=screenLight(out,0xffffa448,int(f*f*amount));
             });
         }
-    if (!map.world && options.details && !kit.fields.crag.empty())
+    if (ambient && !map.world && options.details && !kit.fields.crag.empty())
     {
         // Sparse motes move independently of outdoor weather. Test every
         // sample against the surviving beam so no halo can enter a ceiling,
@@ -4207,7 +4269,7 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
                 const float rx=32+depth*24, ry=8+depth*8;
                 if (touches(x,y,rx,ry))
                 {
-                    const int power=13+int(5*std::sin(t*.55+e*31));
+                    const int power=(13+int(5*std::sin(t*.55+e*31)))*weight>>8;
                     radial(target,clip,sx,sy,x,y,rx,ry,[&](uint32_t& out,int u,int v,float f) {
                         const int mx=viewX+int((u+.5f)*K/sx), my=viewY+int((v+.5f)*K/sy);
                         if (!map.inside(mx,my)) return;

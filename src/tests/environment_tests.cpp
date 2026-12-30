@@ -325,11 +325,73 @@ void forecasts(Kit& kit)
         env.shadeMap(frame.get(),2,area,area,options);
         return pixels(frame.get());
     };
+    options.weather=Weather::Auto;
+    const auto clear=lawn(239999);
+    require(lawn(240000)==clear && env.weather()==Weather::Rain,
+            "Boundary reports the target but starts at the previous lighting");
+    int lastRed=256,lastDrops=-1;
+    for (int ms : {239999,243000,246000,252000})
+    {
+        auto frame=lawn(ms);
+        int red=255,drops=0;
+        for (auto c : frame)
+        {
+            red=std::min(red,int(c>>16&255));
+            drops+=(c&255)>160;
+        }
+        require(red<lastRed && drops>lastDrops,"Sunlight and drizzle must progress monotonically");
+        lastRed=red;
+        lastDrops=drops;
+    }
+    const auto settled=lawn(252000);
+    options.weather=Weather::Rain;
+    require(lawn(2300)==settled,"Cross-fade must end at explicit rain");
+    // A real strike falls 5711 ms into the thirteenth plains forecast.
+    options.weather=Weather::Auto;
+    options.fixedTime=3125711;
+    LightningPath gated;
+    require(env.shadeMap(out.get(),2,area,area,options,nullptr,nullptr,&gated)==Weather::Storm &&
+            gated.start==0,"Storm must not flash in a half-clear sky");
+    options.weather=Weather::Storm;
+    env.shadeMap(out.get(),2,area,area,options,nullptr,nullptr,&gated);
+    require(gated.start>0,"Gating fixture must coincide with an active strike");
     const auto idle=lawn(2300), peak=lawn(4500);
     int core=0;
     for (size_t i=0;i<peak.size();++i)
         core+=int(peak[i]>>16&255)-int(idle[i]>>16&255)>100;
     require(core>30 && core<600,"A narrow bright bolt must stand out from the gentle ambient pulse");
+
+    // The fifth slot has a single fork, followed by a softer four-fork
+    // strike. Replay both on a crop with no knowledge of the skyline.
+    Picture actor(2,0,0,4,4);
+    auto replay=[&](int ms,int forks) {
+        options.fixedTime=ms;
+        auto settings=options;
+        env.resolveForecast(settings,area);
+        auto page=image(160,90,base);
+        LightningPath path;
+        env.shadeMap(page.get(),2,area,area,settings,nullptr,nullptr,&path);
+        int branches=0;
+        for (int i=1;i<=4;++i) branches+=path.stop[i]>0;
+        require(branches==forks,"Unexpected fork count or lightning during a fade");
+        Environment crop;
+        crop.shareKit(env);
+        crop.copyMapArea(env,{8,3,64,38});
+        crop.finishMap();
+        auto frame=image(128,76,base);
+        crop.shadePatch(frame.get(),2,area,area,settings,nullptr,actor.draw,path);
+        for (int y=4;y<72;++y)
+            for (int x=4;x<124;++x)
+                require(pixel(frame.get(),x,y)==pixel(page.get(),x+16,y+6),
+                        "Cropped weather diverged from the published forecast");
+        return path.start;
+    };
+    const float firstStrike=replay(72092,1);
+    require(replay(75574,4)!=firstStrike,"Secondary bolt must use a different strike seed");
+    options.weather=Weather::Auto;
+    replay(245000,0);
+    options.weather=Weather::Storm;
+    options.fixedTime=4500;
 
     // A roof spanning the frame cuts the trunk and any active forks. A
     // second roof at the skyline suppresses the bolt entirely, giving us
@@ -389,7 +451,8 @@ void scrollingWater(Kit& kit)
         env.place(sea.draw);
         env.finishMap();
         auto out=image(bounds.w*2,bounds.h*2,base);
-        require(env.shadeMap(out.get(),2,view,canvas,options)==options.weather,"Explicit world weather");
+        const auto expected=options.weather==Weather::Auto ? Weather::Rain : options.weather;
+        require(env.shadeMap(out.get(),2,view,canvas,options)==expected,"Resolved world weather");
         return pixels(out.get());
     };
     const auto original=paintArea(page,canvas);
@@ -428,6 +491,14 @@ void scrollingWater(Kit& kit)
     require(peak==strike(4500) && idle==strike(4860),"Deterministic lightning and complete fade");
     require(brightness(peak)>brightness(strike(4620)) && brightness(strike(4620))>brightness(strike(4580)) &&
             brightness(strike(4580))>brightness(idle),"Two distinct lightning pulses");
+    require(strike(30564)==idle && strike(33966)==idle,"Skipped slot must stay quiet");
+    const auto nearby=strike(72092), distant=strike(75574);
+    require(brightness(nearby)>brightness(distant) && brightness(distant)>brightness(idle) &&
+            nearby==strike(72092) && distant==strike(75574),"Reproducible distant strike after a stronger bolt");
+    options.weather=Weather::Auto;
+    options.fixedTime=245000;
+    const auto fading=comparePatch();
+    require(fading==comparePatch() && fading!=idle,"Mid-fade cropped weather must reproduce");
     options.weather=Weather::Rain;
     require(brightness(comparePatch())>brightness(idle),"Storm darkens the rainy sky");
     options.weather=Weather::Storm;
@@ -1341,7 +1412,7 @@ void worldTravel(Kit& kit,bool backgroundJobs)
     settings.fixedTime=239999;
     draw(100,100,{});
     require(scroll.weather()==Weather::Clear,"Classic weather before the boundary");
-    settings.fixedTime=240000;
+    settings.fixedTime=245000;
     const auto transition=draw(100,100,{});
     require(scroll.weather()==Weather::Rain,"Stationary map must advance its forecast");
     scroll.reset();

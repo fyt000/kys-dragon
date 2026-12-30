@@ -43,7 +43,11 @@ fifth tree coverage selects mist, in that order. Otherwise the air is
 clear. After the first four minutes, the forecast changes every four
 minutes. Snowfields and deserts can clear, while forests and open land
 can see mist, rain or thunderstorms. Underground passages stay clear.
-Storms have paired flashes (first peak at `--at-ms 4500`). The daylight loop takes 12 real minutes.
+A change in forecast fades in over 12 seconds. Capture metadata reports
+the target weather from the start of the transition. Lightning waits
+until the storm has more than 75% of its full strength. After the first
+strike (`--at-ms 4500`), storms include quiet intervals and occasional
+distant follow-up bolts. The daylight loop takes 12 real minutes.
 `--at-ms N` fixes the decorative clock for comparisons, from 0 through
 86400000 ms. It does not advance scripts or use gameplay random numbers.
 

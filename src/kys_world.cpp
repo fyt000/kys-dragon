@@ -403,7 +403,6 @@ struct MapScroll::Impl
     int scale{}, parkedScale{};
     uint64_t submitted{}, lastDraw{}, lastMove{}, motion{};
     SDL_Rect lastView{}, battleView{};
-    HdDraw traveller;
     RainMask actorRain;
     uint64_t layerTime{};
     bool liveCave{};
@@ -1117,7 +1116,6 @@ struct MapScroll::Impl
         layerTime=settings.motionTime.value_or(settings.fixedTime.value_or(motion));
         const auto beforeActor=SDL_GetTicksNS();
         if (!draw(presenter,view,player)) return false;
-        traveller=player;
         foreground=(foreground*3+std::min<uint64_t>(SDL_GetTicksNS()-beforeActor,16'000'000))/4;
         if (source.world) lookahead.advance(source.art,backgroundJobs,SDL_GetTicksNS()-start<4'000'000);
         return true;
@@ -1141,33 +1139,6 @@ struct MapScroll::Impl
         return true;
     }
 };
-
-void MapScroll::coverCursor(FloorCursor& cursor, int depth, bool raised) const
-{
-    const auto& view=impl->lastView;
-    // Read the published placements, not the worker's next page. The world
-    // ends with its sorted buildings. Scenes interleave raised floors and props.
-    for (const auto& tile : impl->front.page->draws)
-    {
-        if (impl->kind==MapKind::World)
-        {
-            if (tile.depth==groundDepth) continue;
-        }
-        else
-        {
-            if (!tile.blocks || tile.depth<depth || !tile.depth) continue;
-            // Raised ground is the first stamp at the cell's depth.
-            if (raised && tile.depth==depth)
-            {
-                raised=false;
-                continue;
-            }
-        }
-        cursor.cover(tile.sprite,tile.hd,tile.x-view.x,tile.y-view.y);
-    }
-    const auto& actor=impl->traveller;
-    cursor.cover(actor.sprite,actor.hd,actor.x-view.x,actor.y-view.y);
-}
 
 MapScroll::MapScroll(bool backgroundJobs) : backgroundJobs(backgroundJobs) {}
 MapScroll::~MapScroll() = default;

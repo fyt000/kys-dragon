@@ -1,4 +1,5 @@
 #include "kys_presenter.h"
+#include "kys_floor_cursor.h"
 #include "kys_acrylic.h"
 #include "kys_bands.h"
 #include "kys_environment.h"
@@ -68,7 +69,6 @@ struct Presenter::Impl
         SDL_Point viewport{}; // Zoomed map extent. Empty uses the UI dimensions.
     };
     std::vector<Command> commands;
-    TextureHandle cursorMask;
     TextureHandle accentTexture;
     TextureHandle nightTexture;
     std::vector<SDL_Vertex> nightVertices;
@@ -1280,7 +1280,7 @@ struct Presenter::Impl
             }
             else if (const auto* cursor=std::get_if<FloorCursor>(&command.operation))
             {
-                if (!cursor->draw(renderer,cursorMask,dst))
+                if (!cursor->draw(renderer,dst))
                 { if (clipped) SDL_SetRenderClipRect(renderer,nullptr); return false; }
             }
             else if (const auto* style=std::get_if<ui::PanelDraw>(&command.operation))
@@ -1537,7 +1537,7 @@ struct Presenter::Impl
         const auto extent=commands.back().viewport;
         const float sx=float(width)/(extent.x ? extent.x : frame.w);
         const float sy=float(height)/(extent.y ? extent.y : frame.h);
-        return cursor->draw(renderer,cursorMask,scaled(cursor->bounds,sx,sy));
+        return cursor->draw(renderer,scaled(cursor->bounds,sx,sy));
     }
 
     // GPU-accelerated path for cached terrain blits (battle targeting cursor
@@ -1786,11 +1786,10 @@ void Presenter::rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha,
 { impl_->commands.push_back({ rect, impl_->bounds(), Impl::Rectangle{ inside, frame, alpha, framed } }); }
 void Presenter::panel(SDL_Rect rect, ui::Panel style, Uint8 edges)
 { impl_->commands.push_back({rect,impl_->bounds(),ui::PanelDraw{style,edges}}); }
-FloorCursor& Presenter::mapCursor(SDL_Point center, SDL_Point viewport)
+void Presenter::mapCursor(SDL_Point center, SDL_Point viewport)
 {
     FloorCursor cursor(center);
-    impl_->commands.push_back({cursor.bounds,impl_->bounds(),std::move(cursor),viewport});
-    return std::get<FloorCursor>(impl_->commands.back().operation);
+    impl_->commands.push_back({cursor.bounds,impl_->bounds(),cursor,viewport});
 }
 void Presenter::picture(const HdSample& art, SDL_Rect rect, Uint32 color)
 {
@@ -1853,7 +1852,6 @@ void Presenter::clear(SDL_Surface* target)
 }
 void Presenter::shutdown()
 {
-    impl_->cursorMask.reset();
     impl_->accentTexture.reset();
     impl_->nightTexture.reset();
     impl_->nightIndices.clear();

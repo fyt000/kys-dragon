@@ -1617,13 +1617,12 @@ void worldTravel(Kit& kit,bool backgroundJobs)
     auto hovered=image(1024,640,0);
     require(scroll.drawWorld(*content,sprites,art,env,settings,presenter,100,100,1,{},512,320,2)==WorldDraw::Ready,
             "Reuse the world page under a floor cursor");
-    auto& cursor=presenter.mapCursor({256,153});
-    scroll.coverCursor(cursor,0,false);
+    presenter.mapCursor({256,153});
     presenter.execute(hovered.get());
-    require(pixel(hovered.get(),500,294)==pixel(first.get(),500,294) &&
-            pixel(hovered.get(),512,322)==pixel(first.get(),512,322) &&
+    require(pixel(hovered.get(),500,294)!=pixel(first.get(),500,294) &&
+            pixel(hovered.get(),512,322)!=pixel(first.get(),512,322) &&
             pixel(hovered.get(),478,306)!=pixel(first.get(),478,306),
-            "The cursor crosses open water underneath the traveller and the wall");
+            "The cursor remains visible over the traveller, the wall and open water");
     auto mid=draw(100,101,{9,5});
     require(red(pixel(mid.get(),512,300)),"The wall must move away from the centered traveller");
     draw(100,104,{}); // Schedule another page while the old one still covers the viewport.

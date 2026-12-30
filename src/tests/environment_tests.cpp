@@ -1567,8 +1567,8 @@ void courtyardMaterials()
     auto green=[&](bool world) { return int(render(sand,world)[center]>>8&255); };
     const int yard=green(false), desert=green(true);
     kit.save("ridges",image(512,512,0xff75ed93));
-    const int soft=green(false)-yard, full=green(true)-desert;
-    require(soft>0 && full>3*soft,"Courtyard grain should be much softer than desert ridges");
+    const int soft=green(false)-yard, dunes=green(true)-desert;
+    require(soft>0 && dunes>3*soft,"Courtyard grain should be much softer than desert ridges");
 
     // At t=0 change only the low frequency cloud at (54,40), leaving
     // patch, ripples and foam unchanged. The wash should retreat here.
@@ -1581,6 +1581,56 @@ void courtyardMaterials()
     kit.save("cloud",cloud);
     require(red(water)<coast-12,"Cloud displacement should bend the foam front");
     require(std::abs(red(pool)-stone)<6,"Stone pond received open-water displacement");
+
+    // A grass binding with a strip of water on its right edge. The strip
+    // and two adjacent full pond tiles must render like one unbroken lake.
+    auto masks=image(2048,91,0xff010101);
+    for (int y=0; y<90; ++y)
+        for (int x=40; x<60; ++x) pixel(masks.get(),x,y)=0xff040404;
+    for (int i=0; i<16; ++i) pixel(masks.get(),i,90)=0xff000000+0x010101*i;
+    kit.save("masks",masks);
+    kit.manifest.insert(kit.manifest.rfind(']'),R"(,{"id":24,"kind":1,"source":24,"mask":[0,0,60,90]})");
+    kit.write(kit.manifest);
+    Picture mixed(24,0,0,30,45), full(1,30,0,25,45), lotus(5,40,20,8,7);
+    SpriteGroup sprites(25);
+    for (auto* tile : {&mixed,&full,&bank}) sprites[tile->record.id].hd=&tile->record;
+    int16_t tiles[6][64][64]{};
+    tiles[0][4][4]=48;
+    tiles[0][4][5]=tiles[0][4][6]=2;
+    Environment env;
+    env.open(options);
+    env.layout(tiles,sprites);
+    env.beginScene(80,45,0,0);
+    env.place(mixed.draw,4,4,0);
+    env.place(full.draw,4,5,0);
+    full.draw.x=55;
+    env.place(full.draw,4,6,0);
+    env.beginView(0,0);
+    require(paint(env)==render(water),"Masked bank left a pond seam in connected lake tiles");
+    env.beginScene(80,45,0,0);
+    require(bool(env.place(lotus.draw,4,6,1).image),"Natural water lost its lotus");
+
+    tiles[0][0][4]=48;
+    tiles[0][0][5]=2;
+    env.layout(tiles,sprites);
+    env.beginScene(80,45,0,0);
+    env.place(bank.draw);
+    env.place(pool.draw,-1,5,0);
+    env.beginView(0,0);
+    require(paint(env)==render(water),"Expanded lake edge reverted to formal pond shading");
+
+    // Reuse the layout with a diagonal bank only. A grass neighbor adds
+    // a stone rim, while the water away from the rim stays calm.
+    tiles[0][4][4]=0;
+    tiles[0][3][4]=48;
+    tiles[0][5][5]=8;
+    env.layout(tiles,sprites);
+    env.beginScene(80,45,0,0);
+    env.place(bank.draw);
+    env.place(pool.draw,4,5,0);
+    env.beginView(0,0);
+    const auto garden=paint(env), calm=render(pool);
+    require(garden[center]==calm[center] && garden!=calm,"Garden pond lost calm water or its stone rim");
 }
 
 void interiors(Kit& kit)
@@ -1655,6 +1705,20 @@ void interiors(Kit& kit)
             (warm.mixColor&255)<(warm.mixColor>>16&255),"Cave minerals lost their color temperature");
     require(tint(slate,true).mixAlpha<cool.mixAlpha && tint(room,true).mixAlpha<hall.mixAlpha,
             "A sconce must lift room and cave dimness");
+    for (auto weather : {Weather::Mist,Weather::Rain,Weather::Clear})
+    {
+        options.weather=weather;
+        options.light=weather==Weather::Clear ? Sunlight::Night : Sunlight::Golden;
+        env.setOptions(options);
+        const auto pit=tint(rug), cave=tint(slate);
+        require(pit.mixColor==lava.mixColor && pit.mixAlpha==lava.mixAlpha &&
+                cave.mixColor==cool.mixColor && cave.mixAlpha==cool.mixAlpha,
+                "Outdoor lighting replaced underground fire or slate tint");
+        if (options.light!=Sunlight::Night)
+            require(tint(room).mixColor==hall.mixColor,"Outdoor weather entered a sheltered room");
+    }
+    options=kit.options;
+    env.setOptions(options);
     auto npc=[&](Picture& floor,bool visible) {
         env.layout(tiles,sprites,false);
         env.beginScene(80,45,0,0);

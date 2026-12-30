@@ -200,6 +200,7 @@ struct Binding : biome::Binding
 {
     Finish finish{};
     int slope{};
+    bool hasWater{};
 };
 using Image = std::shared_ptr<SDL_Surface>;
 Image readImage(const std::string& file, int width, int height)
@@ -293,7 +294,14 @@ struct Kit
                 throw std::runtime_error("Invalid material binding");
             if (output.size() <= size_t(item.id)) output.resize(item.id+1);
             if (output[item.id].id != -1) throw std::runtime_error("Duplicate material binding");
-            output[item.id] = Binding{item};
+            auto& b=output[item.id];
+            b=Binding{item};
+            b.hasWater=item.kind==Water;
+            for (int v=0; v<h && !b.hasWater; ++v)
+            {
+                const auto* line=row(masks.get(),y+v)+x;
+                b.hasWater=std::any_of(line,line+w,[](uint32_t c){ return blue(c)==Water; });
+            }
         }
     }
     static void addFinishes(const std::vector<biome::Interior>& input, std::vector<Binding>& bank)
@@ -427,7 +435,7 @@ struct Imprint
     const Binding* binding{};
     const CachedSprite* legacy{};
     SDL_Rect bounds{};
-    bool sheltered{}, fixture{}, mounted{};
+    bool sheltered{}, fixture{}, mounted{}, naturalWater{};
     std::vector<int> contact;
     Finish finish{};
     int reach{};
@@ -449,7 +457,7 @@ struct Interiors
     struct Cell
     {
         Finish floor{};
-        bool blocked{}, occupied{};
+        bool blocked{}, occupied{}, naturalWater{};
         const Binding* wall{};
     };
     std::array<Cell,64*64> cells{};
@@ -1126,7 +1134,7 @@ struct Grid
                     p.substrate=p.kind;
                     if (world) terrain[y*width+x]=c;
                 }
-                p.pond = uint8_t(binding && binding->pond && k==Water);
+                p.pond = binding && binding->pond && !item.naturalWater && k==Water;
                 p.dune = binding && binding->dune;
                 p.iceBank = k==Rock && binding && binding->iceBank;
                 p.stone = 0;
@@ -1374,7 +1382,7 @@ struct Region : Grid
         const auto same=[&](const Imprint& a,const Imprint& b) {
             return a.legacy==b.legacy && a.binding==b.binding && a.kind==b.kind && a.rim==b.rim &&
                 a.sheltered==b.sheltered && a.fixture==b.fixture && a.mounted==b.mounted &&
-                a.finish==b.finish && a.reach==b.reach &&
+                a.finish==b.finish && a.reach==b.reach && a.naturalWater==b.naturalWater &&
                 a.x*K-dx==b.x*K && a.y*K-dy==b.y*K && a.image.image==b.image.image &&
                 a.image.scale==b.image.scale && a.image.x==b.image.x && a.image.y==b.image.y &&
                 SDL_RectsEqual(&a.image.source,&b.image.source);
@@ -1577,7 +1585,7 @@ struct Region : Grid
             for (const auto& item : items)
             {
                 // Mixed material masks may include water even on dry land.
-                if (!water && (item.kind==Water || (item.binding && item.binding->mask[2])))
+                if (!water && (item.kind==Water || (item.binding && item.binding->hasWater)))
                     water=SDL_HasRectIntersection(&item.bounds,&area);
                 if (world) continue;
                 rooms |= item.finish!=Finish::Plain && (item.kind==Floor || caveFloor(item.finish));
@@ -2381,6 +2389,7 @@ void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& spri
     if (!impl) return;
     impl->combat=battle;
     auto& interiors=impl->map.interiors;
+    std::vector<int> water;
     auto lookup=[&](int word) -> const Binding* {
         if (word<0 || size_t(word/2)>=sprites.size()) return nullptr;
         return impl->kit.get(sprites[word/2].hd,false,battle);
@@ -2394,6 +2403,8 @@ void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& spri
             const Binding* b=lookup(word);
             impl->groundIds[i*64+j] = raised ? nullptr : b;
             auto& c=interiors.cells[i*64+j];
+            c.naturalWater=!raised && b && b->hasWater && !b->pond;
+            if (c.naturalWater) water.push_back(i*64+j);
             c.floor=b ? b->finish : Finish::Plain;
             if (raised && (caveFloor(c.floor) || c.floor==Finish::Hearth)) c.floor=Finish::Plain;
             if (!raised && word==0 && b && b->kind==None) c.floor=Finish::Void;
@@ -2401,6 +2412,21 @@ void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& spri
             c.wall=c.occupied ? lookup(tiles[1][i][j]) : nullptr;
             c.blocked=c.occupied && (!c.wall || c.wall->kind==Wall || c.wall->kind==Cave || c.wall->kind==None);
         }
+    // A full water tile doubles as the center of a garden pond or lake.
+    // Flood from all natural banks together, leaving isolated ponds alone.
+    for (size_t i=0; i<water.size(); ++i)
+    {
+        const int n=water[i];
+        for (int adj : {n-64,n+64,n-1,n+1})
+        {
+            if (unsigned(adj)>=4096 || std::abs(adj%64-n%64)>1) continue;
+            const auto* b=impl->groundIds[adj];
+            auto& c=interiors.cells[adj];
+            if (!b || !b->hasWater || c.naturalWater) continue;
+            c.naturalWater=true;
+            water.push_back(adj);
+        }
+    }
     interiors.connect();
 }
 bool Environment::wallHanging(const HdRecord* support,const HdRecord* ornament) const
@@ -2480,6 +2506,13 @@ HdSample Environment::place(const HdDraw& draw,int x,int y,int layer,int order)
     if (b && !region.world)
     {
         const auto& layout=region.interiors;
+        if (layer==0 && b->pond)
+        {
+            // The renderer repeats edge tiles beyond the playable map.
+            // Repeat their water classification across that apron too.
+            const int i=std::clamp(x,0,63), j=std::clamp(y,0,63);
+            item.naturalWater=layout.cells[i*64+j].naturalWater;
+        }
         item.finish=b->finish;
         if (layer==2 && b->kind==Object)
         {
@@ -2532,24 +2565,13 @@ void Environment::fighter(SpriteDraw& draw, std::span<const std::array<float,2>>
     const auto weather=impl->climate();
     const Daylight light(impl->options,weather);
     const int night=light.night;
-    if (night)
+    const auto& map=impl->map;
+    const auto& a=actor.feet[0];
+    const auto& b=actor.feet[1];
+    const int x=impl->viewX+actor.x*K+int(std::floor((a[0]+b[0])*K/2));
+    const int y=impl->viewY+actor.y*K+int(std::floor((a[1]+b[1])*K/2));
+    if (map.inside(x,y))
     {
-        draw.mixColor = 0xff122559;
-        draw.mixAlpha = night * 23 / 256;
-    }
-    else if (weather==Weather::Mist || weather==Weather::Rain)
-    {
-        draw.mixColor=0xffa8c5db;
-        draw.mixAlpha=weather==Weather::Mist ? 9 : 6;
-    }
-    else
-    {
-        const auto& map=impl->map;
-        const auto& a=actor.feet[0];
-        const auto& b=actor.feet[1];
-        const int x=impl->viewX+actor.x*K+int(std::floor((a[0]+b[0])*K/2));
-        const int y=impl->viewY+actor.y*K+int(std::floor((a[1]+b[1])*K/2));
-        if (!map.inside(x,y)) return;
         const auto& p=map.pixel(x,y);
         const int lamp=std::max(p.lamp,p.sconce);
         if (p.finish==Finish::HotRock || p.heat>64)
@@ -2562,17 +2584,28 @@ void Environment::fighter(SpriteDraw& draw, std::span<const std::array<float,2>>
             draw.mixColor=p.finish==Finish::Ochre || p.finish==Finish::OchreFace ? 0xff623923 : 0xff172946;
             draw.mixAlpha=34-std::max(int(p.skylight),lamp)/9;
         }
-        else if (p.shelter)
+        else if (!night && p.shelter)
         {
             const int fill=std::max(lamp,p.beam*light.sun>>8);
             draw.mixColor=fill>96 ? 0xffffb460 : 0xff493129;
             draw.mixAlpha=fill>96 ? 6+fill/24 : 22-fill/6;
         }
-        else if (weather==Weather::Clear && light.warm)
+        else if (!night && weather==Weather::Clear && light.warm)
         {
             draw.mixColor=0xffffbb62;
             draw.mixAlpha=light.warm*10>>8;
         }
+        if (draw.mixAlpha) return;
+    }
+    if (night)
+    {
+        draw.mixColor = 0xff122559;
+        draw.mixAlpha = night * 23 / 256;
+    }
+    else if (weather==Weather::Mist || weather==Weather::Rain)
+    {
+        draw.mixColor=0xffa8c5db;
+        draw.mixAlpha=weather==Weather::Mist ? 9 : 6;
     }
 }
 bool Environment::hasFighters() const { return impl && !impl->fighters.empty(); }
@@ -2914,7 +2947,8 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
                 const bool alpine = weather==Weather::Snow;
                 const int patch = f.cloud[Fields::at((u>>1)+v, v*2+wave/6)];
                 // Bend the wash and shallows together. Masonry rims stay fixed.
-                const int reach=pool ? distance : std::max(0,distance+((cloud-patch)*3>>5));
+                const int reach=pool ? distance : std::max(0,distance+
+                    (map.world ? (cloud-patch)*3>>5 : (cloud-patch)>>3));
                 const int shore = std::max(0,238-reach*(pool ? 5 : 2));
                 const int ripple = f.glints[Fields::at(u+wave+wobble,v*2+wave/2)];
                 const int ripple2 = f.glints[Fields::at((u>>1)-wave/2, v+wave/4)];
@@ -2922,7 +2956,7 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
                 const auto sea = f.waves[Fields::at(u+shift+wave/4,v*2+wave/3)];
                 const auto sea2 = f.waves[Fields::at((u>>1)-wave/4,v-wave/5)];
                 const int surface = ((green(sea)+green(sea2)-230)*(pool ? 75 : 154))>>8;
-                const int shallow = shore*(pool || alpine ? 22 : 58)>>8;
+                const int shallow = shore*(pool || alpine ? 22 : map.world ? 58 : 48)>>8;
                 const int sky = (patch*3+cloud)>>2;
                 if (pool)
                 {
@@ -2935,15 +2969,14 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
                 }
                 else
                 {
+                    // Use one continuous depth ramp across bank masks and
+                    // open lake tiles, regardless of their painted colors.
+                    const int lakeDepth=30-std::min(54,reach*3/5);
                     for (auto& [r,g,b,base] : samples)
                     {
                         r = 5 + surface/2 + sky/19 + shallow/7;
                         const int openSea = map.world ? 13 : 0;
-                        // The painted shallows have a hard diamond cutoff.
-                        // Fade their depth cue into the same curved shoreline.
-                        int depth=std::clamp(g-58,-30,34);
-                        if (!map.world && reach<80)
-                            depth=lerp8(32-std::min(54,reach),depth,std::max(0,reach-48)*8);
+                        const int depth=map.world ? std::clamp(g-58,-30,34) : lakeDepth;
                         g = 68 + surface + sky/6 + (alpine ? -8 : depth) + shallow*4/5 - openSea;
                         b = 92 + surface + sky/6 + (alpine ? 2 : depth) + shallow/2 - openSea;
                     }
@@ -2980,14 +3013,15 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
                 const int shadow = (shadeLevel * (sun+90) >> 10) + deck*(sun+128)/10;
                 const int gloss = (ripple + ripple2)*std::max(20,sky+leaf/3-58)*(sun+80) >> 17;
                 int foam=0;
-                if (!pool && reach<47)
+                if (!pool && reach<(map.world ? 47 : 72))
                 {
                     // Depth limits the wash to the water side. Two moving
                     // fields tear up the wave front along the actual coast.
                     const int lace=f.foam[Fields::at(u*2+wave/2+shift,v*3-wave)];
-                    const int width=13+((patch+green(sea)+ripple)>>4);
+                    const int width=(map.world ? 13 : 23)+((patch+green(sea)+ripple)>>4);
                     const int edge=std::max(0,width-reach);
-                    foam=edge*(lace+14+ripple/3)>>(alpine ? 6 : 5);
+                    const int wash=map.world ? edge : (edge*(12+edge)>>6);
+                    foam=wash*(lace+14+ripple/3)>>(alpine ? 6 : 5);
                 }
                 const int sparkle=(pool || !map.world) ? 0 : std::max(0,ripple+ripple2-85)*sun*(cloud+30)>>16;
                 const int flare = map.world && reflect ?

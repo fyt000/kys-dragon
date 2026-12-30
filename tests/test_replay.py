@@ -280,6 +280,7 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(len(frames), 3)
         self.assertNotIn("environment", frames[-1])
         for i,args in enumerate((["--classic", "--biomes", BIOMES], ["--no-biomes", "--light", "night"],
+                                 ["--no-biomes", "--light", "cycle"], ["--classic", "--light", "cycle"],
                                  ["--weather", "sun"], ["--no-biomes", "--ambient-frames", "3"],
                                  ["--biomes", BIOMES, "--at-ms", "-1"])):
             self.invoke("--capture",self.root/f"bad-{i}",*args,commands=self.actions[:3],expected=1)

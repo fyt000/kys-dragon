@@ -125,8 +125,10 @@ struct Presenter::Impl
         TextureHandle texture;
         uint64_t used{};
         TextureHandle coverage;
+        bool coverageTried{};
     };
     std::unordered_map<SDL_Surface*, HdTexture> hdTextures;
+    bool coverageUnsupported{};
     uint64_t hdUseTick{};
     struct TintedKey
     {
@@ -493,22 +495,28 @@ struct Presenter::Impl
         // Exact pixel coverage check avoids false-positive CPU fallbacks when
         // transparent sprite corners overlap nearby walls or scenery.
         const auto opaqueAt=[&](int bx,int by) -> bool {
-            const int lx=bx/d.blockScale-d.blockX;
-            const int ly=by/d.blockScale-d.blockY;
             if (d.hd.image)
             {
                 const auto& h=d.hd;
-                const int u=(lx-(d.x-h.x))*h.scale;
-                const int v=(ly-(d.y-h.y))*h.scale;
-                if (unsigned(u)>=unsigned(h.source.w) || unsigned(v)>=unsigned(h.source.h)) return false;
-                const auto* px=reinterpret_cast<const uint32_t*>(
-                    static_cast<const Uint8*>(h.image->pixels)+(h.source.y+v)*h.image->pitch)+h.source.x;
-                return (px[u]>>24)!=0;
+                // Project the entire depth sample into the sprite. Rounding
+                // to a logical pixel first drops subpixel occluders at 2x/4x.
+                const int dx=(bx-(left+d.blockX)*d.blockScale)*h.scale;
+                const int dy=(by-(top+d.blockY)*d.blockScale)*h.scale;
+                const int endU=(dx+h.scale+d.blockScale-1)/d.blockScale;
+                const int endV=(dy+h.scale+d.blockScale-1)/d.blockScale;
+                for (int v=dy/d.blockScale;v<endV;++v)
+                {
+                    const auto* px=reinterpret_cast<const uint32_t*>(
+                        static_cast<const Uint8*>(h.image->pixels)+(h.source.y+v)*h.image->pitch)+h.source.x;
+                    for (int u=dx/d.blockScale;u<endU;++u)
+                        if (px[u]>>24) return true;
+                }
+                return false;
             }
             if (d.sprite && d.sprite->surface)
             {
                 const auto& sp=*d.sprite;
-                const int ix=lx-left, iy=ly-top;
+                const int ix=bx/d.blockScale-d.blockX-left, iy=by/d.blockScale-d.blockY-top;
                 if (unsigned(ix)>=unsigned(sp.surface->w) || unsigned(iy)>=unsigned(sp.surface->h)) return false;
                 return sp.coverage[size_t(iy)*sp.surface->w+ix]!=0;
             }
@@ -579,30 +587,36 @@ struct Presenter::Impl
 
     // The night tint changes through the cycle. Reuse the same coverage for
     // every light level instead of recoloring and uploading a new CPU surface.
-    bool drawLitSprite(SDL_Renderer* renderer,const HdDraw& draw,SDL_FRect dst,Uint8 opacity)
+    // Only fall back to a tinted texture before touching the parent target.
+    // A failed draw after that point must discard the partially drawn frame.
+    std::optional<bool> drawLitSprite(SDL_Renderer* renderer,const HdDraw& draw,SDL_FRect dst,Uint8 opacity)
     {
+        if (coverageUnsupported) return std::nullopt;
         const auto& h=draw.hd;
         auto* art=cachedHdTexture(renderer,h.image);
-        if (!art) return false;
-        auto& mask=hdTextures.at(h.image.get()).coverage;
+        if (!art) return std::nullopt;
+        auto& entry=hdTextures.at(h.image.get());
+        auto& mask=entry.coverage;
         if (!mask)
         {
+            if (entry.coverageTried) return std::nullopt;
+            entry.coverageTried=true;
             TextureHandle alpha;
             alpha=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_TARGET,art->w,art->h);
-            if (!alpha) return false;
+            if (!alpha) return std::nullopt;
             auto* parent=SDL_GetRenderTarget(renderer);
-            if (!SDL_SetRenderTarget(renderer,alpha)) return false;
+            if (!SDL_SetRenderTarget(renderer,alpha)) return std::nullopt;
             // Keep white RGB, copy only the sprite's original alpha.
             const auto coverage=SDL_ComposeCustomBlendMode(
                 SDL_BLENDFACTOR_ZERO,SDL_BLENDFACTOR_ONE,SDL_BLENDOPERATION_ADD,
                 SDL_BLENDFACTOR_ONE,SDL_BLENDFACTOR_ZERO,SDL_BLENDOPERATION_ADD);
-            const bool drawn=SDL_SetRenderDrawColor(renderer,255,255,255,0) && SDL_RenderClear(renderer) &&
-                SDL_SetTextureBlendMode(art,coverage) && SDL_SetTextureAlphaMod(art,255) &&
-                SDL_RenderTexture(renderer,art,nullptr,nullptr);
-            SDL_SetTextureBlendMode(art,SDL_BLENDMODE_BLEND);
-            if (!SDL_SetRenderTarget(renderer,parent) || !drawn ||
-                !SDL_SetTextureBlendMode(alpha,SDL_BLENDMODE_ADD) ||
-                !SDL_SetTextureScaleMode(alpha,SDL_SCALEMODE_LINEAR)) return false;
+            coverageUnsupported=!SDL_SetTextureBlendMode(art,coverage);
+            const bool drawn=!coverageUnsupported && SDL_SetRenderDrawColor(renderer,255,255,255,0) &&
+                SDL_RenderClear(renderer) && SDL_SetTextureAlphaMod(art,255) && SDL_RenderTexture(renderer,art,nullptr,nullptr);
+            const bool restored=SDL_SetTextureBlendMode(art,SDL_BLENDMODE_BLEND);
+            if (!SDL_SetRenderTarget(renderer,parent) || !restored) return false;
+            if (!drawn || !SDL_SetTextureBlendMode(alpha,SDL_BLENDMODE_ADD) ||
+                !SDL_SetTextureScaleMode(alpha,SDL_SCALEMODE_LINEAR)) return std::nullopt;
             mask=std::move(alpha);
         }
         const auto& r=h.source;
@@ -1138,21 +1152,24 @@ struct Presenter::Impl
             if (clipCovers && !d.totalPixels && !spriteOccluded(d,bounds))
             {
                 const int fade=!d.blocks ? (d.alpha<100 ? d.alpha : 0) : ((d.alpha>>8)&255);
+                const auto opacity=Uint8(std::clamp(255*(100-fade)/100,0,255));
                 const SDL_FRect dst{left*sx,top*sy,float(h.source.w)*sx/h.scale,float(h.source.h)*sy/h.scale};
                 if (!d.shadow && d.mixAlpha>0 && d.mixAlpha<=100)
-                    return drawLitSprite(renderer,d,dst,Uint8(std::clamp(255*(100-fade)/100,0,255)));
+                {
+                    if (auto drawn=drawLitSprite(renderer,d,dst,opacity)) return *drawn;
+                }
                 if (!d.mixAlpha && !d.shadow)
                 {
                     auto* tex=cachedHdTexture(renderer,h.image);
                     if (!tex) return false;
-                    SDL_SetTextureAlphaMod(tex,Uint8(std::clamp(255*(100-fade)/100,0,255)));
+                    SDL_SetTextureAlphaMod(tex,opacity);
                     SDL_SetTextureColorMod(tex,255,255,255);
                     const SDL_FRect src{float(h.source.x),float(h.source.y),float(h.source.w),float(h.source.h)};
                     return SDL_RenderTexture(renderer,tex,&src,&dst);
                 }
                 auto* tex=cachedTintedHdTexture(renderer,h,d.mixColor,d.mixAlpha,d.shadow);
                 if (!tex) return false;
-                SDL_SetTextureAlphaMod(tex,Uint8(std::clamp(255*(100-fade)/100,0,255)));
+                SDL_SetTextureAlphaMod(tex,opacity);
                 SDL_SetTextureColorMod(tex,255,255,255);
                 return SDL_RenderTexture(renderer,tex,nullptr,&dst);
             }
@@ -1833,6 +1850,7 @@ void Presenter::shutdown()
     impl_->framePanels.clear();
     impl_->acrylic = {};
     impl_->hdTextures.clear();
+    impl_->coverageUnsupported=false;
     impl_->tintedHdTextures.clear();
     impl_->indexedTextures.clear();
     impl_->gpuContacts={};

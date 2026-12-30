@@ -164,6 +164,11 @@ void parser()
                         "--no-reflections","--at-ms","0"};
     std::vector<char*> argv;
     for (auto& a : args) argv.push_back(a.data());
+    EnvironmentOptions standalone;
+    standalone.validate();
+    int at=2;
+    require(standalone.parse(at,int(argv.size()),argv.data()),"Parse an explicit day/night cycle");
+    rejects([&] { standalone.validate(); });
     for (int i=0; i<int(argv.size()); ++i)
         require(options.parse(i,int(argv.size()),argv.data()),"Recognize environment arguments");
     options.validate();
@@ -658,6 +663,19 @@ void atmosphere(Kit& kit)
     require(!lights.strips.empty() && pixels(deferred.get())!=full,"Night bloom must leave the terrain raster");
     lights.paint(deferred.get(),canvas);
     require(pixels(deferred.get())==full,"Deferred settlement lights must match the software night pass");
+    for (int scale : {3,4})
+    {
+        const SDL_Rect odd{60*scale+1,11*scale+1,6*scale-2,6*scale-2};
+        auto expected=image(160*scale,90*scale,base), actual=image(160*scale,90*scale,base);
+        SDL_SetSurfaceClipRect(expected.get(),&odd);
+        SDL_SetSurfaceClipRect(actual.get(),&odd);
+        page.shadeMap(expected.get(),scale,view,canvas,options);
+        NightLights clipped;
+        page.shadeMap(actual.get(),scale,view,canvas,options,nullptr,nullptr,nullptr,nullptr,&clipped);
+        SDL_SetSurfaceClipRect(actual.get(),nullptr);
+        clipped.paint(actual.get(),canvas);
+        require(pixels(actual.get())==pixels(expected.get()),"Night lights must respect partial material samples");
+    }
     // The emitter center is just outside the crop. Its halo crosses the clip.
     // Leave the shadow filter's three material samples around the clip.
     const SDL_Rect crop{-16,103,34,36}, clip{5,3,47,48};
@@ -2437,7 +2455,38 @@ void wallLighting(Kit& kit)
     require(compare(moved,3)[nearOld]!=shifted[nearOld],"Moving the light must move the halo");
     compare(flicker,3);
     require(compare(torch,3)[beyondWall]!=shifted[beyondWall],"Changing the light mounting must update its halo");
-    compare(rack,0);
+    // The traveller crosses the edge of the wall that blocks the rack.
+    // Compare a separate terrain light batch with a single shaded patch.
+    const SDL_Rect area{0,0,80,45};
+    Picture actor(2,35,19,10,7);
+    std::vector<int16_t> blocks(160*90);
+    auto& draw=actor.draw;
+    draw.blocks=blocks.data();
+    draw.blockWidth=160; draw.blockHeight=90; draw.blockScale=2;
+    draw.depth=1;
+    Environment patch;
+    patch.shareKit(env,MapKind::Scene);
+    for (auto* lamp : {&torch,&rack})
+    {
+        compare(*lamp,0);
+        NightLights lamps;
+        auto terrain=image(160,90,base);
+        env.shadeMap(terrain.get(),2,area,area,options,nullptr,nullptr,nullptr,nullptr,&lamps);
+        auto withActor=[&](bool deferred) {
+            auto out=image(160,90,base);
+            executeSprite(draw,out.get(),2,2);
+            patch.beginScenePatch(env,area,draw);
+            patch.shadePatch(out.get(),2,area,area,options,nullptr,draw,{},nullptr,deferred);
+            if (deferred)
+            {
+                const auto before=pixel(out.get(),72,44);
+                lamps.paint(out.get(),area);
+                require(pixel(out.get(),72,44)!=before,"The flame must reach the traveller beside the wall");
+            }
+            return pixels(out.get());
+        };
+        require(withActor(true)==withActor(false),"Flame light across a traveller must match the shaded patch");
+    }
 }
 
 void turfJoints(Kit& kit)

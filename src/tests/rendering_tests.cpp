@@ -838,6 +838,37 @@ void accentTests()
     check(indices.empty(),"Reject corrupt GPU particle counts");
 }
 
+void tintFallback()
+{
+    // SDL's software renderer supports page textures but lacks the custom
+    // alpha blend used to build a fighter's reusable coverage mask.
+    auto screen=surface(32,24), page=surface(64,48), output=surface(64,48), expected=surface(64,48);
+    SDL_FillSurfaceRect(page,nullptr,0xff182432);
+    RendererHandle renderer;
+    renderer=SDL_CreateSoftwareRenderer(output);
+    Presenter p;
+    p.bindTarget(screen);
+    SpriteDraw actor;
+    actor.hd.image.reset(SDL_CreateSurface(8,8,SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+    SDL_FillSurfaceRect(actor.hd.image.get(),nullptr,0xffba4411);
+    actor.hd.source={0,0,8,8}; actor.hd.scale=2;
+    actor.clip={0,0,32,24};
+    actor.x=12; actor.y=8;
+    actor.mixColor=0xff122559;
+    for (int tint : {23,34,0})
+    {
+        actor.mixAlpha=tint;
+        SDL_FillSurfaceRect(expected,nullptr,0xff182432);
+        executeSprite(actor,expected,2,2);
+        p.mapPage(page,{0,0,64,48},nullptr,{},{},1);
+        p.sprite(actor,screen);
+        check(renderer && p.present(renderer) && p.canStagePage() && SDL_RenderPresent(renderer),
+              "Unsupported tint blend must keep the page resident");
+        check(pixel(output,26,18)==pixel(expected,26,18),"Fallback tint must match the reference");
+    }
+    p.shutdown();
+}
+
 // Set KYS_TEST_RENDERER to exercise a hardware backend on machines with a display.
 void acceleratedEffects(const char* driver)
 {
@@ -912,6 +943,23 @@ void acceleratedEffects(const char* driver)
     p.releaseFrame();
     SDL_FillSurfaceRect(reference,nullptr,0xff182432);
     check(p.repeatFrame(renderer),"Drop the old glow on the next scene");
+    verify();
+    // A transparent corner cannot exempt the other three texels of the
+    // same logical sprite pixel from the foreground's depth test.
+    s.hd.image.reset(SDL_CreateSurface(8,8,SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+    SDL_FillSurfaceRect(s.hd.image.get(),nullptr,0xffba4411);
+    const SDL_Rect corner{0,0,1,1};
+    SDL_FillSurfaceRect(s.hd.image.get(),&corner,0);
+    s.alpha=100;
+    blocks[49*128+65]=10;
+    executeSprite(s,reference,2,2);
+    p.mapPage(page,{0,0,128,96},nullptr,{},{},2);
+    p.sprite(s,screen);
+    check(p.present(renderer) && p.canStagePage(),"Present a partially occluded HD effect");
+    verify();
+    p.blitScaled(page,nullptr,screen,&view,true,1);
+    p.sprite(s,screen);
+    check(p.present(renderer),"Present an accented sprite over a cached battle background");
     verify();
     p.shutdown();
 }
@@ -1647,6 +1695,7 @@ int main()
         pixelTests();
         replacementPixels();
         accentTests();
+        tintFallback();
         if (auto driver=SDL_getenv("KYS_TEST_RENDERER")) acceleratedEffects(driver);
         fadeTests();
         transitionTests();

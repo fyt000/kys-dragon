@@ -53,7 +53,11 @@ bool EnvironmentOptions::parse(int& i, int argc, char** argv)
         else directory = next();
     }
     else if (arg == "--weather") weather = option<Weather>(next(), weathers);
-    else if (arg == "--light") light = option<Sunlight>(next(), lights);
+    else if (arg == "--light")
+    {
+        light = option<Sunlight>(next(), lights);
+        explicitLight = true;
+    }
     else if (arg == "--no-reflections") reflections = false;
     else if (arg == "--no-details") details = false;
     else if (arg == "--battle-biomes" || arg == "--no-battle-biomes")
@@ -88,7 +92,7 @@ void EnvironmentOptions::discover(const std::string& mod, bool hasBase)
 
 void EnvironmentOptions::validate() const
 {
-    if (directory.empty() && (weather != Weather::Auto || light != defaultLight || !reflections ||
+    if (directory.empty() && (weather != Weather::Auto || explicitLight || light != defaultLight || !reflections ||
                               !details || battleLighting.has_value() || fixedTime))
         throw std::runtime_error("Environment controls require an installed biome kit or --biomes DIRECTORY");
 }
@@ -5023,13 +5027,21 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
                 if (!amount) continue;
                 // Clip to the published strip in material space. This keeps
                 // lights behind walls and avoids redrawing a pan extension.
-                const int l=std::max(int((x-radius)*K),int(clip.x*K/sx));
-                const int r=std::min(int((x+radius)*K),int((clip.x+clip.w)*K/sx));
-                const int t=std::max(int((y-radius)*K),int(clip.y*K/sy));
-                const int b=std::min(int((y+radius)*K),int((clip.y+clip.h)*K/sy));
+                const int l=std::max(int((x-radius)*K),int(std::floor(clip.x*K/sx)));
+                const int r=std::min(int((x+radius)*K),int(std::ceil((clip.x+clip.w)*K/sx)));
+                const int t=std::max(int((y-radius)*K),int(std::floor(clip.y*K/sy)));
+                const int b=std::min(int((y+radius)*K),int(std::ceil((clip.y+clip.h)*K/sy)));
+                // Match radial's pixel-center sampling, including partial
+                // cells at the clip edges. The batch outlives this clip.
+                const auto edge=[](int sample,float scale,int lo,int hi) {
+                    return std::clamp(int(std::ceil(sample*scale/K-.5f)),lo,hi)/scale;
+                };
                 const size_t first=lights->strips.size();
                 for (int v=t;v<b;++v)
                 {
+                    const float top=edge(v,sy,clip.y,clip.y+clip.h);
+                    const float bottom=edge(v+1,sy,clip.y,clip.y+clip.h);
+                    if (bottom<=top) continue;
                     int start=l;
                     for (int u=l;u<=r;++u)
                     {
@@ -5040,12 +5052,14 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
                         }
                         if (start<u)
                         {
-                            const SDL_FRect area{originX+float(start)/K,originY+float(v)/K,float(u-start)/K,1.f/K};
+                            const float left=edge(start,sx,clip.x,clip.x+clip.w);
+                            const float right=edge(u,sx,clip.x,clip.x+clip.w);
+                            const SDL_FRect area{originX+left,originY+top,right-left,bottom-top};
                             if (lights->strips.size()>first && lights->strips.back().rect.x==area.x &&
                                 lights->strips.back().rect.w==area.w &&
                                 lights->strips.back().rect.y+lights->strips.back().rect.h==area.y)
                                 lights->strips.back().rect.h+=area.h;
-                            else lights->strips.push_back({area,float(h.x),float(h.y),radius,float(amount)});
+                            else if (area.w>0) lights->strips.push_back({area,float(h.x),float(h.y),radius,float(amount)});
                         }
                         start=u+1;
                     }

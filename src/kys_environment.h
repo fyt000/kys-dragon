@@ -37,6 +37,7 @@ struct EnvironmentOptions
     Weather weather = Weather::Auto;
     static constexpr Sunlight defaultLight = Sunlight::Cycle;
     Sunlight light = defaultLight;
+    bool explicitLight = false;
     bool enabled = true, reflections = true, details = true;
     std::optional<bool> battleLighting;
     std::optional<uint64_t> fixedTime;

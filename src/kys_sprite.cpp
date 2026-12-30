@@ -457,18 +457,44 @@ std::shared_ptr<SDL_Surface> halfSizeArgb(SDL_Surface* image)
 
 // Optional light and ballistic sparks. Evaluate the requested frame directly
 // so a single-frame capture and a continuous replay give the same pixels.
-static void paintAccent(const SpriteDraw& d, SDL_Surface* target, SDL_Rect clip, float sx, float sy, bool sparks)
+template<class Spot>
+static void effectSpots(const SpriteDraw& d, bool sparks, Spot spot)
 {
     const auto& a = *d.accent;
     if (a.radius < 1 || a.radius > 96 || a.strength < 1 || a.strength > 255 ||
         a.motes < 0 || a.motes > 32 || a.age < 0 || a.age >= a.duration || a.duration > 512 ||
         a.x < -512 || a.x > 512 || a.y < -512 || a.y > 512 || a.color > 0xffffffu || !d.blocks) return;
+    const float cx=float(d.x+a.x),cy=float(d.y+a.y);
+    if (!sparks)
+    {
+        spot(cx,cy,float(a.radius),float(a.strength),a.color);
+        return;
+    }
+    const float life=(a.age+.5f)/a.duration;
+    const auto pale=0x7f7f7fu+((a.color&0xfefefeu)>>1);
+    // Phyllotactic spacing gives reproducible spread without RNG state.
+    for (int i=0; i<a.motes; ++i)
+    {
+        const float phase=(a.seed%251)*.613f+i*2.39996f;
+        const float velocity=(.58f+.17f*(i%5))*a.radius;
+        const float dx=std::cos(phase)*velocity,dy=(std::sin(phase)*.74f-.43f)*velocity;
+        const float x=cx+dx*life,y=cy+dy*life+life*life*velocity*.51f;
+        const float brightness=std::min(242.f,a.strength*3.f)*(1-life*life);
+        const float size=.85f+.24f*(i%4);
+        spot(x,y,size*2.85f,brightness*.31f,a.color);
+        spot(x-dx*.042f,y-dy*.042f,size,brightness*.64f,a.color);
+        spot(x,y,size,brightness,pale);
+    }
+}
+
+static void paintAccent(const SpriteDraw& d, SDL_Surface* target, SDL_Rect clip, float sx, float sy, bool sparks)
+{
     const int x0 = std::max(clip.x,int(std::round(d.clip.x*sx)));
     const int y0 = std::max(clip.y,int(std::round(d.clip.y*sy)));
     const int x1 = std::min(clip.x+clip.w,int(std::round((d.clip.x+d.clip.w)*sx)));
     const int y1 = std::min(clip.y+clip.h,int(std::round((d.clip.y+d.clip.h)*sy)));
     const float bx = d.blockScale / sx, by = d.blockScale / sy;
-    auto spot = [&](float cx,float cy,float radius,float power,uint32_t color) {
+    effectSpots(d,sparks,[&](float cx,float cy,float radius,float power,uint32_t color) {
         const int l=std::max(x0,int(std::floor((cx-radius)*sx)));
         const int r=std::min(x1,int(std::ceil((cx+radius)*sx)));
         const int t=std::max(y0,int(std::floor((cy-radius)*sy)));
@@ -498,28 +524,60 @@ static void paintAccent(const SpriteDraw& d, SDL_Surface* target, SDL_Rect clip,
                 row[x]=pixel;
             }
         }
-    };
-    const float cx=float(d.x+a.x),cy=float(d.y+a.y);
-    if (!sparks)
-    {
-        spot(cx,cy,float(a.radius),float(a.strength),a.color);
-        return;
-    }
-    const float life=(a.age+.5f)/a.duration;
-    const auto pale=0x7f7f7fu+((a.color&0xfefefeu)>>1);
-    // Phyllotactic spacing gives reproducible spread without RNG state.
-    for (int i=0; i<a.motes; ++i)
-    {
-        const float phase=(a.seed%251)*.613f+i*2.39996f;
-        const float velocity=(.58f+.17f*(i%5))*a.radius;
-        const float dx=std::cos(phase)*velocity,dy=(std::sin(phase)*.74f-.43f)*velocity;
-        const float x=cx+dx*life,y=cy+dy*life+life*life*velocity*.51f;
-        const float brightness=std::min(242.f,a.strength*3.f)*(1-life*life);
-        const float size=.85f+.24f*(i%4);
-        spot(x,y,size*2.85f,brightness*.31f,a.color);
-        spot(x-dx*.042f,y-dy*.042f,size,brightness*.64f,a.color);
-        spot(x,y,size,brightness,pale);
-    }
+    });
+}
+
+void accentGeometry(const SpriteDraw& d, bool sparks, SDL_Rect frame, float sx, float sy,
+                    std::vector<SDL_Vertex>& vertices, std::vector<int>& indices)
+{
+    vertices.clear();
+    indices.clear();
+    SDL_Rect clip;
+    if (!d.accent || !d.blocks || d.blockScale<=0 || !SDL_GetRectIntersection(&frame,&d.clip,&clip)) return;
+    const float k=float(d.blockScale);
+    effectSpots(d,sparks,[&](float cx,float cy,float radius,float power,uint32_t tint) {
+        const float x0=cx-radius, y0=cy-radius, diameter=radius*2;
+        const int left=std::max(0,(d.blockX+std::max(clip.x,int(std::floor(x0))))*d.blockScale);
+        const int top=std::max(0,(d.blockY+std::max(clip.y,int(std::floor(y0))))*d.blockScale);
+        const int right=std::min(d.blockWidth,(d.blockX+std::min(clip.x+clip.w,int(std::ceil(cx+radius))))*d.blockScale);
+        const int bottom=std::min(d.blockHeight,(d.blockY+std::min(clip.y+clip.h,int(std::ceil(cy+radius))))*d.blockScale);
+        if (left>=right || top>=bottom) return;
+        const float amount=power/65536.f;
+        const SDL_FColor color{((tint>>16)&255)*amount,((tint>>8)&255)*amount,(tint&255)*amount,1.f};
+        auto quad=[&](int x,int y,int endX,int endY) {
+            const float l=std::max(x/k-d.blockX,x0), t=std::max(y/k-d.blockY,y0);
+            const float r=std::min(endX/k-d.blockX,cx+radius), b=std::min(endY/k-d.blockY,cy+radius);
+            if (l>=r || t>=b) return;
+            const int base=int(vertices.size());
+            auto vertex=[&](float u,float v) {
+                vertices.push_back({{u*sx,v*sy},color,
+                    {std::clamp((u-x0)/diameter,0.f,1.f),std::clamp((v-y0)/diameter,0.f,1.f)}});
+            };
+            vertex(l,t); vertex(r,t); vertex(l,b); vertex(r,b);
+            indices.insert(indices.end(),{base,base+1,base+2,base+2,base+1,base+3});
+        };
+        // Most lights need a single quad. Split only at foreground silhouettes,
+        // sampling the same depth grid as the software compositor.
+        int open=top;
+        for (int y=top;y<bottom;++y)
+        {
+            const auto* row=d.blocks+size_t(y)*d.blockWidth;
+            int x=left;
+            while (x<right && row[x]<=d.depth) ++x;
+            if (x==right) continue;
+            if (open<y) quad(left,open,right,y);
+            if (x>left) quad(left,y,x,y+1);
+            while (x<right)
+            {
+                while (x<right && row[x]>d.depth) ++x;
+                const int begin=x;
+                while (x<right && row[x]<=d.depth) ++x;
+                if (begin<x) quad(begin,y,x,y+1);
+            }
+            open=y+1;
+        }
+        if (open<bottom) quad(left,open,right,bottom);
+    });
 }
 
 void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float sy, bool transparentTarget)

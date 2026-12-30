@@ -57,6 +57,8 @@ struct Presenter::Impl
         SDL_Color sky;
         uint64_t patchRevision{};
         RainLayer rain;
+        const NightLights* lights{};
+        SDL_Rect lightView{};
     };
     struct Command
     {
@@ -66,6 +68,10 @@ struct Presenter::Impl
     };
     std::vector<Command> commands;
     TextureHandle cursorMask;
+    TextureHandle accentTexture;
+    TextureHandle nightTexture;
+    std::vector<SDL_Vertex> nightVertices;
+    std::vector<int> nightIndices;
     TextureHandle rainTexture;
     std::vector<SDL_Vertex> rainVertices;
     std::vector<int> rainIndices;
@@ -118,6 +124,7 @@ struct Presenter::Impl
         std::weak_ptr<SDL_Surface> owner;
         TextureHandle texture;
         uint64_t used{};
+        TextureHandle coverage;
     };
     std::unordered_map<SDL_Surface*, HdTexture> hdTextures;
     uint64_t hdUseTick{};
@@ -568,6 +575,45 @@ struct Presenter::Impl
         SDL_SetTextureScaleMode(tex,SDL_SCALEMODE_LINEAR);
         auto [it,_]=hdTextures.insert_or_assign(image.get(),HdTexture{image,std::move(tex),hdUseTick});
         return it->second.texture.get();
+    }
+
+    // The night tint changes through the cycle. Reuse the same coverage for
+    // every light level instead of recoloring and uploading a new CPU surface.
+    bool drawLitSprite(SDL_Renderer* renderer,const HdDraw& draw,SDL_FRect dst,Uint8 opacity)
+    {
+        const auto& h=draw.hd;
+        auto* art=cachedHdTexture(renderer,h.image);
+        if (!art) return false;
+        auto& mask=hdTextures.at(h.image.get()).coverage;
+        if (!mask)
+        {
+            TextureHandle alpha;
+            alpha=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_TARGET,art->w,art->h);
+            if (!alpha) return false;
+            auto* parent=SDL_GetRenderTarget(renderer);
+            if (!SDL_SetRenderTarget(renderer,alpha)) return false;
+            // Keep white RGB, copy only the sprite's original alpha.
+            const auto coverage=SDL_ComposeCustomBlendMode(
+                SDL_BLENDFACTOR_ZERO,SDL_BLENDFACTOR_ONE,SDL_BLENDOPERATION_ADD,
+                SDL_BLENDFACTOR_ONE,SDL_BLENDFACTOR_ZERO,SDL_BLENDOPERATION_ADD);
+            const bool drawn=SDL_SetRenderDrawColor(renderer,255,255,255,0) && SDL_RenderClear(renderer) &&
+                SDL_SetTextureBlendMode(art,coverage) && SDL_SetTextureAlphaMod(art,255) &&
+                SDL_RenderTexture(renderer,art,nullptr,nullptr);
+            SDL_SetTextureBlendMode(art,SDL_BLENDMODE_BLEND);
+            if (!SDL_SetRenderTarget(renderer,parent) || !drawn ||
+                !SDL_SetTextureBlendMode(alpha,SDL_BLENDMODE_ADD) ||
+                !SDL_SetTextureScaleMode(alpha,SDL_SCALEMODE_LINEAR)) return false;
+            mask=std::move(alpha);
+        }
+        const auto& r=h.source;
+        const SDL_FRect src{float(r.x),float(r.y),float(r.w),float(r.h)};
+        const Uint8 weight=Uint8((255*(100-draw.mixAlpha)+50)/100);
+        const auto tint=draw.mixColor;
+        return SDL_SetTextureColorMod(art,weight,weight,weight) && SDL_SetTextureAlphaMod(art,opacity) &&
+               SDL_RenderTexture(renderer,art,&src,&dst) &&
+               SDL_SetTextureColorMod(mask,Uint8(tint>>16),Uint8(tint>>8),Uint8(tint)) &&
+               SDL_SetTextureAlphaMod(mask,Uint8((opacity*draw.mixAlpha+50)/100)) &&
+               SDL_RenderTexture(renderer,mask,&src,&dst);
     }
 
     SDL_Texture* cachedTintedHdTexture(SDL_Renderer* renderer,const HdSample& h,
@@ -1033,8 +1079,54 @@ struct Presenter::Impl
         return true;
     }
 
+    static bool ensureLightTexture(SDL_Renderer* renderer,TextureHandle& dest,bool halo)
+    {
+        if (!dest)
+        {
+            // Cubic falloff for sparks, quartic for window and lamp halos.
+            // Vertex colors supply the intensity and tint of each source.
+            constexpr int size=128;
+            std::vector<Uint32> pixels(size*size);
+            for (int y=0;y<size;++y)
+                for (int x=0;x<size;++x)
+                {
+                    const float u=(2*x+1)/float(size)-1, v=(2*y+1)/float(size)-1;
+                    const float f=std::max(0.f,1-u*u-v*v);
+                    pixels[y*size+x]=0xff000000u | Uint32(std::lround(f*f*f*(halo ? f : 1.f)*255))*0x010101u;
+                }
+            const auto screenLight=SDL_ComposeCustomBlendMode(
+                SDL_BLENDFACTOR_ONE,SDL_BLENDFACTOR_ONE_MINUS_SRC_COLOR,SDL_BLENDOPERATION_ADD,
+                SDL_BLENDFACTOR_ZERO,SDL_BLENDFACTOR_ONE,SDL_BLENDOPERATION_ADD);
+            TextureHandle texture;
+            texture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,size,size);
+            if (!texture || !SDL_SetTextureBlendMode(texture,screenLight) ||
+                !SDL_SetTextureScaleMode(texture,SDL_SCALEMODE_LINEAR) ||
+                !SDL_UpdateTexture(texture,nullptr,pixels.data(),size*4)) return false;
+            dest=std::move(texture);
+        }
+        return true;
+    }
+
+    bool drawAccent(SDL_Renderer* renderer,const SpriteDraw& d,bool sparks,SDL_Rect frame,float sx,float sy)
+    {
+        auto& g=gpuContacts;
+        accentGeometry(d,sparks,frame,sx,sy,g.verts,g.idx);
+        return g.idx.empty() || (ensureLightTexture(renderer,accentTexture,false) &&
+            SDL_RenderGeometry(renderer,accentTexture,g.verts.data(),int(g.verts.size()),g.idx.data(),int(g.idx.size())));
+    }
+
     bool drawSpriteOverlay(SDL_Renderer* renderer,const SpriteDraw& d,SDL_Rect frame,float sx,float sy)
     {
+        if (d.hd.image && d.accent)
+        {
+            // The scratch path also calls executeSprite. Remove the accent
+            // there so its visible portions are never composited twice.
+            auto body=d;
+            body.accent=nullptr;
+            return drawAccent(renderer,d,false,frame,sx,sy) &&
+                   drawSpriteOverlay(renderer,body,frame,sx,sy) &&
+                   drawAccent(renderer,d,true,frame,sx,sy);
+        }
         if (d.hd.image)
         {
             const auto& h=d.hd;
@@ -1043,10 +1135,12 @@ struct Presenter::Impl
             const bool clipCovers=d.clip.x<=bounds.x && d.clip.y<=bounds.y &&
                                   d.clip.x+d.clip.w>=bounds.x+bounds.w &&
                                   d.clip.y+d.clip.h>=bounds.y+bounds.h;
-            if (clipCovers && !d.totalPixels && !d.accent && !spriteOccluded(d,bounds))
+            if (clipCovers && !d.totalPixels && !spriteOccluded(d,bounds))
             {
                 const int fade=!d.blocks ? (d.alpha<100 ? d.alpha : 0) : ((d.alpha>>8)&255);
                 const SDL_FRect dst{left*sx,top*sy,float(h.source.w)*sx/h.scale,float(h.source.h)*sy/h.scale};
+                if (!d.shadow && d.mixAlpha>0 && d.mixAlpha<=100)
+                    return drawLitSprite(renderer,d,dst,Uint8(std::clamp(255*(100-fade)/100,0,255)));
                 if (!d.mixAlpha && !d.shadow)
                 {
                     auto* tex=cachedHdTexture(renderer,h.image);
@@ -1316,6 +1410,8 @@ struct Presenter::Impl
     bool drawPage(SDL_Renderer* renderer)
     {
         return SDL_RenderTexture(renderer,pageTexture,&pageView,nullptr) &&
+            (nightIndices.empty() || SDL_RenderGeometry(renderer,nightTexture,nightVertices.data(),
+                int(nightVertices.size()),nightIndices.data(),int(nightIndices.size()))) &&
             (rainIndices.empty() || SDL_RenderGeometry(renderer,rainTexture,rainVertices.data(),
                 int(rainVertices.size()),rainIndices.data(),int(rainIndices.size()))) &&
             horizon(renderer,pageSky);
@@ -1364,7 +1460,6 @@ struct Presenter::Impl
             const auto& c=commands[i];
             if (std::holds_alternative<Environment*>(c.operation) ||
                 std::holds_alternative<MapPage>(c.operation)) return false;
-            if (const auto* sp=std::get_if<SpriteDraw>(&c.operation); sp && sp->accent) return false;
         }
         if (!streamPage(renderer,map)) return false;
         advanceStaging(renderer);
@@ -1375,6 +1470,12 @@ struct Presenter::Impl
             pageSky.r=Uint8(pageSky.r*light/255);
             pageSky.g=Uint8(pageSky.g*light/255);
             pageSky.b=Uint8(pageSky.b*light/255);
+        }
+        nightIndices.clear();
+        if (map.lights)
+        {
+            if (!ensureLightTexture(renderer,nightTexture,true)) return false;
+            map.lights->geometry(map.lightView,width,height,light,nightVertices,nightIndices);
         }
         rainIndices.clear();
         if (map.rain.terrain)
@@ -1421,7 +1522,6 @@ struct Presenter::Impl
             const auto& c=commands[i];
             if (std::holds_alternative<Environment*>(c.operation) ||
                 std::holds_alternative<MapPage>(c.operation)) return false;
-            if (const auto* sp=std::get_if<SpriteDraw>(&c.operation); sp && sp->accent) return false;
         }
         auto* baseTex=base.titleTime ? cachedHdTexture(renderer,base.art) : cachedBlitTexture(renderer,base);
         if (!baseTex) return false;
@@ -1508,6 +1608,7 @@ struct Presenter::Impl
                     const auto patch=scaled(map->destination,float(target->w)/map->view.w,float(target->h)/map->view.h);
                     SDL_BlitSurfaceScaled(map->patch,&map->source,target,&patch,SDL_SCALEMODE_LINEAR);
                 }
+                if (map->lights) map->lights->paint(target,map->lightView);
                 if (map->rain.terrain) map->rain.paint(target);
                 if (map->sky.a) Environment::paintHorizon(target,map->sky);
                 if (battleContacts.light && battleContacts.light->hasFighters())
@@ -1674,11 +1775,12 @@ void Presenter::environment(Environment& effect, SDL_Point viewport)
     if (effect.active()) impl_->commands.push_back({ {}, impl_->bounds(), &effect, viewport });
 }
 void Presenter::mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination,
-                      uint64_t revision, SDL_Color sky, uint64_t patchRevision,const RainLayer* rain)
+                      uint64_t revision, SDL_Color sky, uint64_t patchRevision,const RainLayer* rain,
+                      const NightLights* lights,SDL_Rect lightView)
 {
     const SDL_Rect screen{0,0,impl_->screen->get()->w,impl_->screen->get()->h};
     impl_->commands.push_back({screen,impl_->bounds(),Impl::MapPage{page,view,patch,source,destination,revision,sky,
-        patchRevision,rain ? *rain : RainLayer{}}});
+        patchRevision,rain ? *rain : RainLayer{},lights,lightView}});
 }
 void Presenter::setBattleContacts(Environment* light, const EnvironmentOptions& settings, int scale)
 {
@@ -1719,6 +1821,9 @@ void Presenter::clear(SDL_Surface* target)
 void Presenter::shutdown()
 {
     impl_->cursorMask.reset();
+    impl_->accentTexture.reset();
+    impl_->nightTexture.reset();
+    impl_->nightIndices.clear();
     impl_->rainTexture.reset();
     impl_->last=nullptr;
     impl_->heldSlot=nullptr;
@@ -1759,9 +1864,9 @@ bool Presenter::holdFrame()
     // Move ownership of the last submitted texture. This works for both
     // kinds of map, including a room-to-room jump, without GPU readback.
     if (!impl_->last || !*impl_->last || impl_->held) return false;
-    // Only a dissolve needs a frozen copy of the rain. During normal travel
+    // Only a dissolve needs a frozen copy of the lights and rain. During normal travel
     // draw the batch straight over the resident page without a target switch.
-    if (impl_->last==&impl_->pageTexture && !impl_->rainIndices.empty())
+    if (impl_->last==&impl_->pageTexture && (!impl_->rainIndices.empty() || !impl_->nightIndices.empty()))
     {
         auto* renderer=SDL_GetRendererFromTexture(impl_->pageTexture);
         int w,h;

@@ -69,6 +69,8 @@ struct Kit
     {
         require(fs::create_directory(root),"Creating temporary biome fixture");
         options.directory=root.string();
+        // Weather and terrain comparisons need a fixed shadow direction as time advances.
+        options.light=Sunlight::Golden;
         options.fixedTime=1300;
         mask();
         save("rims",image(1152,432,0xff918478));
@@ -187,6 +189,7 @@ void parser()
 void discovery(const Kit& kit)
 {
     EnvironmentOptions options;
+    require(options.light==Sunlight::Cycle,"Start with the day/night cycle");
     const auto game=kit.root.string();
     options.discover(game,true);
     require(options.directory.empty() && !options.battles(),"A game without a kit must still load");
@@ -649,6 +652,12 @@ void atmosphere(Kit& kit)
     const auto night=render(false);
     const auto full=render(true);
     require(full[28*320+126]!=night[28*320+126],"A settlement must bloom at night with details enabled");
+    NightLights lights;
+    auto deferred=image(320,180,base);
+    page.shadeMap(deferred.get(),2,view,canvas,options,nullptr,nullptr,nullptr,nullptr,&lights);
+    require(!lights.strips.empty() && pixels(deferred.get())!=full,"Night bloom must leave the terrain raster");
+    lights.paint(deferred.get(),canvas);
+    require(pixels(deferred.get())==full,"Deferred settlement lights must match the software night pass");
     // The emitter center is just outside the crop. Its halo crosses the clip.
     // Leave the shadow filter's three material samples around the clip.
     const SDL_Rect crop{-16,103,34,36}, clip{5,3,47,48};

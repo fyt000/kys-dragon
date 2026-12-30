@@ -81,6 +81,8 @@ private:
     std::unique_ptr<Cache> cache;
     std::vector<Tile> tiles;
 };
+void accentGeometry(const SpriteDraw& draw, bool sparks, SDL_Rect frame, float sx, float sy,
+                    std::vector<SDL_Vertex>& vertices, std::vector<int>& indices);
 void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float scaleX = 1, float scaleY = 1,
                    bool transparentTarget = false);
 std::shared_ptr<SDL_Surface> halfSizeArgb(SDL_Surface* image);

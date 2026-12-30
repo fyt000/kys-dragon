@@ -3,10 +3,10 @@
 保留原始 GRP 和 IDX，将各包的 `hd/` 分别解压到游戏目录下的 `hd/`、`fighters/`、`portraits/`。未指定 `--hd` 时，自动查找基础包缺少的图库。显式叠加包优先，CRC32 不符时回退。
 
 ```powershell
-./build/Release/kys-dragon.exe --mod game-data --fighters output/fighters --vfx output/vfx --vfx-extras --biomes output/biomes
+./build/Release/kys-dragon.exe --mod game-data --fighters output/fighters --vfx output/vfx --biomes output/biomes
 ```
 
-`--portraits` 指定[头像包](../dragon-r-portraits.md)，`--vfx-extras` 启用 EFT 光效和粒子。`--no-battle-biomes` 仅关闭战场光照，`--no-biomes` 关闭全部[环境层](BIOMES.md)。`--classic` 与显式美术参数互斥。
+`--portraits` 指定[头像包](../dragon-r-portraits.md)。带有 `accent` 数据的高清 EFT 帧默认显示光晕和粒子。`--no-vfx-extras` 保留高清招式图，关闭附加光晕和粒子。显式传入 `--vfx-extras` 时，缺少 EFT 包会报错。`--no-battle-biomes` 仅关闭战场光照，`--no-biomes` 关闭全部[环境层](BIOMES.md)。`--classic` 与显式美术参数互斥。
 
 ## 修复初始 R 记录中的招式
 
@@ -106,6 +106,8 @@ python -B -m tools.hd review-combat output/fighters output/combat --kits path/to
 
 ## 战场与动画回归验证
 
+实时渲染将招式光晕、招式图和火花依次绘制，按战场深度裁剪光效。无硬件加速时使用软件合成。在支持图形输出的机器上，可将环境变量 `KYS_TEST_RENDERER` 设为 `direct3d11`、`opengl` 或 `opengles2`，运行 `./build/Release/kys_rendering_tests.exe`，对比硬件和软件渲染并检查切图。
+
 用同一日志和固定时钟对比原图、角色、特效和附加光效。`--motion` 逐帧捕获，输出到新目录。
 
 ```powershell
@@ -115,10 +117,10 @@ python -B -m tools.hd review-battles game-data/hd output/biomes output/battles
 
 ```powershell
 $common = @('--mod','game-data','--verify','tmp/training.replay.jsonl','--steps','11,12','--motion','--size','1600x900','--biomes','output/biomes','--weather','clear','--light','golden','--at-ms','1250')
-./build/Release/kys_cli.exe @common --capture tmp/combat-source
-./build/Release/kys_cli.exe @common --capture tmp/combat-fg --fighters output/fighters
-./build/Release/kys_cli.exe @common --capture tmp/combat-vfx --fighters output/fighters --vfx output/vfx
-./build/Release/kys_cli.exe @common --capture tmp/combat-extras --fighters output/fighters --vfx output/vfx --vfx-extras
+./build/Release/kys_cli.exe @common --capture tmp/combat-source --no-fighters --no-vfx
+./build/Release/kys_cli.exe @common --capture tmp/combat-fg --fighters output/fighters --no-vfx
+./build/Release/kys_cli.exe @common --capture tmp/combat-vfx --fighters output/fighters --vfx output/vfx --no-vfx-extras
+./build/Release/kys_cli.exe @common --capture tmp/combat-extras --fighters output/fighters --vfx output/vfx
 python -B -m tools.hd review-combat output/fighters output/combat --kits path/to/kits --vfx output/vfx --captures tmp/combat-source tmp/combat-fg tmp/combat-vfx tmp/combat-extras
 ```
 
@@ -127,7 +129,7 @@ python -B -m tools.hd review-combat output/fighters output/combat --kits path/to
 单独用 `--battle-playback` 按实际时序捕获，`frames.jsonl` 以毫秒记录起点和停留时长。默认 PNG，可改用 `--bmp`。编码需 FFmpeg 和 libx264，宽高取偶数，默认输出 50 fps 无声 MP4。
 
 ```powershell
-$art = @('--fighters','output/fighters','--vfx','output/vfx','--vfx-extras','--biomes','output/biomes','--weather','clear','--at-ms','1250')
+$art = @('--fighters','output/fighters','--vfx','output/vfx','--biomes','output/biomes','--weather','clear','--at-ms','1250')
 ./build/Release/kys_cli.exe --mod game-data --verify tmp/training.replay.jsonl --capture tmp/native-film --steps 11,12,13,14,15,16 --battle-playback --size 1920x1080 --light golden @art
 python -B -m tools.battle_video tmp/native-film output/training.mp4
 python -B -m tools.battle_video tmp/native-film output/training-slow.mp4 --slow 4

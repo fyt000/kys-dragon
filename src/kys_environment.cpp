@@ -88,7 +88,7 @@ void EnvironmentOptions::discover(const std::string& mod, bool hasBase)
 
 void EnvironmentOptions::validate() const
 {
-    if (directory.empty() && (weather != Weather::Auto || light != Sunlight::Golden || !reflections ||
+    if (directory.empty() && (weather != Weather::Auto || light != defaultLight || !reflections ||
                               !details || battleLighting.has_value() || fixedTime))
         throw std::runtime_error("Environment controls require an installed biome kit or --biomes DIRECTORY");
 }
@@ -2496,10 +2496,11 @@ struct Environment::Impl
     void contacts(SDL_Surface* target,float sx,float sy,const Daylight& light,const SDL_Rect& clip,
                   SDL_Point offset={});
     void render(SDL_Surface* target,float sx,float sy,Forecast weather,SDL_Surface* source=nullptr,
-                const SDL_Rect* strip=nullptr,LightningPath* lightning=nullptr,RainMask* mask=nullptr);
+                const SDL_Rect* strip=nullptr,LightningPath* lightning=nullptr,RainMask* mask=nullptr,
+                NightLights* lights=nullptr,bool coveredByPage=false);
     void strike(SDL_Surface* target,float sx,float sy,SDL_Rect clip,const Daylight& light,LightningPath& path);
     void particles(SDL_Surface* target, float sx, float sy, Weather weather, const Daylight& light,
-                   int weight,bool ambient);
+                   int weight,bool ambient,NightLights* lights,bool coveredByPage);
 };
 
 Environment::Environment() = default;
@@ -2709,7 +2710,7 @@ int Environment::shadowReach(const EnvironmentOptions& settings, int height, Map
 
 Weather Environment::shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas,
                               const EnvironmentOptions& settings, SDL_Surface* source, const SDL_Rect* strip,
-                              LightningPath* lightning,RainMask* rain)
+                              LightningPath* lightning,RainMask* rain,NightLights* lights)
 {
     impl->options=settings;
     impl->mapView=viewport;
@@ -2720,7 +2721,7 @@ Weather Environment::shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport,
     if (lightning) *lightning={};
     if (rain) rain->bounds={(impl->map.originX+impl->viewX)/K,(impl->map.originY+impl->viewY)/K,
                            target->w/scale,target->h/scale};
-    impl->render(target,float(scale),float(scale),weather,source,strip,lightning,rain);
+    impl->render(target,float(scale),float(scale),weather,source,strip,lightning,rain,lights);
     if (impl->player.litPage) impl->player.keepLandscape(target,scale);
     if (impl->player.draw.sprite) impl->player.restore(impl->map);
     return weather.next;
@@ -2728,7 +2729,7 @@ Weather Environment::shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport,
 
 SDL_Rect Environment::shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
                                  const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor,
-                                 LightningPath lightning,RainMask* rain)
+                                 LightningPath lightning,RainMask* rain,bool deferredLights)
 {
     auto& patch=impl->player;
     const int x=(impl->map.originX+impl->viewX)/K, y=(impl->map.originY+impl->viewY)/K;
@@ -2756,7 +2757,8 @@ SDL_Rect Environment::shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport
     if (active.w>0 && active.h>0)
     {
         if (rain) rain->bounds={x+active.x/scale,y+active.y/scale,active.w/scale,active.h/scale};
-        impl->render(target,float(scale),float(scale),weather,nullptr,nullptr,&lightning,rain);
+        // The terrain batch covers the whole view, including this patch.
+        impl->render(target,float(scale),float(scale),weather,nullptr,nullptr,&lightning,rain,nullptr,deferredLights);
         if (patch.litPage) patch.keepLandscape(target,scale);
     }
     if (patch.draw.sprite) patch.restore(impl->map);
@@ -3957,6 +3959,44 @@ void rainStreaks(SDL_Surface* target,float sx,float sy,SDL_Point origin,SDL_Rect
 }
 }
 
+void NightLights::paint(SDL_Surface* target,SDL_Rect view) const
+{
+    const float sx=float(target->w)/view.w,sy=float(target->h)/view.h;
+    SDL_Rect clip;
+    SDL_GetSurfaceClipRect(target,&clip);
+    for (const auto& s : strips)
+    {
+        const auto& a=s.rect;
+        const int x=int(std::lround((a.x-view.x)*sx)),y=int(std::lround((a.y-view.y)*sy));
+        const SDL_Rect area{x,y,int(std::lround((a.x+a.w-view.x)*sx))-x,int(std::lround((a.y+a.h-view.y)*sy))-y};
+        SDL_Rect visible;
+        if (!SDL_GetRectIntersection(&clip,&area,&visible)) continue;
+        radial(target,visible,sx,sy,s.x-view.x,s.y-view.y,s.radius,s.radius,
+               [&](uint32_t& c,int,int,float f) { c=screenLight(c,0xffffa448,int(f*f*s.power)); });
+    }
+}
+
+void NightLights::geometry(SDL_Rect view,int width,int height,int light,
+                           std::vector<SDL_Vertex>& vertices,std::vector<int>& indices) const
+{
+    vertices.clear();
+    indices.clear();
+    const float sx=float(width)/view.w,sy=float(height)/view.h;
+    for (const auto& s : strips)
+    {
+        const auto& a=s.rect;
+        if (a.x>=view.x+view.w || a.x+a.w<=view.x || a.y>=view.y+view.h || a.y+a.h<=view.y) continue;
+        const float intensity=s.power*light/65536.f;
+        const SDL_FColor tint{intensity,intensity*164/255,intensity*72/255,1};
+        const int i=int(vertices.size());
+        for (float y : {a.y,a.y+a.h})
+            for (float x : {a.x,a.x+a.w})
+                vertices.push_back({{(x-view.x)*sx,(y-view.y)*sy},tint,
+                    {.5f+(x-s.x)/(2*s.radius),.5f+(y-s.y)/(2*s.radius)}});
+        indices.insert(indices.end(),{i,i+1,i+2,i+2,i+1,i+3});
+    }
+}
+
 uint8_t RainLayer::exposure(int x,int y) const
 {
     const SDL_Point p{view.x+x,view.y+y};
@@ -4046,7 +4086,8 @@ void RainLayer::geometry(int width,int height,int light,std::vector<SDL_Vertex>&
 }
 
 void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast weather,SDL_Surface* source,
-                               const SDL_Rect* strip,LightningPath* lightning,RainMask* mask)
+                               const SDL_Rect* strip,LightningPath* lightning,RainMask* mask,NightLights* lights,
+                               bool coveredByPage)
 {
     const Daylight light(options,weather);
     const auto& f = kit.fields;
@@ -4740,8 +4781,8 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
     }
     if (strip && bottom!=surfaceClip.y+surfaceClip.h) return;
     // Ambient motes and lamps belong to the frame, precipitation to each layer.
-    if (weather.mix<256) particles(target,sx,sy,weather.previous,light,256-weather.mix,true);
-    if (weather.mix) particles(target,sx,sy,weather.next,light,weather.mix,weather.mix==256);
+    if (weather.mix<256) particles(target,sx,sy,weather.previous,light,256-weather.mix,true,lights,coveredByPage);
+    if (weather.mix) particles(target,sx,sy,weather.next,light,weather.mix,weather.mix==256,lights,coveredByPage);
     if (raining && !mask)
     {
         const SDL_Point origin{(map.originX+viewX)/K,(map.originY+viewY)/K};
@@ -4923,7 +4964,7 @@ void Environment::Impl::strike(SDL_Surface* target,float sx,float sy,SDL_Rect cl
 }
 
 void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather weather,const Daylight& light,
-                                   int weight,bool ambient)
+                                   int weight,bool ambient,NightLights* lights,bool coveredByPage)
 {
     const bool storm=weather==Weather::Storm;
     const bool rain=storm || weather==Weather::Rain, snow=weather==Weather::Snow, dust=weather==Weather::Dust;
@@ -4971,12 +5012,46 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
                (y+dy)*sy+radiusY>=clip.y && (y-dy)*sy<clip.y+clip.h;
     };
     const int haloLevel=std::max({light.night,light.rain*176>>8,!map.world && map.interiors.cavern ? 148 : 0});
-    if (ambient && options.details && haloLevel && !map.halos.empty())
+    if (ambient && !coveredByPage && options.details && haloLevel && !map.halos.empty())
         for (const auto& h : map.halos)
         {
             const float x=float(h.x-originX), y=float(h.y-originY), radius=float(h.radius);
             if (!touches(x,y,radius,radius)) continue;
             const int amount=h.power*haloLevel*(68+(h.flame ? light.pulse/3 : 0))>>16;
+            if (lights)
+            {
+                if (!amount) continue;
+                // Clip to the published strip in material space. This keeps
+                // lights behind walls and avoids redrawing a pan extension.
+                const int l=std::max(int((x-radius)*K),int(clip.x*K/sx));
+                const int r=std::min(int((x+radius)*K),int((clip.x+clip.w)*K/sx));
+                const int t=std::max(int((y-radius)*K),int(clip.y*K/sy));
+                const int b=std::min(int((y+radius)*K),int((clip.y+clip.h)*K/sy));
+                const size_t first=lights->strips.size();
+                for (int v=t;v<b;++v)
+                {
+                    int start=l;
+                    for (int u=l;u<=r;++u)
+                    {
+                        if (u<r && map.inside(u+viewX,v+viewY))
+                        {
+                            const auto& p=map.pixel(u+viewX,v+viewY);
+                            if (p.kind!=None && (!h.flame || p.lamp || p.sconce)) continue;
+                        }
+                        if (start<u)
+                        {
+                            const SDL_FRect area{originX+float(start)/K,originY+float(v)/K,float(u-start)/K,1.f/K};
+                            if (lights->strips.size()>first && lights->strips.back().rect.x==area.x &&
+                                lights->strips.back().rect.w==area.w &&
+                                lights->strips.back().rect.y+lights->strips.back().rect.h==area.y)
+                                lights->strips.back().rect.h+=area.h;
+                            else lights->strips.push_back({area,float(h.x),float(h.y),radius,float(amount)});
+                        }
+                        start=u+1;
+                    }
+                }
+                continue;
+            }
             radial(target,clip,sx,sy,x,y,radius,radius,[&](uint32_t& out,int u,int v,float f) {
                 const int mx=viewX+int((u+.5f)*K/sx), my=viewY+int((v+.5f)*K/sy);
                 if (!map.inside(mx,my)) return;

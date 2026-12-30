@@ -35,7 +35,8 @@ struct EnvironmentOptions
 {
     std::string directory;
     Weather weather = Weather::Auto;
-    Sunlight light = Sunlight::Golden;
+    static constexpr Sunlight defaultLight = Sunlight::Cycle;
+    Sunlight light = defaultLight;
     bool enabled = true, reflections = true, details = true;
     std::optional<bool> battleLighting;
     std::optional<uint64_t> fixedTime;
@@ -71,6 +72,21 @@ struct RainMask
 {
     SDL_Rect bounds{};
     std::vector<uint8_t> exposure;
+};
+
+// A light can cross several pieces of architecture. Keep only the rectangles
+// receiving it, in logical map coordinates, so a pan never moves the source.
+struct NightLights
+{
+    struct Strip
+    {
+        SDL_FRect rect;
+        float x,y,radius,power;
+    };
+    std::vector<Strip> strips;
+    void paint(SDL_Surface* target,SDL_Rect view) const;
+    void geometry(SDL_Rect view,int width,int height,int light,
+                  std::vector<SDL_Vertex>& vertices,std::vector<int>& indices) const;
 };
 
 struct RainLayer
@@ -125,10 +141,10 @@ public:
     void resolveForecast(EnvironmentOptions& settings,SDL_Rect viewport,WorldWeather* travel=nullptr);
     Weather shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas,
                      const EnvironmentOptions& settings, SDL_Surface* source=nullptr, const SDL_Rect* strip=nullptr,
-                     LightningPath* lightning=nullptr,RainMask* rain=nullptr);
+                     LightningPath* lightning=nullptr,RainMask* rain=nullptr,NightLights* lights=nullptr);
     SDL_Rect shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
                         const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor,
-                        LightningPath lightning={},RainMask* rain=nullptr);
+                        LightningPath lightning={},RainMask* rain=nullptr,bool deferredLights=false);
     bool hasReflections(SDL_Rect area) const;
     void paletteChanged();
     SDL_Surface* worldBackdrop(int width, int height) const;

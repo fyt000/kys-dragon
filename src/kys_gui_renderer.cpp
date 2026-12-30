@@ -400,7 +400,8 @@ std::optional<int> GuiRenderer::drawSprite(const SpriteGroup& pictures, int num,
             }
             if (&pictures == &gui->eSprites)
             {
-                if (preferences.combat.extras && art.accent) draw.accent = &*art.accent;
+                if (art.accent && preferences.combat.extras != CombatArtwork::VfxExtras::Disabled)
+                    draw.accent = &*art.accent;
                 if (preferences.environment.battles())
                 {
                     if (battleScroll) gui->map.addBattleEffect(draw);

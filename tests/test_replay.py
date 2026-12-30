@@ -408,7 +408,7 @@ class ReplayTests(unittest.TestCase):
                          and (GAME/"biomes/biome.json").is_file(), "Install Dragon terrain and biomes")
     def test_installed_kit_covers_all_maps_and_defaults_to_the_replay_clock(self):
         opts = ["--steps","3,6,11","--size","640x360"]
-        for tag,flags in (("auto",[]),("explicit",["--biomes",GAME/"biomes","--battle-biomes","--at-ms","0"]),
+        for tag,flags in (("auto",[]),("explicit",["--biomes",GAME/"biomes","--battle-biomes","--light","cycle","--at-ms","0"]),
                           ("plain",["--no-biomes"]),("classic",["--classic"])):
             folder = self.root/tag
             self.invoke("--capture",folder,*opts,*flags,commands=self.actions)
@@ -420,7 +420,7 @@ class ReplayTests(unittest.TestCase):
                     self.assertNotIn("environment",r)
                 else:
                     self.assertEqual(r["environment"]["timeMs"],0)
-                    self.assertEqual(r["environment"]["light"],"golden")
+                    self.assertEqual(r["environment"]["light"],"cycle")
                 if tag=="explicit" or tag=="plain":
                     same = (folder/r["file"]).read_bytes()==(self.root/"auto"/r["file"]).read_bytes()
                     self.assertEqual(same,tag=="explicit",r["file"])
@@ -492,6 +492,8 @@ class ReplayTests(unittest.TestCase):
                                  ["--no-fighters","--fighters","a"],["--no-vfx","--vfx","a"],
                                  ["--battle-biomes","--no-battle-biomes"],["--biomes","--light","cycle"],
                                  ["--benchmark-route","--motion"],["--benchmark-route","--battle-views"],
+                                 ["--vfx-extras","--no-vfx-extras"],["--no-vfx-extras","--vfx-extras"],
+                                 ["--classic","--no-vfx-extras"],["--no-vfx","--vfx-extras"],
                                  ["--classic","--vfx-extras"],["--classic","--no-fighters"])):
             self.invoke("--capture",self.root/str(i),*args,commands=self.actions[:1],expected=1)
 
@@ -503,11 +505,11 @@ class ReplayTests(unittest.TestCase):
         common = ["--steps","11","--size","640x360","--motion","--hd",GAME/"hd","--biomes",BIOMES,
                   "--battle-biomes","--weather","clear","--at-ms","1250"]
         baseline,_ = self.invoke("--record",self.record,commands=self.actions)
-        keys = ["stock","fighters","eft","extras","repeat"]
+        keys = ["stock","fighters","eft","default","explicit"]
         layers = [["--no-fighters","--no-vfx"],
                   ["--fighters",FIGHTERS,"--no-vfx"],
+                  ["--fighters",FIGHTERS,"--vfx",VFX,"--no-vfx-extras"],
                   ["--fighters",FIGHTERS,"--vfx",VFX],
-                  ["--fighters",FIGHTERS,"--vfx",VFX,"--vfx-extras"],
                   ["--fighters",FIGHTERS,"--vfx",VFX,"--vfx-extras"]]
         logs = []
         for tag,layer in zip(keys,layers):
@@ -521,11 +523,11 @@ class ReplayTests(unittest.TestCase):
         for r in frames:
             self.assertEqual(r["rng"],baseline[10]["state"]["rng_state"])
             self.assertEqual(r["environment"]["timeMs"],1250)
-            stock,actors,eft,extras,repeat = [(self.root/k/r["file"]).read_bytes() for k in keys]
+            stock,actors,eft,default,explicit = [(self.root/k/r["file"]).read_bytes() for k in keys]
             self.assertNotEqual(stock,actors)
-            self.assertEqual(extras,repeat)
+            self.assertEqual(default,explicit)
             self.assertEqual(actors!=eft,"-eft" in r["file"])
-            self.assertEqual(eft!=extras,"-eft" in r["file"])
+            self.assertEqual(eft!=default,"-eft" in r["file"])
 
     @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
                          and (BIOMES/"biome.json").is_file(), "Local battle maps and biome kit required")

@@ -29,6 +29,13 @@ inline WorldZoom parseWorldZoom(std::string_view name)
     throw std::runtime_error("Use --world-view wide|standard|close");
 }
 
+// Round both axes symmetrically. Truncating after adding half a tile
+// selects the wrong neighbour for negative offsets.
+inline TPosition tileAtOffset(double dx, double dy, int x, int y)
+{
+    return {x+int(std::floor((2*dy-dx+18)/36)),y+int(std::floor((2*dy+dx+18)/36))};
+}
+
 // Shrink the visible map by 4/5 at each step. Keep the UI, saved tile
 // coordinates and isometric projection in their original units.
 struct WorldView
@@ -53,9 +60,7 @@ struct WorldView
     {
         const double dx=(px-center.x)*width/(2.*center.x)-pan.x;
         const double dy=(py-center.y)*height/(2.*center.y)-pan.y;
-        // Round both axes symmetrically. Truncating a negative numerator
-        // after adding half a tile selects the neighbour above the player.
-        return {x+int(std::floor((2*dy-dx+18)/36)),y+int(std::floor((2*dy+dx+18)/36))};
+        return tileAtOffset(dx,dy,x,y);
     }
 };
 
@@ -65,16 +70,19 @@ struct WorldView
 class TravelCamera
 {
 public:
-    void step(int dx, int dy, int rise, int speed, bool first)
+    static constexpr int firstStepTicks = 4;
+
+    void step(int dx, int dy, int rise, int speed, bool first, bool steering = false)
     {
         if (std::abs(dx)+std::abs(dy)!=1) { reset(); return; }
         fromX = offset.x + (dy-dx)*18;
         fromY = offset.y + (dx+dy)*9;
         fromHeight = elevation + rise;
-        // Movement waits run on the 60 Hz SDL loop. The first held-key
-        // repeat has a longer delay, while click paths advance immediately.
+        // Both held keys and click paths give the first stride four ticks.
         const int frames = std::clamp(int(std::ceil(speed*.06)),1,12);
-        duration = first ? std::clamp(frames*4,4,8) : frames;
+        // At the fastest settings, retain part of a steering stride so a
+        // change of direction blends from the last displayed position.
+        duration = first ? std::min(frames*firstStepTicks,8) : std::max(frames, steering ? 2 : 1);
         newStep = true;
         panning = true;
     }

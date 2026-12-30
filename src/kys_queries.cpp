@@ -179,7 +179,7 @@ WorldStepEvaluation evaluateWorldStep(const ExplorationView& game, int x, int y)
 
 bool worldPathTilePassable(const ExplorationView& game, int x, int y)
 {
-    if (x < 0 || x >= 480 || y < 0 || y >= 480) return false;
+    if (x <= 0 || x >= 479 || y <= 0 || y >= 479) return false;
     const auto& c = game.content;
     if (game.derived.entrance[x][y] >= 0) return false;
     int terrain = 0;
@@ -198,6 +198,15 @@ bool worldPathTilePassable(const ExplorationView& game, int x, int y)
         }
     }
     return mods::active(game).worldPathTilePassable(terrain, game.state.exploration.inShip == 1);
+}
+
+bool canSteerOnWorld(const ExplorationView& game, int x, int y)
+{
+    if (x <= 0 || x >= 479 || y <= 0 || y >= 479) return false;
+    const int entrance = game.derived.entrance[x][y];
+    if (entrance < 0) return worldPathTilePassable(game, x, y);
+    // A locked doorway on ordinary walkable ground is still a legal step.
+    return checkCanEnter(game, entrance) || evaluateWorldStep(game, x, y).passable;
 }
 
 bool checkCanEnter(const ExplorationView& game, int snum)

@@ -2,13 +2,14 @@
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keycode.h>
 #include <SDL3/SDL_mouse.h>
+#include <SDL3/SDL_touch.h>
 
 namespace kysppc
 {
 enum class UiActionKind
 {
     None, Navigate, StopMoving, PageSelection, Confirm, Cancel, Interact,
-    ToggleSelection, Reroll, Point, PointerMove, Key, Text, Backspace, FocusLost, Zoom
+    ToggleSelection, Reroll, Point, PointerDown, PointerMove, Key, Text, Backspace, FocusLost, Zoom
 };
 enum class UiNavigation { Press, Release, Movement };
 enum class UiActionSource { Keyboard, Pointer, System };
@@ -105,6 +106,15 @@ inline UiAction translateUiAction(const SDL_Event& event, UiBindings bindings = 
             action.source=UiActionSource::Pointer;
             action.dy=(ticks>0 ? 1 : -1)*(event.wheel.direction==SDL_MOUSEWHEEL_FLIPPED ? -1 : 1);
         }
+    }
+    else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT &&
+             event.button.which != SDL_TOUCH_MOUSEID && bindings.navigation == UiNavigation::Movement &&
+             bindings.primary == UiActionKind::Point)
+    {
+        action.source = UiActionSource::Pointer;
+        action.kind = UiActionKind::PointerDown;
+        action.x = event.button.x * scaleX;
+        action.y = event.button.y * scaleY;
     }
     else if (event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_BUTTON_UP)
     {

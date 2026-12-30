@@ -10,9 +10,20 @@
 namespace kysppc
 {
 
+// Apply mouse capture in the same order as key presses and menu changes,
+// including events retained during a movement wait. A new press clears
+// any stale capture after focus loss, but is never swallowed.
+static bool consumeSteeringRelease(MouseSteering& steering, const SDL_Event& event)
+{
+    if ((event.type != SDL_EVENT_MOUSE_BUTTON_DOWN && event.type != SDL_EVENT_MOUSE_BUTTON_UP) ||
+        event.button.button != SDL_BUTTON_LEFT || event.button.which == SDL_TOUCH_MOUSEID) return false;
+    return steering.release(SDL_NS_TO_MS(event.button.timestamp)) && event.type == SDL_EVENT_MOUSE_BUTTON_UP;
+}
+
 UiTask<void> GuiInput::confirmQuit()
 {
     if (!quitRequested) co_return;
+    steering.cancel();
     quitRequested = false;
     pendingInput.clear();
     if (quitHandler) co_await quitHandler();
@@ -22,6 +33,8 @@ UiTask<void> GuiInput::confirmQuit()
 UiTask<bool> GuiInput::nextEvent(std::chrono::milliseconds timeout)
 {
     co_await confirmQuit();
+    const bool timed = timeout != std::chrono::milliseconds::max();
+    const auto end = timed ? std::chrono::steady_clock::now() + timeout : std::chrono::steady_clock::time_point::max();
     for (;;)
     {
         std::optional<UiLoop::Event> event;
@@ -37,6 +50,12 @@ UiTask<bool> GuiInput::nextEvent(std::chrono::milliseconds timeout)
             continue;
         }
         if (!event) { event_ = {}; co_return false; }
+        if (consumeSteeringRelease(steering, event->value))
+        {
+            if (timed) timeout = std::max(std::chrono::milliseconds::zero(),
+                std::chrono::ceil<std::chrono::milliseconds>(end - std::chrono::steady_clock::now()));
+            continue;
+        }
         event_ = event->value;
         inputText = std::move(event->text);
         if (event_.type == SDL_EVENT_TEXT_INPUT) event_.text.text = inputText.c_str();
@@ -84,7 +103,7 @@ bool GuiInput::confirmationHeld() const
 {
     const bool* keys = SDL_GetKeyboardState(nullptr);
     return keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER] || keys[SDL_SCANCODE_SPACE] ||
-        (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK);
+        (!steering.captured() && (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK));
 }
 
 UiTask<void> GuiInput::delay(std::chrono::milliseconds duration)
@@ -103,6 +122,8 @@ UiTask<void> GuiInput::waitForInput(std::chrono::milliseconds duration)
 
 UiTask<void> GuiInput::waitWhileIdle(std::chrono::milliseconds duration)
 {
+    if (auto remaining = steering.untilHold(SDL_GetTicks()))
+        duration = std::min(duration, std::chrono::milliseconds(*remaining));
     co_await waitUntil(std::chrono::steady_clock::now() + duration, Wait::Idle);
 }
 
@@ -114,15 +135,23 @@ UiTask<void> GuiInput::waitUntil(std::chrono::steady_clock::time_point deadline,
         const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
         if (remaining <= std::chrono::milliseconds::zero()) co_return;
         auto event = co_await ui.nextEvent(remaining);
-        if (mode != Wait::Presentation && event && !quitRequested && pendingInput.size() < 128)
+        if (mode == Wait::Presentation && event) consumeSteeringRelease(steering, event->value);
+        if (mode != Wait::Presentation && event && !quitRequested)
         {
+            // High polling rate mice can otherwise fill the movement queue
+            // with stale positions and crowd out a release or focus loss.
+            if (event->value.type == SDL_EVENT_MOUSE_MOTION && !pendingInput.empty() &&
+                pendingInput.back().value.type == SDL_EVENT_MOUSE_MOTION)
+                pendingInput.pop_back();
+            if (pendingInput.size() >= 128) continue;
             pendingInput.push_back(std::move(*event));
             // A first step or click should not wait for the idle repaint.
             // Keep held movement paced by its normal walking deadline.
             const auto& e = pendingInput.back().value;
             if (mode == Wait::Idle && ((e.type == SDL_EVENT_KEY_DOWN &&
                 translateUiAction(e).kind == UiActionKind::Navigate) ||
-                (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT)))
+                ((e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) &&
+                 e.button.button == SDL_BUTTON_LEFT)))
                 co_return;
         }
     }
@@ -159,10 +188,10 @@ void GuiInput::getMapPositionFromPoint(int& x, int& y, float px, float py, int x
         y=tile.y;
         return;
     }
-    int x1 = (int)(px + 0.5f) - pan.x;
-    int y1 = (int)(py + 0.5f) - pan.y;
-    x = (-x1 + preferences.centerX + 2 * (y1 + yp) - 2 * preferences.centerY + 18) / 36 + x0;
-    y = (x1 - preferences.centerX + 2 * (y1 + yp) - 2 * preferences.centerY + 18) / 36 + y0;
+    const auto tile = tileAtOffset(px - preferences.centerX - pan.x,
+                                   py - preferences.centerY - pan.y + yp, x0, y0);
+    x = tile.x;
+    y = tile.y;
 }
 
 bool GuiInput::movementHeld() const
@@ -270,6 +299,8 @@ bool GuiInput::handleLifecycleEvent(uint32_t type)
 
 uint32_t GuiInput::checkBasicEvent()
 {
+    if ((event_.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event_.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+        !event_.button.timestamp) event_.button.timestamp = SDL_GetTicksNS();
     // Handle presentation keys on the UI executor, including events posted
     // by another thread. Never forward their releases to a waiting dialogue.
     auto& env = preferences.environment;

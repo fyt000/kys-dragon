@@ -85,6 +85,13 @@ void actionTranslation()
     const auto point = translateUiAction(event, {}, 0.5f, 0.5f);
     check(point.kind == UiActionKind::Confirm && point.fromPointer() && point.x == 300 && point.y == 120, "pointer confirmation retains scaled event coordinates");
     check(translateUiAction(event, {.primary = UiActionKind::Point}).kind == UiActionKind::Point, "exploration keeps pointer targeting distinct");
+    const UiBindings walk{.navigation = UiNavigation::Movement, .primary = UiActionKind::Point};
+    event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    auto down = translateUiAction(event, walk, 0.5f, 0.5f);
+    check(down.kind == UiActionKind::PointerDown && down.x == 300 && down.y == 120, "scaled steering press");
+    check(translateUiAction(event).kind == UiActionKind::None, "menus still wait for release");
+    event.button.which = SDL_TOUCH_MOUSEID;
+    check(translateUiAction(event, walk).kind == UiActionKind::None, "a touchscreen tap cannot start mouse steering");
     event.type = SDL_EVENT_MOUSE_MOTION;
     event.motion.x = 600; event.motion.y = 240;
     check(translateUiAction(event, {}, 0.5f, 0.5f).x == 300, "pointer motion uses the same UI space");
@@ -348,6 +355,37 @@ void idleMovement()
     ui.stop();
 }
 
+UiTask<void> queuedSteeringRelease(GuiInput& input)
+{
+    // All three events arrive before the walk loop consumes any of them.
+    // The release belongs to the cancelled walk, even inside the new menu.
+    SDL_Event button{};
+    button.button.button = SDL_BUTTON_LEFT;
+    button.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    input.enqueueEvent(button);
+    enqueue(input.tasks(), SDL_EVENT_KEY_UP, SDLK_ESCAPE);
+    button.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    input.enqueueEvent(button);
+    enqueue(input.tasks(), SDL_EVENT_KEY_DOWN, SDLK_DOWN);
+    co_await input.waitForInput(15ms);
+    const UiBindings walk{.navigation = UiNavigation::Movement, .primary = UiActionKind::Point};
+    auto press = co_await input.nextAction(walk, 100ms);
+    check(press && press->kind == UiActionKind::PointerDown, "queued mouse press starts the gesture");
+    input.steering.press(press->x, press->y, SDL_NS_TO_MS(input.event().button.timestamp));
+    auto cancel = co_await input.nextAction(walk, 100ms);
+    check(cancel && cancel->kind == UiActionKind::Cancel, "escape enters a menu during a pending press");
+    input.steering.cancel();
+    auto menu = co_await input.nextAction({}, 100ms);
+    check(menu && menu->kind == UiActionKind::Navigate && !input.steering.captured(),
+          "a queued steering release cannot confirm the menu");
+
+    input.steering.press(80, 30, SDL_GetTicks());
+    input.steering.cancel();
+    input.enqueueEvent(button);
+    check(!co_await input.nextEvent(10ms) && !input.steering.captured(),
+          "a release after an interaction cannot advance dialogue");
+}
+
 void inputWaits()
 {
     InputFixture fixture;
@@ -388,6 +426,7 @@ void inputWaits()
         SDL_Delay(1);
     }
     runUi(ui, discardPresentationInput(input));
+    runUi(ui, queuedSteeringRelease(input));
 }
 
 UiTask<void> environmentKeys(InputFixture& fixture)
@@ -437,6 +476,57 @@ UiTask<void> menuResult(UiTask<int> task, int& result)
     result = co_await std::move(task);
 }
 
+void walkingControls()
+{
+    auto path = std::make_unique<WalkPath>();
+    // The obstruction leaves several six-step paths. Only the route down
+    // the first column and along the last row needs a single turn.
+    auto road = [](int, int, int x, int y) { return x != 4 || y != 2; };
+    path->plan({1, 1}, {4, 4}, 6, false, road);
+    int x = 1, y = 1;
+    for (int d : {1, 1, 1, 3, 3, 3})
+    {
+        check(path->next(x, y) == d, "shortest route takes the fewest turns around a wall");
+        x += WalkPath::dx[d];
+        y += WalkPath::dy[d];
+    }
+    check(path->empty() && path->finishDirection() == -1, "ordinary clicks finish on the tile");
+    path->plan({2, 2}, {4, 2}, 6, true, road);
+    check(path->next(2, 2) == 3 && path->empty() && path->finishDirection() == 3,
+          "an occupied destination is approached and faced from next door");
+    path->plan({2, 2}, {4, 2}, 6, false, road);
+    check(path->empty() && path->finishDirection() == -1, "an unreachable click clears the previous approach");
+    path->plan({1, 1}, {2, 2}, 6, false, [](int fromX, int, int x, int y) {
+        return !(fromX == 2 && x == 2 && y == 2);
+    });
+    check(path->next(1, 1) == 1 && path->next(1, 2) == 3, "reconstruction respects directional height restrictions");
+
+    MouseSteering mouse;
+    mouse.press(100, -50, 10);
+    check(!mouse.direction(0, 0, 100) && !mouse.release(169), "short presses stay clicks");
+    mouse.press(100, -50, 10);
+    check(mouse.untilHold(165) == 5 && mouse.release(170), "a hold ending between ticks cannot become a click");
+    mouse.press(100, -50, 200);
+    check(mouse.direction(0, 0, 360) == 0, "a sustained press starts steering");
+    mouse.aim(100, 1);
+    check(mouse.direction(0, 0, 370) == 0, "tiny motion across an axis preserves heading");
+    mouse.aim(100, 50);
+    check(mouse.direction(0, 0, 380) == 1, "deliberate motion changes heading");
+    mouse.aim(0, 0);
+    check(mouse.direction(0, 0, 390) == -1, "centering the pointer pauses movement");
+    mouse.aim(-100, 50);
+    check(mouse.direction(0, 0, 400) == 3, "leaving the center resumes steering");
+    mouse.cancel();
+    check(!mouse.direction(0, 0, 420) && mouse.release(420), "cancellation consumes the release");
+
+    TravelCamera camera;
+    camera.step(0, 1, 0, 10, false, true);
+    check(camera.advance(100) && camera.shift().x == 9, "fast steering retains a partial pan");
+    camera.step(1, 0, 0, 10, false, true);
+    check(camera.advance(110) && camera.shift().x == -5, "steering turns blend from the last rendered offset");
+    check(camera.advance(150) && camera.shift().x == 0 && camera.shift().y == 0, "stopping settles on the tile");
+}
+
 void sceneHandoff(const char* localGame)
 {
     const auto* path = std::getenv("KYS_GAME");
@@ -471,6 +561,95 @@ void sceneHandoff(const char* localGame)
         fixture.preferences, fixture.animation, fixture.audio, fixture.callbacks};
     auto& ui = fixture.input.tasks();
     int result = -1;
+    const auto& pos = game.state().exploration;
+    fixture.preferences.walkSpeed = 20;
+    fixture.preferences.walkSpeed2 = 10;
+    auto clickTwoTiles = [&](bool world) {
+        const int speed = world ? fixture.preferences.walkSpeed : fixture.preferences.walkSpeed2;
+        const int x = world ? pos.worldX : pos.sceneX;
+        const auto& y = world ? pos.worldY : pos.sceneY;
+        const int start = y;
+        const int height = world ? 0 : game.state().campaign.sceneTiles[pos.currentScene][4][x][start];
+        exploration.reset();
+        ui.start(world ? exploration.walk() : menuResult(exploration.walkInScene(), result));
+        check(ui.iterate(), "ready for click walking");
+        auto point = fixture.render.getPositionOnScreen(x, start - 2, x, start);
+        if (world) point = fixture.render.worldView().onScreen(point);
+        SDL_Event click{};
+        click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+        click.button.button = SDL_BUTTON_LEFT;
+        click.button.x = float(point.x) * fixture.preferences.resolutionX / fixture.render.screenWidth();
+        click.button.y = float(point.y - height) * fixture.preferences.resolutionY / fixture.render.screenHeight();
+        const auto clicked = std::chrono::steady_clock::now();
+        fixture.input.enqueueEvent(click);
+        click.type = SDL_EVENT_MOUSE_BUTTON_UP;
+        fixture.input.enqueueEvent(click);
+        const auto end = clicked + 2s;
+        for (int i = 1; i <= 2; ++i)
+        {
+            while (y != start - i && std::chrono::steady_clock::now() < end)
+            {
+                check(ui.iterate(), "click walking stays on the map");
+                SDL_Delay(1);
+            }
+            check(y == start - i, world ? "world click walks up the road" : "scene click walks away from the gate");
+            auto& camera = fixture.animation.camera;
+            const auto frameTime = 200 * i;
+            check(camera.advance(frameTime), "click starts a camera pan");
+            TravelCamera keyboard;
+            keyboard.step(0, -1, 0, speed, i == 1);
+            keyboard.advance(frameTime);
+            check(camera.shift().x == keyboard.shift().x && camera.shift().y == keyboard.shift().y,
+                  "click and keyboard pans agree on both opening and repeated strides");
+            camera.advance(frameTime + 150);
+        }
+        check(std::chrono::steady_clock::now() - clicked >= std::chrono::milliseconds(4 * speed),
+              "second step must wait for the opening stride");
+        ui.stop();
+    };
+    auto steer = [&](bool world) {
+        const auto& y = world ? pos.worldY : pos.sceneY;
+        const int start = y;
+        exploration.reset();
+        ui.start(world ? exploration.walk() : menuResult(exploration.walkInScene(), result));
+        check(ui.iterate(), "ready to steer");
+        auto point = [&](uint32_t type, int tiles) {
+            SDL_Event e{};
+            e.type = type;
+            const float px = float(fixture.preferences.centerX + 18 * tiles) *
+                fixture.preferences.resolutionX / fixture.render.screenWidth();
+            const float py = float(fixture.preferences.centerY + 9 * tiles) *
+                fixture.preferences.resolutionY / fixture.render.screenHeight();
+            if (type == SDL_EVENT_MOUSE_MOTION) { e.motion.x = px; e.motion.y = py; }
+            else { e.button.x = px; e.button.y = py; e.button.button = SDL_BUTTON_LEFT; }
+            fixture.input.enqueueEvent(e);
+        };
+        auto walkUntil = [&](int target) {
+            const auto limit = std::chrono::steady_clock::now() + 2s;
+            while (y != target && std::chrono::steady_clock::now() < limit)
+            {
+                check(ui.iterate(), "steering stays on the map");
+                SDL_Delay(1);
+            }
+            check(y == target, "holding continues to walk and follows cursor turns");
+        };
+        point(SDL_EVENT_MOUSE_BUTTON_DOWN, 8);
+        walkUntil(start + 2);
+        point(SDL_EVENT_MOUSE_MOTION, -8);
+        walkUntil(start + 1);
+        point(SDL_EVENT_MOUSE_BUTTON_UP, 1);
+        const auto settle = std::chrono::steady_clock::now() + 100ms;
+        while (std::chrono::steady_clock::now() < settle)
+        {
+            check(ui.iterate(), "steering release stays on the map");
+            SDL_Delay(1);
+        }
+        check(y == start + 1, "releasing a hold stops without a destination click");
+        ui.stop();
+    };
+    clickTwoTiles(false);
+    steer(false);
+    check(game.navigate(31, 40).reached, "return to the village gate");
     ui.start(menuResult(exploration.walkInScene(), result));
     const bool started = ui.iterate();
     const auto layers = fixture.display.layers.size();
@@ -492,9 +671,14 @@ void sceneHandoff(const char* localGame)
     check(transitions == 1, "walking out should request a single map transition");
     check(!ScreenFadeEvent{true}.travel && !ScreenFadeEvent{false}.travel, "script fades still use black");
 
+    check(game.navigate(235, 360).reached, "walk away from the village");
+    clickTwoTiles(true);
+    check(pos.worldX == 235 && pos.worldY == 358, "stand two tiles outside the village");
+    steer(true);
+    check(game.navigate(235, 358).reached, "return after world steering");
+
     // Mouse motion can arrive between a key press and release in the same
     // poll. Hovering opposite the village must not redirect the keyboard step.
-    check(game.navigate(235, 358).reached, "stand two tiles outside the village");
     ui.start(exploration.walk());
     check(ui.iterate(), "ready for world input");
     enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_LEFT);
@@ -504,7 +688,6 @@ void sceneHandoff(const char* localGame)
     pointer.motion.y = float(fixture.preferences.resolutionY - 1);
     fixture.input.enqueueEvent(pointer);
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_LEFT);
-    const auto& pos = game.state().exploration;
     const auto until = std::chrono::steady_clock::now() + 2s;
     while (game.state().control.location == 0 && pos.worldY == 358 &&
            std::chrono::steady_clock::now() < until)
@@ -556,6 +739,32 @@ void sceneHandoff(const char* localGame)
     const bool exited = game.state().control.location == 0 && transitions == 2;
     down(true);
     const bool stayedOutside = game.state().control.location == 0 && pos.worldX == 108 && pos.worldY == 50 && transitions == 2;
+    SDL_Event hold{};
+    hold.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    hold.button.button = SDL_BUTTON_LEFT;
+    hold.button.x = fixture.preferences.resolutionX * 0.3f;
+    hold.button.y = fixture.preferences.resolutionY * 0.7f;
+    fixture.input.enqueueEvent(hold);
+    const auto limit = std::chrono::steady_clock::now() + 2s;
+    while (transitions == 2 && std::chrono::steady_clock::now() < limit)
+    {
+        check(ui.iterate(), "steer toward yurt");
+        SDL_Delay(1);
+    }
+    check(transitions == 3 && game.state().control.location == 1, "steering can enter a world entrance");
+    hold.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    hold.button.x = float(fixture.preferences.centerX - 18) * fixture.preferences.resolutionX / fixture.render.screenWidth();
+    hold.button.y = float(fixture.preferences.centerY + 9) * fixture.preferences.resolutionY / fixture.render.screenHeight();
+    fixture.input.enqueueEvent(hold);
+    const auto settle = std::chrono::steady_clock::now() + 100ms;
+    while (std::chrono::steady_clock::now() < settle)
+    {
+        check(ui.iterate(), "yurt waits for fresh input");
+        SDL_Delay(1);
+    }
+    check(transitions == 3 && pos.sceneX == 38 && pos.sceneY == 20, "release over the exit cannot undo a map change");
+    down(false);
+    check(transitions == 4 && game.state().control.location == 0, "keyboard resumes after steering");
     ui.stop();
     check(entered, "Down enters the yurt");
     check(stayedInside, "a held arrow immediately walked back out of the yurt");
@@ -781,6 +990,7 @@ int main(int argc, char** argv)
         callbackLifecycle();
         inputWaits();
         idleMovement();
+        walkingControls();
         sceneHandoff(argc > 1 ? argv[1] : nullptr);
         {
             InputFixture fixture;

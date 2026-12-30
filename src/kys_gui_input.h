@@ -4,6 +4,7 @@
 #include "kys_gui_renderer.h"
 #include "kys_gui_preferences.h"
 #include "kys_dialogue_input.h"
+#include "kys_mouse_steering.h"
 #include <functional>
 #include <deque>
 namespace kysppc
@@ -52,6 +53,7 @@ public:
     void getMapPositionFromScreen(int& x, int& y, float px, float py, int x0, int y0, int yp = 0);
     void getMapPositionFromPoint(int& x, int& y, float px, float py, int x0, int y0, int yp = 0);
     bool movementHeld() const;
+    MouseSteering steering;
     bool mouseInRegion(int x, int y, int w, int h);
     bool mouseInRegion(int x, int y, int w, int h, int& x1, int& y1);
 private:

@@ -1831,28 +1831,34 @@ UiTask<bool> GuiMenus::enterString(std::string& str, int x, int y, int w, int h)
     SDL_Rect r = { drawX, drawY, w, h };
     render.startTextInput(r);
     struct StopTextInput { GuiRenderer& render; ~StopTextInput() { render.stopTextInput(); } } stop{render};
-    int tick = 0;
+    using Clock = std::chrono::steady_clock;
+    constexpr auto blinkInterval = std::chrono::milliseconds(500);
+    auto blinkStart = Clock::now();
     auto inputLayer = render.layer([&]
         {
-            render.caption(str + ((tick / 16) % 2 == 0 ? "_" : ""), drawX, drawY, w);
+            const bool visible = ((Clock::now() - blinkStart) / blinkInterval) % 2 == 0;
+            // Balance the cursor cell on both sides so the name stays centered.
+            render.caption(" " + str + (visible ? "_" : " "), drawX, drawY, w);
         });
     const UiBindings controls{.space = UiActionKind::Key, .primary = UiActionKind::None};
     while (true)
     {
-        tick++;
         render.requestFrame();
-        auto action = co_await input.nextAction(controls, std::chrono::milliseconds(16));
+        const auto remaining = blinkInterval - (Clock::now() - blinkStart) % blinkInterval;
+        auto action = co_await input.nextAction(controls, std::chrono::ceil<std::chrono::milliseconds>(remaining));
         if (!action) continue;
 
         switch (action->kind)
         {
         case UiActionKind::Text:
             str += input.text();
+            blinkStart = Clock::now();
             break;
         case UiActionKind::Confirm: co_return true;
         case UiActionKind::Cancel: co_return false;
         case UiActionKind::Backspace:
             {
+                blinkStart = Clock::now();
                 int l = (int)str.size();
                 if (l >= 3 && (uint8_t)str[l - 1] >= 128)
                 {

@@ -25,7 +25,7 @@ class Game
 public:
     Game();
     explicit Game(const std::filesystem::path& contentDirectory, const std::filesystem::path& commonDirectory = {},
-        GameplayInputs* inputs = nullptr);
+        GameplayInputs* inputs = nullptr, const std::filesystem::path& saveDirectory = {});
     ~Game();
     Game(const Game&) = delete;
     Game& operator=(const Game&) = delete;

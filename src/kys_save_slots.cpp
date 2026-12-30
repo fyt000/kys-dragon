@@ -20,6 +20,7 @@ std::filesystem::path gameSlotDirectory(const GameView& game)
 #ifdef __EMSCRIPTEN__
     return "/persist";
 #else
+    if (!game.content.saveDirectory.empty()) return game.content.saveDirectory;
     return std::filesystem::path(game.content.appPath) / "save";
 #endif
 }

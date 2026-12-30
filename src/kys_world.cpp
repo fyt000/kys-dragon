@@ -364,6 +364,8 @@ struct Frame
     SDL_Rect view{};
     EnvironmentOptions settings;
     std::optional<RainMask> rain;
+    NightLights lights;
+    bool deferredLights{};
     LightningPath lightning;
     SurfaceHandle pixels;
     std::shared_ptr<const WorldCoast> coast;
@@ -401,9 +403,9 @@ struct MapScroll::Impl
     int scale{}, parkedScale{};
     uint64_t submitted{}, lastDraw{}, lastMove{}, motion{};
     SDL_Rect lastView{}, battleView{};
-    HdDraw traveller;
     RainMask actorRain;
-    uint64_t rainTime{};
+    uint64_t layerTime{};
+    bool liveCave{};
     enum class Stage { Queue, Color, Material, Filter, Light };
     Stage stage{};
     int row{}, stageWaits{};
@@ -462,12 +464,13 @@ struct MapScroll::Impl
         if (kind==MapKind::World && mode!=MapKind::World)
         {
             parkedWorld=std::move(front.page);
-            parkedMotion=front.rain ? rainTime : front.settings.motionTime.value_or(motion);
+            parkedMotion=front.rain ? layerTime : front.settings.motionTime.value_or(motion);
             parkedScale=scale;
         }
         if (mode==MapKind::World && (!fits(parkedWorld,parkedScale) || !parkedWorld->contains(view)))
             parkedWorld.reset();
         front={};
+        liveCave=false;
         kind=mode;
         layout=revision;
         scale=density;
@@ -516,7 +519,8 @@ struct MapScroll::Impl
             if (!clip.w || !clip.h) return;
             SDL_SetSurfaceClipRect(front.pixels,&clip);
             background.light.shadeMap(front.pixels,scale,front.view,front.page->bounds,
-                                      front.settings,background.surface,nullptr,nullptr,front.rain ? &*front.rain : nullptr);
+                                      front.settings,background.surface,nullptr,nullptr,front.rain ? &*front.rain : nullptr,
+                                      front.deferredLights ? &front.lights : nullptr);
         };
         shade({b.x,b.y,b.w,a.y-b.y});
         shade({b.x,a.y+a.h,b.w,b.y+b.h-a.y-a.h});
@@ -540,7 +544,11 @@ struct MapScroll::Impl
         // page. Keep the shorter cancellation interval for predictions.
         const bool loading=!drain && !front.page;
         uint64_t budget=drain ? 0 : 10'000'000-std::clamp<uint64_t>(foreground,2'000'000,7'000'000);
-        if (!drain && front.page && front.contains(next.view) && (!lastMove || SDL_GetTicks()>=lastMove+100))
+        // A cave's moving light already runs on the resident page. Spread
+        // its background relight across short slices even during a walk.
+        // Predictions for a different page still get the full budget.
+        if (!drain && front.page && front.contains(next.view) &&
+            ((liveCave && front.page==next.page) || !lastMove || SDL_GetTicks()>=lastMove+100))
             budget=std::min<uint64_t>(budget,3'000'000);
         const auto yield=[&](uint64_t margin=0) { return !drain && elapsed()+margin>=budget; };
         // A previous slice may have finished or new art may have been
@@ -630,7 +638,7 @@ struct MapScroll::Impl
             const int rows=drain ? 256 : loading ? 32 : 16;
             const SDL_Rect clip{area.x,area.y+row,area.w,std::min(rows,area.h-row)};
             background.light.shadeMap(next.pixels,scale,next.view,page.bounds,next.settings,src,&clip,&next.lightning,
-                                      next.rain ? &*next.rain : nullptr);
+                                      next.rain ? &*next.rain : nullptr,next.deferredLights ? &next.lights : nullptr);
             row+=clip.h;
         } while (row<area.h && !yield(350'000));
         if (row<area.h) return false;
@@ -776,7 +784,7 @@ struct MapScroll::Impl
         const bool seek=settings.fixedTime && settings.fixedTime!=front.settings.fixedTime;
         const uint64_t relightCadence=(overlayOpen && !moving)
             ? (RasterJob::threaded(backgroundJobs) ? 100 : 250)
-            : 32;
+            : liveCave ? 96 : 32;
         const bool wait=!seek && (settings.fixedTime || now<submitted+relightCadence || now<=finished);
         if (!preload && !animated && wait) return true;
         bool shifted=false;
@@ -875,6 +883,8 @@ struct MapScroll::Impl
             SDL_GetRectIntersection(&next.page->bounds,&close,&next.lit);
         }
         next.settings=settings;
+        next.lights.strips.clear();
+        next.deferredLights=!settings.fixedTime && settings.details;
         // Fixed captures composite directly at output resolution. During play
         // only the slow ripples and lighting wait for the next terrain page.
         if (settings.fixedTime) next.rain.reset();
@@ -990,8 +1000,11 @@ struct MapScroll::Impl
         RainLayer rain;
         if (front.rain)
             rain={&*front.rain,pixels && active.w && active.h ? &actorRain : nullptr,
-                  view,kind==MapKind::World,*front.settings.pageForecast,rainTime};
-        presenter.mapPage(front.pixels,src,pixels,active,dst,front.revision,sky,patchRevision,&rain);
+                  view,kind==MapKind::World,*front.settings.pageForecast,layerTime};
+        const auto cave=underlays[1-back].light.caveLayer(front.settings,view,layerTime,pixels ? &patch.light : nullptr);
+        liveCave=bool(cave.field);
+        presenter.mapPage(front.pixels,src,pixels,active,dst,front.revision,sky,patchRevision,&rain,
+                          front.lights.strips.empty() ? nullptr : &front.lights,view,&cave);
         if (next.page && nextBaked && next.pixels && next.contains(view) && presenter.canStagePage(next.revision))
         {
             const auto& nb=next.page->bounds;
@@ -1046,7 +1059,7 @@ struct MapScroll::Impl
         auto& light=patch.light;
         SDL_SetSurfaceClipRect(pixels,&clip);
         const SDL_Rect active=light.shadePatch(pixels,scale,front.view,b,settings,landscape,actor,front.lightning,
-                                               front.rain ? &actorRain : nullptr);
+                                               front.rain ? &actorRain : nullptr,front.deferredLights);
         SDL_SetSurfaceClipRect(pixels,nullptr);
         const SDL_Rect dst{(visible.x-view.x)*scale+(active.x-clip.x),
                            (visible.y-view.y)*scale+(active.y-clip.y),
@@ -1100,10 +1113,9 @@ struct MapScroll::Impl
         const auto start=SDL_GetTicksNS();
         if (!prepare(source,settings,presenter,view,cx,cy,backgroundJobs,defer)) return false;
         if (!front.page) return true;
-        rainTime=settings.motionTime.value_or(motion);
+        layerTime=settings.motionTime.value_or(settings.fixedTime.value_or(motion));
         const auto beforeActor=SDL_GetTicksNS();
         if (!draw(presenter,view,player)) return false;
-        traveller=player;
         foreground=(foreground*3+std::min<uint64_t>(SDL_GetTicksNS()-beforeActor,16'000'000))/4;
         if (source.world) lookahead.advance(source.art,backgroundJobs,SDL_GetTicksNS()-start<4'000'000);
         return true;
@@ -1117,7 +1129,7 @@ struct MapScroll::Impl
         const SDL_Rect view{px-width/2,py-height/2,width,height};
         select(source,environment,density,view);
         if (!prepare(source,settings,presenter,view,cx,cy,backgroundJobs)) return false;
-        rainTime=settings.motionTime.value_or(motion);
+        layerTime=settings.motionTime.value_or(settings.fixedTime.value_or(motion));
         auto& terrain=underlays[1-back];
         terrain.light.beginView(view.x-terrain.bounds.x,view.y-terrain.bounds.y);
         terrain.light.clearFighters();
@@ -1127,33 +1139,6 @@ struct MapScroll::Impl
         return true;
     }
 };
-
-void MapScroll::coverCursor(FloorCursor& cursor, int depth, bool raised) const
-{
-    const auto& view=impl->lastView;
-    // Read the published placements, not the worker's next page. The world
-    // ends with its sorted buildings. Scenes interleave raised floors and props.
-    for (const auto& tile : impl->front.page->draws)
-    {
-        if (impl->kind==MapKind::World)
-        {
-            if (tile.depth==groundDepth) continue;
-        }
-        else
-        {
-            if (!tile.blocks || tile.depth<depth || !tile.depth) continue;
-            // Raised ground is the first stamp at the cell's depth.
-            if (raised && tile.depth==depth)
-            {
-                raised=false;
-                continue;
-            }
-        }
-        cursor.cover(tile.sprite,tile.hd,tile.x-view.x,tile.y-view.y);
-    }
-    const auto& actor=impl->traveller;
-    cursor.cover(actor.sprite,actor.hd,actor.x-view.x,actor.y-view.y);
-}
 
 MapScroll::MapScroll(bool backgroundJobs) : backgroundJobs(backgroundJobs) {}
 MapScroll::~MapScroll() = default;
@@ -1174,7 +1159,7 @@ bool MapScroll::active() const
 {
     if (!impl || !impl->front.page) return false;
     if (impl->next.page) return true;
-    if (impl->front.rain && !impl->overlayOpen) return true;
+    if ((impl->front.rain || impl->liveCave) && !impl->overlayOpen) return true;
     const auto now=SDL_GetTicks();
     return impl->lastMove && now>=impl->lastMove && now-impl->lastMove<100;
 }

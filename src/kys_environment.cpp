@@ -21,6 +21,16 @@
 
 namespace kysppc
 {
+struct CaveField
+{
+    enum Source : uint8_t { Sky, Spring, Flame, Lava };
+    struct Sample { uint8_t power{}, phase{}; Source source{}; uint8_t shadow{}; };
+    struct Cell { int x,y; std::array<Sample,4> corners; };
+    static constexpr int step=4;
+    bool details{}, selfLit{};
+    std::vector<Cell> cells;
+};
+
 namespace
 {
 constexpr std::array<std::string_view, 7> weathers{"auto", "clear", "rain", "storm", "snow", "mist", "dust"};
@@ -53,7 +63,11 @@ bool EnvironmentOptions::parse(int& i, int argc, char** argv)
         else directory = next();
     }
     else if (arg == "--weather") weather = option<Weather>(next(), weathers);
-    else if (arg == "--light") light = option<Sunlight>(next(), lights);
+    else if (arg == "--light")
+    {
+        light = option<Sunlight>(next(), lights);
+        explicitLight = true;
+    }
     else if (arg == "--no-reflections") reflections = false;
     else if (arg == "--no-details") details = false;
     else if (arg == "--battle-biomes" || arg == "--no-battle-biomes")
@@ -88,7 +102,7 @@ void EnvironmentOptions::discover(const std::string& mod, bool hasBase)
 
 void EnvironmentOptions::validate() const
 {
-    if (directory.empty() && (weather != Weather::Auto || light != Sunlight::Golden || !reflections ||
+    if (directory.empty() && (weather != Weather::Auto || explicitLight || light != defaultLight || !reflections ||
                               !details || battleLighting.has_value() || fixedTime))
         throw std::runtime_error("Environment controls require an installed biome kit or --biomes DIRECTORY");
 }
@@ -98,6 +112,7 @@ namespace
 constexpr int K = 2; // Two material samples per logical pixel at all output densities.
 constexpr float fighterShadowStrength=.42f;
 constexpr float characterShadowOpacity(float fraction) { return 1.f-.45f*fraction; }
+constexpr int shadowRise(int bearing) { return 4+std::abs(bearing); }
 constexpr float fullTerrainShadow=196.f;
 constexpr int ovalBehindFeet=6; // Maximum sunward reach in logical pixels.
 
@@ -117,7 +132,7 @@ struct ShadowShape
 
     ShadowShape(int bearing,float w,float h,float x,float y,float lift=0)
     {
-        const float bx=bearing/8.f, by=(4+std::abs(bearing))/32.f;
+        const float bx=bearing/8.f, by=shadowRise(bearing)/32.f;
         const float scale=std::hypot(bx,by);
         const float thickness=by*std::min(h,w/scale);
         const float full=std::max(9.f,.16f*std::min(w,h));
@@ -493,6 +508,10 @@ int shadowBearing(const EnvironmentOptions& options, bool world)
     }
 }
 
+// A vertical pixel above a foot projects to (run, drop) on the ground.
+// Looking back up the same ray adds the original pixel of height.
+constexpr float shaftSlope(int bearing) { return 4.f*bearing/(32+shadowRise(bearing)); }
+
 struct Receiver
 {
     uint32_t mirror{}, detail{};
@@ -508,6 +527,17 @@ bool carriesSurf(int k) { return k==Water || k==Lily || k==Road; }
 
 bool raised(int k) { return k==Wall || k==Tree || k==Object || k==Person; }
 
+// Both the GPU mask and the software pass subtract the same coverage.
+// Only sunlit ochre receives a directional cast below ground.
+float coveredSun(const Receiver& p,int shadow)
+{
+    const float cover=shadow/fullTerrainShadow;
+    if (!p.shelter && !indoor(p.kind)) return cover;
+    if (p.kind==Cave && p.finish==Finish::Ochre)
+        return std::max(cover,1.f-p.skylight/255.f);
+    return 1.f;
+}
+
 struct Imprint
 {
     HdSample image;
@@ -522,6 +552,7 @@ struct Imprint
     int order=-1;
     int faceStart{}, faceHeight{};
     int sole{};
+    uint8_t footLight{},footHeat{};
 };
 
 struct Opening
@@ -599,12 +630,16 @@ struct Interiors
             if (slate && !mixed)
                 for (int i : patch) cells[i].floor=Finish::HotRock;
         }
+        // Let fire light the whole volcanic chamber. The same slate also
+        // occurs in wet caves, so only a verified hot bed suppresses the sky.
+        if (std::ranges::any_of(cells,[](const Cell& c){ return c.floor==Finish::HotRock; })) return;
         // Sealed vaults use the same ground as a natural cave. Leave them
         // to sconces and braziers unless there are actual exposed crags.
         if (std::ranges::none_of(cells,[](const Cell& c){ return c.wall && caveFace(c.wall->finish); }))
             return;
-        // Distance from open ground to the nearest obstruction. Favor the
-        // widest part of a chamber, then place weaker pools along tunnels.
+        // A wide floor alone is not evidence of a roof opening. Prefer a
+        // clear approach to a natural rear face, independent of camera and
+        // time of day. Keep the middle of a broad grotto eligible too.
         std::array<int,4096> space{};
         for (int n=0; n<4096; ++n)
         {
@@ -618,19 +653,28 @@ struct Interiors
         {
             if (!space[n]) continue;
             space[n]=std::min(space[n],1+std::min(n%64<63 ? space[n+1] : 0,n<4032 ? space[n+64] : 0));
-            const auto seed=visualHash(n+311);
-            if (space[n]>1 || (seed&7)==0)
-                candidates.push_back({n,(uint32_t(space[n])<<24) | (seed>>8)});
+            if (space[n]<3) continue;
+            bool crag=false;
+            for (int d=1; d<=space[n]+3 && d<=n/64; ++d)
+            {
+                const auto& c=cells[n-64*d];
+                if (!c.occupied && caveFloor(c.floor)) continue;
+                crag=c.wall && caveFace(c.wall->finish);
+                break;
+            }
+            if (!crag && space[n]<6) continue;
+            candidates.push_back({n,(uint32_t(space[n])<<24) | (visualHash(n+311)>>8)});
         }
         std::ranges::sort(candidates, std::greater{}, &Candidate::score);
         for (const auto& c : candidates)
         {
             const int i=c.n/64, j=c.n%64;
             if (std::ranges::any_of(openings,[&](const Opening& o){
-                const int gap=std::clamp(8+o.radius,10,17);
+                const int gap=std::max(18,12+o.radius);
                 return (o.i-i)*(o.i-i)+(o.j-j)*(o.j-j)<gap*gap;
             })) continue;
             openings.push_back({i,j,space[c.n],cells[c.n].floor});
+            if (openings.size()==3) break;
         }
     }
 };
@@ -806,7 +850,7 @@ struct Grid
         const int radius=std::min(142,26+source.radius*14)*K;
         if (cy-radius*2>=last || cy+radius<=first || cx+radius*2<0 || cx-radius*2>=width) return;
         const uint32_t seed=visualHash(source.i*217+source.j);
-        const int slope=9+int(seed&7);
+        const float slope=shaftSlope(bearing);
         const int power=std::min(255,60+source.radius*36);
         const bool slate=source.floor==Finish::Slate;
         const auto face=slate ? Finish::SlateFace : Finish::OchreFace;
@@ -816,7 +860,7 @@ struct Grid
         int length=std::min(208*K,radius*2);
         for (int d=std::max(0,cy-height+1); d<length && d<=cy; ++d)
         {
-            const int x=cx+d*slope/16;
+            const int x=cx-int(std::lround(d*slope));
             if (unsigned(x)>=unsigned(width)) continue;
             const auto kind=pixel(x,cy-d).kind;
             if (kind==None || kind==Wall) length=d;
@@ -825,34 +869,35 @@ struct Grid
         for (int y=std::max(first,cy-length); y<std::min(last,cy+radius); ++y)
         {
             const int dy=y-cy;
-            const int half=std::max(14*K,radius*2/5+dy/7);
-            const int axis=cx-dy*slope/16;
-            for (int x=std::max(0,cx-radius*3/2); x<std::min(width,cx+radius*2); ++x)
+            const int half=std::max(12*K,radius/2+dy/6);
+            const int axis=cx+int(std::lround(dy*slope));
+            for (int x=std::max(0,cx-radius*2); x<std::min(width,cx+radius*2); ++x)
             {
                 auto& p=pixel(x,y);
                 if (p.finish!=source.floor && p.finish!=face) continue;
                 const int dx=x-cx, u=x+originX, v=y+originY;
-                const float a=dx*inv, b=(2*dy+dx*.51f)*inv;
-                const float footprint=1-a*a-3.8f*b*b;
-                const float broad=1-.52f*a*a-1.13f*b*b;
+                const float a=dx*inv, b=(2*dy-dx*slope*.62f)*inv;
+                const float footprint=1-a*a-2.5f*b*b;
+                const float broad=1-.50f*a*a-1.04f*b*b;
                 if (broad>0)
                 {
                     const int cloud=f.cloud[Fields::at(u/2+v,v-u/4)];
                     const int patch=f.canopy[Fields::at(u/2+v,v*2+u/2)];
                     const float core=std::max(0.f,footprint);
-                    const int energy=int(power*(broad*broad*.24f+core*core*.96f));
+                    const int energy=int(power*(broad*broad*.31f+core*core*.85f));
                     const int value=energy*std::clamp(cloud+patch+72,112,302)>>8;
                     p.skylight=uint8_t(std::max(int(p.skylight),clamp8(value)));
                 }
-                if (dy>radius/8 || std::abs(x-axis)>=half || source.radius<3) continue;
-                const int line=(x-axis)*128/half;
+                // Damp slate chambers collect spring light at ground level.
+                // No vertical cone, even where the wet stone catches the sky.
+                if (slate || dy>radius/8 || std::abs(x-axis)>=half) continue;
+                const int line=int((dx-dy*slope)*128/half);
                 const int split=f.cloud[Fields::at(2*line+int(seed&255),v/8)];
                 const int fine=f.mist[Fields::at(6*line,v/5)];
-                const int edge=std::min({256-line*line/64,(length+dy)*5,(radius/8-dy)*4});
-                // Taper the scattered light into the pool. The shaft is
-                // strongest where it cuts across the rim of the opening.
-                const int falloff=std::clamp(191-dy/K,170,310);
-                const int ray=clamp8(((edge*power>>8)*clamp8(split+fine-31)*falloff)>>16);
+                const int edge=std::max(0,256-line*line/64);
+                const int taper=std::min({256,(length+dy)*6,(radius/8-dy)*3});
+                const int scatter=clamp8(48+split+fine/2);
+                const int ray=((edge*edge>>8)*taper>>8)*scatter*power>>16;
                 p.shaft=uint8_t(std::max(int(p.shaft),ray));
             }
         }
@@ -1029,7 +1074,7 @@ struct Grid
         const auto& image=item.image;
         const auto [left,top,w,h]=item.bounds;
         const int foot=item.sole, base=top+foot;
-        const int rise=4+std::abs(bearing), reach=foot*bearing/8;
+        const int rise=shadowRise(bearing), reach=foot*bearing/8;
         const int rows=foot*rise/32+1;
         if (!foot) return;
         const ShadowShape shape(bearing,float(w)/K,float(foot)/K,float(w)/(2*K),0);
@@ -1109,8 +1154,8 @@ struct Grid
         const bool wall=kind==Wall, broad=kind==Object && (world || w>h);
         if (kind==Person) projectPerson(item);
         // The cached shadow filter softens this short, directionless footprint.
-        // Exclude the moving player patch, mounted art and painted floor decals.
-        if (binding && item.sheltered && item.sole && (kind==Person || kind==Object))
+        // The moving player also needs contact on rocks outside a sunbeam.
+        if (item.sheltered && item.sole && (kind==Person || (binding && kind==Object)))
         {
             const int cx=left+w/2, cy=top+item.sole;
             const int rx=std::min(w/2,kind==Person ? 11*K : 22*K);
@@ -1119,7 +1164,8 @@ struct Grid
                 for (int x=std::max(firstX,cx-rx); x<std::min(lastX,cx+rx); ++x)
                 {
                     auto& p=pixel(x,y);
-                    if (p.kind!=Floor && !caveFloor(p.finish) && p.kind!=Cave) continue;
+                    if (p.kind!=Floor && p.kind!=Cave) continue;
+                    if (!binding && !caveFloor(p.finish)) continue;
                     const int dx=x-cx, dy=y-cy;
                     const int shade=164-164*dx*dx/(rx*rx)-164*dy*dy/(ry*ry);
                     p.shadow=uint8_t(std::max(int(p.shadow),shade));
@@ -1139,7 +1185,7 @@ struct Grid
             constexpr int span=18*K;
             const int base0=item.contact[item.faceStart];
             const int sign=item.contact[item.faceStart+span-1]>base0 ? 1 : -1;
-            const int rise=4+std::abs(bearing);
+            const int rise=shadowRise(bearing);
             const int minBase=top+std::min(base0,base0+(sign*span)/2);
             const int maxBase=top+std::max(base0,base0+(sign*span)/2);
             const int begin=std::max(1,((first-maxBase)*32+rise-1)/rise);
@@ -1186,7 +1232,7 @@ struct Grid
             const int sx=image.source.x+(2*u+1)*image.scale/(2*K);
             if (!item.faceHeight && kind!=Person)
             {
-                const int rise=4+std::abs(bearing), run=broad ? 48 : 32;
+                const int rise=shadowRise(bearing), run=broad ? 48 : 32;
                 const int begin=std::max(1,((first-level)*run+rise-1)/rise);
                 const int end=std::min(base,((last-level+1)*run-1)/rise);
                 const int denom=longShadow ? 8 : 10;
@@ -1332,6 +1378,11 @@ struct Grid
                 if (world && k==Person && p.kind!=Person) p.surfBelow=carriesSurf(p.kind);
                 p.kind = uint8_t(k<Count ? k : None);
                 p.finish=item.finish;
+                if (!binding && k==Person)
+                {
+                    p.skylight=item.footLight;
+                    p.heat=item.footHeat;
+                }
                 // Solid walls drawn in front block diffuse light from the
                 // lamps behind them. A torch mounted later still lights its
                 // own wall. Window transmission is tracked separately.
@@ -1350,6 +1401,15 @@ struct Grid
                 p.lit = 0;
                 p.backlight = 0;
                 p.rimLight=p.apron=p.lake=0;
+                if (!world && k==Person && item.sheltered)
+                {
+                    // A one-pixel step toward the opening picks up exposed
+                    // shoulders and hair without tracing a full outline.
+                    const int dx=u-int(std::lround(shaftSlope(bearing)*image.scale));
+                    const int above=sy-image.scale;
+                    p.rimLight=above<image.source.y || unsigned(dx)>=unsigned(image.source.w) ? 255 :
+                        255-(row(image.image.get(),above)[image.source.x+dx]>>24);
+                }
                 if (response)
                 {
                     const auto channels=response[x-left];
@@ -1416,6 +1476,7 @@ struct Region : Grid
     std::vector<Halo> halos;
     bool blossoms{};
     Interiors interiors;
+    std::shared_ptr<const CaveField> cave;
     std::vector<Receiver> material;
     std::vector<uint8_t> blur, clearance;
     // Distance in the high nibble, nearest material in the low nibble.
@@ -1535,6 +1596,7 @@ struct Region : Grid
         world=worldMap;
         details=options.details;
         bearing=direction;
+        cave.reset();
         items.clear();
         halos.clear();
         blossoms=false;
@@ -1865,25 +1927,30 @@ struct Region : Grid
         // A sliced material pass may have finished before we inspected
         // the room, shoreline and heat sources above.
         if (hot.w) thermalSpill(hot);
-        // Shafts and thermal spill stop at silhouettes. Sample the exposed
-        // floor just below each NPC once, after both fields are complete.
+        // Replay the same alpha cutouts in draw order. A second NPC can
+        // show through a transparent corner of the first one's rectangle.
+        // Even an unlit foreground actor must replace the light behind it.
         if (!world && (hot.w || !interiors.openings.empty()))
             for (const auto& item : items)
             {
                 if (item.kind!=Person || !item.sole) continue;
                 const auto [x,y,w,h]=item.bounds;
                 const int u=x+w/2, v=y+item.sole+K;
-                if (!inside(u,v)) continue;
-                const auto& floor=pixel(u,v);
-                if (!floor.heat && !floor.skylight) continue;
+                const auto floor=inside(u,v) && pixel(u,v).kind==Cave ? pixel(u,v) : Receiver{};
+                const auto& im=item.image;
                 for (int j=std::max(0,y); j<std::min(height,y+h); ++j)
+                {
+                    const int sy=im.source.y+(2*(j-y)+1)*im.scale/(2*K);
+                    const auto* src=row(im.image.get(),sy)+im.source.x;
                     for (int i=std::max(0,x); i<std::min(width,x+w); ++i)
                     {
                         auto& p=pixel(i,j);
-                        if (p.kind!=Person) continue;
+                        if (p.kind!=Person || (src[(2*(i-x)+1)*im.scale/(2*K)]>>24)<128) continue;
                         p.heat=floor.heat;
                         p.skylight=floor.skylight;
+                        p.finish=floor.finish;
                     }
+                }
             }
         if (!retain) items.clear();
         // The shoreline metric is |dx|+2|dy|, capped at 255. Compute the
@@ -1953,7 +2020,7 @@ struct Region : Grid
                     if (edge)
                     {
                         const auto f=src[x].finish;
-                        gap=k==Floor || caveFloor(f) || f==Finish::HotRock ? std::min(255,gap+1) : 0;
+                        gap=k==Floor || (k==Cave && (caveFloor(f) || f==Finish::HotRock)) ? std::min(255,gap+1) : 0;
                         edge[x]=uint8_t(gap);
                     }
                 }
@@ -2009,7 +2076,7 @@ struct Region : Grid
                         turf[y*width+x].extend(turf[(y+1)*width+x],2);
             }
         })) return false;
-        return sweep(height+width,height,16,[&](int first,int last) {
+        if (!sweep(height+width,height,16,[&](int first,int last) {
             for (int y=first; y<last; ++y)
             {
                 auto* dst=&pixel(0,y);
@@ -2086,7 +2153,71 @@ struct Region : Grid
                              bank>3*K && joint<7*16 ? joint : 0;
                     }
             }
-        });
+        })) return false;
+        if (!world && interiors.cavern) collectCaveLight();
+        return true;
+    }
+
+    void collectCaveLight()
+    {
+        // A sparse, map-anchored mesh adds only the moving part of the
+        // illumination. Keep the fine penumbra and hard cutouts in the page.
+        auto field=std::make_shared<CaveField>();
+        field->details=details;
+        constexpr int step=CaveField::step;
+        const int ox=originX/K,oy=originY/K;
+        const auto sample=[&](int x,int y) -> CaveField::Sample {
+            const int i=(x-ox)*K,j=(y-oy)*K;
+            const auto& p=pixel(i,j);
+            if (p.kind!=Cave && p.kind!=Wall) return {};
+            const uint8_t phase=uint8_t(x*2+y);
+            if (p.heat>12 || p.finish==Finish::HotRock)
+                return {p.finish==Finish::HotRock ? uint8_t(220) : p.heat,phase,CaveField::Lava};
+            const auto flame=std::max({p.lamp,p.sconce,p.pool});
+            if (flame>8) return {flame,phase,CaveField::Flame};
+            if (!p.skylight && !p.shaft) return {};
+            const auto shadow=shadowAt(i,j);
+            const int pool=p.skylight*(256-shadow)>>8;
+            if (p.finish==Finish::Slate || p.finish==Finish::SlateFace)
+            {
+                float distance=256;
+                for (const auto& o : interiors.openings)
+                    distance=std::min(distance,std::hypot(float(x-(o.j-o.i)*18),2.f*(y-(o.i+o.j)*9+7)));
+                return {uint8_t(pool),uint8_t(int(distance)),CaveField::Spring,shadow};
+            }
+            // Every point along a ray shares a phase, so the bright
+            // filaments can drift across the shaft without sliding uphill.
+            return {uint8_t(std::max(pool/2,int(p.shaft))),uint8_t(int((x-y*shaftSlope(bearing))*4)),CaveField::Sky,shadow};
+        };
+        // Reject a cell if even a thin foreground cutout crosses it.
+        const auto clear=[&](int x,int y) {
+            for (int j=0;j<step*K;++j)
+                for (int i=0;i<step*K;++i)
+                {
+                    const auto k=pixel(x+i,y+j).kind;
+                    if (k!=Cave && k!=Wall) return false;
+                }
+            return true;
+        };
+        const auto align=[](int x) { return x+(step-x%step)%step; };
+        for (int y=align(oy);y+step<oy+height/K;y+=step)
+        {
+            const int start=align(ox);
+            if (start+step>=ox+width/K) continue;
+            auto a=sample(start,y),c=sample(start,y+step);
+            for (int x=start;x+step<ox+width/K;x+=step)
+            {
+                const auto b=sample(x+step,y),d=sample(x+step,y+step);
+                if (a.power && b.power && c.power && d.power && clear((x-ox)*K,(y-oy)*K))
+                {
+                    field->cells.push_back({x,y,{a,b,c,d}});
+                    field->selfLit |= a.source!=CaveField::Sky || b.source!=CaveField::Sky ||
+                                      c.source!=CaveField::Sky || d.source!=CaveField::Sky;
+                }
+                a=b; c=d;
+            }
+        }
+        if (!field->cells.empty()) cave=std::move(field);
     }
 };
 
@@ -2119,6 +2250,7 @@ struct Daylight
     int sun{}, night{}, warm{}, haze{}, rain{}, storm{}, pulse{}, flash{};
     uint64_t tick{};
     uint32_t strikeSeed{};
+    int caveSun() const { return (sun+2*(256-night))/3; }
     explicit Daylight(const EnvironmentOptions& options, Forecast weather)
     {
         tick = options.fixedTime.value_or(SDL_GetTicks()) % 86400000;
@@ -2220,28 +2352,30 @@ void cavernColor(const Receiver& p,const Fields& f,const Daylight& light,
             b=lerp8(b,blue(c),weight);
         }
     }
-    // Keep the cave's local color independent of rain and wind. Daylight
-    // reaches only the openings. A little cool fill survives at midnight.
+    // The opening lights only the visible rock. Cast silhouettes take
+    // direct light out of the pool, leaving the cool indirect fill intact.
     const int albedo=std::clamp((level+relief)*2-39,38,316);
-    const int key=(p.skylight*(230+light.sun/10-3*light.night/8))>>8;
-    const int beam=(p.shaft*(198+light.sun/3-light.night/2))>>8;
-    const int mineral=std::max(0,grain+cloud/3-153);
-    const int floor=face ? 139 : 157;
-    const int shade=std::max(49,floor+grain/3-occlusion-(shadow>>2)-light.night/6);
+    const int daylight=slate ? 182 : light.caveSun();
+    const int key=((p.skylight*daylight>>8)*(256-shadow))>>8;
+    const int beam=p.shaft*daylight>>8;
+    const int mineral=std::max(0,grain+cloud/3-153)/3;
+    const int floor=face ? 131 : 150;
+    const int shade=std::max(45,floor+grain/3-occlusion-(shadow>>2)-light.night/9);
     const int reflected=reflect ? std::max(0,relief-63)*(key+mineral+22)>>8 : 0;
     const int bounce=(mineral+key)*albedo>>8;
     if (slate)
     {
-        r=(r*(shade-10)>>8)+bounce/14+beam/18;
-        g=(g*(shade+14)>>8)+bounce*5/12+beam/5;
-        b=(b*(shade+35)>>8)+bounce/2+beam/4;
+        r=(r*(shade-10)>>8)+bounce/14;
+        g=(g*(shade+14)>>8)+bounce*5/12;
+        b=(b*(shade+35)>>8)+bounce/2;
     }
     else
     {
-        const int glow=bounce*(242-light.night/2)>>8;
-        r=(r*(shade+12)>>8)+glow*9/10+beam*2/3;
-        g=(g*shade>>8)+glow*3/5+beam*9/20;
-        b=(b*(shade+10)>>8)+glow/4+beam/5+light.night/22;
+        const int glow=bounce*203>>8;
+        const int fill=shade/12;
+        r=(r*(shade-27)>>8)+glow*9/10+beam/3;
+        g=(g*(shade-2)>>8)+glow*2/3+beam/4+fill/3;
+        b=(b*(shade+42)>>8)+glow*2/5+beam/6+fill+light.night/32;
     }
     if (reflect)
     {
@@ -2396,6 +2530,17 @@ struct PlayerPatch
             actor.bounds={(x-image.x)*K,(y-image.y)*K,image.source.w*K/image.scale,image.source.h*K/image.scale};
             actor.sheltered=map.inside(x*K,(y-5)*K) && map.pixel(x*K,(y-5)*K).shelter;
             map.prepare(actor,kit);
+            // A tall sprite must sample its landing, not the shaft painted
+            // on the distant cliff behind its head. Do this before stamping.
+            const int footX=actor.bounds.x+actor.bounds.w/2, footY=actor.bounds.y+actor.sole;
+            const bool cave=map.inside(footX,footY) && map.pixel(footX,footY).kind==Cave;
+            if (cave)
+            {
+                const auto& floor=map.pixel(footX,footY);
+                actor.footLight=floor.skylight;
+                actor.footHeat=floor.heat;
+                actor.finish=floor.finish;
+            }
             map.stamp(actor,kit);
         }
         else map.legacy(*draw.sprite,x,y);
@@ -2469,7 +2614,7 @@ struct Environment::Impl
             const int t=int(std::floor(back[1]-20));
             const float down = reflective
                 ? std::max(76.f, .375f*reach()+1)
-                : std::max(18.f, (4+std::abs(bearing))/32.f*reach()+4);
+                : std::max(18.f, shadowRise(bearing)/32.f*reach()+4);
             const int b=int(std::ceil(front[1]+down));
             SDL_Rect result{x+l,y+t,r-l,b-t};
             const auto shape=fighterShadow(bearing,image,feet,lift(),reach());
@@ -2524,10 +2669,11 @@ struct Environment::Impl
     void contacts(SDL_Surface* target,float sx,float sy,const Daylight& light,const SDL_Rect& clip,
                   SDL_Point offset={});
     void render(SDL_Surface* target,float sx,float sy,Forecast weather,SDL_Surface* source=nullptr,
-                const SDL_Rect* strip=nullptr,LightningPath* lightning=nullptr,RainMask* mask=nullptr);
+                const SDL_Rect* strip=nullptr,LightningPath* lightning=nullptr,RainMask* mask=nullptr,
+                NightLights* lights=nullptr,bool coveredByPage=false);
     void strike(SDL_Surface* target,float sx,float sy,SDL_Rect clip,const Daylight& light,LightningPath& path);
     void particles(SDL_Surface* target, float sx, float sy, Weather weather, const Daylight& light,
-                   int weight,bool ambient);
+                   int weight,bool ambient,NightLights* lights,bool coveredByPage);
 };
 
 Environment::Environment() = default;
@@ -2636,6 +2782,7 @@ void Environment::copyMapArea(const Environment& landscape,SDL_Rect area)
     const auto kind=src.world ? MapKind::World : landscape.impl->combat ? MapKind::Battle : MapKind::Scene;
     beginMapArea(area,landscape.impl->options,kind);
     dst.bearing=src.bearing;
+    dst.cave=src.cave;
     dst.halos=src.halos;
     dst.blossoms=src.blossoms;
     dst.interiors.cavern=src.interiors.cavern;
@@ -2737,7 +2884,7 @@ int Environment::shadowReach(const EnvironmentOptions& settings, int height, Map
 
 Weather Environment::shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas,
                               const EnvironmentOptions& settings, SDL_Surface* source, const SDL_Rect* strip,
-                              LightningPath* lightning,RainMask* rain)
+                              LightningPath* lightning,RainMask* rain,NightLights* lights)
 {
     impl->options=settings;
     impl->mapView=viewport;
@@ -2748,7 +2895,7 @@ Weather Environment::shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport,
     if (lightning) *lightning={};
     if (rain) rain->bounds={(impl->map.originX+impl->viewX)/K,(impl->map.originY+impl->viewY)/K,
                            target->w/scale,target->h/scale};
-    impl->render(target,float(scale),float(scale),weather,source,strip,lightning,rain);
+    impl->render(target,float(scale),float(scale),weather,source,strip,lightning,rain,lights);
     if (impl->player.litPage) impl->player.keepLandscape(target,scale);
     if (impl->player.draw.sprite) impl->player.restore(impl->map);
     return weather.next;
@@ -2756,7 +2903,7 @@ Weather Environment::shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport,
 
 SDL_Rect Environment::shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
                                  const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor,
-                                 LightningPath lightning,RainMask* rain)
+                                 LightningPath lightning,RainMask* rain,bool deferredLights)
 {
     auto& patch=impl->player;
     const int x=(impl->map.originX+impl->viewX)/K, y=(impl->map.originY+impl->viewY)/K;
@@ -2784,7 +2931,8 @@ SDL_Rect Environment::shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport
     if (active.w>0 && active.h>0)
     {
         if (rain) rain->bounds={x+active.x/scale,y+active.y/scale,active.w/scale,active.h/scale};
-        impl->render(target,float(scale),float(scale),weather,nullptr,nullptr,&lightning,rain);
+        // The terrain batch covers the whole view, including this patch.
+        impl->render(target,float(scale),float(scale),weather,nullptr,nullptr,&lightning,rain,nullptr,deferredLights);
         if (patch.litPage) patch.keepLandscape(target,scale);
     }
     if (patch.draw.sprite) patch.restore(impl->map);
@@ -3126,8 +3274,9 @@ void Environment::fighter(SpriteDraw& draw, std::span<const std::array<float,2>>
         }
         else if (p.kind==Cave || map.interiors.underground)
         {
-            draw.mixColor=p.finish==Finish::Ochre || p.finish==Finish::OchreFace ? 0xff623923 : 0xff172946;
-            draw.mixAlpha=34-std::max(int(p.skylight),lamp)/9;
+            const bool warm=p.finish==Finish::Ochre || p.finish==Finish::OchreFace;
+            draw.mixColor=warm ? 0xff623923 : 0xff172946;
+            draw.mixAlpha=34-std::max(p.skylight*(warm ? light.caveSun() : 182)>>8,lamp)/9;
         }
         else if (!night && p.shelter)
         {
@@ -3280,7 +3429,7 @@ void Environment::GpuBattleFighter::appendShadow(int bearing,
     if (!shape.silhouette) return;
     const auto [depth,span,sign,shoe,knee]=Stance(feet);
     const auto& front=feet[0];
-    const float bx=bearing/8.f, by=(4+std::abs(bearing))/32.f;
+    const float bx=bearing/8.f, by=shadowRise(bearing)/32.f;
     const float left=-float(image.x), right=left+float(image.source.w)/image.scale;
     // Clip the UVs at the sole instead of stretching the transparent
     // bottom margin (or a low weapon) into the projected legs.
@@ -3386,11 +3535,8 @@ bool Environment::buildBattleContactMasks(SDL_Rect viewport, const EnvironmentOp
             const bool wet = p.kind == Water;
             const uint32_t ga = wet ? 107u : 255u;
             gRow[x] = (ga << 24) | 0x000f1520u;
-            if (!p.shelter && !indoor(p.kind))
-            {
-                const auto existing=uint32_t(clamp8(int(std::lround(m.shadowAt(ix,iy)*255.f/fullTerrainShadow))));
-                sRow[x] = existing << 24;
-            }
+            const float covered=coveredSun(p,m.shadowAt(ix,iy));
+            sRow[x]=uint32_t(clamp8(int(std::lround(covered*255))))<<24;
             if (settings.reflections)
             {
                 int power = 0;
@@ -3428,7 +3574,7 @@ std::vector<SDL_Rect> Environment::fighterBounds(SDL_Rect viewport) const
             for (int x = x0; x < x1; x += 2)
             {
                 const auto& p = line[x];
-                if (p.kind == Water || caveFloor(p.finish) ||
+                if (p.kind == Water || (p.kind==Cave && caveFloor(p.finish)) ||
                     (p.kind == Floor && !cloth(p.finish)) || (light.rain && p.kind == Paving))
                     return true;
             }
@@ -3537,7 +3683,7 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
             return unsigned(u)<unsigned(im.source.w) && unsigned(v)<unsigned(im.source.h)
                 ? row(im.image.get(),im.source.y+v)[im.source.x+u] : 0u;
         };
-        const float bx = map.bearing/8.f, by = (4+std::abs(map.bearing))/32.f;
+        const float bx = map.bearing/8.f, by = shadowRise(map.bearing)/32.f;
         const auto box=actor.bounds(map.bearing);
         const int l = std::max(clip.x,int(std::floor((box.x-offset.x)*sx)));
         const int r = std::min(clip.x+clip.w,int(std::ceil((box.x+box.w-offset.x)*sx)));
@@ -3625,7 +3771,8 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
                 auto& out=shadows[(y-area.y)*area.w+x-area.x];
                 const float surface=wet ? .42f : 1.f;
                 out.contact=std::max(out.contact,uint8_t(shade*surface));
-                if (p.shelter || indoor(p.kind)) continue;
+                const float covered=coveredSun(p,map.shadowAt(ix,iy));
+                if (covered>=1) continue;
                 float cast=ovalRow ? shape.coverage(dx,dy) : 0;
                 if (sunRow)
                 {
@@ -3657,7 +3804,7 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
                     }
                     cast=std::max(cast,shape.silhouette*coverage/(6.f*255.f));
                 }
-                const float extra=std::max(0.f,cast-map.shadowAt(ix,iy)/fullTerrainShadow);
+                const float extra=std::max(0.f,cast-covered);
                 out.cast=std::max(out.cast,uint8_t(extra*light.sun*fighterShadowStrength*surface));
             }
         }
@@ -3721,6 +3868,22 @@ void Environment::paint(SDL_Surface* target,float sx,float sy)
     else impl->directWeather={};
     impl->player.apply(impl->map,impl->kit);
     impl->render(target,sx,sy,weather);
+    if (impl->map.cave)
+    {
+        const SDL_Rect view{(impl->map.originX+impl->viewX)/K,(impl->map.originY+impl->viewY)/K,
+                            int(std::lround(target->w/sx)),int(std::lround(target->h/sy))};
+        const Daylight light(impl->options,weather);
+        if (light.caveSun() || impl->map.cave->selfLit)
+            CaveLayer{impl->map.cave,this,view,light.tick,light.caveSun()}.paint(target);
+    }
+    // Match the resident page path. Shadows and reflections go over
+    // the illuminated terrain, before the foreground fighter sprites.
+    if (impl->combat && hasFighters())
+    {
+        SDL_Rect clip;
+        SDL_GetSurfaceClipRect(target,&clip);
+        paintContacts(target,sx,sy,impl->options,clip);
+    }
     impl->player.restore(impl->map);
 }
 
@@ -3985,6 +4148,44 @@ void rainStreaks(SDL_Surface* target,float sx,float sy,SDL_Point origin,SDL_Rect
 }
 }
 
+void NightLights::paint(SDL_Surface* target,SDL_Rect view) const
+{
+    const float sx=float(target->w)/view.w,sy=float(target->h)/view.h;
+    SDL_Rect clip;
+    SDL_GetSurfaceClipRect(target,&clip);
+    for (const auto& s : strips)
+    {
+        const auto& a=s.rect;
+        const int x=int(std::lround((a.x-view.x)*sx)),y=int(std::lround((a.y-view.y)*sy));
+        const SDL_Rect area{x,y,int(std::lround((a.x+a.w-view.x)*sx))-x,int(std::lround((a.y+a.h-view.y)*sy))-y};
+        SDL_Rect visible;
+        if (!SDL_GetRectIntersection(&clip,&area,&visible)) continue;
+        radial(target,visible,sx,sy,s.x-view.x,s.y-view.y,s.radius,s.radius,
+               [&](uint32_t& c,int,int,float f) { c=screenLight(c,0xffffa448,int(f*f*s.power)); });
+    }
+}
+
+void NightLights::geometry(SDL_Rect view,int width,int height,int light,
+                           std::vector<SDL_Vertex>& vertices,std::vector<int>& indices) const
+{
+    vertices.clear();
+    indices.clear();
+    const float sx=float(width)/view.w,sy=float(height)/view.h;
+    for (const auto& s : strips)
+    {
+        const auto& a=s.rect;
+        if (a.x>=view.x+view.w || a.x+a.w<=view.x || a.y>=view.y+view.h || a.y+a.h<=view.y) continue;
+        const float intensity=s.power*light/65536.f;
+        const SDL_FColor tint{intensity,intensity*164/255,intensity*72/255,1};
+        const int i=int(vertices.size());
+        for (float y : {a.y,a.y+a.h})
+            for (float x : {a.x,a.x+a.w})
+                vertices.push_back({{(x-view.x)*sx,(y-view.y)*sy},tint,
+                    {.5f+(x-s.x)/(2*s.radius),.5f+(y-s.y)/(2*s.radius)}});
+        indices.insert(indices.end(),{i,i+1,i+2,i+2,i+1,i+3});
+    }
+}
+
 uint8_t RainLayer::exposure(int x,int y) const
 {
     const SDL_Point p{view.x+x,view.y+y};
@@ -4073,8 +4274,135 @@ void RainLayer::geometry(int width,int height,int light,std::vector<SDL_Vertex>&
     });
 }
 
+CaveLayer Environment::caveLayer(const EnvironmentOptions& settings,SDL_Rect view,uint64_t tick,
+                                 const Environment* actor) const
+{
+    if (!active() || !impl->map.cave) return {};
+    const Daylight light(settings,settings.pageForecast.value_or(Weather::Clear));
+    if (!light.caveSun() && !impl->map.cave->selfLit) return {};
+    return {impl->map.cave,actor,view,tick,light.caveSun()};
+}
+
+template<class Draw> void CaveLayer::quads(Draw draw) const
+{
+    // Evaluate the slow cloud cover, drifting bands, ripples and flame
+    // flicker once per phase rather than once per visible terrain pixel.
+    if (!field || view.w<=0 || view.h<=0) return;
+    const float t=float(tick%86400000)*.001f;
+    const float sky=daylight/256.f;
+    const float cover=.34f+.13f*std::sin(.43f*t)+.10f*std::sin(.73f*t+1.65f);
+    float power[4][256];
+    for (int i=0;i<256;++i)
+    {
+        const float a=i*.024543693f;
+        power[CaveField::Sky][i]=sky*cover*(.83f+.29f*std::sin(3*a+.85f*t)+.23f*std::sin(7*a-.56f*t));
+        const float ring=std::max(0.f,std::cos(.22f*i-2.8f*t));
+        power[CaveField::Spring][i]=.14f+.07f*std::sin(a*4+.8f*t)+.14f*ring*ring*ring;
+        power[CaveField::Flame][i]=.12f+.045f*std::sin(a+7*t)+.035f*std::sin(2*a-13*t);
+        power[CaveField::Lava][i]=.13f+.06f*std::sin(a+2.7f*t)+.025f*std::sin(3*a-4*t);
+    }
+    constexpr SDL_FColor colors[]={{1,.77f,.45f,1},{.21f,.95f,1,1},{1,.48f,.12f,1},{1,.28f,.035f,1}};
+    const auto* patch=actor && actor->impl ? &actor->impl->map : nullptr;
+    constexpr int step=CaveField::step;
+    for (const auto& cell : field->cells)
+    {
+        const int x=cell.x-view.x,y=cell.y-view.y;
+        if (x>=view.w || y>=view.h || x+step<=0 || y+step<=0) continue;
+        std::array<SDL_FColor,4> corners;
+        bool obscured=false;
+        for (int i=0;i<4;++i)
+        {
+            const auto s=cell.corners[i];
+            float v=power[s.source][s.phase]*s.power/255.f;
+            if (patch)
+            {
+                const int u=(cell.x+step*(i&1))*K-patch->originX;
+                const int w=(cell.y+step*(i>>1))*K-patch->originY;
+                if (patch->inside(u,w))
+                {
+                    const auto& p=patch->pixel(u,w);
+                    if (p.kind==Person) { v=0; obscured=true; }
+                    // The baked field already includes stationary shadows.
+                    else if (p.shadow>s.shadow && (s.source==CaveField::Sky || s.source==CaveField::Spring))
+                        v*=(256.f-p.shadow)/(256.f-s.shadow);
+                }
+            }
+            const auto color=colors[s.source];
+            corners[i]={color.r*v,color.g*v,color.b*v,1};
+        }
+        draw(float(x),float(y),float(step),corners);
+        const auto& s=cell.corners[0];
+        if (!field->details || obscured || s.power<42 || s.source==CaveField::Flame) continue;
+        const auto seed=visualHash(uint32_t(cell.x)*92837111u+uint32_t(cell.y));
+        if (seed%37) continue;
+        // Keep each mote inside its lit cell. Fade through zero as it
+        // drifts upward, so no particle can jump across a cutout.
+        const float phase=(seed>>16)*.000095874f;
+        const float a=phase+t*(.68f+(seed&31)*.025f);
+        const float intensity=(.5f+.5f*std::cos(a))*s.power/255.f*(s.source==CaveField::Sky ? sky : .65f);
+        const auto color=colors[s.source];
+        const SDL_FColor center{color.r*intensity,color.g*intensity,color.b*intensity,1};
+        const float cx=x+2.f+1.2f*std::sin(.71f*t+phase),cy=y+2.f-1.2f*std::sin(a);
+        constexpr float radius=.72f;
+        for (int i=0;i<4;++i)
+        {
+            std::array<SDL_FColor,4> glow{};
+            glow[3-i]=center;
+            draw(cx-radius*(1-(i&1)),cy-radius*(1-(i>>1)),radius,glow);
+        }
+    }
+}
+
+void CaveLayer::geometry(int width,int height,int light,std::vector<SDL_Vertex>& vertices,std::vector<int>& indices) const
+{
+    vertices.clear();
+    indices.clear();
+    const float sx=float(width)/view.w,sy=float(height)/view.h;
+    quads([&](float x,float y,float size,const auto& corners) {
+        const int base=int(vertices.size());
+        for (int i=0;i<4;++i)
+        {
+            auto c=corners[i];
+            c.a=light/255.f;
+            vertices.push_back({{(x+(i&1)*size)*sx,(y+(i>>1)*size)*sy},c,{}});
+        }
+        indices.insert(indices.end(),{base,base+1,base+2,base+2,base+1,base+3});
+    });
+}
+
+void CaveLayer::paint(SDL_Surface* target) const
+{
+    const float sx=float(target->w)/view.w,sy=float(target->h)/view.h;
+    SDL_Rect clip;
+    SDL_GetSurfaceClipRect(target,&clip);
+    quads([&](float x,float y,float size,const auto& c) {
+        const int l=std::max(clip.x,int(std::ceil(x*sx-.5f)));
+        const int r=std::min(clip.x+clip.w,int(std::ceil((x+size)*sx-.5f)));
+        const int top=std::max(clip.y,int(std::ceil(y*sy-.5f)));
+        const int end=std::min(clip.y+clip.h,int(std::ceil((y+size)*sy-.5f)));
+        for (int j=top;j<end;++j)
+        {
+            const float v=((j+.5f)/sy-y)/size;
+            auto* dst=row(target,j);
+            for (int i=l;i<r;++i)
+            {
+                const float u=((i+.5f)/sx-x)/size;
+                // Match the diagonal shared by the two SDL triangles.
+                const auto add=[&](float SDL_FColor::*channel) {
+                    const float f=u+v;
+                    return int(255*(f<=1 ? (1-f)*(c[0].*channel)+u*(c[1].*channel)+v*(c[2].*channel) :
+                        (f-1)*(c[3].*channel)+(1-v)*(c[1].*channel)+(1-u)*(c[2].*channel))+.5f);
+                };
+                const auto pixel=dst[i];
+                dst[i]=rgb(red(pixel)+add(&SDL_FColor::r),green(pixel)+add(&SDL_FColor::g),blue(pixel)+add(&SDL_FColor::b));
+            }
+        }
+    });
+}
+
 void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast weather,SDL_Surface* source,
-                               const SDL_Rect* strip,LightningPath* lightning,RainMask* mask)
+                               const SDL_Rect* strip,LightningPath* lightning,RainMask* mask,NightLights* lights,
+                               bool coveredByPage)
 {
     const Daylight light(options,weather);
     const auto& f = kit.fields;
@@ -4486,6 +4814,11 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
                     for (auto& sample : samples) sample.b+=std::max(0,cloud-120)/5;
                 }
                 else if (k==Cave) ambient=224+(cloud>>3);
+                else if (!world && map.interiors.underground && (k==Wall || k==Object || k==Tree))
+                {
+                    ambient=(k==Wall ? 113 : 157)+(cloud>>4);
+                    highlight=0;
+                }
                 else if (!world && (k==Wall || (k==Object && p.shelter)))
                 {
                     // Broad skylight indoors. Canopy flecks belong outdoors.
@@ -4502,12 +4835,16 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
                     if (p.shelter || (!world && map.interiors.underground))
                     {
                         const int fire=std::max(p.lamp,p.sconce);
-                        ambient=(map.interiors.cavern ? 198 : 213)+fire/16;
-                        highlight=(sun*(12+p.skylight/6+p.beam/16))>>8;
+                        ambient=(map.interiors.cavern ? 181 : 213)+fire/16;
+                        const bool spring=p.finish==Finish::Slate;
+                        const int key=p.skylight*(spring ? 182 : light.caveSun())>>8;
+                        const int rim=key*p.rimLight>>8;
+                        highlight=(sun*(12+p.beam/16)>>8)+(spring ? 0 : key/4);
                         for (auto& sample : samples)
                         {
-                            sample.r+=p.heat/6+fire/24;
-                            sample.g+=p.heat/16;
+                            sample.r+=p.heat/6+fire/24+(spring ? 0 : rim/3);
+                            sample.g+=p.heat/16+rim/5+(spring ? key/9 : 0);
+                            sample.b+=spring ? key/6+rim/4 : rim/12;
                         }
                     }
                     else
@@ -4728,7 +5065,7 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
                     }
                 }
             }
-            if (p.pool && ((ground(k) && k!=Water) || caveFloor(p.finish) || (world && k==Object)))
+            if (p.pool && ((ground(k) && k!=Water) || (k==Cave && caveFloor(p.finish)) || (world && k==Object)))
             {
                 for (auto& [r,g,b,base] : samples)
                 {
@@ -4790,8 +5127,8 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
     }
     if (strip && bottom!=surfaceClip.y+surfaceClip.h) return;
     // Ambient motes and lamps belong to the frame, precipitation to each layer.
-    if (weather.mix<256) particles(target,sx,sy,weather.previous,light,256-weather.mix,true);
-    if (weather.mix) particles(target,sx,sy,weather.next,light,weather.mix,weather.mix==256);
+    if (weather.mix<256) particles(target,sx,sy,weather.previous,light,256-weather.mix,true,lights,coveredByPage);
+    if (weather.mix) particles(target,sx,sy,weather.next,light,weather.mix,weather.mix==256,lights,coveredByPage);
     if (raining && !mask)
     {
         const SDL_Point origin{(map.originX+viewX)/K,(map.originY+viewY)/K};
@@ -4811,12 +5148,6 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
     }
     if (map.world && !mapCanvas.w)
         Environment::paintHorizon(target,horizonColor(options,weather));
-    // Cached battle terrain already contains weather. Keep the same blend
-    // order here, including where pollen or rain crosses a cast shadow.
-    if (combat && (!fighters.empty() || !pools.empty()))
-        rasterBands(surfaceClip.h,48,[&](int first,int end) {
-            contacts(target,sx,sy,light,{surfaceClip.x,surfaceClip.y+first,surfaceClip.w,end-first});
-        });
 }
 
 namespace
@@ -4973,7 +5304,7 @@ void Environment::Impl::strike(SDL_Surface* target,float sx,float sy,SDL_Rect cl
 }
 
 void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather weather,const Daylight& light,
-                                   int weight,bool ambient)
+                                   int weight,bool ambient,NightLights* lights,bool coveredByPage)
 {
     const bool storm=weather==Weather::Storm;
     const bool rain=storm || weather==Weather::Rain, snow=weather==Weather::Snow, dust=weather==Weather::Dust;
@@ -5021,12 +5352,56 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
                (y+dy)*sy+radiusY>=clip.y && (y-dy)*sy<clip.y+clip.h;
     };
     const int haloLevel=std::max({light.night,light.rain*176>>8,!map.world && map.interiors.cavern ? 148 : 0});
-    if (ambient && options.details && haloLevel && !map.halos.empty())
+    if (ambient && !coveredByPage && options.details && haloLevel && !map.halos.empty())
         for (const auto& h : map.halos)
         {
             const float x=float(h.x-originX), y=float(h.y-originY), radius=float(h.radius);
             if (!touches(x,y,radius,radius)) continue;
             const int amount=h.power*haloLevel*(68+(h.flame ? light.pulse/3 : 0))>>16;
+            if (lights)
+            {
+                if (!amount) continue;
+                // Clip to the published strip in material space. This keeps
+                // lights behind walls and avoids redrawing a pan extension.
+                const int l=std::max(int((x-radius)*K),int(std::floor(clip.x*K/sx)));
+                const int r=std::min(int((x+radius)*K),int(std::ceil((clip.x+clip.w)*K/sx)));
+                const int t=std::max(int((y-radius)*K),int(std::floor(clip.y*K/sy)));
+                const int b=std::min(int((y+radius)*K),int(std::ceil((clip.y+clip.h)*K/sy)));
+                // Match radial's pixel-center sampling, including partial
+                // cells at the clip edges. The batch outlives this clip.
+                const auto edge=[](int sample,float scale,int lo,int hi) {
+                    return std::clamp(int(std::ceil(sample*scale/K-.5f)),lo,hi)/scale;
+                };
+                const size_t first=lights->strips.size();
+                for (int v=t;v<b;++v)
+                {
+                    const float top=edge(v,sy,clip.y,clip.y+clip.h);
+                    const float bottom=edge(v+1,sy,clip.y,clip.y+clip.h);
+                    if (bottom<=top) continue;
+                    int start=l;
+                    for (int u=l;u<=r;++u)
+                    {
+                        if (u<r && map.inside(u+viewX,v+viewY))
+                        {
+                            const auto& p=map.pixel(u+viewX,v+viewY);
+                            if (p.kind!=None && (!h.flame || p.lamp || p.sconce)) continue;
+                        }
+                        if (start<u)
+                        {
+                            const float left=edge(start,sx,clip.x,clip.x+clip.w);
+                            const float right=edge(u,sx,clip.x,clip.x+clip.w);
+                            const SDL_FRect area{originX+left,originY+top,right-left,bottom-top};
+                            if (lights->strips.size()>first && lights->strips.back().rect.x==area.x &&
+                                lights->strips.back().rect.w==area.w &&
+                                lights->strips.back().rect.y+lights->strips.back().rect.h==area.y)
+                                lights->strips.back().rect.h+=area.h;
+                            else if (area.w>0) lights->strips.push_back({area,float(h.x),float(h.y),radius,float(amount)});
+                        }
+                        start=u+1;
+                    }
+                }
+                continue;
+            }
             radial(target,clip,sx,sy,x,y,radius,radius,[&](uint32_t& out,int u,int v,float f) {
                 const int mx=viewX+int((u+.5f)*K/sx), my=viewY+int((v+.5f)*K/sy);
                 if (!map.inside(mx,my)) return;
@@ -5050,15 +5425,13 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
             const int mx=viewX+int(x*K), my=viewY+int(y*K);
             if (!map.inside(mx,my)) continue;
             const auto& p=map.pixel(mx,my);
-            if (p.kind!=Floor && p.kind!=Cave) continue;
-            const bool ember=p.heat>106 && i%3==0;
-            const int level=ember ? p.heat : p.kind==Floor ? p.beam :
-                p.kind==Cave ? std::max(int(p.shaft),p.skylight/2) : 0;
+            // Cave dust and embers travel with the live lighting layer.
+            if (p.kind!=Floor) continue;
+            const int level=p.beam;
             if (level<48) continue;
             const int intensity=int((level-33)*depth*(1.+std::sin(t*2+double(seed%113))));
-            const int alpha=clamp8(ember ? intensity : intensity*(light.sun+80)>>8);
+            const int alpha=clamp8(intensity*(light.sun+80)>>8);
             if (alpha<18) continue;
-            const uint32_t color=p.finish==Finish::Slate || p.finish==Finish::SlateFace ? 0xffc0f3ff : 0xffffe4ac;
             for (int a=-1; a<=1; ++a)
                 for (int b=-1; b<=1; ++b)
                 {
@@ -5067,9 +5440,7 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
                     const int iX=viewX+int((u+.5f)*K/sx), iY=viewY+int((v+.5f)*K/sy);
                     if (!map.inside(iX,iY) || map.pixel(iX,iY).finish!=p.finish) continue;
                     auto& out=row(target,v)[u];
-                    if (ember)
-                        out=screenLight(out,!a && !b ? 0xffffc45a : 0xffff6724,alpha/(1+2*(a*a+b*b)));
-                    else out=blend(out,color,alpha/(1+3*(a*a+b*b)));
+                    out=blend(out,0xffffe4ac,alpha/(1+3*(a*a+b*b)));
                 }
         }
     }

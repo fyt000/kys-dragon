@@ -354,19 +354,20 @@ void worldViewportTests()
     presenter.mapCursor({0,22});
     check(presenter.present(renderer) && SDL_RenderPresent(renderer) && coral(34,44) && !coral(41,44),
           "A clipped scene cursor returns to native tile scale after world zoom");
+    sprite.x=38;
+    sprite.y=12;
+    sprite.alpha=100;
     for (bool cached : {false,true})
     {
         if (cached) presenter.mapPage(page,{0,0,128,72},nullptr,{},{});
         else presenter.fill(screen,nullptr,0xff000000);
-        auto& cursor=presenter.mapCursor({40,22});
-        cursor.cover(nullptr,sprite.hd,38,12);
-        std::array<int16_t,80*45> depth{};
-        for (int y=18;y<26;++y) std::fill_n(depth.begin()+80*y+20,6,101);
-        cursor.coverDepth(depth.data(),80,45,1,0,0,100);
-        check(presenter.present(renderer) && SDL_RenderPresent(renderer) &&
-              pixel(output,80,27)==0xff000000 && pixel(output,46,44)==0xff000000 &&
-              coral(113,44) && coral(80,60),
-              "Sprites and foreground depth hide only the covered parts of the floor cursor");
+        presenter.sprite(sprite,screen);
+        presenter.mapCursor({40,22});
+        check(presenter.present(renderer) && SDL_RenderPresent(renderer),"Show cursor over a white sprite");
+        const auto tip=pixel(output,80,27);
+        check(std::abs(int(tip>>16&255)-240)<=3 && std::abs(int(tip>>8&255)-174)<=3 &&
+              std::abs(int(tip&255)-145)<=3 && coral(46,44) && coral(113,44) && coral(80,60),
+              "The complete cursor blends over sprites and terrain at the same opacity");
     }
     presenter.shutdown();
 }
@@ -820,6 +821,148 @@ void accentTests()
     light.motes=12;
     draw.clip.w=16;
     check(paint()==0xff000000,"Light respects the sprite clip");
+    std::vector<SDL_Vertex> vertices;
+    std::vector<int> indices;
+    accentGeometry(draw,false,{0,0,32,32},2,2,vertices,indices);
+    check(indices.empty(),"The clipped side is completely behind a wall");
+    draw.clip.w=32;
+    for (bool sparks : {false,true})
+    {
+        accentGeometry(draw,sparks,{0,0,32,32},2,2,vertices,indices);
+        check(!indices.empty(),"Missing visible GPU effect geometry");
+        for (const auto& v : vertices)
+            check(v.position.x>=32 && v.position.x<=64 && v.tex_coord.x>=0 && v.tex_coord.x<=1,
+                  "Particle geometry crossed the foreground wall");
+    }
+    light.motes=33;
+    accentGeometry(draw,true,{0,0,32,32},2,2,vertices,indices);
+    check(indices.empty(),"Reject corrupt GPU particle counts");
+}
+
+void tintFallback()
+{
+    // SDL's software renderer supports page textures but lacks the custom
+    // alpha blend used to build a fighter's reusable coverage mask.
+    auto screen=surface(32,24), page=surface(64,48), output=surface(64,48), expected=surface(64,48);
+    SDL_FillSurfaceRect(page,nullptr,0xff182432);
+    RendererHandle renderer;
+    renderer=SDL_CreateSoftwareRenderer(output);
+    Presenter p;
+    p.bindTarget(screen);
+    SpriteDraw actor;
+    actor.hd.image.reset(SDL_CreateSurface(8,8,SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+    SDL_FillSurfaceRect(actor.hd.image.get(),nullptr,0xffba4411);
+    actor.hd.source={0,0,8,8}; actor.hd.scale=2;
+    actor.clip={0,0,32,24};
+    actor.x=12; actor.y=8;
+    actor.mixColor=0xff122559;
+    for (int tint : {23,34,0})
+    {
+        actor.mixAlpha=tint;
+        SDL_FillSurfaceRect(expected,nullptr,0xff182432);
+        executeSprite(actor,expected,2,2);
+        p.mapPage(page,{0,0,64,48},nullptr,{},{},1);
+        p.sprite(actor,screen);
+        check(renderer && p.present(renderer) && p.canStagePage() && SDL_RenderPresent(renderer),
+              "Unsupported tint blend must keep the page resident");
+        check(pixel(output,26,18)==pixel(expected,26,18),"Fallback tint must match the reference");
+    }
+    p.shutdown();
+}
+
+// Set KYS_TEST_RENDERER to exercise a hardware backend on machines with a display.
+void acceleratedEffects(const char* driver)
+{
+    check(SDL_InitSubSystem(SDL_INIT_VIDEO),"Video initialization failed");
+    struct Video { ~Video() { SDL_QuitSubSystem(SDL_INIT_VIDEO); } } video;
+    WindowHandle window;
+    window=SDL_CreateWindow("KYS effects regression",128,96,SDL_WINDOW_HIDDEN);
+    RendererHandle renderer;
+    renderer=SDL_CreateRenderer(window,driver);
+    if (!renderer) throw std::runtime_error(SDL_GetError());
+    auto screen=surface(64,48), page=surface(128,96), reference=surface(128,96);
+    SDL_FillSurfaceRect(page,nullptr,0xff182432);
+    SDL_FillSurfaceRect(reference,nullptr,0xff182432);
+    Presenter p;
+    p.bindTarget(screen);
+    std::vector<int16_t> blocks(128*96);
+    for (int y=0;y<96;++y) std::fill_n(blocks.data()+y*128+40,24,10);
+    const EffectAccent accent{0,0,14,170,12,4,12,0x87ddff,1};
+    SpriteDraw s;
+    s.x=32; s.y=24; s.depth=5; s.accent=&accent;
+    s.hd.image.reset(SDL_CreateSurface(8,8,SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+    SDL_FillSurfaceRect(s.hd.image.get(),nullptr,0xffba4411);
+    s.hd.source={0,0,8,8}; s.hd.scale=2;
+    s.clip={0,0,64,48};
+    s.blockScale=2; s.blockWidth=128; s.blockHeight=96; s.blocks=blocks.data();
+    NightLights lamps;
+    lamps.strips.push_back({{2,5,14,14},9,12,7,128});
+    const SDL_Rect view{0,0,64,48};
+    lamps.paint(reference,view);
+    executeSprite(s,reference,2,2);
+    SpriteDraw actor=s;
+    actor.accent=nullptr;
+    actor.x=50;
+    actor.mixColor=0xff122559;
+    actor.mixAlpha=23;
+    executeSprite(actor,reference,2,2);
+    auto verify=[&] {
+        SurfaceHandle raw,shot;
+        raw=SDL_RenderReadPixels(renderer,nullptr);
+        shot=SDL_ConvertSurface(raw,SDL_PIXELFORMAT_ARGB8888);
+        check(shot && shot->w==128 && shot->h==96,"Read accelerated frame");
+        int maxDiff=0;
+        for (int y=0;y<96;++y)
+            for (int x=0;x<128;++x)
+            {
+                auto a=pixel(reference,x,y),b=pixel(shot,x,y);
+                for (int shift : {0,8,16})
+                    maxDiff=std::max(maxDiff,std::abs(int((a>>shift)&255)-int((b>>shift)&255)));
+            }
+        std::cout << SDL_GetRendererName(renderer) << " maximum lighting difference: " << maxDiff << '\n';
+        check(maxDiff<=8,"Hardware effects differ from the reference");
+    };
+    p.mapPage(page,{0,0,128,96},nullptr,{},{},1,{},0,nullptr,&lamps,view);
+    p.sprite(s,screen);
+    p.sprite(actor,screen);
+    check(p.present(renderer) && p.canStagePage(),"Particle frame fell back to software");
+    verify();
+    check(p.repeatFrame(renderer),"Replay the composed battle frame");
+    verify();
+    // A map with only deferred lighting normally skips the render target.
+    // Dissolving to another scene must retain exactly one copy of its lights.
+    SDL_FillSurfaceRect(reference,nullptr,0xff182432);
+    lamps.paint(reference,view);
+    p.mapPage(page,{0,0,128,96},nullptr,{},{},1,{},0,nullptr,&lamps,view);
+    check(p.present(renderer) && p.canStagePage(),"Present a lit night map");
+    verify();
+    check(p.holdFrame(),"Freeze a night map for a transition");
+    p.mapPage(page,{0,0,128,96},nullptr,{},{},2);
+    check(p.present(renderer),"Present the next scene");
+    p.blendHeldFrame(renderer,255);
+    verify();
+    p.releaseFrame();
+    SDL_FillSurfaceRect(reference,nullptr,0xff182432);
+    check(p.repeatFrame(renderer),"Drop the old glow on the next scene");
+    verify();
+    // A transparent corner cannot exempt the other three texels of the
+    // same logical sprite pixel from the foreground's depth test.
+    s.hd.image.reset(SDL_CreateSurface(8,8,SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+    SDL_FillSurfaceRect(s.hd.image.get(),nullptr,0xffba4411);
+    const SDL_Rect corner{0,0,1,1};
+    SDL_FillSurfaceRect(s.hd.image.get(),&corner,0);
+    s.alpha=100;
+    blocks[49*128+65]=10;
+    executeSprite(s,reference,2,2);
+    p.mapPage(page,{0,0,128,96},nullptr,{},{},2);
+    p.sprite(s,screen);
+    check(p.present(renderer) && p.canStagePage(),"Present a partially occluded HD effect");
+    verify();
+    p.blitScaled(page,nullptr,screen,&view,true,1);
+    p.sprite(s,screen);
+    check(p.present(renderer),"Present an accented sprite over a cached battle background");
+    verify();
+    p.shutdown();
 }
 
 void packTests()
@@ -938,7 +1081,7 @@ void packTests()
     check(IMG_SavePNG(base,(overlay/"art/test/sword.png").string().c_str()),"Write alternate fighter page");
     SDL_FillSurfaceRect(base,nullptr,0xff123456);
     HdPack layers;
-    layers.open("",root.string(),{overlay.string(),overlay.string(),true},2,3);
+    layers.open("",root.string(),{overlay.string(),overlay.string(),CombatArtwork::VfxExtras::Required},2,3);
     SpriteGroup scene(3),fight(3),battle(3),vfx(3);
     layers.bind("scene",ends,bytes,scene);
     layers.bind("fight/8",ends,bytes,fight);
@@ -1133,7 +1276,7 @@ void packTests()
     filteredBase.bind("eft", ends, bytes, baseE);
     check(baseBattle[0].hd && !baseBattle[1].hd && !baseF[1].hd && !baseE[1].hd,
           "--no-fighters and --no-vfx disable combat categories in combined base packs while keeping terrain");
-    suppressed.extras = true;
+    suppressed.extras = CombatArtwork::VfxExtras::Required;
     rejected = false;
     try { suppressed.validate(std::nullopt); }
     catch (const std::runtime_error&) { rejected = true; }
@@ -1553,6 +1696,8 @@ int main()
         pixelTests();
         replacementPixels();
         accentTests();
+        tintFallback();
+        if (auto driver=SDL_getenv("KYS_TEST_RENDERER")) acceleratedEffects(driver);
         fadeTests();
         transitionTests();
         fpsCounterTests();

@@ -35,7 +35,9 @@ struct EnvironmentOptions
 {
     std::string directory;
     Weather weather = Weather::Auto;
-    Sunlight light = Sunlight::Golden;
+    static constexpr Sunlight defaultLight = Sunlight::Cycle;
+    Sunlight light = defaultLight;
+    bool explicitLight = false;
     bool enabled = true, reflections = true, details = true;
     std::optional<bool> battleLighting;
     std::optional<uint64_t> fixedTime;
@@ -57,6 +59,23 @@ std::string_view sunlightName(Sunlight light);
 
 struct WorldCoast;
 struct GameContent;
+class Environment;
+struct CaveField;
+
+// Immutable, clipped light samples travel with the published terrain.
+// Only the clock and the traveller cutout change between presentations.
+struct CaveLayer
+{
+    std::shared_ptr<const CaveField> field;
+    const Environment* actor{};
+    SDL_Rect view{};
+    uint64_t tick{};
+    int daylight{};
+    void paint(SDL_Surface* target) const;
+    void geometry(int width,int height,int light,std::vector<SDL_Vertex>& vertices,std::vector<int>& indices) const;
+private:
+    template<class Draw> void quads(Draw draw) const;
+};
 
 // Frame-local bolt geometry shared with crops that cannot see the skyline.
 struct LightningPath
@@ -71,6 +90,21 @@ struct RainMask
 {
     SDL_Rect bounds{};
     std::vector<uint8_t> exposure;
+};
+
+// A light can cross several pieces of architecture. Keep only the rectangles
+// receiving it, in logical map coordinates, so a pan never moves the source.
+struct NightLights
+{
+    struct Strip
+    {
+        SDL_FRect rect;
+        float x,y,radius,power;
+    };
+    std::vector<Strip> strips;
+    void paint(SDL_Surface* target,SDL_Rect view) const;
+    void geometry(SDL_Rect view,int width,int height,int light,
+                  std::vector<SDL_Vertex>& vertices,std::vector<int>& indices) const;
 };
 
 struct RainLayer
@@ -125,11 +159,13 @@ public:
     void resolveForecast(EnvironmentOptions& settings,SDL_Rect viewport,WorldWeather* travel=nullptr);
     Weather shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas,
                      const EnvironmentOptions& settings, SDL_Surface* source=nullptr, const SDL_Rect* strip=nullptr,
-                     LightningPath* lightning=nullptr,RainMask* rain=nullptr);
+                     LightningPath* lightning=nullptr,RainMask* rain=nullptr,NightLights* lights=nullptr);
     SDL_Rect shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
                         const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor,
-                        LightningPath lightning={},RainMask* rain=nullptr);
+                        LightningPath lightning={},RainMask* rain=nullptr,bool deferredLights=false);
     bool hasReflections(SDL_Rect area) const;
+    CaveLayer caveLayer(const EnvironmentOptions& settings,SDL_Rect view,uint64_t tick,
+                        const Environment* actor=nullptr) const;
     void paletteChanged();
     SDL_Surface* worldBackdrop(int width, int height) const;
     bool finishMap(const WorldCoast* coast=nullptr,int lines=0);
@@ -193,6 +229,7 @@ public:
     static void paintHorizon(SDL_Surface* target, SDL_Color sky);
     Weather weather() const;
 private:
+    friend struct CaveLayer;
     struct Impl;
     std::unique_ptr<Impl> impl;
 };

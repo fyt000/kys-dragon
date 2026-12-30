@@ -84,7 +84,13 @@ const HdRecord* HdRecord::fighter(std::string_view key) const
 bool CombatArtwork::parse(int& i, int argc, char** argv)
 {
     const std::string_view option(argv[i]);
-    if (option == "--vfx-extras" && !extras) { extras = true; return true; }
+    if (option == "--vfx-extras" || option == "--no-vfx-extras")
+    {
+        if (extras != VfxExtras::Auto)
+            throw std::runtime_error("Specify only one of --vfx-extras and --no-vfx-extras");
+        extras = option == "--vfx-extras" ? VfxExtras::Required : VfxExtras::Disabled;
+        return true;
+    }
     if (option == "--no-fighters")
     {
         if (noFighters || !fighters.empty())
@@ -111,9 +117,9 @@ bool CombatArtwork::parse(int& i, int argc, char** argv)
 
 void CombatArtwork::validate(const std::optional<std::string>& base) const
 {
-    if (base && base->empty() && (!fighters.empty() || !vfx.empty() || !portraits.empty() || extras || noFighters || noVfx))
+    if (base && base->empty() && (!fighters.empty() || !vfx.empty() || !portraits.empty() || extras != VfxExtras::Auto || noFighters || noVfx))
         throw std::runtime_error("--classic cannot be combined with combat artwork");
-    if (noVfx && extras)
+    if (noVfx && extras == VfxExtras::Required)
         throw std::runtime_error("--vfx-extras cannot be combined with --no-vfx");
 }
 
@@ -172,7 +178,7 @@ void HdPack::open(const std::string& mod, const std::optional<std::string>& path
     else if (!combat.noVfx && !path) mount(Vfx, mod + "vfx", false);
     if (!combat.portraits.empty()) mount(Portraits, combat.portraits, true);
     else if (!path && !packs[Base].counts.contains("head")) mount(Portraits, mod + "portraits", false);
-    if (combat.extras && !packs[Vfx].counts.contains("eft") && !packs[Base].counts.contains("eft"))
+    if (combat.extras == CombatArtwork::VfxExtras::Required && !packs[Vfx].counts.contains("eft") && !packs[Base].counts.contains("eft"))
         throw std::runtime_error("--vfx-extras requires an EFT pack");
 }
 

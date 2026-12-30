@@ -69,6 +69,8 @@ struct Kit
     {
         require(fs::create_directory(root),"Creating temporary biome fixture");
         options.directory=root.string();
+        // Weather and terrain comparisons need a fixed shadow direction as time advances.
+        options.light=Sunlight::Golden;
         options.fixedTime=1300;
         mask();
         save("rims",image(1152,432,0xff918478));
@@ -162,6 +164,11 @@ void parser()
                         "--no-reflections","--at-ms","0"};
     std::vector<char*> argv;
     for (auto& a : args) argv.push_back(a.data());
+    EnvironmentOptions standalone;
+    standalone.validate();
+    int at=2;
+    require(standalone.parse(at,int(argv.size()),argv.data()),"Parse an explicit day/night cycle");
+    rejects([&] { standalone.validate(); });
     for (int i=0; i<int(argv.size()); ++i)
         require(options.parse(i,int(argv.size()),argv.data()),"Recognize environment arguments");
     options.validate();
@@ -187,6 +194,7 @@ void parser()
 void discovery(const Kit& kit)
 {
     EnvironmentOptions options;
+    require(options.light==Sunlight::Cycle,"Start with the day/night cycle");
     const auto game=kit.root.string();
     options.discover(game,true);
     require(options.directory.empty() && !options.battles(),"A game without a kit must still load");
@@ -649,6 +657,25 @@ void atmosphere(Kit& kit)
     const auto night=render(false);
     const auto full=render(true);
     require(full[28*320+126]!=night[28*320+126],"A settlement must bloom at night with details enabled");
+    NightLights lights;
+    auto deferred=image(320,180,base);
+    page.shadeMap(deferred.get(),2,view,canvas,options,nullptr,nullptr,nullptr,nullptr,&lights);
+    require(!lights.strips.empty() && pixels(deferred.get())!=full,"Night bloom must leave the terrain raster");
+    lights.paint(deferred.get(),canvas);
+    require(pixels(deferred.get())==full,"Deferred settlement lights must match the software night pass");
+    for (int scale : {3,4})
+    {
+        const SDL_Rect odd{60*scale+1,11*scale+1,6*scale-2,6*scale-2};
+        auto expected=image(160*scale,90*scale,base), actual=image(160*scale,90*scale,base);
+        SDL_SetSurfaceClipRect(expected.get(),&odd);
+        SDL_SetSurfaceClipRect(actual.get(),&odd);
+        page.shadeMap(expected.get(),scale,view,canvas,options);
+        NightLights clipped;
+        page.shadeMap(actual.get(),scale,view,canvas,options,nullptr,nullptr,nullptr,nullptr,&clipped);
+        SDL_SetSurfaceClipRect(actual.get(),nullptr);
+        clipped.paint(actual.get(),canvas);
+        require(pixels(actual.get())==pixels(expected.get()),"Night lights must respect partial material samples");
+    }
     // The emitter center is just outside the crop. Its halo crosses the clip.
     // Leave the shadow filter's three material samples around the clip.
     const SDL_Rect crop{-16,103,34,36}, clip{5,3,47,48};
@@ -1590,13 +1617,12 @@ void worldTravel(Kit& kit,bool backgroundJobs)
     auto hovered=image(1024,640,0);
     require(scroll.drawWorld(*content,sprites,art,env,settings,presenter,100,100,1,{},512,320,2)==WorldDraw::Ready,
             "Reuse the world page under a floor cursor");
-    auto& cursor=presenter.mapCursor({256,153});
-    scroll.coverCursor(cursor,0,false);
+    presenter.mapCursor({256,153});
     presenter.execute(hovered.get());
-    require(pixel(hovered.get(),500,294)==pixel(first.get(),500,294) &&
-            pixel(hovered.get(),512,322)==pixel(first.get(),512,322) &&
+    require(pixel(hovered.get(),500,294)!=pixel(first.get(),500,294) &&
+            pixel(hovered.get(),512,322)!=pixel(first.get(),512,322) &&
             pixel(hovered.get(),478,306)!=pixel(first.get(),478,306),
-            "The cursor crosses open water underneath the traveller and the wall");
+            "The cursor remains visible over the traveller, the wall and open water");
     auto mid=draw(100,101,{9,5});
     require(red(pixel(mid.get(),512,300)),"The wall must move away from the centered traveller");
     draw(100,104,{}); // Schedule another page while the old one still covers the viewport.
@@ -2428,7 +2454,38 @@ void wallLighting(Kit& kit)
     require(compare(moved,3)[nearOld]!=shifted[nearOld],"Moving the light must move the halo");
     compare(flicker,3);
     require(compare(torch,3)[beyondWall]!=shifted[beyondWall],"Changing the light mounting must update its halo");
-    compare(rack,0);
+    // The traveller crosses the edge of the wall that blocks the rack.
+    // Compare a separate terrain light batch with a single shaded patch.
+    const SDL_Rect area{0,0,80,45};
+    Picture actor(2,35,19,10,7);
+    std::vector<int16_t> blocks(160*90);
+    auto& draw=actor.draw;
+    draw.blocks=blocks.data();
+    draw.blockWidth=160; draw.blockHeight=90; draw.blockScale=2;
+    draw.depth=1;
+    Environment patch;
+    patch.shareKit(env,MapKind::Scene);
+    for (auto* lamp : {&torch,&rack})
+    {
+        compare(*lamp,0);
+        NightLights lamps;
+        auto terrain=image(160,90,base);
+        env.shadeMap(terrain.get(),2,area,area,options,nullptr,nullptr,nullptr,nullptr,&lamps);
+        auto withActor=[&](bool deferred) {
+            auto out=image(160,90,base);
+            executeSprite(draw,out.get(),2,2);
+            patch.beginScenePatch(env,area,draw);
+            patch.shadePatch(out.get(),2,area,area,options,nullptr,draw,{},nullptr,deferred);
+            if (deferred)
+            {
+                const auto before=pixel(out.get(),72,44);
+                lamps.paint(out.get(),area);
+                require(pixel(out.get(),72,44)!=before,"The flame must reach the traveller beside the wall");
+            }
+            return pixels(out.get());
+        };
+        require(withActor(true)==withActor(false),"Flame light across a traveller must match the shaded patch");
+    }
 }
 
 void turfJoints(Kit& kit)
@@ -2899,6 +2956,33 @@ void interiors(Kit& kit)
     env.setOptions(options);
     require(chamber(true,0)==chamber(true,8),"Texture and motes must stay anchored to the chamber");
 
+    // Scene 5 has two beasts with overlapping sprite rectangles. The
+    // transparent shoulder of the lit one must not brighten its neighbour.
+    Picture rear(2,48,31,14,30), front(2,24,22,32,14);
+    rear.draw.hd.y=30;
+    front.draw.hd.y=14;
+    SDL_Rect gap{42,0,22,28};
+    SDL_FillSurfaceRect(front.draw.hd.image.get(),&gap,0);
+    auto beasts=[&](int order) {
+        env.layout(tiles,sprites);
+        env.beginScene(80,45,-40,547);
+        env.place(slate.draw,32,32,0);
+        if (order<0) env.place(front.draw);
+        env.place(rear.draw);
+        if (order>0) env.place(front.draw);
+        env.beginView(0,0);
+        return paint(env);
+    };
+    const auto alone=beasts(0);
+    for (int order : {-1,1})
+    {
+        const auto pair=beasts(order);
+        require(pair[24*160+76]!=pair[24*160+104],"Fixture must put the two actors in different light");
+        for (int y=2;y<62;++y)
+            require(std::equal(alone.begin()+160*y+96,alone.begin()+160*y+124,pair.begin()+160*y+96),
+                    "A neighbour's transparent rectangle relit the other actor");
+    }
+
     options.motionTime=2300;
     options.weather=Weather::Storm;
     options.fixedTime=2300;
@@ -2914,6 +2998,85 @@ void interiors(Kit& kit)
         env.setOptions(options);
         require(env.weather()==Weather::Clear,"Underground weather must stay clear");
     }
+    options=kit.options;
+    env.setOptions(options);
+    // The overhead light and projected fighter shadows share a sun
+    // direction. The pool itself stays attached to the chamber floor.
+    for (int i=29;i<=35;++i)
+        for (int j=29;j<=35;++j) tiles[0][i][j]=38;
+    Picture ochre(19,0,0,240,180);
+    constexpr SDL_Rect view{-120,422,240,180};
+    auto shaft=[&](Sunlight sun,bool exposed=true) {
+        options.light=sun;
+        env.setOptions(options);
+        tiles[1][28][32]=exposed ? 34 : 12;
+        env.layout(tiles,sprites,true);
+        env.beginScene(view.w,view.h,view.x,view.y);
+        env.place(ochre.draw,32,32,0);
+        env.beginView(0,0);
+        return env.caveLayer(options,view,2300);
+    };
+    auto castMask=[&]() {
+        std::vector<uint32_t> ground,sun,mirror;
+        bool wet{};
+        require(env.buildBattleContactMasks({0,0,view.w,view.h},options,ground,sun,mirror,wet),
+                "Missing underground contact mask");
+        return sun;
+    };
+    require(!shaft(Sunlight::Golden,false).field,"A sealed chamber emitted a shaft");
+    require(std::ranges::all_of(castMask(),[](auto c){return c==0xff000000u;}),
+            "A sealed chamber received a directional cast");
+    const auto golden=shaft(Sunlight::Golden);
+    const auto sun=castMask();
+    require(golden.field && sun[147*view.w+120]<0x80000000u && sun.front()==0xff000000u,
+            "Directional shadows must be confined to the sunlit floor");
+    require(!shaft(Sunlight::Night).field,"An ochre shaft persisted after dark");
+    const auto noon=shaft(Sunlight::Day);
+    auto direction=[&](const CaveLayer& layer) {
+        auto out=image(view.w,view.h,0xff000000);
+        layer.paint(out.get());
+        int balance=0;
+        for (int y=0;y<70;++y)
+            for (int x=0;x<view.w;++x)
+                balance+=(x-120)*int(pixel(out.get(),x,y)>>16&255);
+        return balance;
+    };
+    require(direction(golden)>0 && direction(noon)<0,"The upper shaft did not follow the solar bearing");
+    auto page=image(view.w,view.h,base), display=image(view.w,view.h,0);
+    SurfaceHandle screen;
+    screen=SDL_CreateSurface(view.w,view.h,SDL_PIXELFORMAT_ARGB8888);
+    RendererHandle renderer;
+    renderer=SDL_CreateSoftwareRenderer(display.get());
+    Presenter presenter;
+    presenter.bindTarget(screen);
+    auto show=[&](CaveLayer layer,uint64_t tick,bool gpu=true) {
+        layer.tick=tick;
+        presenter.mapPage(page.get(),{0,0,view.w,view.h},nullptr,{},{},1,{},0,nullptr,nullptr,view,&layer);
+        if (gpu) require(renderer && presenter.present(renderer) && SDL_RenderPresent(renderer),"Render live skylight");
+        else presenter.execute(display.get());
+        const auto result=pixels(display.get());
+        require(result.front()==base && result[147*view.w+120]>base,"Light moved outside the chamber pool");
+        return result;
+    };
+    const auto lit=show(noon,2300);
+    require(lit!=show(noon,3100) && lit==show(noon,2300),"Drifting light must preserve fixed-time playback");
+    require(presenter.holdFrame(),"Hold the illuminated cave");
+    show(noon,4400);
+    presenter.blendHeldFrame(renderer,255);
+    require(SDL_RenderPresent(renderer) && pixels(display.get())==lit,"Dissolve lost the outgoing shaft");
+    presenter.releaseFrame();
+    require(show(noon,2300,false)!=show(noon,3100,false),"The software fallback froze the live shaft");
+    // The lamp and the shaft overlap in map space. Draw each once, in
+    // the same order as a direct capture, even with a nonzero page origin.
+    NightLights lamps;
+    lamps.strips.push_back({{-12,557,24,24},0,569,12,96});
+    auto combined=image(view.w,view.h,base);
+    lamps.paint(combined.get(),view);
+    noon.paint(combined.get());
+    presenter.mapPage(page.get(),{0,0,view.w,view.h},nullptr,{},{},1,{},0,nullptr,&lamps,view,&noon);
+    presenter.execute(display.get());
+    require(pixels(display.get())==pixels(combined.get()),"Deferred lamps and cave light must compose once");
+    presenter.shutdown();
     options=kit.options;
     env.setOptions(options);
     for (auto& line : tiles[0]) std::fill_n(line,64,6);

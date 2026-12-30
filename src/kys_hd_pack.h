@@ -15,13 +15,14 @@ class Environment;
 struct TBuildInfo;
 struct CombatArtwork
 {
+    enum class VfxExtras { Auto, Required, Disabled };
     std::string fighters, vfx;
-    bool extras = false;
+    VfxExtras extras = VfxExtras::Auto;
     bool noFighters = false, noVfx = false;
     std::string portraits;
     bool parse(int& index, int argc, char** argv);
     void validate(const std::optional<std::string>& base) const;
-    static constexpr const char* usage = "[--fighters DIRECTORY | --no-fighters] [--vfx DIRECTORY | --no-vfx] [--vfx-extras] [--portraits DIRECTORY]";
+    static constexpr const char* usage = "[--fighters DIRECTORY | --no-fighters] [--vfx DIRECTORY | --no-vfx] [--vfx-extras | --no-vfx-extras] [--portraits DIRECTORY]";
 };
 // Only world records need these samples after removing the indexed artwork.
 struct WorldTileInfo

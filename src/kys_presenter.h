@@ -1,6 +1,5 @@
 #pragma once
 #include "kys_gui_style.h"
-#include "kys_floor_cursor.h"
 #include "kys_sprite.h"
 #include <memory>
 namespace kysppc
@@ -8,6 +7,8 @@ namespace kysppc
 class Environment;
 struct EnvironmentOptions;
 struct RainLayer;
+struct NightLights;
+struct CaveLayer;
 class Presenter
 {
 public:
@@ -22,7 +23,7 @@ public:
     bool fill(SDL_Surface* target, const SDL_Rect* rect, Uint32 color);
     void rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed);
     void panel(SDL_Rect rect, ui::Panel style, Uint8 edges = ui::AllEdges);
-    FloorCursor& mapCursor(SDL_Point center, SDL_Point viewport = {});
+    void mapCursor(SDL_Point center, SDL_Point viewport = {});
     void picture(const HdSample& art, SDL_Rect rect, Uint32 color = 0xffffff);
     void titleCover(const std::shared_ptr<SDL_Surface>& image, SDL_Rect rect, uint64_t timeMs);
     void sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport = {});
@@ -30,7 +31,8 @@ public:
     // A nonzero revision identifies immutable lit pixels, even when the
     // same surface is reused after a page swap. Zero always refreshes.
     void mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination,
-               uint64_t revision = 0, SDL_Color sky = {}, uint64_t patchRevision = 0,const RainLayer* rain=nullptr);
+               uint64_t revision = 0, SDL_Color sky = {}, uint64_t patchRevision = 0,const RainLayer* rain=nullptr,
+               const NightLights* lights=nullptr,SDL_Rect lightView={},const CaveLayer* cave=nullptr);
     // Optional battle contact shadow/reflection overlay rendered over the
     // resident map page before dynamic fighter sprites.
     void setBattleContacts(Environment* light, const EnvironmentOptions& settings, int scale);

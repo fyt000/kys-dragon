@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.getenv("KYS_BIN", ROOT / "build/Release")).resolve()
@@ -89,6 +90,66 @@ class ReplayTests(unittest.TestCase):
         self.assertTrue(all(not v["result"]["isError"] for v in out))
         self.assertLess(len(out[0]["result"]["content"][0]["text"]), 20000)
         self.verify(len(rpc))
+
+    def test_seed_override_and_recorded_loads(self):
+        save = {"tool": "checkpoint", "arguments": {"action": "save", "slot": 1}}
+        load = {"tool": "checkpoint", "arguments": {"action": "load", "slot": 1}}
+        commands = [*self.actions[:3], save, load, load]
+        out, _ = self.invoke("--seed", 0, "--record", self.record, commands=commands)
+        self.verify(len(commands))
+        self.assertEqual([x["state"]["rng_state"] for x in out[-2:]], [0, 0])
+        expected, _ = self.invoke(commands=[{"tool": "new_game", "arguments": {"seed": 0}}])
+        self.assertEqual(out[0], expected[0])
+        rpc = [{"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                "params": {"name": step["tool"], "arguments": step["arguments"]}}
+               for i, step in enumerate(commands)]
+        replies, _ = self.invoke("--seed", 0, commands=rpc, mcp=True)
+        self.assertEqual([json.loads(v["result"]["content"][0]["text"]) for v in replies], out)
+        maximum, _ = self.invoke("--seed", 2**32 - 1, commands=[load])
+        self.assertEqual(maximum[0]["state"]["rng_state"], 2**32 - 1)
+        for bad in ("", "-1", "1x", "4294967296"):
+            self.invoke("--seed", bad, expected=1)
+        self.invoke("--seed", 1, "--seed", 2, expected=1)
+        self.invoke("--seed", 1, "--verify", self.record, expected=1)
+
+    def test_playthrough_artwork(self):
+        from tools.playthrough import desktop_args, write_launcher
+        game = self.root / "custom game"
+        effects = self.root / "external effects"
+        effects.mkdir()
+        (effects / "pack.json").write_text("{}")
+        with patch.dict(os.environ, KYS_VFX=str(effects)):
+            args = desktop_args(game, BIN)
+            self.assertNotIn("--hd", args)
+            self.assertEqual(args[-2:], ["--vfx", effects.resolve()])
+            write_launcher(self.root, game, BIN)
+            launcher = (self.root / "play.cmd").read_text(encoding="utf-8")
+            self.assertIn(f'--vfx "{effects.resolve()}"', launcher)
+            self.assertIn('--save-dir "%~dp0save"', launcher)
+            (game / "vfx").mkdir(parents=True)
+            (game / "vfx/pack.json").write_text("{}")
+            self.assertNotIn("--vfx", desktop_args(game, BIN))
+
+    def test_release_playthrough(self):
+        from tools.playthrough import generate
+        first, second = self.root / "first", self.root / "second"
+        run = generate(GAME, BIN, first)
+        self.assertEqual(run.state["where"], 3)
+        generate(GAME, BIN, second)
+        self.assertEqual((first / "commands.jsonl").read_bytes(), (second / "commands.jsonl").read_bytes())
+        names = {f"{prefix}{i}.grp" for prefix in "rsd" for i in range(1, 11)}
+        ui = BIN / ("kys_ui_tests" + EXE)
+        for group in ("save", "books/save", "ending/save"):
+            for directory in (first, second):
+                self.assertEqual({p.name for p in (directory / group).iterdir()}, names)
+            for name in names:
+                self.assertTrue((first / group / name).read_bytes() == (second / group / name).read_bytes(), name)
+            if ui.is_file():
+                subprocess.run([ui, "--playthrough", GAME, first / group], check=True, timeout=30)
+        shutil.copytree(first / "ending/save", self.root / "slots")
+        out, _ = self.invoke("--seed", 9173, "--run", first / "ending/finish.jsonl")
+        self.assertEqual(out[-1]["state"]["where"], 3)
+        self.assertTrue(any("谢谢大家" in m["text"] for m in out[-1]["messages"]))
 
     def test_main_map_walk_and_sail(self):
         out, _ = self.invoke("--record", self.record, "--run", ROOT / "examples/world.jsonl")
@@ -305,6 +366,7 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(len(frames), 3)
         self.assertNotIn("environment", frames[-1])
         for i,args in enumerate((["--classic", "--biomes", BIOMES], ["--no-biomes", "--light", "night"],
+                                 ["--no-biomes", "--light", "cycle"], ["--classic", "--light", "cycle"],
                                  ["--weather", "sun"], ["--no-biomes", "--ambient-frames", "3"],
                                  ["--biomes", BIOMES, "--at-ms", "-1"])):
             self.invoke("--capture",self.root/f"bad-{i}",*args,commands=self.actions[:3],expected=1)
@@ -433,7 +495,7 @@ class ReplayTests(unittest.TestCase):
                          and (GAME/"biomes/biome.json").is_file(), "Install Dragon terrain and biomes")
     def test_installed_kit_covers_all_maps_and_defaults_to_the_replay_clock(self):
         opts = ["--steps","3,6,11","--size","640x360"]
-        for tag,flags in (("auto",[]),("explicit",["--biomes",GAME/"biomes","--battle-biomes","--at-ms","0"]),
+        for tag,flags in (("auto",[]),("explicit",["--biomes",GAME/"biomes","--battle-biomes","--light","cycle","--at-ms","0"]),
                           ("plain",["--no-biomes"]),("classic",["--classic"])):
             folder = self.root/tag
             self.invoke("--capture",folder,*opts,*flags,commands=self.actions)
@@ -445,7 +507,7 @@ class ReplayTests(unittest.TestCase):
                     self.assertNotIn("environment",r)
                 else:
                     self.assertEqual(r["environment"]["timeMs"],0)
-                    self.assertEqual(r["environment"]["light"],"golden")
+                    self.assertEqual(r["environment"]["light"],"cycle")
                 if tag=="explicit" or tag=="plain":
                     same = (folder/r["file"]).read_bytes()==(self.root/"auto"/r["file"]).read_bytes()
                     self.assertEqual(same,tag=="explicit",r["file"])
@@ -517,6 +579,8 @@ class ReplayTests(unittest.TestCase):
                                  ["--no-fighters","--fighters","a"],["--no-vfx","--vfx","a"],
                                  ["--battle-biomes","--no-battle-biomes"],["--biomes","--light","cycle"],
                                  ["--benchmark-route","--motion"],["--benchmark-route","--battle-views"],
+                                 ["--vfx-extras","--no-vfx-extras"],["--no-vfx-extras","--vfx-extras"],
+                                 ["--classic","--no-vfx-extras"],["--no-vfx","--vfx-extras"],
                                  ["--classic","--vfx-extras"],["--classic","--no-fighters"])):
             self.invoke("--capture",self.root/str(i),*args,commands=self.actions[:1],expected=1)
 
@@ -528,11 +592,11 @@ class ReplayTests(unittest.TestCase):
         common = ["--steps","11","--size","640x360","--motion","--hd",GAME/"hd","--biomes",BIOMES,
                   "--battle-biomes","--weather","clear","--at-ms","1250"]
         baseline,_ = self.invoke("--record",self.record,commands=self.actions)
-        keys = ["stock","fighters","eft","extras","repeat"]
+        keys = ["stock","fighters","eft","default","explicit"]
         layers = [["--no-fighters","--no-vfx"],
                   ["--fighters",FIGHTERS,"--no-vfx"],
+                  ["--fighters",FIGHTERS,"--vfx",VFX,"--no-vfx-extras"],
                   ["--fighters",FIGHTERS,"--vfx",VFX],
-                  ["--fighters",FIGHTERS,"--vfx",VFX,"--vfx-extras"],
                   ["--fighters",FIGHTERS,"--vfx",VFX,"--vfx-extras"]]
         logs = []
         for tag,layer in zip(keys,layers):
@@ -546,11 +610,11 @@ class ReplayTests(unittest.TestCase):
         for r in frames:
             self.assertEqual(r["rng"],baseline[10]["state"]["rng_state"])
             self.assertEqual(r["environment"]["timeMs"],1250)
-            stock,actors,eft,extras,repeat = [(self.root/k/r["file"]).read_bytes() for k in keys]
+            stock,actors,eft,default,explicit = [(self.root/k/r["file"]).read_bytes() for k in keys]
             self.assertNotEqual(stock,actors)
-            self.assertEqual(extras,repeat)
+            self.assertEqual(default,explicit)
             self.assertEqual(actors!=eft,"-eft" in r["file"])
-            self.assertEqual(eft!=extras,"-eft" in r["file"])
+            self.assertEqual(eft!=default,"-eft" in r["file"])
 
     @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
                          and (BIOMES/"biome.json").is_file(), "Local battle maps and biome kit required")

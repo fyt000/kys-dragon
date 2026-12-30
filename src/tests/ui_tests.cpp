@@ -1,6 +1,8 @@
 #include "kys_ui.h"
 #include "kys_ui_actions.h"
 #include "kys_backend.h"
+#include "kys_random.h"
+#include "kys_save_slots.h"
 #include "kys_gui_context.h"
 #include "kys_gui_utils.h"
 #include "dragon_fixture.h"
@@ -506,11 +508,12 @@ UiTask<void> environmentKeys(InputFixture& fixture)
             for (auto k : {SDLK_F6,SDLK_F7,SDLK_F8,SDLK_F9,SDLK_F10}) press(k);
         });
     }
-    check(env.enabled && env.weather==Weather::Auto,"worker input must wait for the UI executor");
+    check(env.enabled && env.weather==Weather::Auto && env.light==Sunlight::Cycle,
+          "The default day/night cycle must remain active until the UI processes the shortcut");
     enqueue(input.tasks(),SDL_EVENT_KEY_UP,SDLK_RETURN);
     check(co_await input.nextEvent(100ms),"expected a confirmation key");
     check(input.releasedKey()==SDLK_RETURN,"environment shortcuts leaked to gameplay");
-    check(!env.enabled && env.weather==Weather::Clear && env.light==Sunlight::Day &&
+    check(!env.enabled && env.weather==Weather::Clear && env.light==Sunlight::Golden &&
           !env.reflections && !env.details,"each render setting changes once per press");
     check(fixture.display.environmentNotice.starts_with("F10") &&
           fixture.display.environmentNotice.contains("F6") && fixture.display.environmentNoticeUntil>SDL_GetTicks(),
@@ -527,7 +530,8 @@ UiTask<void> environmentKeys(InputFixture& fixture)
     check(input.releasedKey()==SDLK_F6,"ordinary function key swallowed without a kit");
 }
 
-UiTask<void> menuResult(UiTask<int> task, int& result)
+template<class T>
+UiTask<void> menuResult(UiTask<T> task, T& result)
 {
     result = co_await std::move(task);
 }
@@ -642,6 +646,73 @@ void walkingControls()
     camera.step(1, 0, 0, 10, false, true);
     check(camera.advance(110) && camera.shift().x == -5, "steering turns blend from the last rendered offset");
     check(camera.advance(150) && camera.shift().x == 0 && camera.shift().y == 0, "stopping settles on the tile");
+}
+
+// Optional integration mode for the isolated saves produced by tools.playthrough.
+void playthroughMenu(const char* gamePath, const char* slots)
+{
+    GameplayInputs inputs(9173);
+    InputFixture fixture{Game(gamePath, {}, &inputs, slots)};
+    auto& ui = fixture.input.tasks();
+    check(std::filesystem::equivalent(gameSlotDirectory(fixture.game.view()), slots), "use isolated desktop slots");
+    fixture.callbacks.resetPresentation = [] {};
+    fixture.callbacks.playGuiGameEvents = [&]() -> UiTask<void> {
+        fixture.game.advanceAutomatic({0});
+        co_return;
+    };
+    fixture.callbacks.playScreenFade = [](bool) -> UiTask<void> { co_return; };
+    for (int index = 0; index < 10; ++index)
+    {
+        PackedPosition pos{};
+        std::ifstream record(packedSlotPaths(slots, index + 1)[0], std::ios::binary);
+        check(bool(record.read(reinterpret_cast<char*>(&pos), sizeof(pos))), "read expected position");
+        int selected = -1;
+        ui.start(menuResult(fixture.menus.menuLoadAtBeginning(), selected));
+        check(ui.iterate(), "load menu opens");
+        for (int row = 0; row < index; ++row) enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
+        enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+        check(!ui.iterate() && selected == index, "load selected manual slot");
+        const auto& state = fixture.game.state();
+        const int scene = state.control.location == 0 ? -1 : state.exploration.currentScene;
+        const auto& e = state.exploration;
+        check(scene == pos.savedSceneIndex - 1 && state.random == 9173, "playthrough scene and RNG after menu load");
+        check(e.worldX == pos.worldX && e.worldY == pos.worldY && e.worldFacing == pos.worldFacing,
+              "world position after menu load");
+        if (scene >= 0)
+            check(e.sceneX == pos.sceneX && e.sceneY == pos.sceneY && e.sceneFacing == pos.shipFace,
+                  "scene position and facing after menu load");
+        check(inputs.scriptClock() == 0 && inputs.scriptClock() == 1, "fixed clock restarts on each load");
+    }
+    // The final set ends in front of the formation leader. Exercise the short
+    // desktop route separately from the six-member tactical CLI replay.
+    auto& game = fixture.game;
+    if (game.state().exploration.currentScene != 104) return;
+    dragon_test::complete(game, game.interact().outcome);
+    const auto prompt = std::get<ScriptChoiceDecision>(game.pendingDecision());
+    dragon_test::complete(game, game.beginAction(AnswerScriptChoice{prompt.id, 1}));
+    const auto roster = std::get<BattleRosterDecision>(game.pendingDecision());
+    int mask = 0;
+    ui.start(menuResult(fixture.menus.selectTeamMembers(), mask));
+    check(ui.iterate(), "final roster menu opens");
+    // All, then deselect Yang Guo, then start.
+    for (size_t row = 0; row <= roster.entries.size() + 1; ++row)
+    {
+        if (row) enqueue(ui, SDL_EVENT_KEY_UP, SDLK_DOWN);
+        if (!row || row > roster.entries.size() || roster.entries[row - 1].slot == 3)
+            enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    }
+    check(!ui.iterate() && mask == 55, "final battle roster");
+    dragon_test::complete(game, game.beginAction(AnswerBattleRoster{roster.id, mask}));
+    const auto turn = std::get<BattleCommandDecision>(game.pendingDecision());
+    BattleCommand command;
+    ui.start(menuResult(fixture.menus.selectGuiBattleCommand(turn.actor), command));
+    check(ui.iterate(), "final battle menu opens");
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_UP);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    check(!ui.iterate() && command.action == BattleAction::Auto, "confirm default auto modes");
+    dragon_test::complete(game, game.beginAction(SubmitBattleAction{turn.id, command}));
+    check(game.state().control.location == 3, "desktop auto battle reaches the ending");
 }
 
 void sceneHandoff(const char* localGame)
@@ -784,6 +855,11 @@ void sceneHandoff(const char* localGame)
     ui.start(menuResult(exploration.walkInScene(), result));
     const bool started = ui.iterate();
     const auto layers = fixture.display.layers.size();
+    check(!fixture.display.hasOverlay(), "the scene cursor must not throttle live map lighting");
+    {
+        GuiLayer menu(fixture.display, [] {});
+        check(fixture.display.hasOverlay(), "a menu over the cursor must still slow map animation");
+    }
     enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_RIGHT);
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RIGHT);
     bool running = started;
@@ -1180,6 +1256,13 @@ int main(int argc, char** argv)
     try
     {
         check(SDL_Init(SDL_INIT_EVENTS), "initialize SDL events");
+        if (argc == 4 && std::string_view(argv[1]) == "--playthrough")
+        {
+            playthroughMenu(argv[2], argv[3]);
+            SDL_Quit();
+            std::cout << "Loaded all ten playthrough saves through the desktop menu\n";
+            return 0;
+        }
         actionTranslation();
         callbackLifecycle();
         inputWaits();

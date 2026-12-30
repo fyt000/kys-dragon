@@ -16,7 +16,7 @@ struct GameView;
 class Replay final : public GameplayInputs
 {
 public:
-    Replay(const std::filesystem::path& record, const std::filesystem::path& verify);
+    Replay(const std::filesystem::path& record, const std::filesystem::path& verify, std::optional<uint32_t> seed);
     ~Replay() override;
     uint32_t seed() override;
     int16_t scriptClock() override;

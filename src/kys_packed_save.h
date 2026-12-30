@@ -13,7 +13,9 @@ struct GameView;
 struct PackedPosition
 {
     int16_t inShip, savedSceneIndex, worldY, worldX, sceneY, sceneX, worldFacing;
+    // The last word stores scene facing inside a scene, ship facing on the world map.
     int16_t shipX, shipY, shipX1, shipY1, shipFace;
+    static constexpr int16_t direction(int value) { return value >= 0 && value <= 3 ? int16_t(value) : 0; }
 };
 static_assert(sizeof(PackedPosition) == 24);
 struct PackedCampaign

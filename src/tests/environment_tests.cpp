@@ -91,6 +91,7 @@ struct Kit
         const std::string records=R"([{"id":1,"kind":4,"source":1,"pond":true},
             {"id":2,"kind":12,"source":2},{"id":3,"kind":7,"source":3},
             {"id":4,"kind":1,"source":4},{"id":5,"kind":11,"source":5,"aquatic":true},
+            {"id":22,"kind":2,"source":22},{"id":23,"kind":4,"source":23},
             {"id":6,"kind":9,"source":6},{"id":7,"kind":3,"source":7}])";
         const std::string world=records.substr(0,records.size()-1)+R"(,
             {"id":8,"kind":11,"source":8,"relief":[0,0,60,40]},
@@ -1393,7 +1394,9 @@ void overcastContacts(Kit& kit)
         env.beginView(0,0);
         auto actor=body.draw;
         env.fighter(actor,feet);
-        if (weather==Weather::Clear) require(!actor.mixAlpha,"Clear fighter should retain native colors");
+        if (weather==Weather::Clear)
+            require(actor.mixAlpha>0 && actor.mixAlpha<=10 && (actor.mixColor&255)<(actor.mixColor>>16&255),
+                    "Golden sunlight should only slightly warm the fighter");
         else require(actor.mixAlpha>0 && actor.mixAlpha<=12 && (actor.mixColor&255)>(actor.mixColor>>16&255),
                      "Overcast fighters need a subtle cool tint");
         auto out=image(160,90,0xffffffff);
@@ -1409,6 +1412,30 @@ void overcastContacts(Kit& kit)
             pixel(rain.get(),90,28)<pixel(mist.get(),90,28),"Diffuse footprint must strengthen as sun fades");
     const auto cast=pixel(mist.get(),42,54)&255;
     require(cast<220 && cast>(pixel(clear.get(),42,54)&255),"Mist lost the softened directional shadow");
+
+    options.weather=Weather::Clear;
+    options.light=Sunlight::Day;
+    env.setOptions(options);
+    env.beginScene(100,45,0,0);
+    Picture room(3,60,0,40,45);
+    env.place(lawn.draw);
+    env.place(room.draw);
+    env.beginView(10,0);
+    auto actor=body.draw;
+    env.fighter(actor,feet);
+    require(!actor.mixAlpha,"Clear daylight must retain native colors outdoors");
+    const std::array<std::array<float,2>,2> shifted{{{2,0},{10,0}}};
+    env.fighter(actor,shifted);
+    require(actor.mixAlpha>0,"Room lookup must include the view offset and both feet");
+    actor=body.draw;
+    actor.x=-30;
+    env.fighter(actor,feet);
+    require(!actor.mixAlpha,"Off-map feet must not sample a neighboring row");
+    options.light=Sunlight::Night;
+    env.setOptions(options);
+    actor=body.draw;
+    env.fighter(actor,shifted);
+    require(actor.mixAlpha==23 && actor.mixColor==0xff122559,"Room tint replaced night lighting");
 }
 
 void wallProjection(Kit& kit)
@@ -1517,6 +1544,45 @@ void wallLighting(Kit& kit)
     compare(rack,0);
 }
 
+void courtyardMaterials()
+{
+    Kit kit;
+    auto options=kit.options;
+    options.fixedTime=0;
+    options.weather=Weather::Clear;
+    options.reflections=false;
+    Picture sand(22,0,0,80,45), bank(4,0,0,20,45), water(23,20,0,60,45), pool(1,20,0,60,45);
+    auto render=[&](Picture& tile,bool world=false) {
+        Environment env;
+        env.open(options);
+        if (world) env.beginWorld(80,45,13,14,2501);
+        else env.beginScene(80,45,0,0);
+        if (&tile!=&sand) env.place(bank.draw);
+        env.place(tile.draw);
+        if (world) env.finishMap();
+        else env.beginView(0,0);
+        return paint(env);
+    };
+    const int center=45*160+80;
+    auto green=[&](bool world) { return int(render(sand,world)[center]>>8&255); };
+    const int yard=green(false), desert=green(true);
+    kit.save("ridges",image(512,512,0xff75ed93));
+    const int soft=green(false)-yard, full=green(true)-desert;
+    require(soft>0 && full>3*soft,"Courtyard grain should be much softer than desert ridges");
+
+    // At t=0 change only the low frequency cloud at (54,40), leaving
+    // patch, ripples and foam unchanged. The wash should retreat here.
+    kit.save("glints",image(512,512,0xff000000));
+    const int edge=40*160+54;
+    auto red=[&](Picture& tile) { return int(render(tile)[edge]>>16&255); };
+    const int coast=red(water), stone=red(pool);
+    auto cloud=image(512,512,0xff758193);
+    pixel(cloud.get(),27,40)=0xffffffff;
+    kit.save("cloud",cloud);
+    require(red(water)<coast-12,"Cloud displacement should bend the foam front");
+    require(std::abs(red(pool)-stone)<6,"Stone pond received open-water displacement");
+}
+
 void interiors(Kit& kit)
 {
     Environment env;
@@ -1569,6 +1635,43 @@ void interiors(Kit& kit)
         return paint(env);
     };
     const auto hot=render();
+    Picture person(2,20,30,16,20), lamp(11,22,28,1,1);
+    person.draw.hd.x=8;
+    person.draw.hd.y=20;
+    auto tint=[&](Picture& floor,bool lit=false) {
+        env.layout(tiles,sprites,true);
+        env.beginScene(80,45,0,0);
+        env.place(floor.draw,2,1,0);
+        if (lit) env.place(lamp.draw);
+        env.beginView(0,0);
+        auto actor=person.draw;
+        env.fighter(actor,{});
+        require(actor.mixAlpha>0 && actor.mixAlpha<=36,"Local tint must preserve fighter readability");
+        return actor;
+    };
+    const auto lava=tint(rug), cool=tint(slate), warm=tint(amber), hall=tint(room);
+    require((lava.mixColor>>16&255)>220 && (lava.mixColor&255)<80,"Missing hot rock bounce");
+    require((cool.mixColor&255)>(cool.mixColor>>16&255) &&
+            (warm.mixColor&255)<(warm.mixColor>>16&255),"Cave minerals lost their color temperature");
+    require(tint(slate,true).mixAlpha<cool.mixAlpha && tint(room,true).mixAlpha<hall.mixAlpha,
+            "A sconce must lift room and cave dimness");
+    auto npc=[&](Picture& floor,bool visible) {
+        env.layout(tiles,sprites,false);
+        env.beginScene(80,45,0,0);
+        env.place(floor.draw);
+        if (visible) env.place(person.draw);
+        env.beginView(0,0);
+        return paint(env);
+    };
+    Picture grass(4,0,0,80,45);
+    const auto sunny=npc(grass,true);
+    for (auto* floor : {&room,&slate})
+    {
+        const auto occupied=npc(*floor,true), empty=npc(*floor,false);
+        require(occupied[35*160+40]<sunny[35*160+40],"Sheltered NPC still receives outdoor sunlight");
+        require(occupied[61*160+40]<empty[61*160+40],"Missing ground contact below NPC");
+    }
+    render();
     const int center=160*45+40, rim=160*45+85;
     require(hot==paint(env),"Static clock and occlusion must be deterministic");
     require(hot==render(0,true),"A matching WMP record must reuse the SMP treatment");
@@ -1680,6 +1783,7 @@ int main()
         stanceContacts(kit);
         wallProjection(kit);
         wallLighting(kit);
+        courtyardMaterials();
         interiors(kit);
         return 0;
     }

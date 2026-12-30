@@ -10,6 +10,7 @@
 #include "kys_resource_handle.h"
 #include <SDL3_ttf/SDL_ttf.h>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,14 @@ struct SdlSubsystems
 {
     bool video = false, fonts = false;
     ~SdlSubsystems();
+};
+
+struct FpsCounter
+{
+    std::optional<uint64_t> sampleStart;
+    unsigned frames = 0;
+    std::string label = "-- FPS";
+    void draw(SDL_Renderer* renderer, uint64_t now);
 };
 
 // Private renderer storage owns its caches and native resources.
@@ -58,6 +67,7 @@ public:
     FontHandle chineseFont, englishFont, fullChineseFont;
     bool fullChineseFontAttempted = false;
     uint64_t nextTitleFrame = 0;
+    FpsCounter fps;
     int displayedBattleMap = -1;
     int activeScene = -1;
     decltype(SceneImage::tiles) sceneTiles{};

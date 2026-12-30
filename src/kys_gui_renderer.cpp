@@ -118,6 +118,38 @@ void GuiRenderer::endMapTransition()
     gui->travelStart.reset();
 }
 
+void FpsCounter::draw(SDL_Renderer* renderer, uint64_t now)
+{
+    if (!sampleStart) sampleStart = now;
+    const auto elapsed = now - *sampleStart;
+    if (elapsed >= 500)
+    {
+        label = std::format("{} FPS", std::lround(frames * 1000.0 / elapsed));
+        sampleStart = now;
+        frames = 0;
+    }
+
+    int height = 0;
+    SDL_GetRenderOutputSize(renderer, nullptr, &height);
+    const float scale = std::max(1.f, std::round(height / 450.f));
+    const SDL_FRect box{4, 4, 8.f + SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * float(label.size()), 14};
+    float sx, sy;
+    SDL_Color color;
+    SDL_BlendMode blend;
+    SDL_GetRenderScale(renderer, &sx, &sy);
+    SDL_GetRenderDrawColor(renderer, &color.r, &color.g, &color.b, &color.a);
+    SDL_GetRenderDrawBlendMode(renderer, &blend);
+    SDL_SetRenderScale(renderer, scale, scale);
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(renderer, 24, 20, 25, 180);
+    SDL_RenderFillRect(renderer, &box);
+    SDL_SetRenderDrawColor(renderer, 255, 241, 217, 255);
+    SDL_RenderDebugText(renderer, box.x + 4, box.y + 3, label.c_str());
+    SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, color.a);
+    SDL_SetRenderDrawBlendMode(renderer, blend);
+    SDL_SetRenderScale(renderer, sx, sy);
+}
+
 void GuiRenderer::presentFrame()
 {
     if (display.painting || !gui->renderer || !gui->surfaces().screen)
@@ -174,7 +206,9 @@ void GuiRenderer::presentFrame()
         gui->presenter.blendHeldFrame(gui->renderer,Uint8(std::lround(255*(1-reveal))));
         if (t>=1.) endMapTransition();
     }
-    SDL_RenderPresent(gui->renderer);
+    // Keep the live overlay out of cached transitions and offline captures.
+    gui->fps.draw(gui->renderer, SDL_GetTicks());
+    if (SDL_RenderPresent(gui->renderer)) ++gui->fps.frames;
     gui->hd.trim();
 #ifdef __EMSCRIPTEN__
     EM_ASM({ Module.gamePresented($0); }, emscripten_get_now() - frameStart);

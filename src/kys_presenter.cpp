@@ -56,6 +56,7 @@ struct Presenter::Impl
         uint64_t revision;
         SDL_Color sky;
         uint64_t patchRevision{};
+        RainLayer rain;
     };
     struct Command
     {
@@ -65,6 +66,9 @@ struct Presenter::Impl
     };
     std::vector<Command> commands;
     TextureHandle cursorMask;
+    TextureHandle rainTexture;
+    std::vector<SDL_Vertex> rainVertices;
+    std::vector<int> rainIndices;
     TileBatch tiles;
     std::unique_ptr<TitleDragon> dragon;
     struct SizedFont { FontHandle font; uint64_t used{}; };
@@ -1309,6 +1313,25 @@ struct Presenter::Impl
         return ok;
     }
 
+    bool drawPage(SDL_Renderer* renderer)
+    {
+        return SDL_RenderTexture(renderer,pageTexture,&pageView,nullptr) &&
+            (rainIndices.empty() || SDL_RenderGeometry(renderer,rainTexture,rainVertices.data(),
+                int(rainVertices.size()),rainIndices.data(),int(rainIndices.size()))) &&
+            horizon(renderer,pageSky);
+    }
+
+    bool ensureComposed(SDL_Renderer* renderer,int width,int height)
+    {
+        if (composed && composed->w==width && composed->h==height) return true;
+        composed=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_TARGET,width,height);
+        if (!composed) return false;
+        SDL_SetTextureBlendMode(composed,SDL_BLENDMODE_NONE);
+        SDL_SetTextureScaleMode(composed,SDL_SCALEMODE_LINEAR);
+        framePanels.clear();
+        return true;
+    }
+
     // Filter a single contiguous image at artwork density. This avoids
     // independently rounded patch edges on fractional-sized displays.
     bool presentPage(SDL_Renderer* renderer, const MapPage& map, int width, int height)
@@ -1353,20 +1376,19 @@ struct Presenter::Impl
             pageSky.g=Uint8(pageSky.g*light/255);
             pageSky.b=Uint8(pageSky.b*light/255);
         }
+        rainIndices.clear();
+        if (map.rain.terrain)
+        {
+            if (!rainTexture) rainTexture=RainLayer::createTexture(renderer);
+            if (!rainTexture) return false;
+            map.rain.geometry(width,height,light,rainVertices,rainIndices);
+        }
         if (end>1 || hasContacts)
         {
-            if (!composed || composed->w!=width || composed->h!=height)
-            {
-                composed=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_TARGET,width,height);
-                if (!composed) return false;
-                SDL_SetTextureBlendMode(composed,SDL_BLENDMODE_NONE);
-                SDL_SetTextureScaleMode(composed,SDL_SCALEMODE_LINEAR);
-                framePanels.clear();
-            }
+            if (!ensureComposed(renderer,width,height)) return false;
             auto* previous=SDL_GetRenderTarget(renderer);
             if (!SDL_SetRenderTarget(renderer,composed)) return false;
-            const bool drawn=SDL_RenderTexture(renderer,pageTexture,&pageView,nullptr) &&
-                             horizon(renderer,pageSky) &&
+            const bool drawn=drawPage(renderer) &&
                              drawBattleContacts(renderer,map,frame,float(width)/frame.w,float(height)/frame.h) &&
                              overlays(renderer,end,frame,width,height);
             if (!SDL_SetRenderTarget(renderer,previous) || !drawn ||
@@ -1375,7 +1397,7 @@ struct Presenter::Impl
         }
         else
         {
-            if (!SDL_RenderTexture(renderer,pageTexture,&pageView,nullptr) || !horizon(renderer,pageSky)) return false;
+            if (!drawPage(renderer)) return false;
             last=&pageTexture;
         }
         if (!cursor) return true;
@@ -1406,14 +1428,7 @@ struct Presenter::Impl
         SDL_SetTextureBlendMode(baseTex,SDL_BLENDMODE_NONE);
         SDL_SetTextureColorMod(baseTex,base.modulation.r,base.modulation.g,base.modulation.b);
         SDL_SetTextureAlphaMod(baseTex,base.modulation.a);
-        if (!composed || composed->w!=width || composed->h!=height)
-        {
-            composed=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_TARGET,width,height);
-            if (!composed) return false;
-            SDL_SetTextureBlendMode(composed,SDL_BLENDMODE_NONE);
-            SDL_SetTextureScaleMode(composed,SDL_SCALEMODE_LINEAR);
-            framePanels.clear();
-        }
+        if (!ensureComposed(renderer,width,height)) return false;
         auto* previous=SDL_GetRenderTarget(renderer);
         if (!SDL_SetRenderTarget(renderer,composed)) return false;
         bool drawn;
@@ -1493,6 +1508,7 @@ struct Presenter::Impl
                     const auto patch=scaled(map->destination,float(target->w)/map->view.w,float(target->h)/map->view.h);
                     SDL_BlitSurfaceScaled(map->patch,&map->source,target,&patch,SDL_SCALEMODE_LINEAR);
                 }
+                if (map->rain.terrain) map->rain.paint(target);
                 if (map->sky.a) Environment::paintHorizon(target,map->sky);
                 if (battleContacts.light && battleContacts.light->hasFighters())
                 {
@@ -1658,10 +1674,11 @@ void Presenter::environment(Environment& effect, SDL_Point viewport)
     if (effect.active()) impl_->commands.push_back({ {}, impl_->bounds(), &effect, viewport });
 }
 void Presenter::mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination,
-                      uint64_t revision, SDL_Color sky, uint64_t patchRevision)
+                      uint64_t revision, SDL_Color sky, uint64_t patchRevision,const RainLayer* rain)
 {
     const SDL_Rect screen{0,0,impl_->screen->get()->w,impl_->screen->get()->h};
-    impl_->commands.push_back({screen,impl_->bounds(),Impl::MapPage{page,view,patch,source,destination,revision,sky,patchRevision}});
+    impl_->commands.push_back({screen,impl_->bounds(),Impl::MapPage{page,view,patch,source,destination,revision,sky,
+        patchRevision,rain ? *rain : RainLayer{}}});
 }
 void Presenter::setBattleContacts(Environment* light, const EnvironmentOptions& settings, int scale)
 {
@@ -1702,6 +1719,7 @@ void Presenter::clear(SDL_Surface* target)
 void Presenter::shutdown()
 {
     impl_->cursorMask.reset();
+    impl_->rainTexture.reset();
     impl_->last=nullptr;
     impl_->heldSlot=nullptr;
     impl_->held.reset();
@@ -1741,6 +1759,19 @@ bool Presenter::holdFrame()
     // Move ownership of the last submitted texture. This works for both
     // kinds of map, including a room-to-room jump, without GPU readback.
     if (!impl_->last || !*impl_->last || impl_->held) return false;
+    // Only a dissolve needs a frozen copy of the rain. During normal travel
+    // draw the batch straight over the resident page without a target switch.
+    if (impl_->last==&impl_->pageTexture && !impl_->rainIndices.empty())
+    {
+        auto* renderer=SDL_GetRendererFromTexture(impl_->pageTexture);
+        int w,h;
+        if (!renderer || !SDL_GetRenderOutputSize(renderer,&w,&h) || !impl_->ensureComposed(renderer,w,h)) return false;
+        auto* previous=SDL_GetRenderTarget(renderer);
+        if (!SDL_SetRenderTarget(renderer,impl_->composed)) return false;
+        const bool drawn=impl_->drawPage(renderer);
+        if (!SDL_SetRenderTarget(renderer,previous) || !drawn) return false;
+        impl_->last=&impl_->composed;
+    }
     impl_->heldSlot=impl_->last;
     impl_->heldView=impl_->pageView;
     impl_->heldSky=impl_->pageSky;
@@ -1755,9 +1786,8 @@ bool Presenter::holdFrame()
 }
 bool Presenter::repeatFrame(SDL_Renderer* renderer)
 {
-    const auto* view=impl_->last==&impl_->pageTexture ? &impl_->pageView : nullptr;
-    return impl_->last && *impl_->last && SDL_RenderTexture(renderer,*impl_->last,view,nullptr) &&
-           (!view || Impl::horizon(renderer,impl_->pageSky));
+    if (impl_->last==&impl_->pageTexture) return impl_->drawPage(renderer);
+    return impl_->last && *impl_->last && SDL_RenderTexture(renderer,*impl_->last,nullptr,nullptr);
 }
 void Presenter::blendHeldFrame(SDL_Renderer* renderer, Uint8 opacity)
 {

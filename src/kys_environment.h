@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace kysppc
 {
@@ -64,6 +65,29 @@ struct LightningPath
     int stop[5]{}; // First hidden row of the trunk and up to four forks.
 };
 
+// Keep just the exposure of the published terrain while the worker reuses
+// its material grid. The traveller has a separate, much smaller override.
+struct RainMask
+{
+    SDL_Rect bounds{};
+    std::vector<uint8_t> exposure;
+};
+
+struct RainLayer
+{
+    const RainMask* terrain{};
+    const RainMask* actor{};
+    SDL_Rect view{};
+    bool world{};
+    Forecast weather{Weather::Clear};
+    uint64_t tick{};
+    void paint(SDL_Surface* target) const;
+    void geometry(int width,int height,int light,std::vector<SDL_Vertex>& vertices,std::vector<int>& indices) const;
+    static SDL_Texture* createTexture(SDL_Renderer* renderer);
+private:
+    uint8_t exposure(int x,int y) const;
+};
+
 // Pure presentation state. Fields follow the original ordered placements in
 // the padded scene cache or in the current world viewport. They never own
 // gameplay collision, sprite order, or the campaign's random number generator.
@@ -101,10 +125,10 @@ public:
     void resolveForecast(EnvironmentOptions& settings,SDL_Rect viewport,WorldWeather* travel=nullptr);
     Weather shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas,
                      const EnvironmentOptions& settings, SDL_Surface* source=nullptr, const SDL_Rect* strip=nullptr,
-                     LightningPath* lightning=nullptr);
+                     LightningPath* lightning=nullptr,RainMask* rain=nullptr);
     SDL_Rect shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
                         const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor,
-                        LightningPath lightning={});
+                        LightningPath lightning={},RainMask* rain=nullptr);
     bool hasReflections(SDL_Rect area) const;
     void paletteChanged();
     SDL_Surface* worldBackdrop(int width, int height) const;

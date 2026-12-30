@@ -2490,7 +2490,7 @@ struct Environment::Impl
     void contacts(SDL_Surface* target,float sx,float sy,const Daylight& light,const SDL_Rect& clip,
                   SDL_Point offset={});
     void render(SDL_Surface* target,float sx,float sy,Forecast weather,SDL_Surface* source=nullptr,
-                const SDL_Rect* strip=nullptr,LightningPath* lightning=nullptr);
+                const SDL_Rect* strip=nullptr,LightningPath* lightning=nullptr,RainMask* mask=nullptr);
     void strike(SDL_Surface* target,float sx,float sy,SDL_Rect clip,const Daylight& light,LightningPath& path);
     void particles(SDL_Surface* target, float sx, float sy, Weather weather, const Daylight& light,
                    int weight,bool ambient);
@@ -2690,7 +2690,7 @@ int Environment::shadowReach(const EnvironmentOptions& settings, int height, Map
 
 Weather Environment::shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport, SDL_Rect canvas,
                               const EnvironmentOptions& settings, SDL_Surface* source, const SDL_Rect* strip,
-                              LightningPath* lightning)
+                              LightningPath* lightning,RainMask* rain)
 {
     impl->options=settings;
     impl->mapView=viewport;
@@ -2699,7 +2699,9 @@ Weather Environment::shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport,
     if (impl->player.draw.sprite) impl->player.apply(impl->map,impl->kit);
     if (impl->player.litPage) impl->player.measure(impl->map,settings.reflections);
     if (lightning) *lightning={};
-    impl->render(target,float(scale),float(scale),weather,source,strip,lightning);
+    if (rain) rain->bounds={(impl->map.originX+impl->viewX)/K,(impl->map.originY+impl->viewY)/K,
+                           target->w/scale,target->h/scale};
+    impl->render(target,float(scale),float(scale),weather,source,strip,lightning,rain);
     if (impl->player.litPage) impl->player.keepLandscape(target,scale);
     if (impl->player.draw.sprite) impl->player.restore(impl->map);
     return weather.next;
@@ -2707,7 +2709,7 @@ Weather Environment::shadeMap(SDL_Surface* target, int scale, SDL_Rect viewport,
 
 SDL_Rect Environment::shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport,SDL_Rect canvas,
                                  const EnvironmentOptions& settings,SDL_Surface* litPage,const HdDraw& actor,
-                                 LightningPath lightning)
+                                 LightningPath lightning,RainMask* rain)
 {
     auto& patch=impl->player;
     const int x=(impl->map.originX+impl->viewX)/K, y=(impl->map.originY+impl->viewY)/K;
@@ -2734,7 +2736,8 @@ SDL_Rect Environment::shadePatch(SDL_Surface* target,int scale,SDL_Rect viewport
     }
     if (active.w>0 && active.h>0)
     {
-        impl->render(target,float(scale),float(scale),weather,nullptr,nullptr,&lightning);
+        if (rain) rain->bounds={x+active.x/scale,y+active.y/scale,active.w/scale,active.h/scale};
+        impl->render(target,float(scale),float(scale),weather,nullptr,nullptr,&lightning,rain);
         if (patch.litPage) patch.keepLandscape(target,scale);
     }
     if (patch.draw.sprite) patch.restore(impl->map);
@@ -3770,8 +3773,202 @@ void Environment::paintHorizon(SDL_Surface* target, SDL_Color sky)
     });
 }
 
+namespace
+{
+uint8_t rainExposure(const Receiver& p)
+{
+    return p.shelter || p.kind==None ? 0 : p.kind==Person ? 85 : 255;
+}
+
+// Keep the period stable across zoom and predictive page padding. For a
+// direct draw the target itself supplies the field, including its origin.
+SDL_Rect particleField(SDL_Rect canvas,SDL_Rect view,bool world,SDL_Rect target)
+{
+    if (canvas.w)
+    {
+        const int px=std::clamp((canvas.w-view.w)/2-108,0,18);
+        const int py=std::clamp((canvas.h-view.h)/2-54,0,9);
+        target={canvas.x+px,canvas.y+py,canvas.w-2*px,canvas.h-2*py};
+    }
+    if (world)
+    {
+        target.w+=std::max(0,800-view.w);
+        target.h+=std::max(0,450-view.h);
+    }
+    return target;
+}
+
+constexpr int rainCount(bool storm) { return storm ? 2420 : 1890; }
+
+// Evaluate the same trajectories for a full map, a crop or the live overlay.
+// A streak covers about 50 ms of travel.
+template<class Draw>
+void forRain(SDL_Rect clip,float sx,float sy,SDL_Point origin,SDL_Rect field,Forecast weather,uint64_t tick,Draw draw)
+{
+    const double t=double(tick%86400000)*.001;
+    const auto wrap=[](double n,int span,int start) {
+        return n-std::floor((n-start+24)/span)*span;
+    };
+    const int spanX=field.w+48,spanY=field.h+48;
+    for (bool storm : {false,true})
+    {
+        const int weight=weather.weight(storm ? Weather::Storm : Weather::Rain);
+        if (!weight) continue;
+        const int count=rainCount(storm);
+        for (int i=0;i<count;++i)
+        {
+            const auto seed=visualHash(i+1);
+            const auto variation=visualHash(seed);
+            const double depth=.37+(variation&65535)*(.63/65536.);
+            // Fine drops follow the crosswind a little more closely.
+            const double size=((variation>>16)&255)/255.;
+            const double slope=(storm ? .37 : .28)+(.5-size)*.045;
+            const double speed=depth*(storm ? 332 : 260);
+            const double length=speed*(.043+.013*size);
+            const double y=wrap((seed>>16)*spanY/65536.+t*speed,spanY,field.y)-origin.y;
+            const int first=std::max(clip.y,int(std::ceil(y*sy-.5)));
+            const int last=std::min(clip.y+clip.h,int(std::ceil((y+length)*sy-.5)));
+            if (first>=last) continue;
+            const double x=wrap((seed&65535)*spanX/65536.-t*speed*slope,spanX,field.x)-origin.x;
+            if ((x+1)*sx<clip.x || (x-length*slope-1)*sx>=clip.x+clip.w) continue;
+            // Stagger the onset so light drizzle has a few visible drops
+            // instead of making the whole field almost transparent.
+            const int onset=int(variation>>24);
+            const int strength=std::clamp(4*weight-3*onset,0,256);
+            if (!strength) continue;
+            const float headWidth=sx*float(.34+.21*depth+.18*size);
+            const float peak=float(depth*strength*(storm ? .48 : .44));
+            draw(x,y,slope,length,headWidth,peak,first,last);
+        }
+    }
+}
+
+float streakOpacity(float age)
+{
+    const float fade=std::min(age*1.24f,(1-age)*5.f);
+    return fade*fade*(3-2*fade);
+}
+
+template<class Exposure>
+void rainStreaks(SDL_Surface* target,float sx,float sy,SDL_Point origin,SDL_Rect field,
+                 Forecast weather,uint64_t tick,Exposure exposure)
+{
+    SDL_Rect clip;
+    SDL_GetSurfaceClipRect(target,&clip);
+    forRain(clip,sx,sy,origin,field,weather,tick,
+        [&](double x,double y,double slope,double length,float headWidth,float peak,int first,int last) {
+        for (int v=first;v<last;++v)
+        {
+            const double dy=(v+.5)/sy-y;
+            const float age=float(dy/length);
+            const float radius=headWidth*(.67f+.42f*age);
+            const float width=std::max(1.f,radius);
+            const float alpha=peak*streakOpacity(age)*radius/width;
+            const double center=(x-dy*slope)*sx-.5;
+            const int left=std::max(clip.x,int(std::ceil(center-width)));
+            const int right=std::min(clip.x+clip.w,int(std::ceil(center+width)));
+            auto* dst=row(target,v);
+            for (int u=left;u<right;++u)
+            {
+                const float coverage=1-float(std::abs(u-center))/width;
+                const int a=int(alpha*coverage*exposure(u,v)/255.f);
+                if (a>0) dst[u]=blend(dst[u],0xffbadcf0,a);
+            }
+        }
+    });
+}
+}
+
+uint8_t RainLayer::exposure(int x,int y) const
+{
+    const SDL_Point p{view.x+x,view.y+y};
+    const auto& mask=actor && SDL_PointInRect(&p,&actor->bounds) ? *actor : *terrain;
+    return mask.exposure[(p.y-mask.bounds.y)*mask.bounds.w+p.x-mask.bounds.x];
+}
+
+void RainLayer::paint(SDL_Surface* target) const
+{
+    const float sx=float(target->w)/view.w,sy=float(target->h)/view.h;
+    const auto field=particleField(terrain->bounds,view,world,view);
+    rainStreaks(target,sx,sy,{view.x,view.y},field,weather,tick,[&](int u,int v) {
+        return exposure(int((u+.5f)/sx),int((v+.5f)/sy));
+    });
+}
+
+SDL_Texture* RainLayer::createTexture(SDL_Renderer* renderer)
+{
+    // One reusable alpha profile for the whole batch, including partial
+    // streaks at roof edges. Leave a transparent border for linear sampling.
+    constexpr int w=17,h=65;
+    uint32_t pixels[h][w];
+    for (int y=0;y<h;++y)
+        for (int x=0;x<w;++x)
+        {
+            const float a=streakOpacity(y/64.f)*(1-std::abs(x-8)/8.f);
+            pixels[y][x]=0x00badcf0u | (uint32_t(255*a+.5f)<<24);
+        }
+    auto* tex=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,w,h);
+    if (!tex) return nullptr;
+    if (!SDL_UpdateTexture(tex,nullptr,pixels,sizeof(pixels[0])) ||
+        !SDL_SetTextureBlendMode(tex,SDL_BLENDMODE_BLEND) || !SDL_SetTextureScaleMode(tex,SDL_SCALEMODE_LINEAR))
+    {
+        SDL_DestroyTexture(tex);
+        return nullptr;
+    }
+    return tex;
+}
+
+void RainLayer::geometry(int width,int height,int light,std::vector<SDL_Vertex>& vertices,std::vector<int>& indices) const
+{
+    vertices.clear();
+    indices.clear();
+    const float sx=float(width)/view.w,sy=float(height)/view.h,tint=light/255.f;
+    const auto field=particleField(terrain->bounds,view,world,view);
+    forRain({0,0,view.w,view.h},1,1,{view.x,view.y},field,weather,tick,
+        [&](double x,double y,double slope,double length,float headWidth,float peak,int first,int last) {
+        // Split only when shelter changes. Normally a whole drop needs
+        // just four vertices, even on a 4x display.
+        auto sample=[&](int v) {
+            const double center=x-(v+.5-y)*slope;
+            const int u=int(std::floor(center));
+            if (unsigned(u)>=unsigned(view.w)) return 0;
+            const int value=exposure(u,v);
+            if (!value) return 0;
+            // Include both sloping corners, even when SDL rounds the left
+            // vertex down to the preceding pixel in its software renderer.
+            const double extent=std::max(1./sx,headWidth*1.09)+slope*.5;
+            const int left=std::max(0,int(std::floor(center-extent)));
+            const int right=std::min(view.w-1,int(std::floor(center+extent)));
+            return std::min({value,int(exposure(left,v)),int(exposure(right,v))});
+        };
+        int start=first,level=sample(first);
+        for (int v=first+1;v<=last;++v)
+        {
+            const int next=v==last ? 0 : sample(v);
+            if (next==level) continue;
+            if (level)
+            {
+                const int base=int(vertices.size());
+                for (int end : {start,v})
+                {
+                    const double dy=std::clamp(end-y,0.,length);
+                    const float age=float(dy/length);
+                    const float cx=float((x-dy*slope)*sx),cy=float((y+dy)*sy);
+                    const float radius=headWidth*sx*(.67f+.42f*age),r=std::max(1.f,radius);
+                    const SDL_FColor color{tint,tint,tint,peak*level/(255*255)*radius/r};
+                    vertices.push_back({{cx-r,cy},color,{0,age}});
+                    vertices.push_back({{cx+r,cy},color,{1,age}});
+                }
+                indices.insert(indices.end(),{base,base+1,base+2,base+2,base+1,base+3});
+            }
+            level=next;
+            start=v;
+        }
+    });
+}
+
 void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast weather,SDL_Surface* source,
-                               const SDL_Rect* strip,LightningPath* lightning)
+                               const SDL_Rect* strip,LightningPath* lightning,RainMask* mask)
 {
     const Daylight light(options,weather);
     const auto& f = kit.fields;
@@ -4450,10 +4647,33 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
     const int rows=(bottom-top)/(grouped ? 2 : 1);
     if (player.litPage) bands(0,rows);
     else rasterBands(rows,grouped ? 4 : 8,bands);
+    if (raining && mask)
+    {
+        // Save exposure in the same slices as lighting. Terrain can grow
+        // by strips, whereas the moving actor only overrides its active clip.
+        const int scale=int(sx);
+        const int x0=mask->bounds.x-(map.originX+viewX)/K;
+        const int y0=mask->bounds.y-(map.originY+viewY)/K;
+        const int w=mask->bounds.w;
+        mask->exposure.resize(size_t(w)*mask->bounds.h);
+        for (int y=top/scale;y<bottom/scale;++y)
+            for (int x=left/scale;x<right/scale;++x)
+                mask->exposure[(y-y0)*w+x-x0]=rainExposure(map.pixel(viewX+x*K+1,viewY+y*K+1));
+    }
     if (strip && bottom!=surfaceClip.y+surfaceClip.h) return;
     // Ambient motes and lamps belong to the frame, precipitation to each layer.
     if (weather.mix<256) particles(target,sx,sy,weather.previous,light,256-weather.mix,true);
     if (weather.mix) particles(target,sx,sy,weather.next,light,weather.mix,weather.mix==256);
+    if (raining && !mask)
+    {
+        const SDL_Point origin{(map.originX+viewX)/K,(map.originY+viewY)/K};
+        const auto field=particleField(mapCanvas,mapView,map.world,
+            {origin.x,origin.y,int(std::lround(target->w/sx)),int(std::lround(target->h/sy))});
+        rainStreaks(target,sx,sy,origin,field,weather,light.tick,[&](int u,int v) {
+            const int a=viewX+int((u+.5f)/sx)*K+1,b=viewY+int((v+.5f)/sy)*K+1;
+            return map.inside(a,b) ? rainExposure(map.pixel(a,b)) : 0;
+        });
+    }
     // Illuminate the completed clip once, including rain. The unlit page,
     // its receivers and the cached shadow layout remain untouched.
     if (light.flash && (map.world || (!map.interiors.underground && !map.interiors.cavern)))
@@ -4630,14 +4850,14 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
     const bool storm=weather==Weather::Storm;
     const bool rain=storm || weather==Weather::Rain, snow=weather==Weather::Snow, dust=weather==Weather::Dust;
     const bool calm=!rain && !snow && !dust;
-    const int count=storm ? 2420 : rain ? 1890 : snow ? 780 : dust ? 420 : 92;
+    const int count=rain ? rainCount(storm) : snow ? 780 : dust ? 420 : 92;
     const int w=int(std::lround(target->w/sx)), h=int(std::lround(target->h/sy));
     if (w<=0 || h<=0) return;
     SDL_Rect clip;
     SDL_GetSurfaceClipRect(target,&clip);
     const int radiusX=std::max(1,int(std::lround(sx*.56f)));
     const int radiusY=std::max(1,int(std::lround(sy*.56f)));
-    auto deposit = [&](float fx,float fy,int amount,uint32_t color,bool waterOnly=false) {
+    auto deposit = [&](float fx,float fy,int amount,uint32_t color) {
         // A sample just left of the viewport belongs to pixel -1. Rounding
         // toward zero would deposit an extra snowflake on the first column.
         const int x=int(std::floor(fx*sx)), y=int(std::floor(fy*sy));
@@ -4649,12 +4869,6 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
         if (!map.inside(a,b)) return;
         const auto& p=map.pixel(a,b);
         if (p.shelter || p.kind==None) return;
-        if (waterOnly && p.kind!=Water)
-        {
-            if (!storm || (p.kind!=Paving && p.kind!=Road && p.kind!=Soil) ||
-                kit.fields.wetness(a+map.originX,b+map.originY)<48) return;
-            amount/=2;
-        }
         if (p.kind==Person) amount/=3;
         amount=amount*weight>>8;
         for (int yy=std::max(y,clip.y); yy<std::min(clip.y+clip.h,y+radiusY); ++yy)
@@ -4664,26 +4878,16 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
                 line[xx]=blend(line[xx],color,clamp8(amount));
         }
     };
-    // Zoom crops the same field of drifting pollen, rain or snow. Keeping
-    // its period avoids respawning or packing more particles into a close
-    // view. Include the scroll page's offscreen margins for both passes.
-    const int extraX=map.world ? std::max(0,800-mapView.w) : 0;
-    const int extraY=map.world ? std::max(0,450-mapView.h) : 0;
-    // Keep the weather period fixed as the camera gains one more tile
-    // of lookahead. The remaining 6 by 15 margin contains every stroke.
-    const int extraPanX=std::clamp((mapCanvas.w-mapView.w)/2-108,0,18);
-    const int extraPanY=std::clamp((mapCanvas.h-mapView.h)/2-54,0,9);
-    const int spanX=(mapCanvas.w ? mapCanvas.w-2*extraPanX : w)+extraX+48;
-    const int spanY=(mapCanvas.h ? mapCanvas.h-2*extraPanY : h)+extraY+48;
     const int originX=(map.originX+viewX)/K, originY=(map.originY+viewY)/K;
+    const auto field=particleField(mapCanvas,mapView,map.world,{originX,originY,w,h});
+    const int spanX=field.w+48,spanY=field.h+48;
     const double t=double(light.tick)*.001;
     const auto wrap=[](double n,int span,int shift=0) {
         n+=shift;
         return float(n-std::floor(n/span)*span)-24.f-shift;
     };
     // A cropped actor pass uses exactly the same weather field as its page.
-    const int dx=mapCanvas.w ? originX-mapCanvas.x-extraPanX : 0;
-    const int dy=mapCanvas.h ? originY-mapCanvas.y-extraPanY : 0;
+    const int dx=originX-field.x,dy=originY-field.y;
     const auto touches=[&](float x,float y,float dx,float dy) {
         return (x+dx)*sx+radiusX>=clip.x && (x-dx)*sx<clip.x+clip.w &&
                (y+dy)*sy+radiusY>=clip.y && (y-dy)*sy<clip.y+clip.h;
@@ -4743,7 +4947,7 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
     }
     // A traveller crop contains very few complete strokes. Cull their
     // conservative extents before evaluating each individual drop or ring.
-    for (int i=0; i<count; ++i)
+    for (int i=0; i<count; i+=rain ? 2 : 1)
     {
         const uint32_t seed=visualHash(uint32_t(i+1));
         const double a=(seed&65535)/65536., b=(seed>>16)/65536.;
@@ -4752,25 +4956,48 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
         const double px=a*spanX-originX, py=b*spanY-originY;
         if (rain)
         {
-            const float x=wrap(px-t*depth*(storm ? 164 : 102),spanX,dx), y=wrap(py+t*depth*(storm ? 438 : 358),spanY,dy);
-            const int len=int(23*depth);
-            if (touches(x,y,storm ? 5 : 4,12))
-                for (int j=0; j<len; ++j)
-                    deposit(x-(storm ? .19f : .14f)*j,y+.5f*j,int(depth*(30+j*4)),0xffbadcf0);
-            if (i%2) continue;
-            const float rx=wrap(px,spanX,dx), ry=wrap(py,spanY,dy);
-            if (!touches(rx,ry,6,3)) continue;
             const double phase=t*(storm ? 1.65 : 1.17)+e;
             const float age=float(phase-std::floor(phase));
             if (age>.68f) continue;
-            const float radius=age*7+.6f;
-            const int intensity=int((storm ? 146 : 102)*(1-age*1.4f));
-            for (int d=0; d<26; ++d)
+            // Pick a new impact only while the previous ring is invisible.
+            // Sample the flattened wave once per pixel. A tiny ellipse drawn
+            // as overlapping points otherwise flashes white on contact.
+            const auto hit=visualHash(seed+uint32_t(phase));
+            const float rx=wrap((hit&65535)*spanX/65536.-originX,spanX,dx);
+            const float ry=wrap((hit>>16)*spanY/65536.-originY,spanY,dy);
+            if (!touches(rx,ry,7,4)) continue;
+            const float radius=.35f+age*(5+3*depth);
+            const float edge=radius+1;
+            const float intensity=(storm ? 88.f : 70.f)*depth*std::min(1.f,age*15)*(1-age/.68f);
+            const int left=std::max(clip.x,int(std::floor((rx-edge)*sx)));
+            const int right=std::min(clip.x+clip.w,int(std::ceil((rx+edge)*sx)));
+            const int top=std::max(clip.y,int(std::floor((ry-edge*.5f)*sy)));
+            const int bottom=std::min(clip.y+clip.h,int(std::ceil((ry+edge*.5f)*sy)));
+            for (int v=top;v<bottom;++v)
             {
-                const float theta=d*.241661f;
-                deposit(rx+radius*std::cos(theta),ry+.43f*radius*std::sin(theta),intensity,0xffccedee,true);
+                const float y=((v+.5f)/sy-ry)*2.35f;
+                auto* line=row(target,v);
+                for (int u=left;u<right;++u)
+                {
+                    const float x=(u+.5f)/sx-rx;
+                    const float dist=std::sqrt(x*x+y*y);
+                    const float coverage=1-std::abs(dist-radius);
+                    if (coverage<=0) continue;
+                    const int mx=viewX+int((u+.5f)*K/sx),my=viewY+int((v+.5f)*K/sy);
+                    if (!map.inside(mx,my)) continue;
+                    const auto& p=map.pixel(mx,my);
+                    if (p.shelter) continue;
+                    // The near lip catches more sky than the receding arc.
+                    int alpha=int(intensity*coverage*(.68f+.32f*y/(dist+.1f)));
+                    if (p.kind!=Water)
+                    {
+                        if (!storm || (p.kind!=Paving && p.kind!=Road && p.kind!=Soil) ||
+                            kit.fields.wetness(mx+map.originX,my+map.originY)<48) continue;
+                        alpha/=2;
+                    }
+                    line[u]=blend(line[u],0xffccedee,alpha*weight>>8);
+                }
             }
-            if (age<.14f) deposit(rx,ry,intensity,0xffd6ecfa);
         }
         else if (snow)
         {

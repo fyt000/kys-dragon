@@ -623,6 +623,32 @@ void atmosphere(Kit& kit)
     SDL_FillSurfaceRect(display.get(),nullptr,0);
     require(presenter.repeatFrame(renderer) && SDL_RenderPresent(renderer) && pixels(display.get())==shown,
             "Repeating a resident world frame must preserve the horizon");
+
+    // Present successive drops over the same texture revision. Shelter the
+    // left half and override a strip on the right with the actor's mask.
+    RainMask mask{{0,0,320,180},std::vector<uint8_t>(320*180)};
+    for (int y=0;y<180;++y) std::fill_n(mask.exposure.data()+320*y+160,160,255);
+    RainMask cover{{240,0,32,180},std::vector<uint8_t>(32*180)};
+    auto shower=[&](uint64_t tick) {
+        RainLayer rain{&mask,&cover,mask.bounds,false,Weather::Rain,tick};
+        presenter.mapPage(terrain.get(),{12,4,320,180},nullptr,{},{},2,{},0,&rain);
+        require(presenter.present(renderer) && SDL_RenderPresent(renderer),"Present rain over cached terrain");
+        const auto result=pixels(display.get());
+        for (int i=0;i<320*180;++i)
+            if (i%320<160 || (i%320>=240 && i%320<272))
+                require(result[i]==base,"Live rain crossed a sheltered pixel");
+        return result;
+    };
+    const auto rainy=shower(2300);
+    require(rainy!=shower(2316) && rainy==shower(2300),"Rain must advance independently of terrain uploads");
+    SDL_FillSurfaceRect(display.get(),nullptr,0);
+    require(presenter.repeatFrame(renderer) && SDL_RenderPresent(renderer) && pixels(display.get())==rainy,
+            "A repeated page must replay the same rain batch");
+    require(presenter.holdFrame(),"Hold a rainy page for travel");
+    shower(2350);
+    presenter.blendHeldFrame(renderer,255);
+    require(SDL_RenderPresent(renderer) && pixels(display.get())==rainy,"Dissolve must preserve the outgoing rain");
+    presenter.releaseFrame();
     presenter.shutdown();
 }
 
@@ -1518,6 +1544,10 @@ void worldTravel(Kit& kit,bool backgroundJobs)
     settings.weather=Weather::Rain;
     const auto arrival=returnWorld(100,100);
     require(scroll.weather()==Weather::Rain,"First frame back from a subscene must use current weather");
+    require(scroll.active(),"Stationary rain must keep requesting frames between relights");
+    settings.motionTime=*kit.options.fixedTime+16;
+    require(arrival!=pixels(draw(100,100,{}).get()),"Rain stalled on a resident terrain page");
+    settings.motionTime=kit.options.fixedTime;
     scroll.reset();
     require(arrival==pixels(draw(100,100,{}).get()),
             "First world frame after a subscene must match a fresh rainy draw");

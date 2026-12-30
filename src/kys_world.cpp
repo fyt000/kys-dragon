@@ -856,7 +856,8 @@ struct MapScroll::Impl
     {
         const auto& b=front.page->bounds;
         const SDL_Rect src{(view.x-b.x)*scale,(view.y-b.y)*scale,view.w*scale,view.h*scale};
-        presenter.mapPage(front.pixels,src,pixels,active,dst,front.revision);
+        const auto sky=kind==MapKind::World ? Environment::horizon(front.settings) : SDL_Color{};
+        presenter.mapPage(front.pixels,src,pixels,active,dst,front.revision,sky);
         if (next.page && nextBaked && next.pixels && next.contains(view) && presenter.canStagePage(next.revision))
         {
             const auto& nb=next.page->bounds;
@@ -1016,6 +1017,12 @@ MapScroll::BattleDepth MapScroll::battleDepth() const
     if (terrain.blocks.empty()) return {};
     return {terrain.blocks.data(),terrain.bounds.w*impl->scale,terrain.bounds.h*impl->scale,impl->scale,
             {impl->battleView.x-terrain.bounds.x,impl->battleView.y-terrain.bounds.y}};
+}
+
+void MapScroll::addBattleEffect(const HdDraw& draw)
+{
+    if (!impl || impl->kind!=MapKind::Battle || !impl->front.page) return;
+    impl->underlays[1-impl->back].light.battleEffect(draw);
 }
 
 void MapScroll::addBattleFighter(SpriteDraw& draw, std::span<const std::array<float,2>> feet)

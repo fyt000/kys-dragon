@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 namespace kysppc
@@ -1204,6 +1205,10 @@ struct Grid
 
 struct Region : Grid
 {
+    // Absolute logical coordinates survive underlay copies and actor crops.
+    struct Halo { int x,y,radius,power; bool flame; };
+    std::vector<Halo> halos;
+    bool blossoms{};
     Interiors interiors;
     std::vector<Receiver> material;
     std::vector<uint8_t> blur, clearance;
@@ -1303,6 +1308,8 @@ struct Region : Grid
         details=options.details;
         bearing=direction;
         items.clear();
+        halos.clear();
+        blossoms=false;
         rasterRow=0;
         preparedItems=false;
         filters={};
@@ -1365,6 +1372,30 @@ struct Region : Grid
             {
                 const int below=sampleBelow(d.x*K,d.y*K,false,kit);
                 d.fixture=d.kind!=Object || below==Grass || below==Paving;
+            }
+        }
+        // Collect once in placement order, before concurrent strip replay.
+        if (details && d.binding)
+        {
+            const auto& b=*d.binding;
+            const int x=d.x+originX/K, y=d.y+originY/K;
+            if (b.radius && (!b.lantern || d.fixture))
+                halos.push_back({x+b.lightX,y+b.lightY,std::clamp(b.radius/2,9,24),b.power,!b.lantern});
+            if (b.window) halos.push_back({x,y-d.bounds.h/(2*K),16,104,false});
+            if (world && b.settlement)
+                for (auto [dx,dy] : b.lights) halos.push_back({x+dx,y+dy,10,195,false});
+            if (!world && !blossoms && d.kind==Tree)
+            {
+                const auto& h=d.image;
+                int reds=0;
+                for (int v=0;v<8;++v)
+                    for (int u=0;u<8;++u)
+                    {
+                        const auto c=row(h.image.get(),h.source.y+(2*v+1)*h.source.h/16)
+                                        [h.source.x+(2*u+1)*h.source.w/16];
+                        if ((c>>24)>128 && red(c)>130 && red(c)>green(c)+55 && red(c)>blue(c)+26) ++reds;
+                    }
+                blossoms=reds>=5;
             }
         }
         items.push_back(std::move(d));
@@ -2081,6 +2112,9 @@ struct Environment::Impl
         }
     };
     std::vector<Fighter> fighters;
+    struct Pool { int x,y,radius,power; uint32_t color; };
+    std::vector<Pool> pools;
+    std::unordered_map<const HdRecord*,uint32_t> tints;
     Image backdrop;
     bool captured{}, usesPalette{};
     int viewX{}, viewY{};
@@ -2174,6 +2208,10 @@ void Environment::copyMapArea(const Environment& landscape,SDL_Rect area)
     const auto kind=src.world ? MapKind::World : landscape.impl->combat ? MapKind::Battle : MapKind::Scene;
     beginMapArea(area,landscape.impl->options,kind);
     dst.bearing=src.bearing;
+    dst.halos=src.halos;
+    dst.blossoms=src.blossoms;
+    dst.interiors.cavern=src.interiors.cavern;
+    dst.interiors.underground=src.interiors.underground;
     dst.filtered.clear();
     // World actors cast shadows before the penumbra filter. Scene and battle
     // actors are projected onto already filtered pixels, after testing depth.
@@ -2221,6 +2259,10 @@ void Environment::beginScenePatch(const Environment& landscape,SDL_Rect area,Spr
     dst.originY=src.originY+y*K;
     dst.bearing=src.bearing;
     dst.details=src.details;
+    dst.halos=src.halos;
+    dst.blossoms=src.blossoms;
+    dst.interiors.cavern=src.interiors.cavern;
+    dst.interiors.underground=src.interiors.underground;
     dst.material.resize(size_t(dst.width)*dst.height);
     dst.pixels=dst.material;
     for (int i=0;i<dst.height;++i)
@@ -2350,7 +2392,7 @@ void Environment::beginWorld(int width, int height, int cx, int cy, int actor, i
         m.width!=width*K || m.height!=height*K || m.originX!=ox*K || m.originY!=oy*K;
     impl->lastActor = actor;
     impl->combat=false;
-    impl->fighters.clear();
+    clearFighters();
     impl->viewX=impl->viewY=guard*K;
     impl->player.draw={};
     if (impl->collecting)
@@ -2461,7 +2503,7 @@ void Environment::beginView(int x, int y)
     impl->viewX=x*K;
     impl->viewY=y*K;
     impl->player.draw={};
-    impl->fighters.clear();
+    clearFighters();
 }
 
 SDL_Rect Environment::sceneColorBounds(const CachedSprite& sprite,const HdSample& h,int x,int y,int layer) const
@@ -2608,17 +2650,64 @@ void Environment::fighter(SpriteDraw& draw, std::span<const std::array<float,2>>
         draw.mixAlpha=weather==Weather::Mist ? 9 : 6;
     }
 }
-bool Environment::hasFighters() const { return impl && !impl->fighters.empty(); }
-void Environment::clearFighters() { if (impl) impl->fighters.clear(); }
+void Environment::battleEffect(const HdDraw& draw)
+{
+    if (!active() || !impl->ready || !impl->combat || !draw.hd.image || !draw.sprite || !draw.sprite->hd) return;
+    const auto& art=*draw.sprite->hd;
+    if (art.accent)
+    {
+        const auto& a=*art.accent;
+        // Baked spark cores can be almost white. Retain their hue while
+        // expanding the small channel differences for the reflected light.
+        const int lo=std::min({red(a.color),green(a.color),blue(a.color)});
+        const int hi=std::max({red(a.color),green(a.color),blue(a.color)});
+        const int gain=std::clamp(144/std::max(1,hi-lo),1,10);
+        auto tint=[&](int c) { return hi-(hi-c)*gain; };
+        if (a.strength>0)
+            impl->pools.push_back({draw.x+std::clamp(a.x,-16,16),draw.y,
+                std::clamp(a.radius+12,24,56),clamp8(a.strength),
+                rgb(tint(red(a.color)),tint(green(a.color)),tint(blue(a.color)))});
+        return;
+    }
+    // Older packs have one record per EFT frame but no baked accent.
+    // Weight bright, saturated pixels more heavily than white spark cores.
+    auto [it,fresh]=impl->tints.try_emplace(&art);
+    const auto& h=draw.hd;
+    if (fresh)
+    {
+        int64_t r=0,g=0,b=0;
+        for (int y=0;y<h.source.h;y+=std::max(1,h.source.h/48))
+        {
+            const auto* line=row(h.image.get(),h.source.y+y)+h.source.x;
+            for (int x=0;x<h.source.w;x+=std::max(1,h.source.w/48))
+            {
+                const auto c=line[x];
+                const int hi=std::max({red(c),green(c),blue(c)});
+                const int weight=int(c>>24)*hi*(16+hi-std::min({red(c),green(c),blue(c)}));
+                r+=int64_t(weight)*red(c);
+                g+=int64_t(weight)*green(c);
+                b+=int64_t(weight)*blue(c);
+            }
+        }
+        const auto peak=std::max({r,g,b});
+        if (peak) it->second=rgb(int(r*255/peak),int(g*255/peak),int(b*255/peak));
+    }
+    if (it->second) impl->pools.push_back({draw.x,draw.y,std::clamp(h.source.w/h.scale/2,24,52),140,it->second});
+}
+bool Environment::hasFighters() const { return impl && (!impl->fighters.empty() || !impl->pools.empty()); }
+void Environment::clearFighters()
+{
+    if (!impl) return;
+    impl->fighters.clear();
+    impl->pools.clear();
+}
 std::vector<SDL_Rect> Environment::fighterBounds(SDL_Rect viewport) const
 {
     std::vector<SDL_Rect> result;
-    if (!impl || impl->fighters.empty()) return result;
-    for (const auto& actor : impl->fighters)
-    {
-        const SDL_Rect rect=actor.bounds(impl->map.bearing);
+    if (!hasFighters()) return result;
+    auto include=[&](SDL_Rect rect) {
         SDL_Rect clipped;
-        if (!SDL_GetRectIntersection(&rect,&viewport,&clipped)) continue;
+        if (!SDL_GetRectIntersection(&rect,&viewport,&clipped)) return;
         // Merge overlapping fighter contact regions transitively so nearby
         // combatants paint their combined shadows once without overlapping boxes.
         for (size_t i=0; i<result.size();)
@@ -2632,19 +2721,53 @@ std::vector<SDL_Rect> Environment::fighterBounds(SDL_Rect viewport) const
             else ++i;
         }
         result.push_back(clipped);
-    }
+    };
+    for (const auto& actor : impl->fighters) include(actor.bounds(impl->map.bearing));
+    for (const auto& p : impl->pools)
+        include({p.x-p.radius,p.y-(p.radius+1)/2,2*p.radius,p.radius+1});
     return result;
 }
 void Environment::paintContacts(SDL_Surface* target, float sx, float sy, const EnvironmentOptions& settings,
                                 SDL_Rect clip, SDL_Point offset)
 {
-    if (!active() || !impl->ready || impl->fighters.empty() || !target || clip.w <= 0 || clip.h <= 0) return;
+    if (!active() || !impl->ready || !hasFighters() || !target || clip.w <= 0 || clip.h <= 0) return;
     impl->options = settings;
     const auto weather = impl->climate();
     const Daylight light(settings, weather);
     rasterBands(clip.h, 48, [&](int first, int end) {
         impl->contacts(target, sx, sy, light, {clip.x, clip.y + first, clip.w, end - first}, offset);
     });
+}
+
+namespace
+{
+uint32_t screenLight(uint32_t base,uint32_t tint,int power)
+{
+    auto channel=[&](int c,int light) { return c+(((255-c)*light*power+32768)>>16); };
+    return rgb(channel(red(base),red(tint)),channel(green(base),green(tint)),channel(blue(base),blue(tint)));
+}
+
+// Evaluate in local pixel space so a translated scratch rectangle samples
+// exactly the same squared falloff as the corresponding part of the page.
+template<class Paint>
+void radial(SDL_Surface* target,SDL_Rect clip,float sx,float sy,float cx,float cy,float rx,float ry,Paint paint)
+{
+    cx*=sx; cy*=sy; rx*=sx; ry*=sy;
+    const int l=std::max(clip.x,int(std::floor(cx-rx))), r=std::min(clip.x+clip.w,int(std::ceil(cx+rx)));
+    const int t=std::max(clip.y,int(std::floor(cy-ry))), b=std::min(clip.y+clip.h,int(std::ceil(cy+ry)));
+    if (l>=r || t>=b) return;
+    const float ax=1/(rx*rx), ay=1/(ry*ry);
+    for (int y=t;y<b;++y)
+    {
+        auto* dst=row(target,y);
+        const float dy=y+.5f-cy, span=1-dy*dy*ay;
+        for (int x=l;x<r;++x)
+        {
+            const float dx=x+.5f-cx, f=span-dx*dx*ax;
+            if (f>0) paint(dst[x],x,y,f*f);
+        }
+    }
+}
 }
 
 // The presenter has queued the actors but has not composited them yet.
@@ -2782,6 +2905,19 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
             }
         }
     }
+    if (pools.empty()) return;
+    for (const auto& pool : pools)
+    {
+        const int strength=pool.power*(180-light.sun/3+light.haze/3)>>8;
+        radial(target,clip,sx,sy,float(pool.x-offset.x),float(pool.y-offset.y),float(pool.radius),pool.radius*.5f,
+            [&](uint32_t& out,int x,int y,float f) {
+                const int ix=viewX+offset.x*K+int((x+.5f)*K/sx), iy=viewY+offset.y*K+int((y+.5f)*K/sy);
+                if (!map.inside(ix,iy)) return;
+                const auto& p=map.pixel(ix,iy);
+                if (ground(p.kind) || p.kind==Cave)
+                    out=screenLight(out,pool.color,int(f*(p.kind==Cave ? pool.power*3/4 : strength)));
+            });
+    }
 }
 
 void Environment::paint(SDL_Surface* target,float sx,float sy)
@@ -2838,6 +2974,44 @@ Weather Environment::Impl::climate() const
     return Weather::Clear;
 }
 Weather Environment::weather() const { return active() ? impl->climate() : Weather::Clear; }
+
+SDL_Color Environment::horizon(const EnvironmentOptions& settings)
+{
+    const Daylight light(settings,settings.weather);
+    const bool mist=settings.weather==Weather::Mist, dust=settings.weather==Weather::Dust;
+    const int veil=mist ? 26 : dust ? 23 : (light.night*22+light.warm*18)>>8;
+    const auto sky=mist ? blend(0xffd9e7ec,0xff7682b0,light.night) :
+        dust ? 0xffeac58b : blend(0xffffd79b,0xff6575b0,light.night);
+    return {Uint8(red(sky)),Uint8(green(sky)),Uint8(blue(sky)),Uint8(veil)};
+}
+
+void Environment::paintHorizon(SDL_Surface* target, SDL_Color sky)
+{
+    if (!sky.a) return;
+    SDL_Rect clip;
+    SDL_GetSurfaceClipRect(target,&clip);
+    const int bottom=std::min(clip.y+clip.h,int(target->h*.31f));
+    if (bottom<=clip.y) return;
+    const uint32_t tint=rgb(sky.r,sky.g,sky.b);
+    rasterBands(bottom-clip.y,32,[&](int first,int last) {
+        for (int y=clip.y+first;y<clip.y+last;++y)
+        {
+            const float d=1-(y+.5f)/(.31f*target->h);
+            const unsigned a=unsigned(sky.a*d*d*(3-2*d)+.5f);
+            if (!a) break;
+            // Interpolate red and blue together. Only the destination is
+            // touched, with no material, noise or source texture samples.
+            constexpr unsigned rb=0xff00ff,g=0xff00;
+            const unsigned rba=(tint&rb)*a, ga=(tint&g)*a;
+            auto* dst=row(target,y);
+            for (int x=clip.x;x<clip.x+clip.w;++x)
+            {
+                const unsigned c=dst[x];
+                dst[x]=0xff000000 | ((((c&rb)*(256-a)+rba)>>8)&rb) | ((((c&g)*(256-a)+ga)>>8)&g);
+            }
+        }
+    });
+}
 
 void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather weather,SDL_Surface* source,
                                const SDL_Rect* strip)
@@ -3447,9 +3621,15 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
     }
     if (strip && bottom!=surfaceClip.y+surfaceClip.h) return;
     particles(target,sx,sy,weather,light);
+    if (map.world && !mapCanvas.w)
+    {
+        auto settings=options;
+        settings.weather=weather;
+        Environment::paintHorizon(target,Environment::horizon(settings));
+    }
     // Cached battle terrain already contains weather. Keep the same blend
     // order here, including where pollen or rain crosses a cast shadow.
-    if (combat && !fighters.empty())
+    if (combat && (!fighters.empty() || !pools.empty()))
         rasterBands(surfaceClip.h,48,[&](int first,int end) {
             contacts(target,sx,sy,light,{surfaceClip.x,surfaceClip.y+first,surfaceClip.w,end-first});
         });
@@ -3519,6 +3699,25 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
     // A cropped actor pass uses exactly the same weather field as its page.
     const int dx=mapCanvas.w ? originX-mapCanvas.x-extraPanX : 0;
     const int dy=mapCanvas.h ? originY-mapCanvas.y-extraPanY : 0;
+    const auto touches=[&](float x,float y,float dx,float dy) {
+        return (x+dx)*sx+radiusX>=clip.x && (x-dx)*sx<clip.x+clip.w &&
+               (y+dy)*sy+radiusY>=clip.y && (y-dy)*sy<clip.y+clip.h;
+    };
+    const int haloLevel=std::max({light.night,rain ? 176 : 0,!map.world && map.interiors.cavern ? 148 : 0});
+    if (options.details && haloLevel && !map.halos.empty())
+        for (const auto& h : map.halos)
+        {
+            const float x=float(h.x-originX), y=float(h.y-originY), radius=float(h.radius);
+            if (!touches(x,y,radius,radius)) continue;
+            const int amount=h.power*haloLevel*(68+(h.flame ? light.pulse/3 : 0))>>16;
+            radial(target,clip,sx,sy,x,y,radius,radius,[&](uint32_t& out,int u,int v,float f) {
+                const int mx=viewX+int((u+.5f)*K/sx), my=viewY+int((v+.5f)*K/sy);
+                if (!map.inside(mx,my)) return;
+                const auto& p=map.pixel(mx,my);
+                if (p.kind==None || (h.flame && !p.lamp && !p.sconce)) return;
+                out=screenLight(out,0xffffa448,int(f*f*amount));
+            });
+        }
     if (!map.world && options.details && !kit.fields.crag.empty())
     {
         // Sparse motes move independently of outdoor weather. Test every
@@ -3530,19 +3729,19 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
             const double depth=.25+(seed&255)/340.;
             const float x=wrap((seed&65535)*spanX/65536.-originX+t*depth*3,spanX,dx);
             const float y=wrap((seed>>16)*spanY/65536.-originY-t*depth*6,spanY,dy);
+            if (!touches(x,y,2,2)) continue;
             const int mx=viewX+int(x*K), my=viewY+int(y*K);
             if (!map.inside(mx,my)) continue;
             const auto& p=map.pixel(mx,my);
             if (p.kind!=Floor && p.kind!=Cave) continue;
-            const bool ember=p.heat>106 && i%4==0;
+            const bool ember=p.heat>106 && i%3==0;
             const int level=ember ? p.heat : p.kind==Floor ? p.beam :
                 p.kind==Cave ? std::max(int(p.shaft),p.skylight/2) : 0;
             if (level<48) continue;
             const int intensity=int((level-33)*depth*(1.+std::sin(t*2+double(seed%113))));
             const int alpha=clamp8(ember ? intensity : intensity*(light.sun+80)>>8);
             if (alpha<18) continue;
-            const uint32_t color=ember ? 0xffff932c :
-                p.finish==Finish::Slate || p.finish==Finish::SlateFace ? 0xffc0f3ff : 0xffffe4ac;
+            const uint32_t color=p.finish==Finish::Slate || p.finish==Finish::SlateFace ? 0xffc0f3ff : 0xffffe4ac;
             for (int a=-1; a<=1; ++a)
                 for (int b=-1; b<=1; ++b)
                 {
@@ -3551,16 +3750,14 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
                     const int iX=viewX+int((u+.5f)*K/sx), iY=viewY+int((v+.5f)*K/sy);
                     if (!map.inside(iX,iY) || map.pixel(iX,iY).finish!=p.finish) continue;
                     auto& out=row(target,v)[u];
-                    out=blend(out,color,alpha/(1+3*(a*a+b*b)));
+                    if (ember)
+                        out=screenLight(out,!a && !b ? 0xffffc45a : 0xffff6724,alpha/(1+2*(a*a+b*b)));
+                    else out=blend(out,color,alpha/(1+3*(a*a+b*b)));
                 }
         }
     }
     // A traveller crop contains very few complete strokes. Cull their
     // conservative extents before evaluating each individual drop or ring.
-    const auto touches=[&](float x,float y,float dx,float dy) {
-        return (x+dx)*sx+radiusX>=clip.x && (x-dx)*sx<clip.x+clip.w &&
-               (y+dy)*sy+radiusY>=clip.y && (y-dy)*sy<clip.y+clip.h;
-    };
     for (int i=0; i<count; ++i)
     {
         const uint32_t seed=visualHash(uint32_t(i+1));
@@ -3615,8 +3812,36 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
         }
         else if (calm)
         {
+            if (options.details && weather==Weather::Mist && i<7)
+            {
+                const float x=wrap(px-t*depth*9,spanX,dx), y=wrap(py+5*std::sin(t*.4+e*37),spanY,dy);
+                const float rx=32+depth*24, ry=8+depth*8;
+                if (touches(x,y,rx,ry))
+                {
+                    const int power=13+int(5*std::sin(t*.55+e*31));
+                    radial(target,clip,sx,sy,x,y,rx,ry,[&](uint32_t& out,int u,int v,float f) {
+                        const int mx=viewX+int((u+.5f)*K/sx), my=viewY+int((v+.5f)*K/sy);
+                        if (!map.inside(mx,my)) return;
+                        const auto& p=map.pixel(mx,my);
+                        if (!p.shelter && p.kind!=None) out=blend(out,0xffc9e2ea,int(f*power));
+                    });
+                }
+            }
+            if (options.details && map.blossoms && i%3==0)
+            {
+                const float x=wrap(px-t*depth*9+7*std::sin(t*1.3+b*19),spanX,dx);
+                const float y=wrap(py+t*depth*12+3*std::cos(t+8*a),spanY,dy);
+                if (!touches(x,y,2,2)) continue;
+                const float tilt=float(std::sin(t*2+e*42));
+                const int alpha=int((186+54*tilt)*depth);
+                deposit(x-.6f,y-.4f*tilt,alpha,0xffc73649);
+                deposit(x+.6f,y+.4f*tilt,alpha,0xffff919c);
+                deposit(x,y,alpha,0xffffbdbe);
+                continue;
+            }
             const float x=wrap(px+8*std::sin(t*.68+10*b)-t*6*depth,spanX,dx);
             const float y=wrap(py-t*depth*7+2*std::cos(t+8*a),spanY,dy);
+            if (!touches(x,y,3,3)) continue;
             const int mx=viewX+int(x*K), my=viewY+int(y*K);
             if (!map.inside(mx,my)) continue;
             const int k=map.pixel(mx,my).kind;

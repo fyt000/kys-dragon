@@ -52,6 +52,7 @@ struct Presenter::Impl
         SDL_Surface* patch;
         SDL_Rect source, destination;
         uint64_t revision;
+        SDL_Color sky;
     };
     struct Command
     {
@@ -128,6 +129,7 @@ struct Presenter::Impl
         int scale{};
     } battleContacts{};
     SDL_FRect pageView{}, heldView{};
+    SDL_Color pageSky{},heldSky{};
     std::vector<Uint32> upload;
 
     // The texture stays in page coordinates. Assemble only the changed
@@ -733,6 +735,36 @@ struct Presenter::Impl
         return true;
     }
 
+    // One small vertex strip over the visible map. Keep the resident
+    // page texture untouched, even while the camera moves every frame.
+    static bool horizon(SDL_Renderer* renderer,SDL_Color sky,Uint8 opacity=255)
+    {
+        if (!sky.a) return true;
+        int w,h;
+        if (!SDL_GetCurrentRenderOutputSize(renderer,&w,&h)) return false;
+        constexpr int bands=16;
+        SDL_Vertex vertices[(bands+1)*2]{};
+        int indices[bands*6];
+        for (int i=0;i<=bands;++i)
+        {
+            const float d=1-float(i)/bands;
+            const SDL_FColor color{sky.r/255.f,sky.g/255.f,sky.b/255.f,sky.a*opacity/(255.f*255.f)*d*d*(3-2*d)};
+            for (int j=0;j<2;++j) vertices[2*i+j]={{float(j*w),h*.31f*i/bands},color,{}};
+            if (i<bands)
+            {
+                const int n=2*i;
+                const int quad[]={n,n+1,n+2,n+2,n+1,n+3};
+                std::copy_n(quad,6,indices+6*i);
+            }
+        }
+        SDL_BlendMode previous;
+        if (!SDL_GetRenderDrawBlendMode(renderer,&previous) || !SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_BLEND))
+            return false;
+        const bool ok=SDL_RenderGeometry(renderer,nullptr,vertices,(bands+1)*2,indices,bands*6);
+        SDL_SetRenderDrawBlendMode(renderer,previous);
+        return ok;
+    }
+
     // Filter a single contiguous image at artwork density. This avoids
     // independently rounded patch edges on fractional-sized displays.
     bool presentPage(SDL_Renderer* renderer, const MapPage& map, int width, int height)
@@ -772,6 +804,13 @@ struct Presenter::Impl
         gpuActive=true;
         advanceStaging(renderer);
         SDL_SetTextureColorMod(pageTexture,Uint8(light),Uint8(light),Uint8(light));
+        pageSky=map.sky;
+        if (light!=255)
+        {
+            pageSky.r=Uint8(pageSky.r*light/255);
+            pageSky.g=Uint8(pageSky.g*light/255);
+            pageSky.b=Uint8(pageSky.b*light/255);
+        }
         if (end>1 || hasContacts)
         {
             if (!composed || composed->w!=width || composed->h!=height)
@@ -785,6 +824,7 @@ struct Presenter::Impl
             auto* previous=SDL_GetRenderTarget(renderer);
             if (!SDL_SetRenderTarget(renderer,composed)) return false;
             const bool drawn=SDL_RenderTexture(renderer,pageTexture,&pageView,nullptr) &&
+                             horizon(renderer,pageSky) &&
                              drawBattleContacts(renderer,map,frame,float(width)/frame.w,float(height)/frame.h) &&
                              overlays(renderer,end,frame,width,height);
             if (!SDL_SetRenderTarget(renderer,previous) || !drawn ||
@@ -793,7 +833,7 @@ struct Presenter::Impl
         }
         else
         {
-            if (!SDL_RenderTexture(renderer,pageTexture,&pageView,nullptr)) return false;
+            if (!SDL_RenderTexture(renderer,pageTexture,&pageView,nullptr) || !horizon(renderer,pageSky)) return false;
             last=&pageTexture;
         }
         if (!cursor) return true;
@@ -911,6 +951,7 @@ struct Presenter::Impl
                     const auto patch=scaled(map->destination,float(target->w)/map->view.w,float(target->h)/map->view.h);
                     SDL_BlitSurfaceScaled(map->patch,&map->source,target,&patch,SDL_SCALEMODE_LINEAR);
                 }
+                if (map->sky.a) Environment::paintHorizon(target,map->sky);
                 if (battleContacts.light && battleContacts.light->hasFighters())
                 {
                     const SDL_Rect box{0,0,target->w,target->h};
@@ -1065,10 +1106,10 @@ void Presenter::environment(Environment& effect, SDL_Point viewport)
     if (effect.active()) impl_->commands.push_back({ {}, impl_->bounds(), &effect, viewport });
 }
 void Presenter::mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination,
-                      uint64_t revision)
+                      uint64_t revision, SDL_Color sky)
 {
     const SDL_Rect screen{0,0,impl_->screen->get()->w,impl_->screen->get()->h};
-    impl_->commands.push_back({screen,impl_->bounds(),Impl::MapPage{page,view,patch,source,destination,revision}});
+    impl_->commands.push_back({screen,impl_->bounds(),Impl::MapPage{page,view,patch,source,destination,revision,sky}});
 }
 void Presenter::setBattleContacts(Environment* light, const EnvironmentOptions& settings, int scale)
 {
@@ -1145,6 +1186,7 @@ bool Presenter::holdFrame()
     if (!impl_->last || !*impl_->last || impl_->held) return false;
     impl_->heldSlot=impl_->last;
     impl_->heldView=impl_->pageView;
+    impl_->heldSky=impl_->pageSky;
     impl_->held=std::move(*impl_->last);
     impl_->last=nullptr;
     impl_->stagingRevision=0;
@@ -1157,7 +1199,8 @@ bool Presenter::holdFrame()
 bool Presenter::repeatFrame(SDL_Renderer* renderer)
 {
     const auto* view=impl_->last==&impl_->pageTexture ? &impl_->pageView : nullptr;
-    return impl_->last && *impl_->last && SDL_RenderTexture(renderer,*impl_->last,view,nullptr);
+    return impl_->last && *impl_->last && SDL_RenderTexture(renderer,*impl_->last,view,nullptr) &&
+           (!view || Impl::horizon(renderer,impl_->pageSky));
 }
 void Presenter::blendHeldFrame(SDL_Renderer* renderer, Uint8 opacity)
 {
@@ -1165,6 +1208,7 @@ void Presenter::blendHeldFrame(SDL_Renderer* renderer, Uint8 opacity)
     SDL_SetTextureAlphaMod(impl_->held,opacity);
     const auto* view=impl_->heldSlot==&impl_->pageTexture ? &impl_->heldView : nullptr;
     SDL_RenderTexture(renderer,impl_->held,view,nullptr);
+    if (view) Impl::horizon(renderer,impl_->heldSky,opacity);
 }
 void Presenter::releaseFrame()
 {

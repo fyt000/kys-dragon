@@ -45,6 +45,7 @@ public:
                     int cx, int cy, int width, int height, int scale);
     BattleDepth battleDepth() const;
     void addBattleFighter(SpriteDraw& draw, std::span<const std::array<float,2>> feet);
+    void addBattleEffect(const HdDraw& draw);
     Weather weather() const;
     bool active() const;
 private:

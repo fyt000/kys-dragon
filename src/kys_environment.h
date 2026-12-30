@@ -87,12 +87,17 @@ public:
     SDL_Rect sceneColorBounds(const CachedSprite& sprite,const HdSample& image,int x,int y,int layer) const;
     void player(const SpriteDraw& draw);
     void fighter(SpriteDraw& draw, std::span<const std::array<float,2>> feet);
+    void battleEffect(const HdDraw& draw);
     bool hasFighters() const;
     void clearFighters();
     std::vector<SDL_Rect> fighterBounds(SDL_Rect viewport) const;
     void paintContacts(SDL_Surface* target, float sx, float sy, const EnvironmentOptions& settings,
                        SDL_Rect clip, SDL_Point offset = {});
     void paint(SDL_Surface* target, float sx, float sy);
+    // A moving page has no fixed screen horizon. Apply it after cropping
+    // and compositing the traveller, before any interface overlays.
+    static SDL_Color horizon(const EnvironmentOptions& settings);
+    static void paintHorizon(SDL_Surface* target, SDL_Color sky);
     Weather weather() const;
 private:
     struct Impl;

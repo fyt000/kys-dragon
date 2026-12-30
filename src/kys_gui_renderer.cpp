@@ -358,8 +358,15 @@ int GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
                 if (battleScroll) gui->map.addBattleFighter(draw, *art.feet);
                 else gui->environment.fighter(draw, *art.feet);
             }
-            if (&pictures == &gui->eSprites && preferences.combat.extras && art.accent)
-                draw.accent = &*art.accent;
+            if (&pictures == &gui->eSprites)
+            {
+                if (preferences.combat.extras && art.accent) draw.accent = &*art.accent;
+                if (preferences.environment.battles())
+                {
+                    if (battleScroll) gui->map.addBattleEffect(draw);
+                    else gui->environment.battleEffect(draw);
+                }
+            }
         }
     }
     if (!draw.hd.image)

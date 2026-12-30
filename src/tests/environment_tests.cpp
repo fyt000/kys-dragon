@@ -106,6 +106,7 @@ struct Kit
             {"id":0,"kind":0,"source":0},{"id":16,"kind":8,"source":16},
             {"id":17,"kind":8,"source":17},{"id":18,"kind":7,"source":18},
             {"id":19,"kind":8,"source":19},
+            {"id":25,"kind":10,"source":25},
             {"id":20,"kind":9,"source":20,"window":true},
             {"id":21,"kind":9,"source":21,"window":true}])";
         manifest=R"({"version":1,"tile":[36,18],"lotusPivot":[19,25],"materials":["none","grass","sand",
@@ -314,9 +315,118 @@ void scrollingWater(Kit& kit)
     require(comparePatch()==original,"A paused map must resume at its visible wave phase");
     options.motionTime.reset();
     require(page.reusableMap(options),"The same terrain can be relit without loading more art");
+    options.weather=Weather::Mist;
+    const auto mist=comparePatch();
+    require(mist==comparePatch(),"Mist must be deterministic across page and cropped draws");
     options.light=Sunlight::Day;
     require(!page.reusableMap(options),"Changing the sun bearing invalidates the shadow layout");
     kit.save("waves",image(512,512,0xff758193));
+}
+
+void atmosphere(Kit& kit)
+{
+    auto options=kit.options;
+    options.light=Sunlight::Night;
+    options.weather=Weather::Clear;
+    Environment page, patch;
+    page.open(options);
+    patch.shareKit(page);
+    Picture ground(3,0,0,160,90), village(9,53,9,20,12);
+    const SDL_Rect canvas{-80,100,160,90}, view{-60,108,100,70};
+    auto render=[&](bool details) {
+        options.details=details;
+        page.beginMapArea(canvas,options,MapKind::World);
+        page.place(ground.draw);
+        page.place(village.draw);
+        page.finishMap();
+        auto out=image(320,180,base);
+        page.shadeMap(out.get(),2,view,canvas,options);
+        return pixels(out.get());
+    };
+    const auto night=render(false);
+    const auto full=render(true);
+    require(full[28*320+126]!=night[28*320+126],"A settlement must bloom at night with details enabled");
+    // The emitter center is just outside the crop. Its halo crosses the clip.
+    // Leave the shadow filter's three material samples around the clip.
+    const SDL_Rect crop{-16,103,34,36}, clip{5,3,47,48};
+    patch.copyMapArea(page,crop);
+    patch.finishMap();
+    auto part=image(crop.w*2,crop.h*2,base);
+    SDL_SetSurfaceClipRect(part.get(),&clip);
+    patch.shadeMap(part.get(),2,view,canvas,options);
+    for (int y=0;y<part->h;++y)
+        for (int x=0;x<part->w;++x)
+        {
+            const SDL_Point point{x,y};
+            const auto expected=full[(y+2*(crop.y-canvas.y))*320+x+2*(crop.x-canvas.x)];
+            require(pixel(part.get(),x,y)==(SDL_PointInRect(&point,&clip) ? expected : base),
+                    "Cropped bloom must match the page inside the clip only");
+        }
+    auto out=image(320,180,base), strips=image(320,180,base);
+    const auto sky=Environment::horizon(options);
+    Environment::paintHorizon(out.get(),sky);
+    require(pixel(out.get(),0,0)!=base && pixel(out.get(),0,60)==base,"Horizon must fade before mid-screen");
+    for (SDL_Rect band : {SDL_Rect{0,0,320,21},{0,21,320,159}})
+    {
+        SDL_SetSurfaceClipRect(strips.get(),&band);
+        Environment::paintHorizon(strips.get(),sky);
+    }
+    require(pixels(out.get())==pixels(strips.get()),"Horizon must be independent of clipping");
+
+    // Exercise the presenter's resident page path, including a repeated
+    // frame with no new terrain uploads and a traveller crossing the veil.
+    auto terrain=image(352,200,base), actor=image(32,32,base), display=image(320,180,0);
+    SurfaceHandle screen;
+    screen=SDL_CreateSurface(320,180,SDL_PIXELFORMAT_ARGB8888);
+    RendererHandle renderer;
+    renderer=SDL_CreateSoftwareRenderer(display.get());
+    Presenter presenter;
+    presenter.bindTarget(screen);
+    presenter.mapPage(terrain.get(),{12,4,320,180},actor.get(),{0,0,32,32},{100,0,32,32},1,sky);
+    require(renderer && presenter.present(renderer) && SDL_RenderPresent(renderer),"Render the world horizon");
+    const auto shown=pixels(display.get());
+    require(shown[110]!=base && shown[110]==shown[90] && shown[320*90]==base,
+            "Horizon must cover the page and traveller once without a seam");
+    SDL_FillSurfaceRect(display.get(),nullptr,0);
+    require(presenter.repeatFrame(renderer) && SDL_RenderPresent(renderer) && pixels(display.get())==shown,
+            "Repeating a resident world frame must preserve the horizon");
+    presenter.shutdown();
+}
+
+void ambientLife(Kit& kit)
+{
+    auto options=kit.options;
+    options.light=Sunlight::Day;
+    options.weather=Weather::Clear;
+    Environment env;
+    env.open(options);
+    Picture red(25,0,0,80,45,0xffbd342f), green(25,0,0,80,45,0xff47823f);
+    auto forest=[&](const Picture& tree) {
+        env.beginScene(80,45,0,0);
+        env.place(tree.draw);
+        env.beginView(0,0);
+        return paint(env);
+    };
+    // Identical base buffer and material. Only the source foliage palette
+    // should determine which drifting particles are selected.
+    const auto petals=forest(red);
+    require(petals==forest(red) && petals!=forest(green),"Petals must be deterministic and tied to red foliage");
+    options.weather=Weather::Mist;
+    env.setOptions(options);
+    const auto mist=forest(red);
+    require(mist==paint(env),"A fixed clock must reproduce wisps and petals");
+    const SDL_Rect clip{23,11,79,63};
+    const auto cropped=paint(env,&clip);
+    for (int y=0;y<90;++y)
+        for (int x=0;x<160;++x)
+        {
+            const SDL_Point point{x,y};
+            require(cropped[y*160+x]==(SDL_PointInRect(&point,&clip) ? mist[y*160+x] : base),
+                    "Clipping must preserve partial wisps and petal strokes");
+        }
+    options.fixedTime=4400;
+    env.setOptions(options);
+    require(mist!=paint(env),"Mist and petals must drift with the clock");
 }
 
 void groupedLighting(Kit& kit)
@@ -770,6 +880,7 @@ void battleTravel(Kit& kit)
         actor.alpha=75;
         actor.accent=accent;
         if (withContacts) scroll.addBattleFighter(actor, *actor.sprite->hd->feet);
+        if (accent) scroll.addBattleEffect(actor);
         presenter.sprite(actor,screen);
         auto result=image(w*k,h*k,0);
         presenter.execute(result.get());
@@ -807,6 +918,7 @@ void battleTravel(Kit& kit)
         actor.accent=accent;
         lighting.clearFighters();
         if (withContacts) lighting.fighter(actor, *actor.sprite->hd->feet);
+        if (accent) lighting.battleEffect(actor);
         lighting.paint(ground.get(),float(k),float(k));
         executeSprite(actor,ground.get(),float(k),float(k));
         auto view=image(w*k,h*k,0);
@@ -914,12 +1026,34 @@ void battleTravel(Kit& kit)
         b.x=w/2+55; b.y=h/2;
         c.x=w/2;    c.y=h/2;
         const auto& feet=*sprites[2].hd->feet;
+        Picture effect(0,w/2-34,h/2,48,48,0xff32deff);
+        effect.record.accent=glow;
+        lighting.battleEffect(effect.draw);
+        require(lighting.hasFighters(),"An effect alone must schedule the contact pass");
+        auto pool=image(w*k,h*k,0);
+        SDL_SetSurfaceBlendMode(litA.get(),SDL_BLENDMODE_NONE);
+        require(SDL_BlitSurface(litA.get(),nullptr,pool.get(),nullptr),"Copy terrain for effect");
+        lighting.paintContacts(pool.get(),float(k),float(k),options,{0,0,w*k,h*k});
+        const int u=effect.draw.x*k,v=effect.draw.y*k;
+        require((pixel(pool.get(),u,v)&255)>(pixel(litA.get(),u,v)&255),
+                "A cyan effect must light its ground receiver");
+        require(pixel(pool.get(),0,0)==pixel(litA.get(),0,0),"An effect must stay local");
         lighting.clearFighters();
+        require(!lighting.hasFighters(),"Effect lights must expire with the contact queue");
+        Picture untagged(0,w/2-34,h/2,48,48,0xff12f322);
+        lighting.battleEffect(untagged.draw);
+        require(SDL_BlitSurface(litA.get(),nullptr,pool.get(),nullptr),"Reset terrain for untagged effect");
+        lighting.paintContacts(pool.get(),float(k),float(k),options,{0,0,w*k,h*k});
+        require((pixel(pool.get(),u,v)&0xff00)>(pixel(litA.get(),u,v)&0xff00),
+                "An untagged green effect must derive its tint from the image");
+        lighting.clearFighters();
+        lighting.battleEffect(effect.draw);
         lighting.fighter(a,feet);
         lighting.fighter(b,feet);
         lighting.fighter(c,feet);
         lighting.paint(litB.get(),float(k),float(k));
         lighting.clearFighters();
+        lighting.battleEffect(effect.draw);
         lighting.fighter(a,feet);
         lighting.fighter(b,feet);
         lighting.fighter(c,feet);
@@ -1014,12 +1148,16 @@ void worldTravel(Kit& kit,bool backgroundJobs)
         presenter.execute(frame.get());
         return frame;
     };
+    // Compare map-space features in neutral daylight. The golden horizon
+    // intentionally follows the display edge at each zoom.
+    settings.light=Sunlight::Day;
     auto wide=changeView(800,450);
     auto close=changeView(512,288);
     for (int y=0; y<close->h; ++y)
         for (int x=0; x<close->w; ++x)
             require(pixel(close.get(),x,y)==pixel(wide.get(),x+288,y+162),
                     "Zoom must preserve map-space texture, occlusion and pivot");
+    settings.light=kit.options.light;
     require(pixels(draw(100,100,{}).get())==pixels(first.get()),"Restore the old camera after zooming");
     scroll.reset();
     auto reference=draw(100,96,{});
@@ -1830,6 +1968,8 @@ int main()
         invalidKits(kit);
         reflectionsAndTime(kit);
         scrollingWater(kit);
+        atmosphere(kit);
+        ambientLife(kit);
         groupedLighting(kit);
         scrollingMaterials(kit);
         shorelinePatch(kit);

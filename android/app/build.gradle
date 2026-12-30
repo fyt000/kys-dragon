@@ -1,0 +1,73 @@
+plugins {
+    id 'com.android.application'
+}
+
+def deps = rootProject.file('vcpkg_installed/arm64-android')
+def game = rootProject.file(findProperty('gameDir') ?: '../game-data')
+def generatedAssets = layout.buildDirectory.dir('generated/gameAssets')
+
+android {
+    namespace 'com.kysgame.dragon'
+    compileSdk 35
+    ndkVersion '30.0.14904198'
+    defaultConfig {
+        applicationId 'com.kysgame.dragon'
+        minSdk 21
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+        ndk { abiFilters 'arm64-v8a' }
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_DEPS_DIR=${deps.absolutePath.replace('\\', '/')}",
+                    '-DKYS_BUILD_MCP=OFF', '-DBUILD_TESTING=OFF', '-DANDROID_STL=c++_static'
+                targets 'kys'
+            }
+        }
+    }
+    buildTypes {
+        // Optimized for local play. Keep production release signing separate.
+        local {
+            initWith release
+            signingConfig signingConfigs.debug
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path '../../src/CMakeLists.txt'
+            version '4.1.2'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main {
+        java.srcDir new File(deps, 'share/sdl3-android-java/java')
+        assets.srcDir generatedAssets
+    }
+    androidResources { noCompress += 'zip' }
+}
+
+// Native I/O needs a flat archive, but sprite IDs and HD replacements must
+// be identical to the web build. Only the resulting game.zip enters the APK.
+def web = rootProject.file('../web')
+def packGame = tasks.register('packGame', Exec) {
+    def archive = generatedAssets.get().file('game.zip').asFile
+    inputs.files(new File(web, 'package_android.py'), new File(web, 'package_assets.py'),
+            new File(web, 'art_package.py'))
+    inputs.files(fileTree(game) {
+        exclude 'save/**'
+    })
+    inputs.files(['ranger.idx', 'ranger.grp', 'allsin.grp', 'alldef.grp'].collect { new File(game, "save/$it") })
+    outputs.file(archive)
+    commandLine 'python', '-B', new File(web, 'package_android.py'), game, archive
+    ['fighters', 'vfx'].each { name ->
+        if (project.hasProperty(name)) {
+            def directory = rootProject.file(project.property(name))
+            inputs.dir(directory)
+            args "--$name", directory
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn packGame }

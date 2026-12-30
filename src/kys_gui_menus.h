@@ -73,6 +73,8 @@ private:
     UiTask<void> menuGrowthSettings(const SDL_Rect& parent);
     void drawVitals(const TRole& role, SDL_Rect line);
     UiTask<int> battleMenu(int bnum);
+    TPosition battleTouch(float px, float py, int originX, int originY, bool preferActor);
+    UiTask<void> inspectBattleTile(TPosition tile);
     UiTask<int> selectMagic(int rnum);
     UiTask<bool> teamModeMenu(std::vector<BattleAutoMode>& choices);
     GameView view;

@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "web"))
 try:
     from PIL import Image
     import art_package
+    import package_android
     import package_assets as pack
     import soundfont
 except ImportError as exc:
@@ -125,6 +126,30 @@ class WebAssets(unittest.TestCase):
         self.assertEqual(fighter["fighters"]["feng-qingyang"]["image"], "art/cast/sword.webp")
         for path in private + ["hd/art/trees/missing.png"]:
             self.assertNotIn("/game/" + path, decoded)
+
+    def test_android_uses_web_hd_banks_without_classic_duplicates_or_saves(self):
+        for name in package_android.REQUIRED:
+            if not (self.game / name).exists():
+                self.put(name, b"fixture")
+        raw = b"original"
+        self.put("hd/art/tree/new.png", self.png("green"))
+        self.install("hd", "world", [dict(id=0, image="art/tree/new.png", x=0, y=0, scale=4,
+                                           width=16, height=12, source=zlib.crc32(raw))])
+        self.put("resource/mmap.idx", struct.pack("<2I", 8, 16))
+        self.put("resource/mmap.grp", raw * 2)
+        self.put("resource/cloud.idx", b"old")
+        self.put("resource/cloud.grp", b"old")
+        self.put("save/r1.grp", b"private")
+        target = self.output / "game.zip"
+        package_android.package_android(self.game, target, self.game.parent / "private", {})
+        with ZipFile(target) as game:
+            self.assertEqual(game.read("resource/mmap.grp"), struct.pack("<4x4sI", b"KHD1", zlib.crc32(raw)) + raw)
+            self.assertEqual(struct.unpack("<2I", game.read("resource/mmap.idx")), (12, 20))
+            self.assertIn("hd/art/tree/new.webp", game.namelist())
+            for name in ("resource/title.grp", "resource/cloud.idx", "resource/cloud.grp",
+                         "save/r1.grp", "hd/art/tree/new.png"):
+                self.assertNotIn(name, game.namelist())
+        self.assertEqual((self.game / "resource/mmap.grp").read_bytes(), raw * 2)
 
     def test_verified_replacements_and_private_originals(self):
         raw = b"original"

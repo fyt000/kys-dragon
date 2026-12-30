@@ -1040,16 +1040,6 @@ Weather GuiRenderer::currentWeather() const
     return gui->scrolling && view.state.control.location<=2 ? gui->map.weather() : gui->environment.weather();
 }
 
-void GuiRenderer::loadVirtualKeys()
-{
-    gui->surfaces().virtualKeyU = loadSurfaceFromFile(checkFileName(view, "resource/u.png"));
-    gui->surfaces().virtualKeyD = loadSurfaceFromFile(checkFileName(view, "resource/d.png"));
-    gui->surfaces().virtualKeyL = loadSurfaceFromFile(checkFileName(view, "resource/l.png"));
-    gui->surfaces().virtualKeyR = loadSurfaceFromFile(checkFileName(view, "resource/r.png"));
-    gui->surfaces().virtualKeyA = loadSurfaceFromFile(checkFileName(view, "resource/a.png"));
-    gui->surfaces().virtualKeyB = loadSurfaceFromFile(checkFileName(view, "resource/b.png"));
-}
-
 void GuiRenderer::loadInterfaceAssets()
 {
     gui->looseItems = filefunc::pathExist(view.content.appPath + "item");
@@ -1538,7 +1528,6 @@ void GuiRenderer::redraw()
             const int step = std::max(4, 1000 / displayRefreshRate());
             gui->nextTitleFrame = now + uint64_t(step);
             gui->presenter.titleCover(cover, dst, preferences.environment.fixedTime.value_or(now));
-            drawVirtualKey();
             break;
         }
         if (!title)
@@ -1560,7 +1549,6 @@ void GuiRenderer::redraw()
             SDL_SetSurfaceBlendMode(title, SDL_BLENDMODE_NONE);
         }
         gui->presenter.blitScaled(title, nullptr, gui->surfaces().screen, nullptr, true, 1);
-        drawVirtualKey();
         break;
     }
     case 4:
@@ -1794,7 +1782,6 @@ void GuiRenderer::drawMMap()
     if (gui->scrolling || gui->environment.active()) paintFloor();
     if (gui->hd.hasBase()) gui->hd.setDensity(gui->terrain.density);
     drawWorldLabels();
-    drawVirtualKey();
 }
 
 void GuiRenderer::drawWorldTiles()
@@ -1937,7 +1924,6 @@ void GuiRenderer::drawScene(const SceneImage& image)
         if (gui->scrolling)
         {
             paintFloor();
-            drawVirtualKey();
             return;
         }
     }
@@ -1950,7 +1936,6 @@ void GuiRenderer::drawScene(const SceneImage& image)
     // Lighting can replace water pixels entirely. Apply the ring after
     // lighting, using the original actor silhouette to retain floor depth.
     if (gui->environment.active()) paintFloor();
-    drawVirtualKey();
 }
 
 void GuiRenderer::drawSceneWithoutRole()
@@ -2303,7 +2288,6 @@ void GuiRenderer::drawBField(int needProgress)
     {
         drawProgress();
     }
-    drawVirtualKey();
 }
 
 void GuiRenderer::drawBfieldWithoutRole()
@@ -2543,7 +2527,6 @@ int GuiRenderer::drawBattleCursor(const GuiBattleAim& request, int aimX, int aim
         }
     }
     drawProgress();
-    drawVirtualKey();
     return targets;
 }
 
@@ -2587,11 +2570,6 @@ void GuiRenderer::drawProgress(std::span<const TBattleRole> actors, bool progres
         portrait(head, {x, y + 6, side, side}, variant);
         fill({x + 4, y + 41, side - 8, 2}, actor->Team == 0 ? ui::yin : ui::wounded);
     }
-}
-
-void GuiRenderer::drawVirtualKey()
-{
-    // Virtual-key drawing is disabled.
 }
 
 } // namespace kysppc

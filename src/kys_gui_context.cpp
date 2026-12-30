@@ -39,6 +39,7 @@ GuiSession::GuiSession(Game& game) : view(game.view()), owner(game)
 
 void GuiSession::frame()
 {
+    input.touch.frame();
     const auto now = SDL_GetTicks();
     const int location = view.state.control.location;
     // Decorative time keeps moving while gameplay waits in a modal. Scripted
@@ -70,6 +71,8 @@ void GuiSession::start(bool phoneMode)
 
 void GuiSession::initialize(bool phoneMode)
 {
+    // GuiInput classifies fingers before deciding whether to emit a tap.
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 #ifdef __EMSCRIPTEN__
     // SDL owns the browser callback. Explicitly select animation frames so
     // the GLES renderer's default swap interval cannot change it to a timer.
@@ -194,6 +197,7 @@ UiTask<void> GuiSession::start()
 // Show explicit actions so both keyboard and touch users can finish character creation.
 UiTask<bool> GuiSession::acceptStartingStats(bool fixed)
 {
+    auto touchMode = input.touch.enter(TouchMode::Menu);
     const int width = 170, height = 30, gap = 16;
     const int y = render.screenHeight() - height - 10;
     const int left = (render.screenWidth() - (fixed ? width : 2 * width + gap)) / 2;
@@ -316,6 +320,7 @@ UiTask<void> GuiSession::playScreenFade(bool out)
 
 UiTask<void> GuiSession::changeMap()
 {
+    auto touchMode = input.touch.enter(TouchMode::Cutscene);
     // The temporary layer owns the transition. A new modal or a resize
     // can interrupt it. Allow a bounded wait if the window stops drawing.
     auto transition=render.layer([] {});
@@ -328,6 +333,7 @@ UiTask<void> GuiSession::changeMap()
 
 UiTask<void> GuiSession::fade(bool out)
 {
+    auto touchMode = input.touch.enter(TouchMode::Cutscene);
     if (!out) render.initialScene(0);
     int opacity = out ? 0 : 100;
     auto fadeLayer = render.layer([&]
@@ -691,6 +697,7 @@ UiTask<void> GuiSession::present(std::vector<PresentationEvent> events)
 
 UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events)
 {
+    auto presentationMode = input.touch.enter(view.state.control.location == 2 ? TouchMode::Battle : TouchMode::Cutscene);
     auto show = [this](const auto& cue) -> UiTask<void> {
             struct PresentationScope
             {
@@ -957,6 +964,7 @@ UiTask<ActionResult> GuiSession::useGuiPartySkill(PartySkill skill)
 
 UiTask<void> GuiSession::playSceneAnimation(const SceneAnimationEvent& animation)
 {
+    auto touchMode = input.touch.enter(TouchMode::Cutscene);
     if (!animation.scene || !render.surfaces().screen) co_return;
     auto image = *animation.scene;
     auto sceneBackground = render.background([&]
@@ -1055,6 +1063,7 @@ UiTask<int> GuiSession::waitDialogueAdvance()
 
 UiTask<void> GuiSession::dialogue(std::string talkstr, int headnum, int dismode, std::string variant)
 {
+    auto touchMode = input.touch.enter(TouchMode::Dialogue);
     const bool right = dismode == 1 || dismode == 4;
     const bool top = dismode == 0 || dismode == 2 || dismode == 4;
     const bool bust = headnum >= 0 && (right || dismode == 0 || dismode == 5);
@@ -1142,6 +1151,7 @@ UiTask<void> GuiSession::dialogue(std::string talkstr, int headnum, int dismode,
 
 UiTask<int> GuiSession::enterNumber(int minValue, int maxValue, int x, int y, int initialValue)
 {
+    auto touchMode = input.touch.enter(TouchMode::Menu);
     input.cleanKeyValue();
     int value = initialValue;
     if (minValue < -32768)
@@ -1320,6 +1330,7 @@ static void narrativePage(GuiRenderer& render, const std::vector<std::string>& l
 
 UiTask<void> GuiSession::playEnding(const EndingEvent& ending)
 {
+    auto touchMode = input.touch.enter(TouchMode::Dialogue);
     render.requestFrame();
     std::string str = ending.text;
     if (str.empty())
@@ -1347,7 +1358,7 @@ UiTask<void> GuiSession::playEnding(const EndingEvent& ending)
         }
         else if (str[i] == '*')
         {
-            co_await menus.key();
+            co_await waitDialogueAdvance();
             visible.clear();
         }
         else if (str[i] != '\n')
@@ -1360,6 +1371,7 @@ UiTask<void> GuiSession::playEnding(const EndingEvent& ending)
 
 UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialogue)
 {
+    auto touchMode = input.touch.enter(TouchMode::Dialogue);
     const int headnum = dialogue.head, showhead = dialogue.showHead;
     int place = dialogue.place;
     constexpr int rowSpacing = 25, colSpacing = 20, maxRow = 5;
@@ -1540,6 +1552,7 @@ UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialo
 // StartAmi: 显示开场文字(list/start.txt)
 UiTask<void> GuiSession::playIntroduction(std::string str)
 {
+    auto touchMode = input.touch.enter(TouchMode::Dialogue);
     co_await fade(true);
 
     // The shipped UTF-8 prologue starts with a BOM on a padding line.
@@ -1571,11 +1584,11 @@ UiTask<void> GuiSession::playIntroduction(std::string str)
         if (str[i] == '*')
         {
             str[i] = ' ';
-            co_await menus.key();
+            co_await waitDialogueAdvance();
             visible.clear();
         }
     }
-    co_await menus.key();
+    co_await waitDialogueAdvance();
     co_await fade(true);
     introductionLayer.hide();
 }

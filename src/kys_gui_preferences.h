@@ -49,12 +49,6 @@ struct GuiPreferences
     bool loadingScene = false;    // 是否正在载入场景
     int saveNum = 0;                                  // 存档号, 未使用
     int cellPhone = 0;
-    int screenRotate = 0;
-    int showVirtualKey = 0;
-    int virtualCrossX = 150, virtualCrossY = 250;
-    int virtualKeySize = 60;
-    int virtualAx = 0, virtualAy = 0;
-    int virtualBx = 0, virtualBy = 0;
     int rendererDriverIndex = 0;
     int touchWalk = 1;
     int skipTalk = 0;

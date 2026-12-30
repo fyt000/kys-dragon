@@ -10,4 +10,4 @@
 - [移植自 vcpkg 的构建脚本](../web/ports) · [MIT](licenses/vcpkg.txt)
 - [FluidSynth](../web/ports/fluidsynth/vcpkg.json) · LGPL-2.1-or-later
 
-依赖清单见[桌面版](../src/vcpkg.json)和[网页版](../web/vcpkg.json)。各库的许可声明见 vcpkg 安装目录下的 `share/<package>/copyright`。
+依赖清单见[桌面版](../src/vcpkg.json)、[Android 版](../android/vcpkg.json)和[网页版](../web/vcpkg.json)。各库的许可声明见 vcpkg 安装目录下的 `share/<package>/copyright`。

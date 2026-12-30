@@ -8,8 +8,8 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image
 
-from .legacy import drawable
-from .surfaces import (contour, coordinates, cutout, put, sample_clamped, smooth,
+from .legacy import Sprite, drawable
+from .surfaces import (contour, coordinates, cutout, sample_clamped, smooth,
                        swatches, tone)
 from .terrain import repeatable, rgba, sample, soften
 
@@ -191,6 +191,61 @@ def family(sid):
     return "joinery"
 
 
+def lacquer_column(sp, strip, stone, k):
+    """Project the second painted shaft and lotus ring about the DOS drum axis."""
+    w,h = sp.image.size
+    # A rear rail reaches -66 six units off axis. Allow for the curvature
+    # there, padding only above the shaft so the ground contact never moves.
+    pivot = 68
+    h += pivot-sp.y
+    xx,yy = coordinates(w,h,k)
+    # Wall returns add a row pair above some caps and a pixel on the right.
+    # The foot stays one unit above the pivot in every facing.
+    x = xx-(sp.x+1)
+    y = yy-(pivot-1)
+    radius = 11.5
+    u = np.clip(x/radius,-1,1)
+    front = np.sqrt(1-u*u)
+    z = y+6-radius*.5*front
+    # Keep the lacquer between the two painted ferrules. The front elevation
+    # already contains the horizontal foreshortening of the round shaft.
+    shaft = sample_clamped(strip,.180+.048*u,.16+.69*np.clip((z+55)/46,0,1))
+    shaft = tone(shaft*[1.12,.84,.84],.65+.35*front)
+    dy = y+61
+    cap = np.hypot(x,2*dy)
+    # Lay the grain across the cut face in the same 2:1 plane as the rail.
+    grain = sample_clamped(strip,.180+.003*(2*dy+.36*x),.42+.007*(x-.72*dy))
+    bevel = np.interp(cap,[0,10.4,11,11.5],[1.05,1.,1.24,.75])
+    lacquer = tone(grain*.33+[82,23,13],bevel-.08*u)
+    rgb = mix(shaft,lacquer,.5+(radius-cap)*k)
+    mask = np.clip(.5+(radius-np.where(dy < 0,cap,abs(x)))*k,0,1)
+
+    def band(r,top,bottom):
+        """Distance from the front rim and coverage of a short round drum."""
+        curve = .5*np.sqrt(np.maximum(0,r*r-x*x))
+        depth = y+6-curve
+        edge = np.hypot(x,2*np.maximum(0,np.maximum(top-y-6,y+6-bottom)))
+        cover = np.clip(.5+(r-edge)*k,0,1)
+        # The back half of each ledge is hidden by the shaft above it.
+        visible = cover*np.maximum(1-mask,np.clip(.5+(depth-top)*k,0,1))
+        return depth,cover,visible
+
+    depth,cover,visible = band(11.5,-9,-3.5)
+    v = np.clip((depth+9)/5.5,0,1)
+    lotus = sample_clamped(strip,.180+.055*x/11.5,.856+.137*v)
+    rgb = mix(rgb,tone(lotus,.68+.32*front),visible)
+    mask = np.maximum(mask,cover)
+
+    depth,cover,visible = band(12.,-3.5,0)
+    molding = np.interp(depth,[-4,-3.5,-3,-2.6,-2,-1.1,-.7,0],
+                        [.42,1.12,.92,.51,.8,.68,1.03,.36])
+    rock = sample(stone,xx/24,yy/12)
+    drum = tone(rock*.38+[83,84,88],molding*(.76+.24*front-.16*u))
+    rgb = mix(rgb,drum,visible)
+    mask = np.where(y > -6,cover,np.maximum(mask,cover))
+    return rgba(rgb,mask*255)
+
+
 class Elevations:
     def __init__(self,masters,kits):
         self.faces = swatches(masters / "dragon-walls.png",4)
@@ -242,7 +297,16 @@ class Elevations:
         shadow = np.clip((light-1)/19,0,1)
         return rgba(tone(rgb,shadow),alpha*255)
 
+    def building(self,sid,sp,k=4):
+        image = self.wall(sid,sp,k)
+        # Extra rows for a raised crown go above the original footprint.
+        padding = image.height//k-sp.image.height
+        return Sprite(image,sp.x,sp.y+padding,k)
+
     def wall(self,sid,sp,k=4):
+        face = family(sid)
+        if face=="column":
+            return lacquer_column(sp,self.crags[3],self.stone,k)
         w,h = sp.image.size
         size = w*k,h*k
         raw = np.asarray(sp.image,dtype=np.float32)
@@ -261,7 +325,6 @@ class Elevations:
         xx,yy = coordinates(w,h,k)
         x = xx-sp.x-.5
         y = yy-sp.y-.5
-        face = family(sid)
         line = wall_line(shape) if vault or face in ("terracotta","chalk","brick","lime","foundation",
                                            "lattice","boards","stakes","eaves","ochre") else None
         if sid in (2212,2216,2217,2219):
@@ -350,12 +413,6 @@ class Elevations:
             post = (r>g*2.8)&(r>b*3.)&(g<33)&(r>60)
             if post.any() and sid in (911,1614,1616,1618,1619,2281,2282,2284,2285):
                 rgb = mix(rgb,pillar((x/10)%1),color(post))
-        elif face=="column":
-            rgb = pillar(xx/w)
-            cap = color((r<111)&(g<35))
-            rgb = mix(rgb,hardwood*[.77,.34,.28],cap*.83)
-            rgb = mix(rgb,granite*1.2,color((b>52)&(g>60)&(r>60)))
-            row = 1.
         elif face=="boards":
             rgb = sample(self.materials[2 if sid<=1515 or sid>=1554 else 3],v,(u%1)*.368)
             rgb = mix(rgb,hardwood,color((g<50)&(r<105))*.70)
@@ -453,9 +510,9 @@ def bake_walls(data,out,masters,kits):
                     continue
                 sp = data.sprite("scene",sid)
                 if kind:
-                    img = painter.cavern(sp,kind[0])
+                    sprite = Sprite(painter.cavern(sp,kind[0]),sp.x,sp.y,4)
                 else:
-                    img = painter.wall(sid,sp)
-                if img.getchannel("A").getbbox() is None:
+                    sprite = painter.building(sid,sp)
+                if sprite.image.getchannel("A").getbbox() is None:
                     raise ValueError(f"Empty projection {sid}")
-                put(out,sid,sp,img,"rock" if kind else "building")
+                out.add("scene",sid,sprite,folder="rock" if kind else "building",match_battle=True)

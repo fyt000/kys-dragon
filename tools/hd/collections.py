@@ -198,6 +198,10 @@ def bake_collections(data,out,masters):
             if sid==4026:
                 # The right post is cut from the assembled portal in gates.py.
                 continue
+            if sid==1252:
+                # Register the opposite facing independently, including its shadow.
+                mirrored = picture.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+                add_scene(out,1250,scene_cutout(data,1250,mirrored)[1250],"props")
             if sid==2178:
                 bench = picture
             elif sid==2180:

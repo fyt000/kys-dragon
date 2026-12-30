@@ -86,7 +86,7 @@ def village(data, out, masters, kits):
     for layouts, images in [(FURNITURE, furniture), (DETAILS, details)]:
         for layout, im in zip(layouts, images, strict=True):
             sid = layout if isinstance(layout,int) else layout[0][0]
-            if sid in (1143,1144,1168,1169,1174,1175,1177,1178):
+            if sid in (1143,1144,1168,1169,1174,1175,1177,1178,1250):
                 continue
             if sid in replacements:
                 im = ImageEnhance.Brightness(replacements[sid]).enhance(.91)

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 import zlib
 
@@ -14,7 +15,9 @@ try:
 except ImportError as exc:
     raise unittest.SkipTest("Install tools/hd/requirements.txt for art tests") from exc
 
+from tools.hd.architecture import Elevations
 from tools.hd.assemble import Part, split_assembly
+from tools.hd.collections import bake_collections, scene_cutout
 from tools.hd.biome import HALL, structures, thin_walls
 from tools.hd.legacy import HEADER, Sprite, decode, drawable, header
 from tools.hd.numbered import archive_numbered, grouped_parts, numbered
@@ -68,6 +71,83 @@ class WallKit:
 
 
 class ArtTests(unittest.TestCase):
+    def test_hall_chair_mirrors_before_registration(self):
+        class Chairs(Source):
+            def sprite(self, bank, sid):
+                if sid == 3529:
+                    return Sprite(Image.new("RGBA", (40, 40), "black"), 0, 0)
+                w, x, y = {1250: (32, 14, 37), 1252: (31, 16, 38)}[sid]
+                return Sprite(Image.new("RGBA", (w, 36)), x, y)
+
+        data = Chairs()
+        art = Image.new("RGBA", (31, 36))
+        art.paste((160, 73, 34, 255), (2, 0, 12, 36))
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("tools.hd.collections.SHEETS", {"hall": [1252]}), \
+                patch("tools.hd.collections.split_grid", return_value=[art]):
+            out = Writer(data, Path(tmp))
+            bake_collections(data, out, Path(tmp))
+            for sid, painting in [(1250, art.transpose(Image.Transpose.FLIP_LEFT_RIGHT)), (1252, art)]:
+                expected = scene_cutout(data, sid, painting)[sid]
+                entry = out.entries["scene"][sid]
+                self.assertEqual(entry, out.entries["battle"][sid])
+                self.assertEqual((entry["x"], entry["y"]), (expected.x, expected.y))
+                with Image.open(out.output / entry["image"]) as im:
+                    alpha = np.array(im.getchannel("A"))
+                np.testing.assert_array_equal(alpha, np.asarray(expected.image.getchannel("A")))
+                with Image.open(out.output / entry["occlusion"]) as im:
+                    mask = np.array(im.convert("L"))
+                np.testing.assert_array_equal(mask, (alpha >= 155) * 255)
+                self.assertTrue(alpha[144:].any())
+                self.assertFalse(mask[144:].any())
+
+    def test_lacquer_columns_ignore_wall_returns(self):
+        painter = Elevations.__new__(Elevations)
+        strip = np.full((1000, 200, 3), [155, 30, 18], np.float32)
+        strip[:150] = [255, 255, 0]  # capital must never appear
+        strip[855:] = [224, 160, 40]
+        painter.crags = [None, None, None, strip]
+        painter.stone = np.full((32, 32, 3), 120, np.float32)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Writer(Source(), Path(tmp))
+            for sid in sorted(set(range(974, 990)) - {987}):
+                with self.subTest(sid=sid):
+                    w = 24 if sid in (974, 975, 978, 979, 980, 982) else 25
+                    h = 62 if sid in (974, 988, 989) else 64
+                    raw = Image.new("RGBA", (w, h))
+                    raw.paste("red", (2, h-62, 23, h))
+                    raw.paste("brown", (0, 0, 6, h-3))
+                    sp = Sprite(raw, 11, h+1)
+                    sprite = painter.building(sid, sp)
+                    image = sprite.image
+                    out.add("scene", sid, sprite, folder="building", match_battle=True)
+                    entry = out.entries["scene"][sid]
+                    self.assertEqual(entry, out.entries["battle"][sid])
+                    self.assertEqual((entry["x"], entry["y"]), (11, 68))
+                    self.assertEqual(sprite.bounds[3], sp.bounds[3])
+                    self.assertEqual(image.size, (w*4, 67*4))
+                    r,g,b,a = np.asarray(image).transpose(2,0,1)
+                    np.testing.assert_array_equal(a[:, :96], a[:, :96][:, ::-1])
+                    self.assertFalse(a[:, 96:].any())
+                    h = image.height // sprite.scale
+                    x,y = coordinates(w, h, 4)
+                    top = y < h-61
+                    ellipse = np.hypot(x-12, 2*(y-h+61)) < 11.5
+                    np.testing.assert_array_equal(a[top] >= 128, ellipse[top])
+                    # Both rear rail ends enter the crown at -66, six units off axis.
+                    for col in (24, 71):
+                        self.assertEqual(a[(sprite.y-66)*4, col], 255)
+                    self.assertGreater(r[24, 48], 112)
+                    self.assertGreater(g[24, 48], 24)
+                    upper = (y < h-16) & (a > 0)
+                    self.assertTrue(np.all(r[upper] > g[upper]))
+                    gold = (g > 100) & (b < 60) & (a > 128)
+                    np.testing.assert_array_equal(gold[:, :96], gold[:, :96][:, ::-1])
+                    self.assertGreater(gold[:, 48].argmax(), gold[:, 10].argmax()+7)
+                    foot = (y > h-6) & (a >= 128)
+                    np.testing.assert_array_equal(foot, (y > h-6) & (np.hypot(x-12, 2*(y-h+6)) < 12))
+                    self.assertTrue(np.all(b[-8:, 48] > 40))
+
     def test_slab_fascia(self):
         for w,h in ((36,19),(37,22)):
             inset = np.array([9,8,8,7,7,6,6,5,5,4,4,3,3,2,2,1,1,0])

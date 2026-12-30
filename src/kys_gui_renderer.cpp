@@ -1,4 +1,5 @@
 #include "kys_gui_renderer.h"
+#include "kys_bands.h"
 #include "kys_gui_resources.h"
 #include "kys_content.h"
 #include "kys_content_io.h"
@@ -322,9 +323,12 @@ int GuiRenderer::drawSprite(const char* palette, int num, int px, int py,
             if (depthInfo.blocks)
             {
                 draw.blocks = depthInfo.blocks;
+                draw.coarseBlocks = depthInfo.coarseBlocks;
                 draw.blockScale = depthInfo.scale;
                 draw.blockWidth = depthInfo.width;
                 draw.blockHeight = depthInfo.height;
+                draw.coarseWidth = depthInfo.coarseWidth;
+                draw.coarseHeight = depthInfo.coarseHeight;
                 draw.blockX = depthInfo.offset.x;
                 draw.blockY = depthInfo.offset.y;
             }
@@ -896,7 +900,7 @@ void GuiRenderer::initializeWindow()
     SDL_GetWindowSize(gui->window, &preferences.resolutionX, &preferences.resolutionY);
     kyslog(std::format("Window size: {}x{}", preferences.resolutionX, preferences.resolutionY).c_str());
 
-    const char* rendererName = "direct3d";
+    const char* rendererName = nullptr;
 #ifdef _WIN32
     if (preferences.rendererDriverIndex == 1)
     {
@@ -906,7 +910,7 @@ void GuiRenderer::initializeWindow()
     {
         rendererName = "software";
     }
-    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "direct3d,direct3d12,direct3d11,opengl,software");
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "direct3d11,direct3d12,opengl,software");
 #elif defined(__EMSCRIPTEN__)
     rendererName = "opengles2";
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2,software");
@@ -924,7 +928,22 @@ void GuiRenderer::initializeWindow()
 #endif
     gui->renderer = SDL_CreateRenderer(gui->window, rendererName);
     if (!gui->renderer) throw std::runtime_error(SDL_GetError());
+    if (const char* chosen = SDL_GetRendererName(gui->renderer))
+        kyslog(std::format("Renderer: {}", chosen).c_str());
     initializeSurfaces();
+}
+
+int GuiRenderer::displayRefreshRate() const
+{
+    if (gui && gui->window)
+    {
+        if (const auto displayId = SDL_GetDisplayForWindow(gui->window))
+        {
+            if (const auto* mode = SDL_GetCurrentDisplayMode(displayId); mode && mode->refresh_rate > 0.f)
+                return std::clamp(int(std::lround(mode->refresh_rate)), 60, 240);
+        }
+    }
+    return 60;
 }
 
 void GuiRenderer::initializeSurfaces()
@@ -1473,7 +1492,8 @@ void GuiRenderer::redraw()
         {
             const SDL_Rect dst{(screenWidth() - 640) / 2, (screenHeight() - 400) / 2, 640, 400};
             const auto now = SDL_GetTicks();
-            gui->nextTitleFrame = now + 32;
+            const int step = std::max(4, 1000 / displayRefreshRate());
+            gui->nextTitleFrame = now + uint64_t(step);
             gui->presenter.titleCover(cover, dst, preferences.environment.fixedTime.value_or(now));
             drawVirtualKey();
             break;
@@ -1625,8 +1645,15 @@ void GuiRenderer::drawWorldSprite(int num, TPosition position, int alpha)
 
 // Match the 2x material grid to a whole number of art pixels on both
 // maps. SDL scales the composited crop just once at the display boundary.
+// On low-core, single-threaded, or WebGL hosts avoid the 4x supersampling
+// cliff at 1080p where 4x software rasterization quadruples CPU and upload cost.
 static int mapScale(int width,int height,int w,int h)
 {
+#if defined(KYS_SINGLE_THREADED) || defined(__EMSCRIPTEN__)
+    if (width<=1920 && height<=1080) return 2;
+#else
+    if (width<=1920 && height<=1080 && availableHardwareCores()<=2) return 2;
+#endif
     return width>2*w || height>2*h ? 4 : 2;
 }
 
@@ -1643,6 +1670,7 @@ void GuiRenderer::drawMMap()
     // The zoomed map may need a sharper mip than menus or scene terrain.
     const int density=mapScale(width,height,w,h);
     if (gui->hd.hasBase()) gui->hd.setDensity(density);
+    gui->map.setOverlayOpen(!display.layers.empty());
     gui->scrolling=gui->renderer && !preferences.bigPngTile && gui->environment.active() &&
         gui->map.drawWorld(view.content,gui->mSprites,gui->hd,gui->environment,preferences.environment,
                         gui->presenter,pos.worldX,pos.worldY,worldActorPicture(),pan,
@@ -1787,6 +1815,7 @@ void GuiRenderer::drawScene(const SceneImage& image)
         if (scripted) actor = TPosition{image.x, image.y};
         gui->presenter.clear(gui->surfaces().screen);
         gui->hd.setDensity(density);
+        gui->map.setOverlayOpen(!display.layers.empty());
         gui->scrolling = gui->map.drawScene(gui->terrain, gui->sSprites, gui->hd, gui->environment,
             preferences.environment, gui->presenter, {gui->imageWidth / 2, preferences.centerY + 9}, gui->aCol,
             cx, cy, replaced ? -1 : pic, calBlock(image.x, image.y), rise, pan, w, h, density, actor);
@@ -2314,6 +2343,7 @@ void GuiRenderer::loadBfieldPart(int cx, int cy)
         const int density = mapScale(width, height, w, h);
         gui->presenter.clear(gui->surfaces().screen);
         gui->hd.setDensity(density);
+        gui->map.setOverlayOpen(!display.layers.empty());
         gui->scrolling = gui->map.drawBattle(gui->terrain, gui->wSprites, gui->hd, gui->environment,
             preferences.environment, gui->presenter, {gui->imageWidth / 2, preferences.centerY + 9},
             gui->aCol, cx, cy, w, h, density);

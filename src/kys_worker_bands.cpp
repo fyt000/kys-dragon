@@ -55,9 +55,9 @@ public:
     Workers()
     {
         // Leave slots in the prestarted pthread pool for page preparation
-        // and its handoff. In particular, never require a worker to spawn
-        // another worker while the browser is waiting for the current pass.
-        const int n=std::clamp(int(std::thread::hardware_concurrency())-2,0,6);
+        // and its handoff. Cap at 2 band workers (+ 1 RasterJob + main = 4
+        // threads total) to avoid excess browser worker memory and startup cost.
+        const int n=std::clamp(int(std::thread::hardware_concurrency())-2,0,2);
         for (int i=0;i<n;++i) threads.emplace_back([this] { run(); });
     }
     ~Workers()

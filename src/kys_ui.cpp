@@ -139,6 +139,11 @@ void UiLoop::dispatch(SDL_Event event)
     }
 }
 
+void UiLoop::setRefreshRate(int hz)
+{
+    refreshRate = std::clamp(hz, 60, 240);
+}
+
 void UiLoop::poll()
 {
     for (int i = 0; i < 64 && running && context.poll_one(); ++i) {}
@@ -156,8 +161,8 @@ bool UiLoop::iterate()
         {
             // Count from the previous deadline. A slightly late callback
             // must not discard the next refresh. After a stall, allow at
-            // most one shortened interval before resuming the 60 Hz clock.
-            constexpr auto period = std::chrono::nanoseconds(1'000'000'000 / 60);
+            // most one shortened interval before resuming the display clock.
+            const auto period = std::chrono::nanoseconds(1'000'000'000 / refreshRate);
             frameTime = std::max(frameTime + period, now + period / 4);
             if (frameHandler) frameHandler();
             for (auto& entry : ready) if (auto wait = entry.lock()) wait->wake.cancel();

@@ -149,6 +149,7 @@ public:
     void applyRenderScale();
     int screenWidth();
     int screenHeight();
+    int displayRefreshRate() const;
     void initializeWindow();
     void initializeSurfaces();
     void captureFrame(SDL_Surface* output);

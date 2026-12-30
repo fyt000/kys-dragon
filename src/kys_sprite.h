@@ -28,6 +28,7 @@ struct CachedSprite
     std::vector<uint8_t> coverage;
     int anchorX = 0, anchorY = 0;
     const HdRecord* hd = nullptr;
+    uint64_t id = 0;
 };
 using SpriteGroup = std::vector<CachedSprite>;
 SpriteGroup decodeSprites(std::span<const int> offsets, std::span<const uint8_t> bytes, SDL_Palette* palette, SDL_Surface* (*loadRaster)(const char*, int) = nullptr);
@@ -42,7 +43,9 @@ struct HdDraw
     // Row-major renderer scratch, same scan direction as the color pass.
     // Original map records and the external capture CRC keep their layout.
     const int16_t* blocks = nullptr;
+    const int16_t* coarseBlocks = nullptr;
     int blockX = 0, blockY = 0, blockWidth = 0, blockHeight = 0;
+    int coarseWidth = 0, coarseHeight = 0;
     int blockScale = 1;
     bool terrain = false, depthOnly = false;
 };

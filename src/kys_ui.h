@@ -39,6 +39,7 @@ public:
         std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
     UiTask<void> nextFrame();
     void setFrameHandler(std::function<void()> handler) { frameHandler = std::move(handler); }
+    void setRefreshRate(int hz);
     void start(UiTask<void> task);
     bool iterate();
     void enqueueEvent(const SDL_Event& event);
@@ -53,6 +54,7 @@ private:
     std::vector<std::weak_ptr<InputWait>> input, frames;
     std::function<void()> frameHandler;
     std::chrono::steady_clock::time_point frameTime;
+    int refreshRate = 60;
     bool running = false;
     std::exception_ptr error;
     void poll();

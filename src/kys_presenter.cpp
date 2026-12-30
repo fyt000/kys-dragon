@@ -11,7 +11,9 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 
@@ -53,6 +55,7 @@ struct Presenter::Impl
         SDL_Rect source, destination;
         uint64_t revision;
         SDL_Color sky;
+        uint64_t patchRevision{};
     };
     struct Command
     {
@@ -66,7 +69,26 @@ struct Presenter::Impl
     struct SizedFont { FontHandle font; uint64_t used{}; };
     std::map<std::pair<TTF_Font*, int>, SizedFont> fonts;
     uint64_t fontUseTick{};
-    using GlyphKey = std::tuple<TTF_Font*, int, std::string>;
+    struct GlyphKey
+    {
+        TTF_Font* font{};
+        int size{};
+        std::string text;
+    };
+    struct GlyphKeyView
+    {
+        TTF_Font* font{};
+        int size{};
+        std::string_view text;
+    };
+    struct GlyphKeyLess
+    {
+        using is_transparent = void;
+        static auto tieKey(const GlyphKey& k) { return std::tuple<TTF_Font*, int, std::string_view>(k.font, k.size, k.text); }
+        static auto tieKey(const GlyphKeyView& k) { return std::tuple<TTF_Font*, int, std::string_view>(k.font, k.size, k.text); }
+        template<class A, class B>
+        bool operator()(const A& a, const B& b) const { return tieKey(a) < tieKey(b); }
+    };
     std::list<GlyphKey> recentGlyphs;
     struct GlyphImage
     {
@@ -75,7 +97,7 @@ struct Presenter::Impl
         std::list<GlyphKey>::iterator recent;
         size_t bytes() const { return image ? size_t(image->pitch)*image->h : 0; }
     };
-    std::map<GlyphKey, GlyphImage> glyphs;
+    std::map<GlyphKey, GlyphImage, GlyphKeyLess> glyphs;
     size_t glyphBytes{};
     struct FrameKey
     {
@@ -92,8 +114,72 @@ struct Presenter::Impl
         TextureHandle texture;
         uint64_t used{};
     };
-    std::vector<HdTexture> hdTextures;
+    std::unordered_map<SDL_Surface*, HdTexture> hdTextures;
     uint64_t hdUseTick{};
+    struct TintedKey
+    {
+        SDL_Surface* image{};
+        int x{}, y{}, w{}, h{};
+        uint32_t mixColor{};
+        int mixAlpha{}, shadow{};
+        bool operator==(const TintedKey&) const = default;
+    };
+    struct TintedKeyHash
+    {
+        size_t operator()(const TintedKey& k) const noexcept
+        {
+            uint64_t h = 14695981039346656037ull;
+            auto mix = [&](uint64_t v) { h ^= v; h *= 1099511628211ull; };
+            mix(reinterpret_cast<uintptr_t>(k.image));
+            mix(uint64_t(uint32_t(k.x)) | (uint64_t(uint32_t(k.y)) << 32));
+            mix(uint64_t(uint32_t(k.w)) | (uint64_t(uint32_t(k.h)) << 32));
+            mix(uint64_t(k.mixColor) | (uint64_t(uint32_t(k.mixAlpha)) << 32));
+            mix(uint64_t(uint32_t(k.shadow)));
+            return size_t(h);
+        }
+    };
+    std::unordered_map<TintedKey, HdTexture, TintedKeyHash> tintedHdTextures;
+    uint64_t tintedUseTick{};
+    struct IndexedKey
+    {
+        uint64_t spriteId{};
+        uint64_t paletteHash{};
+        uint32_t mixColor{};
+        int mixAlpha{}, shadow{};
+        bool operator==(const IndexedKey&) const = default;
+    };
+    struct IndexedKeyHash
+    {
+        size_t operator()(const IndexedKey& k) const noexcept
+        {
+            uint64_t h = 14695981039346656037ull;
+            auto mix = [&](uint64_t v) { h ^= v; h *= 1099511628211ull; };
+            mix(k.spriteId);
+            mix(k.paletteHash);
+            mix(uint64_t(k.mixColor) | (uint64_t(uint32_t(k.mixAlpha)) << 32));
+            mix(uint64_t(uint32_t(k.shadow)));
+            return size_t(h);
+        }
+    };
+    struct IndexedTexture
+    {
+        TextureHandle texture;
+        uint64_t used{};
+    };
+    std::unordered_map<IndexedKey, IndexedTexture, IndexedKeyHash> indexedTextures;
+    uint64_t indexedUseTick{};
+    struct GpuContactState
+    {
+        TextureHandle softRadial;
+        TextureHandle target;
+        TextureHandle groundMask, sunMask, reflectMask;
+        uint64_t terrainId{};
+        int viewX{}, viewY{}, w{}, h{}, rain{};
+        bool reflections{}, hasReflective{}, masksValid{};
+        std::vector<uint32_t> maskBufG, maskBufS, maskBufR;
+        std::vector<SDL_Vertex> verts;
+        std::vector<int> idx;
+    } gpuContacts;
     struct CachedBlit
     {
         SDL_Surface* image{};
@@ -111,7 +197,7 @@ struct Presenter::Impl
     TextureHandle held;
     TextureHandle* last = nullptr;
     TextureHandle* heldSlot = nullptr;
-    uint64_t uploadedRevision{}, stagingRevision{}, stagingFailedRevision{};
+    uint64_t uploadedRevision{}, uploadedPatchRevision{}, stagingRevision{}, stagingFailedRevision{};
     SDL_Rect uploaded{}, previousActor{}, stagingUploaded{}, stagingTarget{};
     SDL_Point textureOrigin{}, stagingOrigin{};
     int textureLimit{}, stagingRowsDone{}, stagingSliceRows{};
@@ -191,6 +277,7 @@ struct Presenter::Impl
         {
             std::swap(pageTexture,stagingTexture);
             uploadedRevision=stagingRevision;
+            uploadedPatchRevision=0;
             uploaded=stagingUploaded;
             textureOrigin=stagingOrigin;
             previousActor={};
@@ -201,6 +288,7 @@ struct Presenter::Impl
         if (!pageTexture || pageTexture->w!=w || pageTexture->h!=h)
         {
             uploadedRevision=0;
+            uploadedPatchRevision=0;
             textureOrigin={};
             pageTexture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,w,h);
             if (!pageTexture) return false;
@@ -213,6 +301,7 @@ struct Presenter::Impl
             textureOrigin={std::clamp(visible.x-(w-visible.w)/2,0,page.w-w),
                            std::clamp(visible.y-(h-visible.h)/2,0,page.h-h)};
             uploadedRevision=0;
+            uploadedPatchRevision=0;
         }
         const auto old=std::exchange(uploadedRevision,0);
         if (old && old==map.revision && SDL_GetRectIntersection(&uploaded,&visible,&overlap))
@@ -220,16 +309,19 @@ struct Presenter::Impl
             // A pan exposes two strips. In the overlap only the old and
             // new traveller footprints can differ, including occluders.
             const int right=overlap.x+overlap.w, bottom=overlap.y+overlap.h;
+            const bool patchSame=map.patchRevision!=0 && map.patchRevision==uploadedPatchRevision &&
+                                 SDL_RectsEqual(&previousActor,&actor);
             SDL_Rect both,dirty;
             SDL_GetRectUnion(&previousActor,&actor,&both);
             if (!updatePage(map,{visible.x,visible.y,visible.w,overlap.y-visible.y},actor) ||
                 !updatePage(map,{visible.x,bottom,visible.w,visible.y+visible.h-bottom},actor) ||
                 !updatePage(map,{visible.x,overlap.y,overlap.x-visible.x,overlap.h},actor) ||
                 !updatePage(map,{right,overlap.y,visible.x+visible.w-right,overlap.h},actor) ||
-                (SDL_GetRectIntersection(&both,&overlap,&dirty) && !updatePage(map,dirty,actor))) return false;
+                (!patchSame && SDL_GetRectIntersection(&both,&overlap,&dirty) && !updatePage(map,dirty,actor))) return false;
         }
         else if (!updatePage(map,visible,actor)) return false;
         uploadedRevision=map.revision;
+        uploadedPatchRevision=map.patchRevision;
         uploaded=visible;
         previousActor=actor;
         pageView={float(view.x-textureOrigin.x),float(view.y-textureOrigin.y),float(view.w),float(view.h)};
@@ -278,6 +370,8 @@ struct Presenter::Impl
         if (count>0)
         {
             const int first=stagingTarget.y+stagingRowsDone;
+            const SDL_Rect strip{stagingTarget.x-stagingOrigin.x,first-stagingOrigin.y,stagingTarget.w,count};
+#ifdef __EMSCRIPTEN__
             const auto size=size_t(stagingTarget.w)*count;
             if (upload.size()<size) upload.resize(size);
             for (int y=0;y<count;++y)
@@ -286,8 +380,13 @@ struct Presenter::Impl
                     +(first+y)*req.page->pitch+stagingTarget.x*4;
                 std::memcpy(upload.data()+size_t(y)*stagingTarget.w,src,size_t(stagingTarget.w)*4);
             }
-            const SDL_Rect strip{stagingTarget.x-stagingOrigin.x,first-stagingOrigin.y,stagingTarget.w,count};
-            if (!SDL_UpdateTexture(stagingTexture,&strip,upload.data(),stagingTarget.w*4))
+            const bool updated=SDL_UpdateTexture(stagingTexture,&strip,upload.data(),stagingTarget.w*4);
+#else
+            const auto* src=static_cast<const Uint8*>(req.page->pixels)
+                +first*req.page->pitch+stagingTarget.x*4;
+            const bool updated=SDL_UpdateTexture(stagingTexture,&strip,src,req.page->pitch);
+#endif
+            if (!updated)
             {
                 stagingFailedRevision=req.revision;
                 stagingRevision=0;
@@ -312,7 +411,13 @@ struct Presenter::Impl
     {
         const float logicalSize=draw.size>0 ? draw.size : TTF_GetFontSize(draw.font);
         const int size=std::max(1,int(std::lround(logicalSize*sy)));
-        auto [it,fresh]=glyphs.try_emplace(GlyphKey{draw.font,size,draw.text});
+        auto it=glyphs.find(GlyphKeyView{draw.font,size,draw.text});
+        bool fresh=false;
+        if (it==glyphs.end())
+        {
+            it=glyphs.emplace(GlyphKey{draw.font,size,draw.text},GlyphImage{}).first;
+            fresh=true;
+        }
         auto& cached=it->second;
         if (fresh)
         {
@@ -362,21 +467,69 @@ struct Presenter::Impl
         return (Uint32(alpha)<<24)|(color&0xffffffu);
     }
 
-    static bool spriteOccluded(const SpriteDraw& d)
+    static bool spriteOccluded(const SpriteDraw& d,SDL_Rect bounds)
     {
-        if (!d.blocks || !d.hd.image) return false;
-        const auto& h=d.hd;
-        const int left=d.x-h.x, top=d.y-h.y;
-        const int right=left+h.source.w/h.scale, bottom=top+h.source.h/h.scale;
+        if (!d.blocks) return false;
+        const int left=bounds.x, top=bounds.y;
+        const int right=left+bounds.w, bottom=top+bounds.h;
         const int x0=std::max(0,(std::max(d.clip.x,left)+d.blockX)*d.blockScale);
         const int x1=std::min(d.blockWidth,(std::min(d.clip.x+d.clip.w,right)+d.blockX)*d.blockScale);
         const int y0=std::max(0,(std::max(d.clip.y,top)+d.blockY)*d.blockScale);
         const int y1=std::min(d.blockHeight,(std::min(d.clip.y+d.clip.h,bottom)+d.blockY)*d.blockScale);
+        if (x0>=x1 || y0>=y1) return false;
+
+        // Exact pixel coverage check avoids false-positive CPU fallbacks when
+        // transparent sprite corners overlap nearby walls or scenery.
+        const auto opaqueAt=[&](int bx,int by) -> bool {
+            const int lx=bx/d.blockScale-d.blockX;
+            const int ly=by/d.blockScale-d.blockY;
+            if (d.hd.image)
+            {
+                const auto& h=d.hd;
+                const int u=(lx-(d.x-h.x))*h.scale;
+                const int v=(ly-(d.y-h.y))*h.scale;
+                if (unsigned(u)>=unsigned(h.source.w) || unsigned(v)>=unsigned(h.source.h)) return false;
+                const auto* px=reinterpret_cast<const uint32_t*>(
+                    static_cast<const Uint8*>(h.image->pixels)+(h.source.y+v)*h.image->pitch)+h.source.x;
+                return (px[u]>>24)!=0;
+            }
+            if (d.sprite && d.sprite->surface)
+            {
+                const auto& sp=*d.sprite;
+                const int ix=lx-left, iy=ly-top;
+                if (unsigned(ix)>=unsigned(sp.surface->w) || unsigned(iy)>=unsigned(sp.surface->h)) return false;
+                return sp.coverage[size_t(iy)*sp.surface->w+ix]!=0;
+            }
+            return true;
+        };
+
+        if (d.coarseBlocks && d.coarseWidth>0 && d.coarseHeight>0)
+        {
+            const int cx0=x0>>4, cx1=(x1-1)>>4;
+            const int cy0=y0>>4, cy1=(y1-1)>>4;
+            for (int cy=cy0;cy<=cy1;++cy)
+            {
+                const auto* crow=d.coarseBlocks+size_t(cy)*d.coarseWidth;
+                const int fy0=std::max(y0,cy<<4), fy1=std::min(y1,(cy+1)<<4);
+                for (int cx=cx0;cx<=cx1;++cx)
+                {
+                    if (crow[cx]<d.depth) continue;
+                    const int fx0=std::max(x0,cx<<4), fx1=std::min(x1,(cx+1)<<4);
+                    for (int y=fy0;y<fy1;++y)
+                    {
+                        const auto* row=d.blocks+size_t(y)*d.blockWidth;
+                        for (int x=fx0;x<fx1;++x)
+                            if (row[x]>=d.depth && opaqueAt(x,y)) return true;
+                    }
+                }
+            }
+            return false;
+        }
         for (int y=y0;y<y1;++y)
         {
-            const auto* row=d.blocks+y*d.blockWidth;
+            const auto* row=d.blocks+size_t(y)*d.blockWidth;
             for (int x=x0;x<x1;++x)
-                if (row[x]>=d.depth) return true;
+                if (row[x]>=d.depth && opaqueAt(x,y)) return true;
         }
         return false;
     }
@@ -384,13 +537,23 @@ struct Presenter::Impl
     SDL_Texture* cachedHdTexture(SDL_Renderer* renderer,const std::shared_ptr<SDL_Surface>& image)
     {
         ++hdUseTick;
-        std::erase_if(hdTextures,[](const HdTexture& e) { return e.owner.expired(); });
-        for (auto& e : hdTextures)
+        if (auto it=hdTextures.find(image.get()); it!=hdTextures.end())
         {
-            if (e.owner.lock()==image)
+            if (it->second.owner.lock()==image)
             {
-                e.used=hdUseTick;
-                return e.texture.get();
+                it->second.used=hdUseTick;
+                return it->second.texture.get();
+            }
+            hdTextures.erase(it);
+        }
+        if (hdTextures.size()>=256)
+        {
+            std::erase_if(hdTextures,[](const auto& kv) { return kv.second.owner.expired(); });
+            if (hdTextures.size()>=256)
+            {
+                auto oldest=std::min_element(hdTextures.begin(),hdTextures.end(),
+                    [](const auto& a,const auto& b) { return a.second.used<b.second.used; });
+                hdTextures.erase(oldest);
             }
         }
         TextureHandle tex;
@@ -398,15 +561,121 @@ struct Presenter::Impl
         if (!tex) return nullptr;
         SDL_SetTextureBlendMode(tex,SDL_BLENDMODE_BLEND);
         SDL_SetTextureScaleMode(tex,SDL_SCALEMODE_LINEAR);
-        if (hdTextures.size()>=64)
+        auto [it,_]=hdTextures.insert_or_assign(image.get(),HdTexture{image,std::move(tex),hdUseTick});
+        return it->second.texture.get();
+    }
+
+    SDL_Texture* cachedTintedHdTexture(SDL_Renderer* renderer,const HdSample& h,
+                                       uint32_t mixColor,int mixAlpha,int shadow)
+    {
+        ++tintedUseTick;
+        const TintedKey key{h.image.get(),h.source.x,h.source.y,h.source.w,h.source.h,mixColor,mixAlpha,shadow};
+        if (auto it=tintedHdTextures.find(key); it!=tintedHdTextures.end())
         {
-            auto oldest=std::min_element(hdTextures.begin(),hdTextures.end(),
-                [](const HdTexture& a,const HdTexture& b) { return a.used<b.used; });
-            *oldest={image,std::move(tex),hdUseTick};
-            return oldest->texture.get();
+            if (it->second.owner.lock()==h.image)
+            {
+                it->second.used=tintedUseTick;
+                return it->second.texture.get();
+            }
+            tintedHdTextures.erase(it);
         }
-        hdTextures.push_back({image,std::move(tex),hdUseTick});
-        return hdTextures.back().texture.get();
+        if (tintedHdTextures.size()>=128)
+        {
+            std::erase_if(tintedHdTextures,[](const auto& kv) { return kv.second.owner.expired(); });
+            if (tintedHdTextures.size()>=128)
+            {
+                auto oldest=std::min_element(tintedHdTextures.begin(),tintedHdTextures.end(),
+                    [](const auto& a,const auto& b) { return a.second.used<b.second.used; });
+                tintedHdTextures.erase(oldest);
+            }
+        }
+        const int w=h.source.w, ht=h.source.h;
+        if (w<=0 || ht<=0) return nullptr;
+        const size_t count=size_t(w)*ht;
+        if (upload.size()<count) upload.resize(count);
+        const int mr=int(mixColor>>16 & 255), mg=int(mixColor>>8 & 255), mb=int(mixColor & 255);
+        const int invMix=100-mixAlpha;
+        const int sMul=4+shadow;
+        for (int y=0;y<ht;++y)
+        {
+            const auto* src=reinterpret_cast<const uint32_t*>(
+                static_cast<const Uint8*>(h.image->pixels)+(h.source.y+y)*h.image->pitch)+h.source.x;
+            auto* dst=upload.data()+size_t(y)*w;
+            for (int x=0;x<w;++x)
+            {
+                const uint32_t c=src[x];
+                const uint32_t a=c & 0xff000000u;
+                if (!a) { dst[x]=0; continue; }
+                int r=int(c>>16 & 255)*sMul/4;
+                int g=int(c>>8 & 255)*sMul/4;
+                int b=int(c & 255)*sMul/4;
+                r=std::clamp((mixAlpha*mr+invMix*r)/100,0,255);
+                g=std::clamp((mixAlpha*mg+invMix*g)/100,0,255);
+                b=std::clamp((mixAlpha*mb+invMix*b)/100,0,255);
+                dst[x]=a | (uint32_t(r)<<16) | (uint32_t(g)<<8) | uint32_t(b);
+            }
+        }
+        TextureHandle tex;
+        tex=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,w,ht);
+        if (!tex) return nullptr;
+        const SDL_Rect area{0,0,w,ht};
+        if (!SDL_UpdateTexture(tex,&area,upload.data(),w*4)) return nullptr;
+        SDL_SetTextureBlendMode(tex,SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(tex,SDL_SCALEMODE_LINEAR);
+        auto [it,_]=tintedHdTextures.insert_or_assign(key,HdTexture{h.image,std::move(tex),tintedUseTick});
+        return it->second.texture.get();
+    }
+
+    static uint64_t hashPalette(const std::array<uint8_t,768>& pal)
+    {
+        uint64_t h=14695981039346656037ull;
+        for (size_t i=0;i<pal.size();i+=8)
+        {
+            uint64_t word;
+            std::memcpy(&word,pal.data()+i,sizeof(word));
+            h^=word;
+            h*=1099511628211ull;
+        }
+        return h;
+    }
+
+    SDL_Texture* cachedIndexedTexture(SDL_Renderer* renderer,const SpriteDraw& d)
+    {
+        const auto& sp=*d.sprite;
+        const int w=sp.surface->w, ht=sp.surface->h;
+        if (w<=0 || ht<=0 || !sp.id) return nullptr;
+        ++indexedUseTick;
+        const IndexedKey key{sp.id,hashPalette(d.palette),d.mixColor,d.mixAlpha,d.shadow};
+        if (auto it=indexedTextures.find(key); it!=indexedTextures.end())
+        {
+            it->second.used=indexedUseTick;
+            return it->second.texture.get();
+        }
+        if (indexedTextures.size()>=128)
+        {
+            auto oldest=std::min_element(indexedTextures.begin(),indexedTextures.end(),
+                [](const auto& a,const auto& b) { return a.second.used<b.second.used; });
+            indexedTextures.erase(oldest);
+        }
+        SurfaceHandle tmp;
+        tmp=SDL_CreateSurface(w,ht,SDL_PIXELFORMAT_ARGB8888);
+        if (!tmp) return nullptr;
+        SDL_FillSurfaceRect(tmp,nullptr,0);
+        SpriteDraw local=d;
+        const bool indexed=sp.surface->format==SDL_PIXELFORMAT_INDEX8;
+        local.x=sp.anchorX-(indexed ? 1 : 0);
+        local.y=sp.anchorY-(indexed ? 1 : 0);
+        local.clip={0,0,w,ht};
+        local.alpha=0;
+        local.blocks=nullptr;
+        executeSprite(local,tmp,1.f,1.f,true);
+        TextureHandle tex;
+        tex=SDL_CreateTextureFromSurface(renderer,tmp);
+        if (!tex) return nullptr;
+        SDL_SetTextureBlendMode(tex,SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(tex,SDL_SCALEMODE_NEAREST);
+        auto [it,_]=indexedTextures.insert_or_assign(key,IndexedTexture{std::move(tex),indexedUseTick});
+        return it->second.texture.get();
     }
 
     bool ensureScratch(SDL_Renderer* renderer,int w,int h,bool linear,TextureHandle*& outTex)
@@ -424,7 +693,12 @@ struct Presenter::Impl
         {
             const int tw=tex ? std::max(tex->w,w) : std::max(w,128);
             const int th=tex ? std::max(tex->h,h) : std::max(h,128);
-            tex=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,tw,th);
+#ifdef __EMSCRIPTEN__
+            constexpr auto access=SDL_TEXTUREACCESS_STATIC;
+#else
+            constexpr auto access=SDL_TEXTUREACCESS_STREAMING;
+#endif
+            tex=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,access,tw,th);
             if (!tex) return false;
             SDL_SetTextureBlendMode(tex,SDL_BLENDMODE_BLEND);
             SDL_SetTextureScaleMode(tex,linear ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
@@ -437,6 +711,8 @@ struct Presenter::Impl
                               const SDL_FRect& dst,SDL_BlendMode blend=SDL_BLENDMODE_BLEND,
                               SDL_Color mod={255,255,255,255})
     {
+        const SDL_Rect area{0,0,w,h};
+#ifdef __EMSCRIPTEN__
         const size_t count=size_t(w)*h;
         if (upload.size()<count) upload.resize(count);
         for (int y=0;y<h;++y)
@@ -444,8 +720,10 @@ struct Presenter::Impl
             const auto* src=static_cast<const Uint8*>(spriteScratch->pixels)+y*spriteScratch->pitch;
             std::memcpy(upload.data()+size_t(y)*w,src,size_t(w)*4);
         }
-        const SDL_Rect area{0,0,w,h};
         if (!SDL_UpdateTexture(tex,&area,upload.data(),w*4)) return false;
+#else
+        if (!SDL_UpdateTexture(tex,&area,spriteScratch->pixels,spriteScratch->pitch)) return false;
+#endif
         SDL_SetTextureBlendMode(tex,blend);
         SDL_SetTextureColorMod(tex,mod.r,mod.g,mod.b);
         SDL_SetTextureAlphaMod(tex,mod.a);
@@ -493,24 +771,240 @@ struct Presenter::Impl
         return slot->texture;
     }
 
+    bool ensureSoftRadial(SDL_Renderer* renderer)
+    {
+        if (gpuContacts.softRadial) return true;
+        constexpr int S=64;
+        std::vector<uint32_t> px(size_t(S)*S);
+        for (int y=0;y<S;++y)
+        {
+            const float v=(y+.5f)/(S*.5f)-1.f;
+            for (int x=0;x<S;++x)
+            {
+                const float u=(x+.5f)/(S*.5f)-1.f;
+                const float f=std::max(0.f,1.f-u*u-v*v);
+                const uint32_t a=uint32_t(std::clamp(int(std::lround(f*f*255.f)),0,255));
+                px[size_t(y)*S+x]=(a<<24)|0x00ffffffu;
+            }
+        }
+        gpuContacts.softRadial=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,S,S);
+        if (!gpuContacts.softRadial) return false;
+        const SDL_Rect area{0,0,S,S};
+        if (!SDL_UpdateTexture(gpuContacts.softRadial,&area,px.data(),S*4)) return false;
+        SDL_SetTextureBlendMode(gpuContacts.softRadial,SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(gpuContacts.softRadial,SDL_SCALEMODE_LINEAR);
+        return true;
+    }
+
     bool drawBattleContacts(SDL_Renderer* renderer,const MapPage& map,SDL_Rect frame,float sx,float sy)
     {
         if (!battleContacts.light || !battleContacts.light->hasFighters() || !map.page) return true;
-        const int s=battleContacts.scale;
-        for (const auto& box : battleContacts.light->fighterBounds({0,0,frame.w,frame.h}))
+        const auto data=battleContacts.light->gpuBattleContacts(battleContacts.settings);
+        if (data.fighters.empty() && data.pools.empty()) return true;
+        if (!ensureSoftRadial(renderer)) return false;
+
+        auto& g=gpuContacts;
+        if (!g.target || g.target->w!=frame.w || g.target->h!=frame.h)
         {
-            const int pw=box.w*s, ph=box.h*s;
-            if (pw<=0 || ph<=0) continue;
-            TextureHandle* tex=nullptr;
-            if (!ensureScratch(renderer,pw,ph,true,tex)) return false;
-            const SDL_Rect src{map.view.x+box.x*s,map.view.y+box.y*s,pw,ph};
-            const SDL_Rect dst0{0,0,pw,ph};
-            SDL_SetSurfaceClipRect(spriteScratch,nullptr);
-            if (!SDL_BlitSurface(map.page,&src,spriteScratch,&dst0)) return false;
-            battleContacts.light->paintContacts(spriteScratch,float(s),float(s),battleContacts.settings,
-                                                {0,0,pw,ph},{box.x,box.y});
-            const SDL_FRect dst{box.x*sx,box.y*sy,box.w*sx,box.h*sy};
-            if (!uploadAndDrawScratch(renderer,*tex,pw,ph,dst,SDL_BLENDMODE_NONE)) return false;
+            g.target=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_TARGET,frame.w,frame.h);
+            if (!g.target) return false;
+            SDL_SetTextureScaleMode(g.target,SDL_SCALEMODE_LINEAR);
+        }
+        const bool needMasks=!g.masksValid || g.terrainId!=data.terrainId ||
+                             g.viewX!=data.viewX || g.viewY!=data.viewY ||
+                             g.w!=frame.w || g.h!=frame.h ||
+                             g.rain!=data.rain || g.reflections!=data.reflections;
+        if (needMasks)
+        {
+            if (!battleContacts.light->buildBattleContactMasks({0,0,frame.w,frame.h},battleContacts.settings,
+                                                               g.maskBufG,g.maskBufS,g.maskBufR,g.hasReflective))
+                return false;
+            auto uploadMask=[&](TextureHandle& tex,const std::vector<uint32_t>& buf) {
+                if (!tex || tex->w!=frame.w || tex->h!=frame.h)
+                {
+                    tex=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,frame.w,frame.h);
+                    if (!tex) return false;
+                    SDL_SetTextureScaleMode(tex,SDL_SCALEMODE_LINEAR);
+                }
+                const SDL_Rect area{0,0,frame.w,frame.h};
+                return SDL_UpdateTexture(tex,&area,buf.data(),frame.w*4);
+            };
+            if (!uploadMask(g.groundMask,g.maskBufG) || !uploadMask(g.sunMask,g.maskBufS)) return false;
+            if (g.hasReflective && !uploadMask(g.reflectMask,g.maskBufR)) return false;
+            g.terrainId=data.terrainId;
+            g.viewX=data.viewX;
+            g.viewY=data.viewY;
+            g.w=frame.w;
+            g.h=frame.h;
+            g.rain=data.rain;
+            g.reflections=data.reflections;
+            g.masksValid=true;
+        }
+
+        // Core blend modes supported on D3D11, D3D12, OpenGL, and WebGL 1 / GLES2:
+        // premulOver produces premultiplied RGBA in g.target; maskAlpha scales both RGB & A by mask alpha;
+        // screenBlend implements exact screenLight(dst, src) = dst + (1 - dst) * src.
+        const SDL_BlendMode premulOver=SDL_ComposeCustomBlendMode(
+            SDL_BLENDFACTOR_SRC_ALPHA,SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,SDL_BLENDOPERATION_ADD,
+            SDL_BLENDFACTOR_ONE,SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,SDL_BLENDOPERATION_ADD);
+        const SDL_BlendMode maskAlpha=SDL_ComposeCustomBlendMode(
+            SDL_BLENDFACTOR_ZERO,SDL_BLENDFACTOR_SRC_ALPHA,SDL_BLENDOPERATION_ADD,
+            SDL_BLENDFACTOR_ZERO,SDL_BLENDFACTOR_SRC_ALPHA,SDL_BLENDOPERATION_ADD);
+        const SDL_BlendMode screenBlend=SDL_ComposeCustomBlendMode(
+            SDL_BLENDFACTOR_ONE,SDL_BLENDFACTOR_ONE_MINUS_SRC_COLOR,SDL_BLENDOPERATION_ADD,
+            SDL_BLENDFACTOR_ZERO,SDL_BLENDFACTOR_ONE,SDL_BLENDOPERATION_ADD);
+
+        auto* parentTarget=SDL_GetRenderTarget(renderer);
+        const SDL_FRect fullDst{0.f,0.f,frame.w*sx,frame.h*sy};
+        auto clearMaskTarget=[&]() -> bool {
+            if (!SDL_SetRenderTarget(renderer,g.target)) return false;
+            SDL_SetRenderClipRect(renderer,nullptr);
+            SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_NONE);
+            SDL_SetRenderDrawColor(renderer,0,0,0,0);
+            return SDL_RenderClear(renderer);
+        };
+        auto finishMaskPass=[&](TextureHandle& maskTex,SDL_BlendMode compositeMode) -> bool {
+            SDL_SetTextureBlendMode(maskTex,maskAlpha);
+            if (!SDL_RenderTexture(renderer,maskTex,nullptr,nullptr)) return false;
+            if (!SDL_SetRenderTarget(renderer,parentTarget)) return false;
+            SDL_SetTextureBlendMode(g.target,compositeMode);
+            SDL_SetTextureColorMod(g.target,255,255,255);
+            SDL_SetTextureAlphaMod(g.target,255);
+            return SDL_RenderTexture(renderer,g.target,nullptr,&fullDst);
+        };
+
+        auto pushQuad=[&](float x0,float y0,float x1,float y1,float x2,float y2,float x3,float y3,
+                          float u0,float v0,float u1,float v1,SDL_FColor cTop,SDL_FColor cBot) {
+            const int base=int(g.verts.size());
+            g.verts.push_back({{x0,y0},cTop,{u0,v0}});
+            g.verts.push_back({{x1,y1},cTop,{u1,v0}});
+            g.verts.push_back({{x2,y2},cBot,{u1,v1}});
+            g.verts.push_back({{x3,y3},cBot,{u0,v1}});
+            g.idx.insert(g.idx.end(),{base,base+1,base+2,base,base+2,base+3});
+        };
+
+        // Pass 1: Fighter reflections on water, polished floor, damp cave floor, or rain-slick paving.
+        if (data.reflections && g.hasReflective && !data.fighters.empty())
+        {
+            if (!clearMaskTarget()) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
+            for (const auto& f : data.fighters)
+            {
+                if (!f.image.image) continue;
+                auto* tex=cachedHdTexture(renderer,f.image.image);
+                if (!tex) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
+                const float invW=1.f/tex->w, invH=1.f/tex->h;
+                const float u0=f.image.source.x*invW, u1=(f.image.source.x+f.image.source.w)*invW;
+                const float v0=f.image.source.y*invH, v1=(f.image.source.y+f.image.source.h)*invH;
+                const float left=float(f.x-f.image.x);
+                const float w=float(f.image.source.w)/f.image.scale;
+                const float h=float(f.image.source.h)/f.image.scale;
+                const float footY=float(f.y)+(f.count==2 ? (f.feet[0][1]+f.feet[1][1])*.5f : f.feet[0][1]);
+                const float dropH=std::min(h,66.f);
+                g.verts.clear(); g.idx.clear();
+                pushQuad(left,footY, left+w,footY, left+w,footY+dropH, left,footY+dropH,
+                         u0,v1,u1,v0, {1.f,1.f,1.f,0.95f}, {1.f,1.f,1.f,0.0f});
+                SDL_SetTextureBlendMode(tex,premulOver);
+                const bool ok=SDL_RenderGeometry(renderer,tex,g.verts.data(),int(g.verts.size()),
+                                                 g.idx.data(),int(g.idx.size()));
+                SDL_SetTextureBlendMode(tex,SDL_BLENDMODE_BLEND);
+                if (!ok) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
+            }
+            if (!finishMaskPass(g.reflectMask,SDL_BLENDMODE_BLEND_PREMULTIPLIED)) return false;
+        }
+
+        // Pass 2: Directional sun silhouette shadows (sheared fighter sprites masked by sunlit ground).
+        if (data.sun>0 && !data.fighters.empty())
+        {
+            if (!clearMaskTarget()) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
+            const float bx=data.bearing/8.f, by=(4+std::abs(data.bearing))/32.f;
+            const float sunA=std::clamp((data.sun/255.f)*0.48f,0.f,0.58f);
+            const SDL_FColor shadowCol{15.f/255.f,21.f/255.f,32.f/255.f,sunA};
+            for (const auto& f : data.fighters)
+            {
+                if (!f.image.image) continue;
+                auto* tex=cachedHdTexture(renderer,f.image.image);
+                if (!tex) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
+                const float invW=1.f/tex->w, invH=1.f/tex->h;
+                const float u0=f.image.source.x*invW, u1=(f.image.source.x+f.image.source.w)*invW;
+                const float v0=f.image.source.y*invH, v1=(f.image.source.y+f.image.source.h)*invH;
+                const float left=float(f.x-f.image.x);
+                const float w=float(f.image.source.w)/f.image.scale;
+                const float footY=float(f.y)+f.feet[0][1];
+                const float topXShift=bx*f.reach;
+                const float topYShift=by*f.reach;
+                const float baseXShift=bx*f.lift;
+                const float baseYShift=by*f.lift;
+                g.verts.clear(); g.idx.clear();
+                pushQuad(left+topXShift,footY+topYShift,
+                         left+w+topXShift,footY+topYShift,
+                         left+w+baseXShift,footY+baseYShift,
+                         left+baseXShift,footY+baseYShift,
+                         u0,v0,u1,v1, shadowCol, shadowCol);
+                SDL_SetTextureBlendMode(tex,premulOver);
+                const bool ok=SDL_RenderGeometry(renderer,tex,g.verts.data(),int(g.verts.size()),
+                                                 g.idx.data(),int(g.idx.size()));
+                SDL_SetTextureBlendMode(tex,SDL_BLENDMODE_BLEND);
+                if (!ok) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
+            }
+            if (!finishMaskPass(g.sunMask,SDL_BLENDMODE_BLEND_PREMULTIPLIED)) return false;
+        }
+
+        // Pass 3: Soft body + sole contact AO ellipses (batched into one SDL_RenderGeometry call).
+        if (!data.fighters.empty())
+        {
+            if (!clearMaskTarget()) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
+            const float diffuse=1.f-data.sun/255.f;
+            const float bodyW=21.f+6.f*diffuse, bodyR=7.f+4.f*diffuse;
+            const float soleW=7.f+1.5f*diffuse, soleR=2.8f+1.4f*diffuse;
+            g.verts.clear(); g.idx.clear();
+            for (const auto& f : data.fighters)
+            {
+                const float bodyA=std::clamp((f.count ? 55.f+62.f*diffuse : 34.f)/255.f,0.f,0.65f);
+                const SDL_FColor bodyCol{15.f/255.f,21.f/255.f,32.f/255.f,bodyA};
+                const float cx=float(f.x)+(f.count==2 ? (f.feet[0][0]+f.feet[1][0])*.5f : f.feet[0][0]);
+                const float cy=float(f.y)+(f.count==2 ? (f.feet[0][1]+f.feet[1][1])*.5f : f.feet[0][1]);
+                pushQuad(cx-bodyW,cy-bodyR, cx+bodyW,cy-bodyR, cx+bodyW,cy+bodyR, cx-bodyW,cy+bodyR,
+                         0.f,0.f,1.f,1.f, bodyCol, bodyCol);
+                const SDL_FColor soleCol{15.f/255.f,21.f/255.f,32.f/255.f,115.f/255.f};
+                for (int i=0;i<f.count;++i)
+                {
+                    const float fx=float(f.x)+f.feet[i][0], fy=float(f.y)+f.feet[i][1];
+                    pushQuad(fx-soleW,fy-soleR, fx+soleW,fy-soleR, fx+soleW,fy+soleR, fx-soleW,fy+soleR,
+                             0.f,0.f,1.f,1.f, soleCol, soleCol);
+                }
+            }
+            SDL_SetTextureBlendMode(g.softRadial,premulOver);
+            const bool ok=SDL_RenderGeometry(renderer,g.softRadial,g.verts.data(),int(g.verts.size()),
+                                             g.idx.data(),int(g.idx.size()));
+            SDL_SetTextureBlendMode(g.softRadial,SDL_BLENDMODE_BLEND);
+            if (!ok) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
+            if (!finishMaskPass(g.groundMask,SDL_BLENDMODE_BLEND_PREMULTIPLIED)) return false;
+        }
+
+        // Pass 4: Spell light pools (batched GPU screen blend masked by receiving ground).
+        if (!data.pools.empty())
+        {
+            if (!clearMaskTarget()) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
+            g.verts.clear(); g.idx.clear();
+            for (const auto& p : data.pools)
+            {
+                const float strength=float(p.power*(180-data.sun/3+data.haze/3))/65536.f;
+                const SDL_FColor col{
+                    std::clamp(((p.color>>16)&255)/255.f*strength,0.f,1.f),
+                    std::clamp(((p.color>>8)&255)/255.f*strength,0.f,1.f),
+                    std::clamp((p.color&255)/255.f*strength,0.f,1.f),
+                    1.f};
+                const float rx=float(p.radius), ry=rx*.5f;
+                const float cx=float(p.x), cy=float(p.y);
+                pushQuad(cx-rx,cy-ry, cx+rx,cy-ry, cx+rx,cy+ry, cx-rx,cy+ry,
+                         0.f,0.f,1.f,1.f, col, col);
+            }
+            SDL_SetTextureBlendMode(g.softRadial,SDL_BLENDMODE_ADD);
+            const bool ok=SDL_RenderGeometry(renderer,g.softRadial,g.verts.data(),int(g.verts.size()),
+                                             g.idx.data(),int(g.idx.size()));
+            SDL_SetTextureBlendMode(g.softRadial,SDL_BLENDMODE_BLEND);
+            if (!ok) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
+            if (!finishMaskPass(g.groundMask,screenBlend)) return false;
         }
         return true;
     }
@@ -525,16 +1019,24 @@ struct Presenter::Impl
             const bool clipCovers=d.clip.x<=bounds.x && d.clip.y<=bounds.y &&
                                   d.clip.x+d.clip.w>=bounds.x+bounds.w &&
                                   d.clip.y+d.clip.h>=bounds.y+bounds.h;
-            if (clipCovers && !d.mixAlpha && !d.shadow && !d.totalPixels && !d.accent && !spriteOccluded(d))
+            if (clipCovers && !d.totalPixels && !d.accent && !spriteOccluded(d,bounds))
             {
-                auto* tex=cachedHdTexture(renderer,h.image);
-                if (!tex) return false;
                 const int fade=!d.blocks ? (d.alpha<100 ? d.alpha : 0) : ((d.alpha>>8)&255);
+                const SDL_FRect dst{left*sx,top*sy,float(h.source.w)*sx/h.scale,float(h.source.h)*sy/h.scale};
+                if (!d.mixAlpha && !d.shadow)
+                {
+                    auto* tex=cachedHdTexture(renderer,h.image);
+                    if (!tex) return false;
+                    SDL_SetTextureAlphaMod(tex,Uint8(std::clamp(255*(100-fade)/100,0,255)));
+                    SDL_SetTextureColorMod(tex,255,255,255);
+                    const SDL_FRect src{float(h.source.x),float(h.source.y),float(h.source.w),float(h.source.h)};
+                    return SDL_RenderTexture(renderer,tex,&src,&dst);
+                }
+                auto* tex=cachedTintedHdTexture(renderer,h,d.mixColor,d.mixAlpha,d.shadow);
+                if (!tex) return false;
                 SDL_SetTextureAlphaMod(tex,Uint8(std::clamp(255*(100-fade)/100,0,255)));
                 SDL_SetTextureColorMod(tex,255,255,255);
-                const SDL_FRect src{float(h.source.x),float(h.source.y),float(h.source.w),float(h.source.h)};
-                const SDL_FRect dst{left*sx,top*sy,src.w*sx/h.scale,src.h*sy/h.scale};
-                return SDL_RenderTexture(renderer,tex,&src,&dst);
+                return SDL_RenderTexture(renderer,tex,nullptr,&dst);
             }
             SDL_Rect vis, clipped;
             if (!SDL_GetRectIntersection(&bounds,&d.clip,&vis) ||
@@ -562,6 +1064,23 @@ struct Presenter::Impl
         if (indexed && sp.surface->w<=1 && sp.surface->h<=1) return true;
         const int left=d.x-sp.anchorX+(indexed ? 1 : 0), top=d.y-sp.anchorY+(indexed ? 1 : 0);
         const SDL_Rect bounds{left,top,sp.surface->w,sp.surface->h};
+        const bool clipCovers=d.clip.x<=bounds.x && d.clip.y<=bounds.y &&
+                              d.clip.x+d.clip.w>=bounds.x+bounds.w &&
+                              d.clip.y+d.clip.h>=bounds.y+bounds.h &&
+                              frame.x<=bounds.x && frame.y<=bounds.y &&
+                              frame.x+frame.w>=bounds.x+bounds.w &&
+                              frame.y+frame.h>=bounds.y+bounds.h;
+        if (clipCovers && sp.id && !d.totalPixels && !d.accent && !spriteOccluded(d,bounds))
+        {
+            auto* tex=cachedIndexedTexture(renderer,d);
+            if (!tex) return false;
+            const int fade=!d.blocks ? (d.alpha<100 ? d.alpha : 0) : ((d.alpha>>8)&255);
+            SDL_SetTextureAlphaMod(tex,Uint8(std::clamp(255*(100-fade)/100,0,255)));
+            SDL_SetTextureColorMod(tex,255,255,255);
+            const auto out=scaled(bounds,sx,sy);
+            const SDL_FRect dst{float(out.x),float(out.y),float(out.w),float(out.h)};
+            return SDL_RenderTexture(renderer,tex,nullptr,&dst);
+        }
         SDL_Rect vis, clipped;
         if (!SDL_GetRectIntersection(&bounds,&d.clip,&vis) ||
             !SDL_GetRectIntersection(&vis,&frame,&clipped)) return true;
@@ -1106,10 +1625,10 @@ void Presenter::environment(Environment& effect, SDL_Point viewport)
     if (effect.active()) impl_->commands.push_back({ {}, impl_->bounds(), &effect, viewport });
 }
 void Presenter::mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination,
-                      uint64_t revision, SDL_Color sky)
+                      uint64_t revision, SDL_Color sky, uint64_t patchRevision)
 {
     const SDL_Rect screen{0,0,impl_->screen->get()->w,impl_->screen->get()->h};
-    impl_->commands.push_back({screen,impl_->bounds(),Impl::MapPage{page,view,patch,source,destination,revision,sky}});
+    impl_->commands.push_back({screen,impl_->bounds(),Impl::MapPage{page,view,patch,source,destination,revision,sky,patchRevision}});
 }
 void Presenter::setBattleContacts(Environment* light, const EnvironmentOptions& settings, int scale)
 {
@@ -1157,6 +1676,9 @@ void Presenter::shutdown()
     impl_->framePanels.clear();
     impl_->acrylic = {};
     impl_->hdTextures.clear();
+    impl_->tintedHdTextures.clear();
+    impl_->indexedTextures.clear();
+    impl_->gpuContacts={};
     for (auto& entry : impl_->cachedBlits) entry={};
     impl_->spriteScratch.reset();
     impl_->spriteLinear.reset();
@@ -1166,6 +1688,7 @@ void Presenter::shutdown()
     impl_->stagingTexture.reset();
     impl_->composed.reset();
     impl_->uploadedRevision=0;
+    impl_->uploadedPatchRevision=0;
     impl_->stagingRevision=0;
     impl_->stagingFailedRevision=0;
     impl_->stagingUploaded={};

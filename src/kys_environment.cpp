@@ -7,6 +7,8 @@
 #include <glaze/glaze.hpp>
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -2268,7 +2270,7 @@ struct Environment::Impl
         // painted flight height, so project the crop from lift to lift+h.
         float lift() const { return count ? 0.f : std::max(0.f,image.y-float(image.source.h)/image.scale); }
         float reach() const { return std::max(0.f,image.y+feet[0][1]); }
-        SDL_Rect bounds(int bearing) const
+        SDL_Rect bounds(int bearing, bool reflective = true) const
         {
             const auto& front=feet[0];
             const auto& back=feet[1];
@@ -2280,7 +2282,10 @@ struct Environment::Impl
             const int r=int(std::ceil(std::max(std::max(front[0],back[0])+28,
                                               width-image.x+std::max(0.f,cast)+margin)));
             const int t=int(std::floor(back[1]-20));
-            const int b=int(std::ceil(front[1]+std::max(76.f,.375f*reach()+1)));
+            const float down = reflective
+                ? std::max(76.f, .375f*reach()+1)
+                : std::max(18.f, (4+std::abs(bearing))/32.f*reach()+4);
+            const int b=int(std::ceil(front[1]+down));
             return {x+l,y+t,r-l,b-t};
         }
     };
@@ -2291,6 +2296,7 @@ struct Environment::Impl
     Image backdrop;
     bool captured{}, usesPalette{};
     int viewX{}, viewY{};
+    uint64_t terrainId{};
     int lastActor = -1;
     bool ready{}, collecting{}, combat{};
     std::array<const Binding*,64*64> groundIds{};
@@ -2363,6 +2369,8 @@ void Environment::shareKit(const Environment& source, MapKind kind)
 
 void Environment::beginMapArea(SDL_Rect bounds, const EnvironmentOptions& settings, MapKind kind, bool scrolling)
 {
+    static std::atomic<uint64_t> nextTerrainId{0};
+    impl->terrainId = ++nextTerrainId;
     impl->options = settings;
     impl->viewX=impl->viewY=0;
     impl->collecting=true;
@@ -2883,10 +2891,166 @@ void Environment::clearFighters()
     impl->fighters.clear();
     impl->pools.clear();
 }
+uint64_t Environment::contactsSignature(const EnvironmentOptions& settings) const
+{
+    if (!hasFighters()) return 0;
+    const auto weather = impl->climate();
+    const Daylight light(settings, weather);
+    uint64_t h = 14695981039346656037ull;
+    auto mix = [&](uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ull;
+    };
+    mix(uint64_t(uint32_t(impl->map.bearing)));
+    mix(uint64_t(uint32_t(impl->viewX)));
+    mix(uint64_t(uint32_t(impl->viewY)));
+    mix(uint64_t(settings.reflections ? 1 : 0));
+    mix(uint64_t(uint32_t(light.sun)));
+    mix(uint64_t(uint32_t(light.rain)));
+    mix(uint64_t(uint32_t(light.haze)));
+    bool hasWater = false;
+    const auto& m = impl->map;
+    for (const auto& actor : impl->fighters)
+    {
+        mix(reinterpret_cast<uintptr_t>(actor.image.image.get()));
+        mix(uint64_t(uint32_t(actor.image.source.x)) | (uint64_t(uint32_t(actor.image.source.y)) << 32));
+        mix(uint64_t(uint32_t(actor.image.source.w)) | (uint64_t(uint32_t(actor.image.source.h)) << 32));
+        mix(uint64_t(uint32_t(actor.image.x)) | (uint64_t(uint32_t(actor.image.y)) << 32));
+        mix(uint64_t(uint32_t(actor.image.scale)) | (uint64_t(uint32_t(actor.count)) << 32));
+        mix(uint64_t(uint32_t(actor.x)) | (uint64_t(uint32_t(actor.y)) << 32));
+        mix(uint64_t(std::bit_cast<uint32_t>(actor.feet[0][0])) | (uint64_t(std::bit_cast<uint32_t>(actor.feet[0][1])) << 32));
+        mix(uint64_t(std::bit_cast<uint32_t>(actor.feet[1][0])) | (uint64_t(std::bit_cast<uint32_t>(actor.feet[1][1])) << 32));
+        if (settings.reflections && !hasWater)
+        {
+            const auto box = actor.bounds(m.bearing, true);
+            const int x0 = std::max(0, impl->viewX + box.x * K);
+            const int y0 = std::max(0, impl->viewY + box.y * K);
+            const int x1 = std::min(m.width, impl->viewX + (box.x + box.w) * K);
+            const int y1 = std::min(m.height, impl->viewY + (box.y + box.h) * K);
+            for (int y = y0; y < y1 && !hasWater; y += 2)
+            {
+                const auto* line = &m.pixel(0, y);
+                for (int x = x0; x < x1; x += 2)
+                    if (line[x].kind == Water) { hasWater = true; break; }
+            }
+        }
+    }
+    if (hasWater)
+        mix(settings.fixedTime ? uint64_t(light.tick) : uint64_t(light.tick / 32));
+    mix(impl->pools.size());
+    for (const auto& p : impl->pools)
+    {
+        mix(uint64_t(uint32_t(p.x)) | (uint64_t(uint32_t(p.y)) << 32));
+        mix(uint64_t(uint32_t(p.radius)) | (uint64_t(uint32_t(p.power)) << 32));
+        mix(uint64_t(p.color));
+    }
+    return h ? h : 1;
+}
+Environment::GpuBattleContacts Environment::gpuBattleContacts(const EnvironmentOptions& settings) const
+{
+    GpuBattleContacts out;
+    if (!active() || !impl->ready || !hasFighters()) return out;
+    const auto weather = impl->climate();
+    const Daylight light(settings, weather);
+    out.terrainId = impl->terrainId;
+    out.viewX = impl->viewX;
+    out.viewY = impl->viewY;
+    out.bearing = impl->map.bearing;
+    out.sun = light.sun;
+    out.rain = light.rain;
+    out.haze = light.haze;
+    out.tick = light.tick;
+    out.reflections = settings.reflections;
+    out.fighters.reserve(impl->fighters.size());
+    for (const auto& f : impl->fighters)
+        out.fighters.push_back({f.image, f.x, f.y, f.count, f.feet, f.lift(), f.reach()});
+    out.pools.reserve(impl->pools.size());
+    for (const auto& p : impl->pools)
+        out.pools.push_back({p.x, p.y, p.radius, p.power, p.color});
+    return out;
+}
+bool Environment::buildBattleContactMasks(SDL_Rect viewport, const EnvironmentOptions& settings,
+                                          std::vector<uint32_t>& groundMask,
+                                          std::vector<uint32_t>& sunMask,
+                                          std::vector<uint32_t>& reflectMask,
+                                          bool& hasReflective) const
+{
+    if (!active() || !impl->ready || viewport.w <= 0 || viewport.h <= 0) return false;
+    const auto weather = impl->climate();
+    const Daylight light(settings, weather);
+    const auto& m = impl->map;
+    const size_t total = size_t(viewport.w) * viewport.h;
+    groundMask.assign(total, 0u);
+    sunMask.assign(total, 0u);
+    reflectMask.assign(total, 0u);
+    hasReflective = false;
+    for (int y = 0; y < viewport.h; ++y)
+    {
+        const int iy = impl->viewY + (viewport.y + y) * K;
+        if (unsigned(iy) >= unsigned(m.height)) continue;
+        const auto* line = &m.pixel(0, iy);
+        auto* gRow = groundMask.data() + size_t(y) * viewport.w;
+        auto* sRow = sunMask.data() + size_t(y) * viewport.w;
+        auto* rRow = reflectMask.data() + size_t(y) * viewport.w;
+        for (int x = 0; x < viewport.w; ++x)
+        {
+            const int ix = impl->viewX + (viewport.x + x) * K;
+            if (unsigned(ix) >= unsigned(m.width)) continue;
+            const auto& p = line[ix];
+            if (!ground(p.kind) && p.kind != Cave) continue;
+            const bool wet = p.kind == Water;
+            const uint32_t ga = wet ? 107u : 255u;
+            gRow[x] = (ga << 24) | 0x00ffffffu;
+            if (!p.shelter && !indoor(p.kind))
+            {
+                const float sf = (1.f - p.shadow / 320.f) * (wet ? 0.42f : 1.f);
+                const uint32_t sa = uint32_t(std::clamp(int(std::lround(sf * 255.f)), 0, 255));
+                sRow[x] = (sa << 24) | 0x00ffffffu;
+            }
+            if (settings.reflections)
+            {
+                int power = 0;
+                if (wet) power = 100;
+                else if (p.kind == Floor && !cloth(p.finish)) power = 49;
+                else if (light.rain && p.kind == Paving) power = (49 * light.rain) >> 8;
+                else if (caveFloor(p.finish))
+                    power = (49 * std::min(128, impl->kit.fields.wetness(ix + m.originX + 12, iy + m.originY - 9))) >> 7;
+                if (power > 0)
+                {
+                    hasReflective = true;
+                    rRow[x] = (uint32_t(std::clamp(power, 0, 255)) << 24) | 0x00ffffffu;
+                }
+            }
+        }
+    }
+    return true;
+}
 std::vector<SDL_Rect> Environment::fighterBounds(SDL_Rect viewport) const
 {
     std::vector<SDL_Rect> result;
     if (!hasFighters()) return result;
+    const auto weather = impl->climate();
+    const Daylight light(impl->options, weather);
+    const auto& m = impl->map;
+    auto boxReflects = [&](SDL_Rect box) {
+        if (!impl->options.reflections) return false;
+        const int x0 = std::max(0, impl->viewX + box.x * K);
+        const int y0 = std::max(0, impl->viewY + box.y * K);
+        const int x1 = std::min(m.width, impl->viewX + (box.x + box.w) * K);
+        const int y1 = std::min(m.height, impl->viewY + (box.y + box.h) * K);
+        for (int y = y0; y < y1; y += 2)
+        {
+            const auto* line = &m.pixel(0, y);
+            for (int x = x0; x < x1; x += 2)
+            {
+                const auto& p = line[x];
+                if (p.kind == Water || caveFloor(p.finish) ||
+                    (p.kind == Floor && !cloth(p.finish)) || (light.rain && p.kind == Paving))
+                    return true;
+            }
+        }
+        return false;
+    };
     auto include=[&](SDL_Rect rect) {
         SDL_Rect clipped;
         if (!SDL_GetRectIntersection(&rect,&viewport,&clipped)) return;
@@ -2904,7 +3068,11 @@ std::vector<SDL_Rect> Environment::fighterBounds(SDL_Rect viewport) const
         }
         result.push_back(clipped);
     };
-    for (const auto& actor : impl->fighters) include(actor.bounds(impl->map.bearing));
+    for (const auto& actor : impl->fighters)
+    {
+        const auto full = actor.bounds(m.bearing, true);
+        include(boxReflects(full) ? full : actor.bounds(m.bearing, false));
+    }
     for (const auto& p : impl->pools)
         include({p.x-p.radius,p.y-(p.radius+1)/2,2*p.radius,p.radius+1});
     return result;
@@ -2916,6 +3084,11 @@ void Environment::paintContacts(SDL_Surface* target, float sx, float sy, const E
     impl->options = settings;
     const auto weather = impl->climate();
     const Daylight light(settings, weather);
+    if (int64_t(clip.w) * clip.h < 256 * 256 || clip.h < 96)
+    {
+        impl->contacts(target, sx, sy, light, clip, offset);
+        return;
+    }
     rasterBands(clip.h, 48, [&](int first, int end) {
         impl->contacts(target, sx, sy, light, {clip.x, clip.y + first, clip.w, end - first}, offset);
     });

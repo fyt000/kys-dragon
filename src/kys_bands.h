@@ -11,6 +11,8 @@
 
 namespace kysppc
 {
+int availableHardwareCores();
+
 // A background lighting pass can overlap several smaller foreground jobs.
 // Leave workers available for the traveller, input and the streaming upload.
 class BackgroundRaster
@@ -21,10 +23,13 @@ public:
     static int limit()
     {
 #ifdef _MSC_VER
-        static const int share=std::clamp(int(std::thread::hardware_concurrency()/2),1,16);
-        if (active) return share;
-#endif
+        const int cores=availableHardwareCores();
+        if (active)
+            return cores<=2 ? 1 : (cores<=4 ? 2 : std::clamp((cores-1)/2,2,4));
+        return std::clamp(cores,1,4);
+#else
         return 64;
+#endif
     }
 private:
     static inline thread_local bool active=false;

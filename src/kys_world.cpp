@@ -8,12 +8,39 @@
 #include "kys_raster_job.h"
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <thread>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef NOGDI
+#define NOGDI
+#endif
+#ifndef NOUSER
+#define NOUSER
+#endif
+#include <windows.h>
+#endif
 
 namespace kysppc
 {
+int availableHardwareCores()
+{
+#ifdef _WIN32
+    DWORD_PTR procMask = 0, sysMask = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &procMask, &sysMask) && procMask)
+        return std::max(1, int(std::popcount(static_cast<unsigned long long>(procMask))));
+#endif
+    const unsigned n = std::thread::hardware_concurrency();
+    return n ? int(n) : 1;
+}
 namespace
 {
 constexpr int groundDepth = std::numeric_limits<int>::min();
@@ -250,6 +277,8 @@ struct Underlay
     Environment light;
     SurfaceHandle surface;
     std::vector<int16_t> blocks;
+    std::vector<int16_t> coarseBlocks;
+    int coarseW{}, coarseH{};
     SDL_Rect bounds{};
 
     void copy(const Raster& src,SDL_Rect page,int scale,MapKind kind)
@@ -261,9 +290,25 @@ struct Underlay
             bounds=page;
             surface.reset();
             blocks=src.blocks;
+            const int bw=bounds.w*scale, bh=bounds.h*scale;
+            coarseW=(bw+15)/16;
+            coarseH=(bh+15)/16;
+            coarseBlocks.assign(size_t(coarseW)*coarseH,int16_t(-1));
+            for (int y=0;y<bh;++y)
+            {
+                const auto* row=blocks.data()+size_t(y)*bw;
+                auto* crow=coarseBlocks.data()+size_t(y>>4)*coarseW;
+                for (int x=0;x<bw;++x)
+                {
+                    const int cx=x>>4;
+                    if (row[x]>crow[cx]) crow[cx]=row[x];
+                }
+            }
             light.copyMapArea(src.light,bounds);
             return;
         }
+        coarseBlocks.clear();
+        coarseW=coarseH=0;
         const bool scene=kind==MapKind::Scene;
         const int w=padX+(scene ? 112 : 88), h=padY+(scene ? 144 : 88);
         bounds={page.x+page.w/2-w,page.y+page.h/2-h,2*w,2*h};
@@ -331,6 +376,16 @@ struct MapScroll::Impl
     PageTurns walk;
     uint64_t finished{};
     uint64_t foreground=4'000'000;
+    bool overlayOpen{};
+    struct PatchCache
+    {
+        uint64_t pageRevision{}, revision{};
+        SDL_Rect view{}, active{}, dst{};
+        SDL_Surface* actorImage{};
+        SDL_Rect actorSource{};
+        int actorX{}, actorY{}, actorAlpha{}, actorDepth{};
+        bool valid{};
+    } patchCache;
 
     // Budget up to ten walking strides. Measure the completed
     // pass, excluding the time a finished prediction waits for the camera.
@@ -354,6 +409,7 @@ struct MapScroll::Impl
             return k==density && frame.view.w==view.w && frame.view.h==view.h;
         };
         if (mode==kind && layout==revision && fits(front,scale)) return;
+        patchCache.valid=false;
         if (next.page)
         {
             obsolete.store(true,std::memory_order_relaxed);
@@ -444,7 +500,9 @@ struct MapScroll::Impl
         const auto elapsed=[&] { return SDL_GetTicksNS()-frameStart; };
         // On one thread leave time for the measured actor pass, SDL
         // upload and input. A worker never reads the foreground estimate.
-        const uint64_t budget=drain ? 0 : 10'000'000-std::clamp<uint64_t>(foreground,2'000'000,7'000'000);
+        uint64_t budget=drain ? 0 : 10'000'000-std::clamp<uint64_t>(foreground,2'000'000,7'000'000);
+        if (!drain && front.page && front.contains(next.view) && (!lastMove || SDL_GetTicks()>=lastMove+100))
+            budget=std::min<uint64_t>(budget,3'000'000);
         const auto yield=[&](uint64_t margin=0) { return !drain && elapsed()+margin>=budget; };
         // A previous slice may have finished or new art may have been
         // decoded during this same frame. Share one budget across both.
@@ -664,7 +722,10 @@ struct MapScroll::Impl
         // A fixed capture can advance its clock without moving the camera.
         // Relight the resident terrain synchronously at the requested time.
         const bool seek=settings.fixedTime && settings.fixedTime!=front.settings.fixedTime;
-        const bool wait=!seek && (settings.fixedTime || now<submitted+32 || now<=finished);
+        const uint64_t relightCadence=(overlayOpen && !moving)
+            ? (RasterJob::threaded(backgroundJobs) ? 100 : 250)
+            : 32;
+        const bool wait=!seek && (settings.fixedTime || now<submitted+relightCadence || now<=finished);
         if (!preload && !animated && wait) return true;
         bool shifted=false;
         if (anchor && preload && visible && !centered(*front.page))
@@ -859,12 +920,12 @@ struct MapScroll::Impl
     // During a script a scene event can replace the player, or a camera pan
     // can leave the actor (including its shadow) completely out of frame.
     void submit(Presenter& presenter, SDL_Rect view, SDL_Surface* pixels=nullptr,
-                SDL_Rect active={}, SDL_Rect dst={})
+                SDL_Rect active={}, SDL_Rect dst={}, uint64_t patchRevision=0)
     {
         const auto& b=front.page->bounds;
         const SDL_Rect src{(view.x-b.x)*scale,(view.y-b.y)*scale,view.w*scale,view.h*scale};
         const auto sky=kind==MapKind::World ? Environment::horizon(front.settings) : SDL_Color{};
-        presenter.mapPage(front.pixels,src,pixels,active,dst,front.revision,sky);
+        presenter.mapPage(front.pixels,src,pixels,active,dst,front.revision,sky,patchRevision);
         if (next.page && nextBaked && next.pixels && next.contains(view) && presenter.canStagePage(next.revision))
         {
             const auto& nb=next.page->bounds;
@@ -875,7 +936,21 @@ struct MapScroll::Impl
 
     bool draw(Presenter& presenter, SDL_Rect view, const HdDraw& actor)
     {
-        if (!actor.hd.image) { submit(presenter,view); return true; }
+        if (!actor.hd.image) { patchCache.valid=false; submit(presenter,view); return true; }
+        // front.settings (weather, lighting clock, lightning) is frozen for
+        // front.revision. Reuse the shaded patch when stationary or between
+        // camera steps so idle UI and high-refresh frames skip re-shading.
+        if (front.revision!=0 && patchCache.valid && patch.surface &&
+            patchCache.pageRevision==front.revision &&
+            SDL_RectsEqual(&patchCache.view,&view) &&
+            patchCache.actorImage==actor.hd.image.get() &&
+            SDL_RectsEqual(&patchCache.actorSource,&actor.hd.source) &&
+            patchCache.actorX==actor.x && patchCache.actorY==actor.y &&
+            patchCache.actorAlpha==actor.alpha && patchCache.actorDepth==actor.depth)
+        {
+            submit(presenter,view,patch.surface,patchCache.active,patchCache.dst,patchCache.revision);
+            return true;
+        }
         // Use the page's exact weather, lighting clock and particle origin.
         // Include the shadow on the sun's far side, the mirror below the
         // feet, and a little space for the blur and refracted taps.
@@ -892,6 +967,7 @@ struct MapScroll::Impl
         SDL_Rect visible,clip;
         if (!SDL_GetRectIntersection(&dirty,&view,&visible))
         {
+            patchCache.valid=false;
             submit(presenter,view);
             return true;
         }
@@ -899,7 +975,7 @@ struct MapScroll::Impl
         auto* landscape=front.pixels.get();
         auto* pixels=kind==MapKind::World ? worldPatch(actor,visible,clip,settings,landscape) :
                                          scenePatch(actor,visible,clip);
-        if (!pixels) return false;
+        if (!pixels) { patchCache.valid=false; return false; }
         const auto& b=front.page->bounds;
         auto& light=patch.light;
         SDL_SetSurfaceClipRect(pixels,&clip);
@@ -908,7 +984,20 @@ struct MapScroll::Impl
         const SDL_Rect dst{(visible.x-view.x)*scale+(active.x-clip.x),
                            (visible.y-view.y)*scale+(active.y-clip.y),
                            active.w,active.h};
-        submit(presenter,view,pixels,active,dst);
+        static std::atomic<uint64_t> nextPatchRev{0};
+        patchCache.pageRevision=front.revision;
+        patchCache.revision=++nextPatchRev;
+        patchCache.view=view;
+        patchCache.active=active;
+        patchCache.dst=dst;
+        patchCache.actorImage=actor.hd.image.get();
+        patchCache.actorSource=actor.hd.source;
+        patchCache.actorX=actor.x;
+        patchCache.actorY=actor.y;
+        patchCache.actorAlpha=actor.alpha;
+        patchCache.actorDepth=actor.depth;
+        patchCache.valid=front.revision!=0;
+        submit(presenter,view,pixels,active,dst,patchCache.revision);
         return true;
     }
 
@@ -970,6 +1059,11 @@ struct MapScroll::Impl
 MapScroll::MapScroll(bool backgroundJobs) : backgroundJobs(backgroundJobs) {}
 MapScroll::~MapScroll() = default;
 void MapScroll::reset() { impl.reset(); }
+void MapScroll::setOverlayOpen(bool open)
+{
+    if (!impl) impl=std::make_unique<Impl>();
+    impl->overlayOpen=open;
+}
 Weather MapScroll::weather() const
 {
     if (impl && impl->front.page) return impl->front.settings.weather;
@@ -1022,7 +1116,10 @@ MapScroll::BattleDepth MapScroll::battleDepth() const
     if (!impl || impl->kind!=MapKind::Battle || !impl->front.page) return {};
     const auto& terrain=impl->underlays[1-impl->back];
     if (terrain.blocks.empty()) return {};
-    return {terrain.blocks.data(),terrain.bounds.w*impl->scale,terrain.bounds.h*impl->scale,impl->scale,
+    return {terrain.blocks.data(),
+            terrain.coarseBlocks.empty() ? nullptr : terrain.coarseBlocks.data(),
+            terrain.bounds.w*impl->scale,terrain.bounds.h*impl->scale,
+            terrain.coarseW,terrain.coarseH,impl->scale,
             {impl->battleView.x-terrain.bounds.x,impl->battleView.y-terrain.bounds.y}};
 }
 

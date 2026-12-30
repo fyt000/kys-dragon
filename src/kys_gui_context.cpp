@@ -55,7 +55,7 @@ void GuiSession::frame()
         if (!preferences.environment.directory.empty() && preferences.environment.enabled &&
             !preferences.environment.fixedTime && now >= nextWeather)
         {
-            nextWeather = now + 33;
+            nextWeather = now + (display.layers.empty() ? 33 : 100);
             render.requestFrame();
         }
         if (location == 0 && preferences.worldAnimationEnabled > 0 && now >= nextCloud &&
@@ -94,6 +94,11 @@ void GuiSession::initialize(bool phoneMode)
 
     // 初始化 TTF
     render.initializeWindow();
+#ifndef __EMSCRIPTEN__
+    const int hz = render.displayRefreshRate();
+    input.tasks().setRefreshRate(hz);
+    SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, std::to_string(hz).c_str());
+#endif
 
     audio.setVolume(preferences.volume, preferences.soundVolume);
     audio.initialize(view.content.appPath, view.content.appPathCommon);
@@ -325,7 +330,8 @@ UiTask<void> GuiSession::changeMap()
     // can interrupt it. Allow a bounded wait if the window stops drawing.
     auto transition=render.layer([] {});
     if (!render.beginMapTransition()) co_return;
-    for (int i=0; i<24 && render.mapTransitionActive(); ++i)
+    const auto start = SDL_GetTicks();
+    while (render.mapTransitionActive() && SDL_GetTicks() - start < 400)
         co_await input.tasks().nextFrame();
     render.endMapTransition();
 }

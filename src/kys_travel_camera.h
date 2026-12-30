@@ -85,9 +85,11 @@ public:
         // A tick can arrive on either side of the render callback. Start
         // timing at the first painted frame to avoid alternating short and
         // long movements. Skip ahead after a stall rather than queuing pans.
+        // Interpolate continuously from elapsed ms so high-refresh displays
+        // glide smoothly across the exact same total duration as 60 Hz.
         if (newStep) { started = now; newStep = false; }
-        const auto elapsed = std::min<uint64_t>(duration, 1+((now-started)*60+500)/1000);
-        const double remaining = 1. - double(elapsed)/duration;
+        const double elapsed = std::min<double>(duration, 1.0 + double(now - started) * 0.06);
+        const double remaining = 1.0 - elapsed / duration;
         offset = {int(std::lround(fromX*remaining)),int(std::lround(fromY*remaining))};
         elevation = int(std::lround(fromHeight*remaining));
         panning = offset.x || offset.y || elevation;

@@ -111,8 +111,37 @@ public:
     void player(const SpriteDraw& draw);
     void fighter(SpriteDraw& draw, std::span<const std::array<float,2>> feet);
     void battleEffect(const HdDraw& draw);
+    struct GpuBattleFighter
+    {
+        HdSample image;
+        int x{}, y{}, count{};
+        std::array<std::array<float, 2>, 2> feet{};
+        float lift{}, reach{};
+    };
+    struct GpuBattlePool
+    {
+        int x{}, y{}, radius{}, power{};
+        uint32_t color{};
+    };
+    struct GpuBattleContacts
+    {
+        uint64_t terrainId{};
+        int viewX{}, viewY{}, bearing{};
+        int sun{}, rain{}, haze{};
+        uint64_t tick{};
+        bool reflections{};
+        std::vector<GpuBattleFighter> fighters;
+        std::vector<GpuBattlePool> pools;
+    };
     bool hasFighters() const;
     void clearFighters();
+    uint64_t contactsSignature(const EnvironmentOptions& settings) const;
+    GpuBattleContacts gpuBattleContacts(const EnvironmentOptions& settings) const;
+    bool buildBattleContactMasks(SDL_Rect viewport, const EnvironmentOptions& settings,
+                                 std::vector<uint32_t>& groundMask,
+                                 std::vector<uint32_t>& sunMask,
+                                 std::vector<uint32_t>& reflectMask,
+                                 bool& hasReflective) const;
     std::vector<SDL_Rect> fighterBounds(SDL_Rect viewport) const;
     void paintContacts(SDL_Surface* target, float sx, float sy, const EnvironmentOptions& settings,
                        SDL_Rect clip, SDL_Point offset = {});

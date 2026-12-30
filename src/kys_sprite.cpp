@@ -1,6 +1,7 @@
 #include "kys_sprite.h"
 #include "kys_bands.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -11,6 +12,7 @@ namespace kysppc
 {
 SpriteGroup decodeSprites(std::span<const int> offsets, std::span<const uint8_t> bytes, SDL_Palette* palette, SDL_Surface* (*loadRaster)(const char*, int))
 {
+    static std::atomic<uint64_t> nextSpriteId{0};
     SpriteGroup result(offsets.size());
     size_t begin = 0;
     for (size_t number = 0; number < offsets.size(); ++number)
@@ -44,6 +46,7 @@ SpriteGroup decodeSprites(std::span<const int> offsets, std::span<const uint8_t>
             {
                 throw std::runtime_error(SDL_GetError());
             }
+            sprite.id = ++nextSpriteId;
             sprite.coverage.resize(size_t(sprite.surface->w) * sprite.surface->h);
             for (int y = 0; y < sprite.surface->h; ++y)
             {
@@ -76,6 +79,7 @@ SpriteGroup decodeSprites(std::span<const int> offsets, std::span<const uint8_t>
         {
             throw std::runtime_error(SDL_GetError());
         }
+        sprite.id = ++nextSpriteId;
         SDL_FillSurfaceRect(sprite.surface, nullptr, 0);
         sprite.coverage.resize(static_cast<size_t>(width) * height);
         for (int y = 0; y < height; ++y)

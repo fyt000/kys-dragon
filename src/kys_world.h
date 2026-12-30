@@ -25,12 +25,14 @@ public:
     struct BattleDepth
     {
         const int16_t* blocks{};
-        int width{}, height{}, scale{};
+        const int16_t* coarseBlocks{};
+        int width{}, height{}, coarseWidth{}, coarseHeight{}, scale{};
         TPosition offset{};
     };
     explicit MapScroll(bool backgroundJobs=true);
     ~MapScroll();
     void reset();
+    void setOverlayOpen(bool open);
     bool drawWorld(const GameContent& content, const SpriteGroup& sprites, HdPack& art,
               const Environment& environment, const EnvironmentOptions& settings,
               Presenter& presenter, int cx, int cy, int actor, TPosition shift, int width, int height, int scale);

@@ -165,6 +165,11 @@ void parser()
     options.validate();
     require(options.fixedTime==0 && !options.details && !options.reflections &&
         options.light==Sunlight::Cycle && options.weather==Weather::Rain,"Parse all options");
+    std::string storm="storm";
+    std::array<char*,2> flags{args[4].data(),storm.data()};
+    int index=0;
+    require(options.parse(index,2,flags.data()) && options.weather==Weather::Storm &&
+            weatherName(options.weather)=="storm","Storm must round-trip through CLI and capture metadata");
     options.directory.clear();
     rejects([&] { options.validate(); });
     for (std::string input : {"-1","4.2","86400001",""})
@@ -274,6 +279,59 @@ void reflectionsAndTime(Kit& kit)
     require(paint(env)==std::vector<uint32_t>(160*90,base),"Switching the layer off changes no pixels");
 }
 
+void forecasts(Kit& kit)
+{
+    auto options=kit.options;
+    Environment env;
+    env.open(options);
+    const SDL_Rect area{0,0,80,45};
+    auto out=image(160,90,base);
+    auto verify=[&](int id,Weather classic,std::initializer_list<Weather> allowed) {
+        Picture tile(id,0,0,80,45);
+        env.beginMapArea(area,options,MapKind::Scene);
+        env.place(tile.draw);
+        env.finishMap();
+        options.fixedTime=0;
+        require(env.shadeMap(out.get(),2,area,area,options)==classic,"Initial biome forecast");
+        options.fixedTime=239999;
+        env.setOptions(options);
+        require(env.weather()==classic,"Classic weather lasts four minutes");
+        unsigned seen=0, expected=0;
+        for (auto w : allowed) expected|=1u<<int(w);
+        for (int i=1;i<180;++i)
+        {
+            options.fixedTime=i*240000;
+            env.setOptions(options);
+            auto w=env.weather();
+            seen|=1u<<int(w);
+            options.fixedTime=i*240000+239999;
+            env.setOptions(options);
+            require(env.weather()==w && env.reusableMap(options),"Stable weather on resident terrain");
+        }
+        require(seen==expected,"Biome forecast must visit exactly its allowed weather set");
+    };
+    verify(7,Weather::Snow,{Weather::Snow,Weather::Clear});
+    verify(22,Weather::Dust,{Weather::Dust,Weather::Clear});
+    const auto temperate={Weather::Clear,Weather::Rain,Weather::Storm,Weather::Mist};
+    verify(25,Weather::Mist,temperate);
+    verify(4,Weather::Clear,temperate);
+
+    // Freeze storm motion over a matte lawn to isolate the bolt from rain.
+    options.weather=Weather::Storm;
+    options.motionTime=2300;
+    auto lawn=[&](int ms) {
+        options.fixedTime=ms;
+        auto frame=image(160,90,base);
+        env.shadeMap(frame.get(),2,area,area,options);
+        return pixels(frame.get());
+    };
+    const auto idle=lawn(2300), peak=lawn(4500);
+    int core=0;
+    for (size_t i=0;i<peak.size();++i)
+        core+=int(peak[i]>>16&255)-int(idle[i]>>16&255)>100;
+    require(core>30 && core<600,"A narrow bright bolt must stand out from the gentle ambient pulse");
+}
+
 void scrollingWater(Kit& kit)
 {
     auto waves=image(512,512,base);
@@ -319,6 +377,27 @@ void scrollingWater(Kit& kit)
     options.weather=Weather::Mist;
     const auto mist=comparePatch();
     require(mist==comparePatch(),"Mist must be deterministic across page and cropped draws");
+    options.weather=Weather::Storm;
+    options.motionTime=2300;
+    auto strike=[&](int ms) {
+        options.fixedTime=ms;
+        require(page.reusableMap(options),"Lightning invalidated the terrain");
+        return comparePatch();
+    };
+    auto brightness=[](const auto& pixels) {
+        int sum=0;
+        for (auto c : pixels) sum+=int(c&255)+int(c>>8&255)+int(c>>16&255);
+        return sum;
+    };
+    const auto idle=strike(2300), peak=strike(4500);
+    require(peak==strike(4500) && idle==strike(4860),"Deterministic lightning and complete fade");
+    require(brightness(peak)>brightness(strike(4620)) && brightness(strike(4620))>brightness(strike(4580)) &&
+            brightness(strike(4580))>brightness(idle),"Two distinct lightning pulses");
+    options.weather=Weather::Rain;
+    require(brightness(comparePatch())>brightness(idle),"Storm darkens the rainy sky");
+    options.weather=Weather::Storm;
+    options.motionTime=2600;
+    require(comparePatch()!=idle,"Storm streaks move between flashes");
     options.light=Sunlight::Day;
     require(!page.reusableMap(options),"Changing the sun bearing invalidates the shadow layout");
     kit.save("waves",image(512,512,0xff758193));
@@ -453,9 +532,10 @@ void groupedLighting(Kit& kit)
         for (auto* pic : {&sea,&meadow,&snow,&ridge,&town,&walker,&bridge,&dune})
             env.place(pic->draw);
         env.finishMap();
-        for (auto weather : {Weather::Clear,Weather::Rain,Weather::Snow,Weather::Mist,Weather::Dust})
+        for (auto weather : {Weather::Clear,Weather::Rain,Weather::Storm,Weather::Snow,Weather::Mist,Weather::Dust})
         {
             options.weather=weather;
+            options.fixedTime=weather==Weather::Storm ? 4500 : 1300;
             env.shadeMap(result.get(),4,view,view,options,input.get());
             for (SDL_Rect clip : {SDL_Rect{0,0,141,184},{141,0,179,184}})
             {
@@ -948,6 +1028,19 @@ void battleTravel(Kit& kit)
                 "Panned battle scroll camera must match full-page reference");
     }
 
+    options.weather=Weather::Storm;
+    options.fixedTime=4500;
+    lighting.setOptions(options);
+    for (int k : {2,4})
+    {
+        scroll.reset();
+        require(renderScroll(k,32,32,w/2,h/2,200,true)==renderReference(k,32,32,w/2,h/2,200,true),
+                "Lightning must match across direct and resident battle terrain");
+    }
+    options=kit.options;
+    options.weather=Weather::Clear;
+    lighting.setOptions(options);
+
     // Interleaved ground + building placements (EXPAND_GROUND=0) must keep all
     // buildings above all ground tiles when flattened onto one battle surface.
     {
@@ -1208,6 +1301,21 @@ void worldTravel(Kit& kit,bool backgroundJobs)
             scroll.reset();
         }
     }
+    scroll.reset();
+    settings.weather=Weather::Auto;
+    settings.fixedTime=239999;
+    draw(100,100,{});
+    require(scroll.weather()==Weather::Clear,"Classic weather before the boundary");
+    settings.fixedTime=240000;
+    const auto transition=draw(100,100,{});
+    require(scroll.weather()==Weather::Rain,"Stationary map must advance its forecast");
+    scroll.reset();
+    require(pixels(transition.get())==pixels(draw(100,100,{}).get()),"Relit forecast differs from fresh page");
+    settings.weather=Weather::Storm;
+    settings.fixedTime=4500;
+    const auto flash=draw(100,100,{});
+    scroll.reset();
+    require(pixels(flash.get())==pixels(draw(100,100,{}).get()),"Resident lightning differs from fresh page");
     // Keep particle motion deterministic without disabling predictive
     // walking. Compare the first turn beyond each edge of a cold crop
     // to a complete page at the same clock and sun bearing.
@@ -1549,6 +1657,8 @@ void overcastContacts(Kit& kit)
     auto clear=render(Weather::Clear), mist=render(Weather::Mist), rain=render(Weather::Rain);
     require(pixel(mist.get(),90,28)<pixel(clear.get(),90,28) &&
             pixel(rain.get(),90,28)<pixel(mist.get(),90,28),"Diffuse footprint must strengthen as sun fades");
+    auto storm=render(Weather::Storm);
+    require(pixel(storm.get(),90,28)<=pixel(rain.get(),90,28),"Storm lost diffuse contact shading");
     const auto cast=pixel(mist.get(),42,54)&255;
     require(cast<220 && cast>(pixel(clear.get(),42,54)&255),"Mist lost the softened directional shadow");
 
@@ -1797,7 +1907,7 @@ void courtyardMaterials()
     options.weather=Weather::Clear;
     options.reflections=false;
     Picture sand(22,0,0,80,45), bank(4,0,0,20,45), water(23,20,0,60,45), pool(1,20,0,60,45);
-    auto render=[&](Picture& tile,bool world=false) {
+    auto render=[&](Picture& tile,bool world=false,uint32_t color=base) {
         Environment env;
         env.open(options);
         if (world) env.beginWorld(80,45,13,14,2501);
@@ -1806,10 +1916,28 @@ void courtyardMaterials()
         env.place(tile.draw);
         if (world) env.finishMap();
         else env.beginView(0,0);
-        return paint(env);
+        auto out=image(160,90,color);
+        env.paint(out.get(),2,2);
+        return pixels(out.get());
     };
     const int center=45*160+80;
     auto green=[&](bool world) { return int(render(sand,world)[center]>>8&255); };
+    // Compare the deep wash away from the foam and specular highlights.
+    kit.save("glints",image(512,512,0xff000000));
+    const int deep=45*160+135;
+    for (auto light : {Sunlight::Day,Sunlight::Golden})
+    {
+        options.light=light;
+        // World depth comes from the underlying tile's green channel.
+        constexpr uint32_t deepTile=0xff081a35;
+        const auto ocean=render(water,true,deepTile)[deep];
+        for (auto* tile : {&water,&pool})
+        {
+            const auto c=render(*tile,false,deepTile)[deep];
+            require((c&255)>(ocean&255)+25 && (c>>8&255)>(ocean>>8&255)+20 &&
+                    (c&255)>(c>>8&255) && (c&255)<250,"Inland water should be brighter blue than ocean");
+        }
+    }
     const int yard=green(false), desert=green(true);
     kit.save("ridges",image(512,512,0xff75ed93));
     const int soft=green(false)-yard, dunes=green(true)-desert;
@@ -1817,7 +1945,6 @@ void courtyardMaterials()
 
     // At t=0 change only the low frequency cloud at (54,40), leaving
     // patch, ripples and foam unchanged. The wash should retreat here.
-    kit.save("glints",image(512,512,0xff000000));
     const int edge=40*160+54;
     auto red=[&](Picture& tile) { return int(render(tile)[edge]>>16&255); };
     const int coast=red(water), stone=red(pool);
@@ -2116,6 +2243,23 @@ void interiors(Kit& kit)
     env.setOptions(options);
     require(chamber(true,0)==chamber(true,8),"Texture and motes must stay anchored to the chamber");
 
+    options.motionTime=2300;
+    options.weather=Weather::Storm;
+    options.fixedTime=2300;
+    env.setOptions(options);
+    auto before=chamber(true,0);
+    options.fixedTime=4500;
+    env.setOptions(options);
+    require(before==chamber(true,0),"Lightning reached a cavern");
+    options.weather=Weather::Auto;
+    for (int i=0;i<60;++i)
+    {
+        options.fixedTime=i*240000;
+        env.setOptions(options);
+        require(env.weather()==Weather::Clear,"Underground weather must stay clear");
+    }
+    options=kit.options;
+    env.setOptions(options);
     for (auto& line : tiles[0]) std::fill_n(line,64,6);
     auto project=[&](Picture& panel,bool blocked) {
         tiles[1][1][1]=int16_t(panel.record.id*2);
@@ -2127,6 +2271,16 @@ void interiors(Kit& kit)
         env.beginView(0,0);
         return paint(env);
     };
+    options.weather=Weather::Storm;
+    options.motionTime=2300;
+    options.fixedTime=2300;
+    env.setOptions(options);
+    const auto indoor=project(left,false);
+    options.fixedTime=4500;
+    env.setOptions(options);
+    require(indoor==project(left,false),"Lightning reached sheltered floors");
+    options=kit.options;
+    env.setOptions(options);
     for (auto* panel : {&left,&right})
     {
         const auto open=project(*panel,false), closed=project(*panel,true);
@@ -2152,6 +2306,7 @@ int main()
         discovery(kit);
         invalidKits(kit);
         reflectionsAndTime(kit);
+        forecasts(kit);
         scrollingWater(kit);
         atmosphere(kit);
         ambientLife(kit);

@@ -657,7 +657,10 @@ struct MapScroll::Impl
         const bool preload=!visible || leaving();
         const auto sceneRevision=source.scene ? source.scene->revision() : 0;
         const bool animated=source.scene && front.page && front.sceneRevision!=sceneRevision;
-        const bool wait=settings.fixedTime || now<submitted+32 || now<=finished;
+        // A fixed capture can advance its clock without moving the camera.
+        // Relight the resident terrain synchronously at the requested time.
+        const bool seek=settings.fixedTime && settings.fixedTime!=front.settings.fixedTime;
+        const bool wait=!seek && (settings.fixedTime || now<submitted+32 || now<=finished);
         if (!preload && !animated && wait) return true;
         bool shifted=false;
         if (anchor && preload && visible && !centered(*front.page))
@@ -763,7 +766,7 @@ struct MapScroll::Impl
         underlayReady=false;
         nextBaked=false;
         obsolete.store(false,std::memory_order_relaxed);
-        if (visible)
+        if (visible && !seek)
         {
             pending.start(backgroundJobs,render);
             return true;

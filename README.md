@@ -132,7 +132,7 @@ to disable the layer only in combat.
 | Key | With a kit loaded |
 | --- | --- |
 | F6 | Switch between the entire layer and the HD baseline |
-| F7 | Cycle local weather, clear, rain, snow, mist and dust |
+| F7 | Cycle local weather, clear, rain, thunderstorms, snow, mist and dust |
 | F8 | Cycle golden hour, day, night and a 12-minute daylight loop |
 | F9 | Toggle reflections |
 | F10 | Toggle plants, lanterns, pond edging, cave textures, hot rock and dust motes |

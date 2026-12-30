@@ -9,7 +9,7 @@
 namespace kysppc
 {
 enum class MapKind { World, Scene, Battle };
-enum class Weather { Auto, Clear, Rain, Snow, Mist, Dust };
+enum class Weather { Auto, Clear, Rain, Storm, Snow, Mist, Dust };
 enum class Sunlight { Golden, Day, Night, Cycle };
 
 struct EnvironmentOptions
@@ -27,7 +27,7 @@ struct EnvironmentOptions
     void discover(const std::string& mod, bool hasBase);
     bool battles() const { return !directory.empty() && battleLighting.value_or(true); }
     void validate() const;
-    static constexpr const char* usage = "[--biomes DIRECTORY | --no-biomes] [--weather auto|clear|rain|snow|mist|dust] "
+    static constexpr const char* usage = "[--biomes DIRECTORY | --no-biomes] [--weather auto|clear|rain|storm|snow|mist|dust] "
         "[--light golden|day|night|cycle] [--no-reflections] [--no-details] [--battle-biomes | --no-battle-biomes] [--at-ms N]";
 };
 

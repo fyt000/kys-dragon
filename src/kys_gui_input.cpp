@@ -278,7 +278,7 @@ uint32_t GuiInput::checkBasicEvent()
     {
         if (event_.type == SDL_EVENT_KEY_DOWN && !event_.key.repeat)
         {
-            constexpr std::array weather{"自動", "晴", "雨", "雪", "霧", "風沙"};
+            constexpr std::array weather{"自動", "晴", "雨", "雷雨", "雪", "霧", "風沙"};
             constexpr std::array light{"夕照", "白晝", "月夜", "晝夜循環"};
             std::string notice;
             switch (event_.key.key)

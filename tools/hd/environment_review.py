@@ -25,6 +25,7 @@ PRESETS = {
     "local": ("Local weather", "--light golden --weather auto"),
     "night": ("Moonlight", "--light night --weather clear"),
     "rain": ("Rain", "--light day --weather rain"),
+    "storm": ("Thunderstorm", "--light golden --weather storm"),
     "lanterns": ("Night rain", "--light night --weather rain"),
     "light-only": ("Golden · no details", "--light golden --weather clear --no-details"),
     "no-mirror": ("Night rain · no reflections", "--light night --weather rain --no-reflections"),
@@ -34,7 +35,7 @@ SWEEPS = {"original": ("base", 0), "local": ("auto", 2100), "lanterns": ("night"
 CLIPS = (
     ("lanterns", "village", 14, "lanterns", 125, 40),
     ("camp", "world", 33, "night", 125, 40),
-    ("storm", "world", 33, "rain", 125, 40),
+    ("storm", "world", 33, "storm", 125, 40),
     ("alpine", "world", 65, "local", 100, 40),
     ("shore", "world", 50, "golden", 100, 40),
     ("sands", "world", 75, "local", 100, 40),
@@ -55,6 +56,8 @@ def check_environment(row, preset, time):
     flags = flags_for(preset)
     weather = flags[flags.index("--weather")+1]
     allowed = ("clear", "mist", "dust", "snow") if weather == "auto" else (weather,)
+    if weather == "auto" and time >= 240_000:
+        allowed += ("rain", "storm")
     env = row.get("environment", {})
     if (env.get("timeMs") != time or env.get("weather") not in allowed or
             env.get("light") != flags[flags.index("--light")+1] or

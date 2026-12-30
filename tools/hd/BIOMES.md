@@ -31,7 +31,7 @@ ready for the next time you press F6.
 | Key | Command option | Effect |
 | --- | --- | --- |
 | F6 | `--no-biomes` | Toggle the entire installed layer, or start without loading it from the CLI |
-| F7 | `--weather auto\|clear\|rain\|snow\|mist\|dust` | Cycle weather |
+| F7 | `--weather auto\|clear\|rain\|storm\|snow\|mist\|dust` | Cycle weather |
 | F8 | `--light golden\|day\|night\|cycle` | Cycle sun and moon lighting |
 | F9 | `--no-reflections` | Toggle reflected scenery, actors, lamplight, polished floors and wet cave glints |
 | F10 | `--no-details` | Toggle pond edging, plants, fixtures, rock textures, hot crust and motes. Keep lighting and shelter |
@@ -40,7 +40,10 @@ Golden hour and automatic weather are the defaults. Automatic weather
 samples the visible terrain near the camera. More than one fifth snow
 selects snowfall, more than half sand selects dust, and more than one
 fifth tree coverage selects mist, in that order. Otherwise the air is
-clear. Select rain explicitly. The daylight loop takes 12 real minutes.
+clear. After the first four minutes, the forecast changes every four
+minutes. Snowfields and deserts can clear, while forests and open land
+can see mist, rain or thunderstorms. Underground passages stay clear.
+Storms have paired flashes (first peak at `--at-ms 4500`). The daylight loop takes 12 real minutes.
 `--at-ms N` fixes the decorative clock for comparisons, from 0 through
 86400000 ms. It does not advance scripts or use gameplay random numbers.
 

@@ -17,6 +17,7 @@ public:
     UiTask<void> showSceneName(int snum);
 private:
     enum class Walking { Idle, Keyboard, Path, Steering };
+    bool stepDue(int& tick) const;
     bool handleSteering(const UiAction& action);
     int updateSteering(Walking& walking, int& tick);
     void drawCursor();

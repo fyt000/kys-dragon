@@ -3,6 +3,7 @@
 #include "kys_backend.h"
 #include "kys_gui_context.h"
 #include "kys_gui_utils.h"
+#include "dragon_fixture.h"
 #include <asio/experimental/awaitable_operators.hpp>
 #include <asio/post.hpp>
 #include <asio/this_coro.hpp>
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -508,6 +510,42 @@ UiTask<void> menuResult(UiTask<int> task, int& result)
     result = co_await std::move(task);
 }
 
+void walkSlowStartSetting()
+{
+    // A default Game reads relative paths. Keep the INI and the two
+    // interface resources needed by readFiles in the test directory.
+    namespace fs = std::filesystem;
+    dragon_test::Scratch scratch;
+    struct RestoreDirectory
+    {
+        fs::path original = fs::current_path();
+        ~RestoreDirectory() { fs::current_path(original); }
+    } restore;
+    fs::current_path(scratch.dir);
+    fs::create_directory("resource");
+    std::ofstream("resource/mmap.col", std::ios::binary) << std::string(768, '\0');
+    std::ofstream("resource/cloud.idx", std::ios::binary) << std::string(4, '\0');
+    std::ofstream("kysmod.ini") << "[system]\nWALK_SPEED=23\n";
+    for (bool enabled : {false, true})
+    {
+        InputFixture fixture;
+        check(!fixture.preferences.walkSlowStart, "walking starts at normal speed by default");
+        fixture.menus.readFiles();
+        check(fixture.preferences.walkSlowStart == enabled && fixture.preferences.walkSpeed == 23,
+              "slow start defaults off and persists independently of walk speed");
+        auto& ui = fixture.input.tasks();
+        ui.start(fixture.menus.menuSettings());
+        check(ui.iterate(), "open settings");
+        for (int i = 0; i < 10; ++i) enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
+        enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+        enqueue(ui, SDL_EVENT_KEY_UP, SDLK_ESCAPE);
+        check(!ui.iterate() && fixture.preferences.walkSlowStart != enabled, "toggle slow start from settings");
+    }
+    InputFixture restored;
+    restored.menus.readFiles();
+    check(!restored.preferences.walkSlowStart, "disabling slow start persists");
+}
+
 void walkingControls()
 {
     auto path = std::make_unique<WalkPath>();
@@ -631,14 +669,19 @@ void sceneHandoff(const char* localGame)
             const auto frameTime = 200 * i;
             check(camera.advance(frameTime), "click starts a camera pan");
             TravelCamera keyboard;
-            keyboard.step(0, -1, 0, speed, i == 1);
+            keyboard.step(0, -1, 0, speed, fixture.preferences.walkSlowStart && i == 1);
             keyboard.advance(frameTime);
             check(camera.shift().x == keyboard.shift().x && camera.shift().y == keyboard.shift().y,
                   "click and keyboard pans agree on both opening and repeated strides");
             camera.advance(frameTime + 150);
         }
-        check(std::chrono::steady_clock::now() - clicked >= std::chrono::milliseconds(4 * speed),
-              "second step must wait for the opening stride");
+        const auto elapsed = std::chrono::steady_clock::now() - clicked;
+        const auto opening = std::chrono::milliseconds(TravelCamera::firstStepTicks * speed);
+        if (fixture.preferences.walkSlowStart)
+            check(elapsed >= opening, "second step must wait for the opening stride");
+        else
+            check(elapsed >= std::chrono::milliseconds(speed) && elapsed < opening,
+                  "opting out uses normal timing from the first step");
         ui.stop();
     };
     auto steer = [&](bool world) {
@@ -681,8 +724,15 @@ void sceneHandoff(const char* localGame)
         check(y == start + 1, "releasing a hold stops without a destination click");
         ui.stop();
     };
+    fixture.preferences.walkSlowStart = true;
     clickTwoTiles(false);
+    check(game.navigate(31, 40).reached, "return to the gate to test normal starting speed");
+    fixture.preferences.walkSlowStart = false;
+    fixture.preferences.walkSpeed2 = 80;
+    clickTwoTiles(false);
+    fixture.preferences.walkSpeed2 = 10;
     steer(false);
+    fixture.preferences.walkSlowStart = true;
     check(game.navigate(31, 40).reached, "return to the village gate");
     ui.start(menuResult(exploration.walkInScene(), result));
     const bool started = ui.iterate();
@@ -707,6 +757,11 @@ void sceneHandoff(const char* localGame)
 
     check(game.navigate(235, 360).reached, "walk away from the village");
     clickTwoTiles(true);
+    check(game.navigate(235, 360).reached, "return to the road to test normal starting speed");
+    fixture.preferences.walkSlowStart = false;
+    fixture.preferences.walkSpeed = 80;
+    clickTwoTiles(true);
+    fixture.preferences.walkSpeed = 20;
     check(pos.worldX == 235 && pos.worldY == 358, "stand two tiles outside the village");
     steer(true);
     check(game.navigate(235, 358).reached, "return after world steering");
@@ -1025,6 +1080,7 @@ int main(int argc, char** argv)
         callbackLifecycle();
         inputWaits();
         idleMovement();
+        walkSlowStartSetting();
         walkingControls();
         sceneHandoff(argc > 1 ? argv[1] : nullptr);
         {

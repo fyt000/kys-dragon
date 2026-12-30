@@ -13,12 +13,13 @@
 namespace kysppc
 {
 
-// Step immediately, then let the longer opening pan play while still
-// polling for input on every tick. Once moving, step on every tick.
-static bool stepDue(int& tick)
+// Tick 1 starts the longer opening pan. Skip straight to the repeating
+// stride when slow start is off so movement and the camera stay in sync.
+bool GuiExplorationInput::stepDue(int& tick) const
 {
     constexpr int repeat = 1 + TravelCamera::firstStepTicks;
-    if (tick < repeat) ++tick;
+    if (!preferences.walkSlowStart) tick = repeat;
+    else if (tick < repeat) ++tick;
     return tick == 1 || tick == repeat;
 }
 

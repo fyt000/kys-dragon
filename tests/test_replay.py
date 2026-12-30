@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.getenv("KYS_BIN", ROOT / "build/Release")).resolve()
@@ -110,6 +111,24 @@ class ReplayTests(unittest.TestCase):
             self.invoke("--seed", bad, expected=1)
         self.invoke("--seed", 1, "--seed", 2, expected=1)
         self.invoke("--seed", 1, "--verify", self.record, expected=1)
+
+    def test_playthrough_artwork(self):
+        from tools.playthrough import desktop_args, write_launcher
+        game = self.root / "custom game"
+        effects = self.root / "external effects"
+        effects.mkdir()
+        (effects / "pack.json").write_text("{}")
+        with patch.dict(os.environ, KYS_VFX=str(effects)):
+            args = desktop_args(game, BIN)
+            self.assertNotIn("--hd", args)
+            self.assertEqual(args[-2:], ["--vfx", effects.resolve()])
+            write_launcher(self.root, game, BIN)
+            launcher = (self.root / "play.cmd").read_text(encoding="utf-8")
+            self.assertIn(f'--vfx "{effects.resolve()}"', launcher)
+            self.assertIn('--save-dir "%~dp0save"', launcher)
+            (game / "vfx").mkdir(parents=True)
+            (game / "vfx/pack.json").write_text("{}")
+            self.assertNotIn("--vfx", desktop_args(game, BIN))
 
     def test_release_playthrough(self):
         from tools.playthrough import generate

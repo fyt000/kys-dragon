@@ -148,6 +148,9 @@ def play(run, publish):
         fight(224, 1)
 
     call("new_game")
+    rules = run.state["active_rules"]
+    run.require(rules["combat"] == rules["progression"] == "dragon_dos12" and rules["growth_mode"] == "original",
+                f"campaign expects Dragon DOS 1.2 and original growth, got {rules}")
     choose(0)
     choose(1)
     talk(2)
@@ -1147,6 +1150,28 @@ def play(run, publish):
     publish("ending")
 
 
+def desktop_args(game, binaries):
+    game = game.resolve()
+    args = [(binaries / ("kys-dragon" + EXE)).resolve(), "--mod", game, "--seed", str(SEED)]
+    # Keep the game's automatic HD discovery. The effect baker also produces
+    # a standalone pack that may not have been staged under game-data/vfx.
+    if not (game / "vfx/pack.json").is_file():
+        vfx = os.getenv("KYS_VFX")
+        if not vfx and game == (ROOT / "game-data").resolve():
+            vfx = ROOT / "output/vfx"
+        if vfx and (Path(vfx) / "pack.json").is_file():
+            args.extend(["--vfx", Path(vfx).resolve()])
+    return args
+
+
+def write_launcher(folder, game, binaries):
+    args = desktop_args(game, binaries)
+    command = " ".join(f'"{str(arg).replace("%", "%%")}"' if isinstance(arg, Path) else arg for arg in args)
+    (folder / "play.cmd").write_text(
+        f'@echo off\nsetlocal DisableDelayedExpansion\n{command} --save-dir "%~dp0save"\n'
+        'if errorlevel 1 pause\n', encoding="utf-8")
+
+
 def generate(game, binaries, destination):
     destination.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(dir=destination) as scratch:
@@ -1161,10 +1186,7 @@ def generate(game, binaries, destination):
                     shutil.copyfile(Path(scratch) / filename, slots / filename)
             (folder / "checks.txt").write_text("\n".join(run.slots) + "\n", encoding="utf-8")
             if os.name == "nt":
-                exe = (binaries / "kys-dragon.exe").resolve()
-                (folder / "play.cmd").write_text(
-                    f'@echo off\n"{exe}" --mod "{game.resolve()}" --seed {SEED} --save-dir "%~dp0save"\n'
-                    'if errorlevel 1 pause\n', encoding="utf-8")
+                write_launcher(folder, game, binaries)
             run.slots.clear()
 
         args = [binaries / ("kys_cli" + EXE), "--mod", game, "--seed", str(SEED), "--save-dir", scratch]
@@ -1194,7 +1216,7 @@ def main():
     print(f"{run.steps} commands, {run.battles} battles, 14 books and credits. Saves in {args.output / 'save'}")
     print(f"Also see {args.output / 'books'} and {args.output / 'ending'} for later saves and checks.")
     if args.launch:
-        subprocess.run([args.bin / ("kys-dragon" + EXE), "--mod", args.mod, "--seed", str(SEED),
+        subprocess.run([*desktop_args(args.mod, args.bin),
                         "--save-dir", args.output / "ending/save"], check=True)
 
 

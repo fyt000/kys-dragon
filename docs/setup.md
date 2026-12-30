@@ -116,6 +116,8 @@ python -B -m tools.playthrough --launch
 
 可用 `--output output/release-checks` 指定新目录。每组有独立的 `save/` 和操作表 `checks.txt`。Windows 下双击该组的 `play.cmd`，选「載入進度」。自动档也只写入这一组。
 
+`play.cmd` 和 `--launch` 沿用桌面版的高清资源自动加载，保留游戏目录中的地图、头像、战斗角色和环境包。如果缺少 `vfx/pack.json`，生成启动命令时会查找 `KYS_VFX` 指定的特效包。使用仓库的 `game-data/` 且未设置该变量时，也会查找 `output/vfx/`。脚本在开局时核对战斗与成长规则，要求 `dragon_dos12` 和 `growth_mode=original`。
+
 | 目录 | 快速检查 |
 | --- | --- |
 | 根目录 | 前九本书的剧情、物品和战斗，详见下表。 |

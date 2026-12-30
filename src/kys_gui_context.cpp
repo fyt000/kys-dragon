@@ -298,6 +298,7 @@ UiTask<void> GuiSession::driveGuiGameOperation()
 
 UiTask<bool> GuiSession::startNewGame()
 {
+    render.resetMapVisit();
     owner.beginAction(BeginNewGameAction{});
     co_await driveGuiGameOperation();
     co_return view.state.control.campaignStarted;

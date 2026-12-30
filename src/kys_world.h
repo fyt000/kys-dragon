@@ -56,7 +56,8 @@ public:
     void coverCursor(FloorCursor& cursor, int depth, bool raised) const;
     void addBattleFighter(SpriteDraw& draw, std::span<const std::array<float,2>> feet);
     void addBattleEffect(const HdDraw& draw);
-    Weather weather() const;
+    Forecast forecast() const;
+    Weather weather() const { return forecast().next; }
     bool active() const;
 private:
     bool backgroundJobs;

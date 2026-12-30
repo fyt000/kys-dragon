@@ -344,6 +344,19 @@ class ReplayTests(unittest.TestCase):
 
     @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
                          and (GAME/"biomes/biome.json").is_file(), "Install Dragon terrain and biomes")
+    def test_village_weather_survives_movement_and_forecast_boundaries(self):
+        folder = self.root / "village"
+        self.invoke("--run", ROOT / "examples/village.jsonl", "--capture", folder,
+                    "--steps", "3,9,14,17", "--size", "640x360", "--at-ms", "239950",
+                    "--ambient-frames", "3", "--interval-ms", "240000")
+        rows = list(map(json.loads, (folder / "frames.jsonl").read_text().splitlines()))
+        self.assertEqual([r["environment"]["timeMs"] for r in rows], [239950, 479950, 719950] * 4)
+        self.assertEqual({r["location"] for r in rows}, {1})
+        self.assertEqual(len({r["environment"]["weather"] for r in rows}), 1)
+        self.assertNotEqual((folder / "0014.png").read_bytes(), (folder / "0014-ambient-0001.png").read_bytes())
+
+    @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
+                         and (GAME/"biomes/biome.json").is_file(), "Install Dragon terrain and biomes")
     def test_installed_kit_covers_all_maps_and_defaults_to_the_replay_clock(self):
         opts = ["--steps","3,6,11","--size","640x360"]
         for tag,flags in (("auto",[]),("explicit",["--biomes",GAME/"biomes","--battle-biomes","--at-ms","0"]),

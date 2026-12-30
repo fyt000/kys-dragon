@@ -852,6 +852,12 @@ void GuiRenderer::invalidateMap()
     gui->mapDirty = true;
 }
 
+void GuiRenderer::resetMapVisit()
+{
+    invalidateMap();
+    gui->environment.leaveScene();
+}
+
 void GuiRenderer::tic()
 {
     auto& gui = *this->gui;
@@ -1847,6 +1853,12 @@ void GuiRenderer::drawMMap()
         gui->waitingForWorld=true;
         return;
     }
+    // Returning through the same door is a new visit even if the terrain
+    // is still cached. Direct rendering records its sky during paint().
+    gui->activeScene=-1;
+    if (gui->scrolling && preferences.environment.weather==Weather::Auto && !preferences.environment.fixedTime)
+        gui->environment.leaveScene(gui->map.forecast());
+    else gui->environment.leaveScene();
     if (!gui->scrolling)
     {
         gui->environment.beginWorld(w,h,pos.worldX,pos.worldY,worldActorPicture(),pan.x,pan.y);
@@ -2185,7 +2197,7 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
         gui->sceneAnimationMode=preferences.sceneAnimationMode;
         gui->terrain.selectTiles(gui->hd.tilesets("scene"), gui->sSprites, image.tiles,
                                  gui->imageWidth / 2, preferences.centerY + 9, true);
-        gui->environment.layout(image.tiles, gui->sSprites,false,groundMode);
+        gui->environment.layout(image.tiles, gui->sSprites,false,groundMode,image.scene);
         gui->terrain.finish();
         gui->terrain.updateEvents(gui->sSprites,image.objects);
     }

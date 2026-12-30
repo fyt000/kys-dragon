@@ -1126,9 +1126,10 @@ void MapScroll::setOverlayOpen(bool open)
     if (!impl) impl=std::make_unique<Impl>();
     impl->overlayOpen=open;
 }
-Weather MapScroll::weather() const
+Forecast MapScroll::forecast() const
 {
-    if (impl && impl->front.page) return impl->front.settings.weather;
+    if (impl && impl->front.page)
+        return impl->front.settings.pageForecast.value_or(impl->front.settings.weather);
     return Weather::Auto;
 }
 

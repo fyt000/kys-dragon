@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from tools import dragon_moves as moves
 
-ROOT = Path(os.getenv("KYS_GAME", "work/game"))
+ROOT = Path(os.getenv("KYS_GAME", Path(__file__).resolve().parents[1] / "game-data")).resolve()
 
 
 class MoveLayoutTests(unittest.TestCase):
@@ -75,8 +75,9 @@ class MoveLayoutTests(unittest.TestCase):
         if moves.profile(raw) != moves.SOURCE_SHA:
             # A patched developer install can still exercise the forward pass
             # by pointing this test at its preserved original.
-            backup = Path(os.getenv("KYS_R_BACKUP", "work/reviews/ranger-before-moves.grp"))
-            if backup.is_file():
+            backup = os.getenv("KYS_R_BACKUP")
+            if backup and Path(backup).is_file():
+                backup = Path(backup)
                 raw = backup.read_bytes()
                 self.assertEqual(moves.plan(ROOT, raw)[0], corrected)
         self.assertEqual(moves.plan(ROOT, corrected)[2], [])

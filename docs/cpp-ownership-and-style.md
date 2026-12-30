@@ -1,172 +1,31 @@
-# C++ ownership and naming
+# C++ 状态归属与命名
 
-This document describes the current ownership graph, method conventions and
-focused verification checks.
+`Game` 负责调度，`Impl` 组合只读的 `GameContent` 和运行时对象。子系统只借用所需依赖，跨系统调用向 `Game` 返回带类型的请求和完整返回上下文。
 
-The C++ implementation lives in `namespace kysppc`, including its `mods` and
-`rules` namespaces. System and third-party headers stay outside that namespace.
-Executable entry points remain global; the browser's `web_resize`, `web_back`
-and `web_clear_keys` retain C linkage and their existing exported names.
-Glaze specializations stay outside the project namespace and qualify their
-project types.
+| 对象 | 状态 |
+| --- | --- |
+| `Campaign` | 进度、背包、队伍、装备、修炼、设置和成长元数据 |
+| `Exploration` | 坐标、朝向、船只、镜头、动画、进场进度和入口索引 |
+| `ScriptMachine` | 脚本内存、调用栈、选择、计数器、武林大会进度 |
+| `BattleSystem` | 战场、参战者、目标、行动顺序、待续操作和地图缓存 |
+| `GameplayRandom` | 游戏逻辑随机数流 |
 
-## Ownership
+- 推进顺序为脚本 → 攻击 → 战斗操作 → 战斗控制 → 进入场景 → 创建角色。转交控制权不额外计步，待续状态显式保存。
+- `GameView` 和 `GameStateView` 只读借用数据。读档或替换容器后重新获取引用和 `span`。
+- 仅在地图或场景空闲时存档。读档先校验 `r/s/d` 和成长元数据，再恢复进度、重置临时状态和随机数流、重建缓存。
+- 脚本读写经 `ScriptMemoryView`、`ScriptCampaignAccess` 和 `ScriptBattleAccess`，保留字宽、字节偏移、Big5 和成长元数据保护。测试也走公开接口。
 
-`Game` coordinates commands, advancement priority, mode changes, creation,
-invocation context and presentation output. Its private `Impl` composes immutable
-`GameContent`, `Campaign`, `ScriptMachine`, `Exploration`, `BattleSystem` and
-`GameplayRandom`. Each live field has one owner. Gameplay systems retain their
-actual domain collaborators and never retain `Game` or retrieve its private
-composition object.
+## 前端生命周期
 
-- `Campaign` owns packed campaign records, inventory, party, equipment and book
-  links, campaign settings and persisted rule metadata. Its methods coordinate
-  quantity changes, assignments, consumption, learning and role effects.
-- `Exploration` owns world and scene positions, facing, ship state, camera and
-  animation words, scene entry progress and the derived entrance lookup.
-- `ScriptMachine` owns word memory, mutable frame words, the frame stack,
-  decisions and counters, tournament progress and explicit return context.
-- `BattleSystem` owns the retained battle field, record and actors, targeting,
-  order, all three continuations, decisions and the presentation map cache.
-- `GameplayRandom` owns the gameplay random stream. Policy calculations receive
-  read-only inputs or restricted role/actor access and the stream they need.
+`GuiSession` 借用 `Game`，通过命令修改状态。输入、菜单、寻路和音频各自持有临时状态。[界面协程](cpp-ui-coroutines.md)只在 SDL 线程恢复。
 
-Operations that cross script, battle and exploration control boundaries return
-typed transfers to `Game`. Game applies them at the existing instruction
-boundary. An invocation request supplies its complete return context; callers
-cannot edit sibling frames or continuation stages. The advancement priority is
-script, attack, battle operation, battle control, scene entry, then creation.
-A handoff does not add a work unit.
+- 指令 8 只覆盖本次访问的离场曲目。读档后从场景记录恢复。
+- `GuiRenderer` 用 RAII 管理 SDL 资源，先释放资源再关闭子系统。RLE 用 INDEX8 和独立覆盖信息，PNG 用 ARGB。
+- `Presenter` 在本帧借用资源，按值保存调色板、裁剪和混合参数。替换资源前清空待执行命令。
+- 静态战场按编号引用 `GameContent`。动画和改动过的地图独占快照。战斗图组随战斗释放，头像借用常驻缓存。换图、编辑场景、换调色板或读档时重建地形。
 
-`GameView` and `GameStateView` borrow const references directly into live owners.
-Rendering and queries do not capture full snapshots. These views borrow fields
-from ordinary owner data types; there is no flat serializable state mirror or
-field-list macro. Never retain element references or spans across a load or
-container replacement.
+## 命名与兼容性
 
-Player persistence is the original packed `r/s/d` trio. The codec validates all
-members and growth metadata in isolated campaign data before restoring owners.
-Loading resets scripts, battle, control and exploration scratch, rebuilds
-entrances and presentation caches, and initializes a fresh runtime RNG. Only
-idle world/scene states can be saved. Pending operations remain explicit in
-memory; they have no file serialization contract.
+类型和枚举值用 `UpperCamelCase`，函数和变量用 `lowerCamelCase`，实现对象可用 `impl_`。宏全大写。项目代码放在 `kysppc` 下，入口、第三方头文件和 Glaze 特化放在外部。
 
-Script word writes use `ScriptMemoryView`, `ScriptCampaignAccess` and
-`ScriptBattleAccess`. These privileged adapters retain byte offsets, Big5
-strings, word widths, historical write semantics and growth metadata protections.
-Ordinary operations live on the owners; stable collaborators are bound once,
-and methods receive changing action inputs. Scalar policies retain narrow free
-functions or read-only rule inputs plus the required random stream.
-Production code has no mutable runtime accessor or test access to private state.
-
-## Frontend lifetime and methods
-
-`GuiSession` borrows `Game` and privately composes preferences, audio, a
-presentation clock, rendering, input, menus and exploration input. The frontend
-submits gameplay commands through `Game` and reads borrowed views. Its component
-constructors bind their stable collaborators once. Session callbacks expose
-specific presentation/control transfers; components do not retain the session
-or access mutable sibling resource containers.
-
-`AudioPlayer` exclusively owns audio initialization, clips, mixer and tracks,
-current/deferred playback and applied gain. It receives resource paths and
-volume preferences explicitly. Native and Web playback use the same owner.
-
-Scene entry initializes the active exit track from the scene record. Opcode 8
-overrides it for that visit; leaving emits the active track. Loading a scene
-initializes the track from the restored record, since overrides are runtime state.
-
-`GuiSession` owns the visible display stack, script overlays and animation clock.
-Scoped menu, dialogue and input models register painters for their current values;
-closing a scope removes its layer. Animation playback registers its captured scene
-and current frame as a scoped background. Repainting composes that background,
-script graphics and visible layers in order, without saving or restoring pixels.
-
-One session-lived Asio executor drives UI coroutines on the SDL thread. SDL app
-callbacks own the native and browser loops, queue events and advance the root
-title/game flow; child menus, exploration, text/number entry and battle selection
-suspend with `co_await`. Nested root flows are rejected. The
-session frame driver advances decorative clocks independently of gameplay and
-owns screen presentation. Layer lifetime changes invalidate the frame; existing
-UI models use `requestFrame()` after changing their values. These requests are
-coalesced, and presentation delays await a frame before progressing.
-
-`GuiRenderer` privately owns window, renderer, fonts, surfaces, asset caches,
-palettes, geometry, the active terrain/depth cache and `Presenter`. RLE groups
-decode once into INDEX8 surfaces sharing its palette, with separate coverage so
-all 256 indices remain usable. Embedded PNG records keep ARGB color and alpha.
-Fighter groups belong to the current battle. Battle portraits borrow the persistent
-portrait cache, which also owns generated fallbacks. SDL handles use exclusive RAII
-ownership and surfaces are destroyed directly.
-
-Native and Web use the same `Presenter`: build one ordered frame command queue,
-execute it once, upload one output texture, present once, then discard the commands.
-Commands borrow assets for that frame and capture palette, clipping and blending
-values. Software composition runs at the actual output resolution; cached glyphs
-are rasterized at the output font size. There is no retained frame history or
-screen snapshot. The GPU texture is derived from the composed frame on demand.
-Asset replacement clears pending commands first. Declaration order keeps SDL
-subsystems alive until all dependent resources are released.
-
-Live scene capture returns a value; animation events retain their own exclusive
-snapshot. The battle building surface is allocated on the first battle-map render
-and reused by later battles.
-
-Static battle terrain remains in `GameContent`; presentation events carry its map
-ID. A modified map or scene animation uses an exclusive, movable snapshot. The
-renderer rebuilds terrain on map switches, scene edits, palette changes and save
-restoration. Ordinary frame composition does not announce resource loading.
-
-`GuiInput` owns its event watch, event storage, touch/joystick state, dialogue
-repeat timing and battle input flags. It exposes a const event view and methods
-for polling, waiting, translating and clearing input. It is noncopyable and
-removes its event watch on destruction. `GuiMenus` owns sorting, selections and
-quit-dialog state; `GuiExplorationInput` owns path scratch and walking behavior.
-Menu and recipient cancellation stay local. Loading invalidates path and ambient
-animation caches without changing gameplay state.
-
-Awaitable UI operations use standalone Asio and keep transient presentation
-models in coroutine frames. The SDL callback boundary and a buildable example are described in
-[SDL UI coroutines](cpp-ui-coroutines.md).
-
-Use methods for domain operations, state transitions, stable collaboration and
-resource lifecycle. Keep scalar policies, geometry and small algorithms as free
-functions when they have no natural owner. Pending gameplay progress stays
-explicit in memory; executors must not hide it in a native call stack.
-An outstanding script or battle decision does not permit a player save.
-
-## Names
-
-- Types and enum values use `UpperCamelCase`: `CampaignData`, `BattleAction::Wait`.
-- Functions, parameters, local variables and ordinary members use
-  `lowerCamelCase`: `beginAction`, `sceneX`, `currentScene`, `gameRandomState`.
-- Private owning implementation members may have a trailing underscore:
-  `runtime_`, `impl_`.
-- Namespace names are lowercase: `kysppc`, `mods`, `rules`.
-- Compile definitions and preprocessor macros retain uppercase names.
-
-Compatibility vocabulary is deliberate. Packed native records retain their
-original type and member names (`TRole::Data`, `TRole::CurrentHP` and others),
-word positions, sizes and binary representation. Script handlers retain
-`instruct_50` and the other numeric opcode names. Public MCP structures retain
-their existing reflected JSON field names, including snake_case fields.
-Third-party and platform APIs retain their own spelling.
-
-MCP DTOs use Glaze aggregate reflection. Explicit metadata is reserved for
-external enum spellings such as `ActionStatus`. Heterogeneous record observations
-have explicitly deleted ordering, avoiding unconstrained `std::variant` comparison
-instantiation during MSVC reflection. Role stat dispatch uses a typed `constexpr`
-member-pointer table, preserving signed and unsigned packed fields.
-
-## Verification
-
-Native GUI builds expose `rendering_regressions` through CTest. It checks
-synthetic sprite pixels, palette changes, transparency, clipping, depth and
-frame-command execution through public rendering APIs. It uses offscreen
-surfaces and needs no game assets or running game.
-
-`node web/save-backup.test.cjs` checks the browser backup transport with synthetic
-packed bytes. It needs no game process.
-
-MCP retains process-local stderr failure reporting without Windows dialogs.
-The interactive game retains its normal process behavior.
+保留二进制记录布局和原名、`instruct_50` 等指令名、MCP JSON 字段及网页 C 导出名。角色属性分派用保留符号性的成员指针。Glaze 默认用聚合反射，固定枚举拼写时才写显式元数据。异构记录禁用排序，避免 MSVC 实例化 `std::variant` 比较。

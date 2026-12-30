@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 from .legacy import GameData
@@ -13,7 +14,7 @@ from .usage import neighbors, usage
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--game", default=Path("work/game"), type=Path)
+    p.add_argument("--game", default=Path(os.getenv("KYS_GAME", "game-data")), type=Path)
     commands = p.add_subparsers(dest="command", required=True)
     audit = commands.add_parser("audit", help="measure static picture reuse across all scenes")
     audit.add_argument("destination", type=Path)
@@ -119,7 +120,7 @@ def parser():
     builder.add_argument("destination",type=Path)
     builder.add_argument("--kits",type=Path,required=True,help="path to a local Reimagined checkout")
     builder.add_argument("--masters",type=Path,default=Path("assets/masters"))
-    builder.add_argument("--font",type=Path,default=Path("C:/Windows/Fonts/simkai.ttf"),help="local CJK brush font")
+    builder.add_argument("--font", type=Path, required=True, help="path to a CJK brush font")
     builder.add_argument("--dragon",action="store_true",help="include connected scenery and painted lighting")
     combine = commands.add_parser("merge")
     combine.add_argument("destination", type=Path)

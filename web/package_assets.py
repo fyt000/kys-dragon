@@ -264,7 +264,10 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
             continue
         if relative.partition("/")[0].lower() in ART_ROOTS:
             continue
-        if re.fullmatch(r"save/[rsd]\d+\.grp", relative, re.IGNORECASE):
+        # Only the original new-game tables belong in distributable packages.
+        if relative.lower().startswith("save/") and relative.lower() not in {
+            "save/ranger.idx", "save/ranger.grp", "save/allsin.grp", "save/alldef.grp"
+        }:
             continue
         data = path.read_bytes()
         original_bytes += len(data)

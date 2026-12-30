@@ -19,7 +19,7 @@ from tools.fix_dragon_events import (CHECKED, CORRECTED, ORIGINAL, UnknownScript
 from tools.fix_shaolin import patched_scripts
 from tools.stage_game import stage
 
-GAME = Path(os.getenv("KYS_GAME", ROOT / "work/game")).resolve()
+GAME = Path(os.getenv("KYS_GAME", ROOT / "game-data")).resolve()
 AVAILABLE = (GAME / "kysmod.ini").is_file()
 
 

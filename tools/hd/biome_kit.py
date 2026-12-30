@@ -549,7 +549,7 @@ def bake_kit(data,pack: Pack,masters: Path,destination: Path,archive=False,*,kit
         write_changed(destination/name,blob.getvalue())
     write_json(destination/"biome.json",index)
     write_json(destination/"interiors.json",interiors)
-    readme = Path(__file__).with_name("BIOMES.md")
+    readme = Path(__file__).resolve().parents[2] / "docs/artwork/BIOMES.md"
     write_changed(destination/readme.name,readme.read_bytes())
     files = sorted([*art,"biome.json","interiors.json",readme.name])
     if archive:

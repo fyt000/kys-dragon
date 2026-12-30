@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$GameData,
-    [string]$ContentDir = (Join-Path $PSScriptRoot 'work/game'),
+    [string]$ContentDir = (Join-Path $PSScriptRoot 'game-data'),
     [string]$MlccDir = (Join-Path $PSScriptRoot 'mlcc')
 )
 

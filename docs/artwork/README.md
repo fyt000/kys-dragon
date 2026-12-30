@@ -1,0 +1,47 @@
+# 美术工具
+
+## 安装高清包
+
+将 `build/original-ids` 换成包含 `pack.json` 的目录。游戏路径可用 `KYS_GAME` 或在子命令前加 `--game PATH` 指定。
+
+```powershell
+python -m pip install -r tools/hd/requirements.txt
+python -B -m tools.hd check build/original-ids
+./build/Release/kys-dragon.exe --mod game-data --hd build/original-ids
+python -B -m tools.hd stage build/original-ids
+```
+
+`stage` 将纯[头像包](../dragon-r-portraits.md)装到 `game-data/portraits/`，其他包到 `game-data/hd/`，不覆盖已有目录。绑定校验原图库、图号和 CRC32。用 `--classic` 跳过高清资源。
+
+| 扩展 | 清单 | 运行参数 |
+| --- | --- | --- |
+| [环境与光照](BIOMES.md) | `biomes/biome.json` | `--biomes PATH` |
+| [战斗角色](COMBAT.md) · [图集登记](fighter-sheets.md) | `fighters/pack.json` | `--fighters PATH` |
+| [头像](../dragon-r-portraits.md) | `portraits/pack.json` | `--portraits PATH` |
+| [招式特效](COMBAT.md#苍龙专用招式特效) | `vfx/pack.json` | `--vfx PATH` |
+
+## 构建和导出
+
+完整构建需自备 `assets/masters` 原稿、Reimagined 资源和中文字体。输出使用新目录。仅使用现有包可跳过前两条命令。
+
+```powershell
+python -B -m tools.hd bake build/original-ids --kits path/to/kits --font path/to/font.ttf
+python -B -m tools.hd biomes build/original-ids output/biomes --kits path/to/kits --zip
+python -B -m tools.hd export build/original-ids output/native.zip
+python -B -m tools.hd numbered build/original-ids output/numbered --zip
+```
+
+原生 ZIP 根目录为 `hd/`。[编号导出](NUMBERED.md)提供 PNG 和锚点，`--bank world` 限定大地图。`--fill-local` 会混入本地原图，与纯美术 ZIP 互斥。
+
+墙体取色来自 Reimagined v5 的 `mountain-sect` 406、`palace-estate` 240、`mountain-cave` 48、49，环境包另用 50。轮廓和锚点沿用苍龙原图。`bake --dragon` 加入村庄细节。
+
+## 校验
+
+```powershell
+python -B -m tools.hd verify-scenes output/numbered output/scenes --density 2
+./build/Release/kys_cli.exe --mod game-data --hd build/original-ids --no-biomes --run examples/world.jsonl --capture tmp/world --world-view standard --size 2560x1440
+python -B -m tools.hd verify-world output/numbered output/world --native tmp/world
+python -B -m tools.hd world-atlas output/numbered output/world/atlas
+```
+
+`verify-scenes` 重建静态布局。`verify-world` 对比几何、接缝、遮挡和原生像素，须关闭环境层。四倍截图按视野选宽 3200×1800、标准 2560×1440 或近 2048×1152。图集入口为 `index.html`。

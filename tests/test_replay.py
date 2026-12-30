@@ -12,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.getenv("KYS_BIN", ROOT / "build/Release")).resolve()
-GAME = Path(os.getenv("KYS_GAME", ROOT / "work/game")).resolve()
+GAME = Path(os.getenv("KYS_GAME", ROOT / "game-data")).resolve()
 BIOMES = Path(os.getenv("KYS_BIOMES", ROOT / "output/biomes")).resolve()
 FIGHTERS = Path(os.getenv("KYS_FIGHTERS", ROOT / "output/fighters")).resolve()
 VFX = Path(os.getenv("KYS_VFX", ROOT / "output/vfx")).resolve()
@@ -397,7 +397,7 @@ class ReplayTests(unittest.TestCase):
 
     @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
                          and (GAME/"biomes/interiors.json").is_file(), "Install Dragon terrain and interiors")
-    def test_cave_cutaways_keep_their_corners_in_plain_hd(self):
+    def test_cave_cutaways_use_black_in_plain_hd_and_dark_rock_with_biomes(self):
         try:
             from PIL import Image
         except ImportError:
@@ -409,7 +409,18 @@ class ReplayTests(unittest.TestCase):
             for camera,corner in (("scene-013",(0,0,135,76)),("battle-028",(0,440,180,540))):
                 with Image.open(folder/f"0003-{camera}.png") as frame:
                     rgb=frame.convert("RGB")
-                    self.assertIsNone(rgb.crop(corner).getbbox(),(camera,tag))
+                    cutaway = rgb.crop(corner)
+                    if tag == "plain":
+                        self.assertIsNone(cutaway.getbbox(), (camera, tag))
+                    else:
+                        # Enclosed voids use the crag texture even with details off.
+                        # Reject flat fills, light leaks and terrain drawn over the cutaway.
+                        colors = cutaway.getcolors()
+                        self.assertIsNotNone(colors, (camera, tag))
+                        self.assertGreater(len(colors), 1, (camera, tag))
+                        for _, (r, g, b) in colors:
+                            self.assertTrue(16 <= g <= 35 and (r, b) == (g - 2, g + 3),
+                                            (camera, tag, r, g, b))
                     self.assertIsNotNone(rgb.crop((340,185,620,350)).getbbox(),(camera,tag))
 
     @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file(), "Desktop rendering required")

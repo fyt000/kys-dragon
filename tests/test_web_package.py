@@ -90,7 +90,8 @@ class WebAssets(unittest.TestCase):
                     "biomes/masks.png", "biomes/basalt.png"]
         for path in pictures:
             self.put(path, path.encode())  # Arbitrary bytes must survive verbatim.
-        private = ["save/r1.grp", "save/S11.GRP", "save/d2.grp", "biomes/reference.png",
+        private = ["save/r1.grp", "save/S11.GRP", "save/d2.grp", "save/backup.json",
+                   "save/archive/ranger.grp", "biomes/reference.png",
                    "hd/art/trees/original.png", "hd/build.json", "portraits/art/face/unused.webp",
                    "fighters/matches.json", "fighters/art/cast/unused.png"]
         for path in private:

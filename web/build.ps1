@@ -1,10 +1,11 @@
 param(
-    [string]$GameData,
+    [string]$GameData = $env:KYS_GAME,
     [string]$EmsdkRoot = $env:EMSDK,
     [string]$MlccDir = $env:MLCC_DIR,
     [string]$VcpkgRoot = $env:VCPKG_ROOT,
     [string]$Fighters,
     [string]$Vfx,
+    [switch]$AllowClassicFallback,
     [switch]$CompressSoundFont,
     [switch]$PackageOnly
 )
@@ -12,11 +13,32 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-if (-not $GameData) { throw 'Pass -GameData with the original game data directory.' }
+# Optional local defaults. A source archive needs only the flags or environment.
+$defaults = @{}
+if ((Test-Path -LiteralPath (Join-Path $repo '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    $common = git -C $repo rev-parse --path-format=absolute --git-common-dir 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $config = Join-Path $common 'dragon-web.json'
+        if (Test-Path -LiteralPath $config) {
+            $defaults = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json -AsHashtable
+        }
+    }
+}
+if (-not $EmsdkRoot) { $EmsdkRoot = $defaults['EmsdkRoot'] }
+if (-not $VcpkgRoot) { $VcpkgRoot = $defaults['VcpkgRoot'] }
+if (-not $GameData) {
+    $GameData = Join-Path $repo 'game-data'
+    if (-not (Test-Path -LiteralPath $GameData) -and $defaults['GameData']) {
+        $GameData = Join-Path $repo $defaults['GameData']
+    }
+}
 if (-not (Test-Path -LiteralPath (Join-Path $GameData 'kysmod.ini'))) {
     throw "Local game data is missing: $GameData. Provide a complete game data directory via -GameData."
 }
 $GameData = (Resolve-Path -LiteralPath $GameData).ProviderPath
+if (-not $AllowClassicFallback -and -not (Test-Path -LiteralPath (Join-Path $GameData 'hd/pack.json') -PathType Leaf)) {
+    throw "Missing $GameData/hd/pack.json. Install HD artwork or use -AllowClassicFallback."
+}
 Write-Host "Game data source: $GameData"
 
 function Export-GameData {
@@ -32,6 +54,7 @@ function Export-GameData {
     if (-not $vfxDir -and -not (Test-Path -LiteralPath (Join-Path $GameData 'vfx/pack.json'))) {
         $candidate = Join-Path $repo 'output/vfx'
         if (Test-Path -LiteralPath (Join-Path $candidate 'pack.json')) { $vfxDir = $candidate }
+        else { $vfxDir = $defaults['Vfx'] }
     }
     if ($vfxDir) { $options += @('--vfx', (Resolve-Path -LiteralPath $vfxDir).ProviderPath) }
     python -B (Join-Path $PSScriptRoot 'package_assets.py') $GameData (Join-Path $PSScriptRoot 'dist') `

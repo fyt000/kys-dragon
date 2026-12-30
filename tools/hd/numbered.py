@@ -173,7 +173,9 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
         catalog["banks"][bank] = {"folder":folder(bank), "hd":sum(e["kind"]=="hd" for e in entries.values()),
                                   "classic":sum(e["kind"]=="classic" for e in entries.values())}
     write_json(output / "catalog.json", catalog)
-    for source, target in (("standalone.py","read_tiles.py"),("NUMBERED.md","README.md"),("pure_map.py","pure_map.py")):
+    readme = Path(__file__).resolve().parents[2] / "docs/artwork/NUMBERED.md"
+    write_changed(output / "README.md", readme.read_bytes())
+    for source, target in (("standalone.py","read_tiles.py"),("pure_map.py","pure_map.py")):
         write_changed(output / target, Path(__file__).with_name(source).read_bytes())
     if "world" in selected:
         write_changed(output / "world_map.py",Path(__file__).with_name("world_map.py").read_bytes())

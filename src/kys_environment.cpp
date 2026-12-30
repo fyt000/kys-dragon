@@ -95,6 +95,71 @@ void EnvironmentOptions::validate() const
 namespace
 {
 constexpr int K = 2; // Two material samples per logical pixel at all output densities.
+constexpr float fighterShadowStrength=.42f;
+constexpr float characterShadowOpacity(float fraction) { return 1.f-.45f*fraction; }
+constexpr float fullTerrainShadow=196.f;
+constexpr int ovalBehindFeet=6; // Maximum sunward reach in logical pixels.
+
+float ellipse(float u,float v)
+{
+    const float f=std::max(0.f,1.f-u*u-v*v);
+    return f*f;
+}
+
+// The smaller altitude of the projected sprite measures how much of its
+// silhouette survives. Keep one layer at full weight during the MAX blend.
+// All distances here are logical pixels, independent of the display density.
+struct ShadowShape
+{
+    float silhouette=1, oval{};
+    float cx{}, cy{}, ax{}, ay{}, length{}, radius{};
+
+    ShadowShape(int bearing,float w,float h,float x,float y,float lift=0)
+    {
+        const float bx=bearing/8.f, by=(4+std::abs(bearing))/32.f;
+        const float scale=std::hypot(bx,by);
+        const float thickness=by*std::min(h,w/scale);
+        const float full=std::max(9.f,.16f*std::min(w,h));
+        if (thickness>=full || h<=0 || w<=0) return;
+        const float t=std::max(0.f,(thickness-3.f)/(full-3.f));
+        silhouette=std::min(1.f,2*t);
+        oval=std::min(1.f,2*(1-t));
+        ax=bx/scale;
+        ay=by/scale;
+        // Extend slightly behind planted feet, but never fill a leap's gap.
+        const float behind=lift>0 ? 0.f : std::min(.24f,ovalBehindFeet/h);
+        cx=x+bx*(lift+h*(1-behind)*.5f);
+        cy=y+by*(lift+h*(1-behind)*.5f);
+        length=scale*h*(1+behind)*.5f;
+        radius=std::min({12.f,w*.45f,h*.32f});
+    }
+    float coverage(float x,float y) const
+    {
+        const float dx=x-cx, dy=y-cy;
+        return oval*ellipse((dx*ax+dy*ay)/length,(dy*ax-dx*ay)/radius);
+    }
+    float halfWidth() const { return std::abs(ax)*length+ay*radius; }
+    float halfHeight() const { return ay*length+std::abs(ax)*radius; }
+};
+
+ShadowShape fighterShadow(int bearing,const HdSample& image,const std::array<std::array<float,2>,2>& feet,
+                          float lift,float reach)
+{
+    return {bearing,float(image.source.w)/image.scale,reach-lift,
+            .5f*(feet[0][0]+feet[1][0]),.5f*(feet[0][1]+feet[1][1]),lift};
+}
+
+// The GPU projects these strips forward. The software renderer inverts
+// the same geometry per scanline. Keep the shoes rigid up to the shins.
+struct Stance
+{
+    float depth, span, sign, shoe, knee;
+    explicit Stance(const std::array<std::array<float,2>,2>& feet) :
+        depth(feet[0][1]-feet[1][1]), span(std::abs(feet[1][0]-feet[0][0])),
+        sign(feet[1][0]<feet[0][0] ? -1.f : 1.f), shoe(std::min(3.f,.38f*span)),
+        knee(std::max(13.f,depth+8.f)) {}
+};
+
 constexpr int T = 512;
 enum Kind : uint8_t
 {
@@ -944,6 +1009,73 @@ struct Grid
         }
     }
 
+    void projectPerson(const Imprint& item)
+    {
+        const auto& image=item.image;
+        const auto [left,top,w,h]=item.bounds;
+        const int foot=item.sole, base=top+foot;
+        const int rise=4+std::abs(bearing), reach=foot*bearing/8;
+        const int rows=foot*rise/32+1;
+        if (!foot) return;
+        const ShadowShape shape(bearing,float(w)/K,float(foot)/K,float(w)/(2*K),0);
+        const int pad=shape.oval ? ovalBehindFeet*K : 0;
+        const int above=shape.oval ? int(std::ceil(K*(shape.halfHeight()-shape.cy))) : 0;
+        const int below=shape.oval ? std::max(rows,int(std::ceil(K*(shape.cy+shape.halfHeight())))) : rows;
+        if (base+below+2<=first || base-above-2>=last) return;
+
+        // NPCs and world travellers go through the page's 7 x 5 filter.
+        // A scene player arrives after that pass. Filter only its silhouette
+        // in sprite space so clipping the patch cannot change an edge.
+        const bool moving=!item.binding;
+        const int origin=left+std::min(0,reach)-pad, pitch=w+std::abs(reach)+2*pad;
+        std::vector<uint8_t> mask;
+        if (moving) mask.resize(size_t(pitch)*(above+below));
+        auto deposit=[&](int x,int y,uint8_t value) {
+            auto& shade=moving ? mask[(y-base+above)*pitch+x-origin] : pixel(x,y).shadow;
+            shade=std::max(shade,value);
+        };
+        if (shape.oval)
+            for (int v=-above;v<below;++v)
+                for (int u=0;u<pitch;++u)
+                {
+                    if (!moving && !inside(origin+u,base+v)) continue;
+                    const float alpha=shape.coverage((origin+u-left+.5f)/K,(v+.5f)/K);
+                    if (alpha>0) deposit(origin+u,base+v,uint8_t(fullTerrainShadow*alpha));
+                }
+        for (int z=0; shape.silhouette && z<=foot; ++z)
+        {
+            const int y=base+z*rise/32, x=left+z*bearing/8;
+            if (!moving && (y<first || y>=last)) continue;
+            const int sy=image.source.y+(2*(foot-z)+1)*image.scale/(2*K);
+            const auto* src=row(image.image.get(),sy)+image.source.x;
+            const float opacity=fullTerrainShadow/255.f*shape.silhouette*characterShadowOpacity(float(z)/foot);
+            const int start=moving ? 0 : std::max(0,firstX-x);
+            const int end=moving ? w : std::min(w,lastX-x);
+            for (int u=start;u<end;++u)
+            {
+                const auto alpha=src[(2*u+1)*image.scale/(2*K)]>>24;
+                deposit(x+u,y,uint8_t(alpha*opacity));
+            }
+        }
+        if (!moving) return;
+        for (int y=std::max(first,base-above-2);y<std::min(last,base+below+2);++y)
+        {
+            const int begin=std::max(0,y-base+above-2), end=std::min(above+below,y-base+above+3);
+            int sum=0;
+            for (int u=-3;u<pitch+3;++u)
+            {
+                for (int v=begin;v<end;++v)
+                {
+                    if (u+3<pitch) sum+=mask[v*pitch+u+3];
+                    if (u>=4) sum-=mask[v*pitch+u-4];
+                }
+                if (!inside(origin+u,y)) continue;
+                auto& shade=pixel(origin+u,y).shadow;
+                shade=std::max(shade,uint8_t(sum/35));
+            }
+        }
+    }
+
     void project(const Imprint& item)
     {
         const auto& image=item.image;
@@ -960,6 +1092,7 @@ struct Grid
         if (top>=last || top+3*h<first || left>=lastX+h || left+w+h<firstX) return;
         const int kind=item.kind;
         const bool wall=kind==Wall, broad=kind==Object && (world || w>h);
+        if (kind==Person) projectPerson(item);
         // The cached shadow filter softens this short, directionless footprint.
         // Exclude the moving player patch, mounted art and painted floor decals.
         if (binding && item.sheltered && item.sole && (kind==Person || kind==Object))
@@ -1036,7 +1169,7 @@ struct Grid
             const int base=item.contact[u], x=left+u, level=top+base;
             if (base<1 || level>=last || level+(wall ? 2*base+1 : base)<first) continue;
             const int sx=image.source.x+(2*u+1)*image.scale/(2*K);
-            if (!item.faceHeight)
+            if (!item.faceHeight && kind!=Person)
             {
                 const int rise=4+std::abs(bearing), run=broad ? 48 : 32;
                 const int begin=std::max(1,((first-level)*run+rise-1)/rise);
@@ -1295,6 +1428,12 @@ struct Region : Grid
     SDL_Point shift{};
     SDL_Rect overlap{};
     std::vector<SDL_Rect> changed;
+    uint8_t shadowAt(int x,int y) const
+    {
+        // Scrolling terrain retains the raw stamps separately from the
+        // penumbra. A cropped underlay already has it in the receiver.
+        return filtered.empty() ? pixel(x,y).shadow : filtered[y*width+x].shadow;
+    }
     void copyForeground(Receiver* dst,int x,int y,int count) const
     {
         const int offset=y*width+x;
@@ -1511,6 +1650,13 @@ struct Region : Grid
                 const int reach=(std::abs(bearing)*r.h+7)/8;
                 if (bearing<0) r.x-=reach;
                 r.w+=reach;
+                // The fallback oval also extends toward the sun. Account for
+                // both the previous and the new pose before prepare() runs.
+                if (item.kind==Person)
+                {
+                    if (bearing>0) r.x-=ovalBehindFeet*K;
+                    r.w+=ovalBehindFeet*K;
+                }
                 r.h*=item.kind==Wall ? 3 : 2;
             }
             if (b && b->settlement)
@@ -2198,7 +2344,8 @@ struct PlayerPatch
         if (image.image)
         {
             const int w=image.source.w*K/image.scale, h=image.source.h*K/image.scale;
-            rect={(x-image.x)*K-(map.bearing<0 ? h : 0),(y-image.y)*K,w+h,2*h+1};
+            constexpr int margin=ovalBehindFeet*K+3; // Oval behind the feet and horizontal filter.
+            rect={(x-image.x)*K-(map.bearing<0 ? h : 0)-margin,(y-image.y)*K-2,w+h+2*margin,2*h+5};
         }
         else if (const auto* base=draw.sprite->surface.get())
         {
@@ -2286,7 +2433,16 @@ struct Environment::Impl
                 ? std::max(76.f, .375f*reach()+1)
                 : std::max(18.f, (4+std::abs(bearing))/32.f*reach()+4);
             const int b=int(std::ceil(front[1]+down));
-            return {x+l,y+t,r-l,b-t};
+            SDL_Rect result{x+l,y+t,r-l,b-t};
+            const auto shape=fighterShadow(bearing,image,feet,lift(),reach());
+            if (shape.oval)
+            {
+                const SDL_Rect oval{x+int(std::floor(shape.cx-shape.halfWidth())),
+                                    y+int(std::floor(shape.cy-shape.halfHeight())),
+                                    int(std::ceil(2*shape.halfWidth()))+1,int(std::ceil(2*shape.halfHeight()))+1};
+                SDL_GetRectUnion(&result,&oval,&result);
+            }
+            return result;
         }
     };
     std::vector<Fighter> fighters;
@@ -2296,6 +2452,7 @@ struct Environment::Impl
     Image backdrop;
     bool captured{}, usesPalette{};
     int viewX{}, viewY{};
+    static inline std::atomic<uint64_t> nextTerrainId{};
     uint64_t terrainId{};
     int lastActor = -1;
     bool ready{}, collecting{}, combat{};
@@ -2369,8 +2526,7 @@ void Environment::shareKit(const Environment& source, MapKind kind)
 
 void Environment::beginMapArea(SDL_Rect bounds, const EnvironmentOptions& settings, MapKind kind, bool scrolling)
 {
-    static std::atomic<uint64_t> nextTerrainId{0};
-    impl->terrainId = ++nextTerrainId;
+    impl->terrainId = ++Impl::nextTerrainId;
     impl->options = settings;
     impl->viewX=impl->viewY=0;
     impl->collecting=true;
@@ -2673,6 +2829,7 @@ bool Environment::wallHanging(const HdRecord* support,const HdRecord* ornament) 
 void Environment::beginScene(int width, int height, int originX, int originY)
 {
     if (!active()) return;
+    impl->terrainId = ++Impl::nextTerrainId;
     impl->mapView=impl->mapCanvas={};
     impl->ready=false;
     impl->collecting=false;
@@ -2946,6 +3103,75 @@ uint64_t Environment::contactsSignature(const EnvironmentOptions& settings) cons
     }
     return h ? h : 1;
 }
+void Environment::GpuBattleFighter::appendShadow(int bearing,
+    std::vector<SDL_Vertex>& vertices,std::vector<int>& indices,bool oval) const
+{
+    const auto shape=fighterShadow(bearing,image,feet,lift,reach);
+    if (oval)
+    {
+        if (!shape.oval) return;
+        const int base=int(vertices.size());
+        const auto corner=[&](float u,float v) {
+            const float along=(2*u-1)*shape.length, across=(2*v-1)*shape.radius;
+            vertices.push_back({{x+shape.cx+along*shape.ax-across*shape.ay,
+                                 y+shape.cy+along*shape.ay+across*shape.ax},
+                                {0,0,0,shape.oval},{u,v}});
+        };
+        corner(0,0); corner(1,0); corner(1,1); corner(0,1);
+        indices.insert(indices.end(),{base,base+1,base+2,base,base+2,base+3});
+        return;
+    }
+    if (!shape.silhouette) return;
+    const auto [depth,span,sign,shoe,knee]=Stance(feet);
+    const auto& front=feet[0];
+    const float bx=bearing/8.f, by=(4+std::abs(bearing))/32.f;
+    const float left=-float(image.x), right=left+float(image.source.w)/image.scale;
+    // Clip the UVs at the sole instead of stretching the transparent
+    // bottom margin (or a low weapon) into the projected legs.
+    const float bottom=std::max(lift,reach-float(image.source.h)/image.scale);
+    if (reach<=bottom) return;
+    const auto vertex=[&](float u,float z,SDL_FPoint offset) {
+        const float across=span ? std::clamp((sign*(u-front[0])-shoe)/(span-2*shoe),0.f,1.f) : 0.f;
+        const float back=across*std::clamp((knee-z)/(knee-depth),0.f,1.f);
+        // Both lower corners collapse onto the rear sole. Give them the
+        // same UV and opacity regardless of which triangle survives.
+        const float sampleZ=std::clamp(back*depth,z,reach);
+        const float ray=std::max(0.f,z-back*depth);
+        // MAX keeps the opaque core and a softer rim where only an offset
+        // projection reaches. Repeating a caster cannot strengthen either.
+        const float weight=offset.x==0 ? 1.f : .36f;
+        const float alpha=weight*shape.silhouette*characterShadowOpacity((sampleZ-bottom)/(reach-bottom));
+        vertices.push_back({{x+u+(bx+offset.x)*ray,y+front[1]-back*depth+(by+offset.y)*ray},
+                            {0,0,0,alpha},
+                            {(image.source.x+(u-left)*image.scale)/image.image->w,
+                             (image.source.y+(reach-sampleZ)*image.scale)/image.image->h}});
+    };
+    const auto strip=[&](float l,float r,float high,float low) {
+        if (l>=r || high<=low) return;
+        constexpr SDL_FPoint taps[]={{0,0},{-.016f,-.006f},{.006f,-.016f},{.016f,.006f},{-.006f,.016f}};
+        for (auto tap : taps)
+        {
+            const int i=int(vertices.size());
+            vertex(l,high,tap); vertex(r,high,tap); vertex(r,low,tap); vertex(l,low,tap);
+            indices.insert(indices.end(),{i,i+1,i+2,i,i+2,i+3});
+        }
+    };
+    if (!depth || !span || bottom>=knee)
+    {
+        strip(left,right,reach,bottom);
+        return;
+    }
+    strip(left,right,reach,knee);
+    const float split=std::clamp(depth,bottom,reach);
+    const float cuts[]={left,std::clamp(std::min(front[0],feet[1][0])+shoe,left,right),
+                       std::clamp(std::max(front[0],feet[1][0])-shoe,left,right),right};
+    for (int i=0;i<3;++i)
+    {
+        strip(cuts[i],cuts[i+1],std::min(reach,knee),split);
+        strip(cuts[i],cuts[i+1],split,bottom);
+    }
+}
+
 Environment::GpuBattleContacts Environment::gpuBattleContacts(const EnvironmentOptions& settings) const
 {
     GpuBattleContacts out;
@@ -2957,6 +3183,7 @@ Environment::GpuBattleContacts Environment::gpuBattleContacts(const EnvironmentO
     out.viewY = impl->viewY;
     out.bearing = impl->map.bearing;
     out.sun = light.sun;
+    out.castOpacity=uint8_t(std::lround(fighterShadowStrength*light.sun));
     out.rain = light.rain;
     out.haze = light.haze;
     out.tick = light.tick;
@@ -2981,7 +3208,9 @@ bool Environment::buildBattleContactMasks(SDL_Rect viewport, const EnvironmentOp
     const auto& m = impl->map;
     const size_t total = size_t(viewport.w) * viewport.h;
     groundMask.assign(total, 0u);
-    sunMask.assign(total, 0u);
+    // Subtract coverage already in the lit page before applying the sun
+    // strength. Sheltered and non-receiving surfaces suppress the whole cast.
+    sunMask.assign(total, 0xff000000u);
     reflectMask.assign(total, 0u);
     hasReflective = false;
     for (int y = 0; y < viewport.h; ++y)
@@ -3000,12 +3229,11 @@ bool Environment::buildBattleContactMasks(SDL_Rect viewport, const EnvironmentOp
             if (!ground(p.kind) && p.kind != Cave) continue;
             const bool wet = p.kind == Water;
             const uint32_t ga = wet ? 107u : 255u;
-            gRow[x] = (ga << 24) | 0x00ffffffu;
+            gRow[x] = (ga << 24) | 0x000f1520u;
             if (!p.shelter && !indoor(p.kind))
             {
-                const float sf = (1.f - p.shadow / 320.f) * (wet ? 0.42f : 1.f);
-                const uint32_t sa = uint32_t(std::clamp(int(std::lround(sf * 255.f)), 0, 255));
-                sRow[x] = (sa << 24) | 0x00ffffffu;
+                const auto existing=uint32_t(clamp8(int(std::lround(m.shadowAt(ix,iy)*255.f/fullTerrainShadow))));
+                sRow[x] = existing << 24;
             }
             if (settings.reflections)
             {
@@ -3131,6 +3359,20 @@ void radial(SDL_Surface* target,SDL_Rect clip,float sx,float sy,float cx,float c
 void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const Daylight& light,
                                  const SDL_Rect& clip, SDL_Point offset)
 {
+    // Work on this band's occupied region only. Reflections land first, then
+    // apply the strongest cast and the strongest contact once per pixel.
+    struct Coverage { uint8_t cast{}, contact{}; };
+    SDL_Rect area{};
+    for (const auto& actor : fighters)
+    {
+        const auto box=actor.bounds(map.bearing,false);
+        const int l=int(std::floor((box.x-offset.x)*sx)), t=int(std::floor((box.y-offset.y)*sy));
+        const SDL_Rect scaled{l,t,int(std::ceil((box.x+box.w-offset.x)*sx))-l,
+                              int(std::ceil((box.y+box.h-offset.y)*sy))-t};
+        SDL_Rect visible;
+        if (SDL_GetRectIntersection(&scaled,&clip,&visible)) SDL_GetRectUnion(&area,&visible,&area);
+    }
+    std::vector<Coverage> shadows(size_t(area.w)*area.h);
     for (const auto& actor : fighters)
     {
         const auto& im = actor.image;
@@ -3148,11 +3390,10 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
         if (t>=b || l>=r) continue;
         const auto& a = actor.feet[0];
         const auto& z = actor.feet[1];
-        const float depth=a[1]-z[1], span=std::abs(z[0]-a[0]);
-        const float sign=z[0]<a[0] ? -1.f : 1.f;
-        const float shoe=std::min(3.f,.38f*span);
-        const float knee=std::max(13.f,depth+8.f);
+        const auto [depth,span,sign,shoe,knee]=Stance(actor.feet);
         const float lift=actor.lift(), tip=a[1]+by*actor.reach();
+        const auto shape=fighterShadow(map.bearing,im,actor.feet,lift,actor.reach());
+        const float inverseHeight=1.f/std::max(1.f,actor.reach()-lift);
         const float centerX = actor.count==2 ? (a[0]+z[0])*.5f : a[0];
         const float centerY = actor.count==2 ? (a[1]+z[1])*.5f : a[1];
         const float slope = actor.count==2 && std::abs(a[0]-z[0])>3 ?
@@ -3175,9 +3416,10 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
             auto* dst = row(target,y);
             const float ly = (y+.5f)/sy + offset.y;
             const float dy = ly - actor.y;
-            const bool sunRow=light.sun && dy>=z[1]+by*lift && dy<tip;
+            const bool sunRow=light.sun && shape.silhouette && dy>=z[1]+by*lift && dy<tip;
+            const bool ovalRow=light.sun && shape.oval && std::abs(dy-shape.cy)<shape.halfHeight();
             // Round both limits outwards. Water has the longest reflection.
-            const bool shadeRow=sunRow || (dy>=top-1 && dy<=bottom+1);
+            const bool shadeRow=sunRow || ovalRow || (dy>=top-1 && dy<=bottom+1);
             const bool mirrorRow=options.reflections && dy>=centerY-tilt-1 &&
                                  dy<=centerY+tilt+waterPower/waterFade+1;
             if (!shadeRow && !mirrorRow) continue;
@@ -3218,17 +3460,18 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
                     if (damp) power=power*std::min(128,kit.fields.wetness(ix+map.originX+12,iy+map.originY-9))>>7;
                     if (power) dst[x]=blend(dst[x],mirror,(int(mirror>>24)*power)>>8);
                 }
-                if (!shadeRow) continue;
+                if (!shadeRow || x<area.x || x>=area.x+area.w || y<area.y || y>=area.y+area.h) continue;
                 // A diffuse patch under the body, with small, sharper occlusion
                 // under each planted sole. In a leap only the diffuse part stays.
-                auto ellipse = [](float u,float v) {
-                    float f=std::max(0.f,1.f-u*u-v*v);
-                    return f*f;
-                };
                 float shade = bodyShade*ellipse((dx-centerX)/bodyWidth,drop/bodyRadius);
                 for (int i=0; i<actor.count; ++i)
-                    shade += 115*ellipse((dx-actor.feet[i][0])/soleWidth,(dy-actor.feet[i][1])/soleRadius);
-                if (sunRow && !p.shelter && !indoor(p.kind))
+                    shade=std::max(shade,115*ellipse((dx-actor.feet[i][0])/soleWidth,(dy-actor.feet[i][1])/soleRadius));
+                auto& out=shadows[(y-area.y)*area.w+x-area.x];
+                const float surface=wet ? .42f : 1.f;
+                out.contact=std::max(out.contact,uint8_t(shade*surface));
+                if (p.shelter || indoor(p.kind)) continue;
+                float cast=ovalRow ? shape.coverage(dx,dy) : 0;
+                if (sunRow)
                 {
                     const auto mask=[&](float ray,float v) {
                         const float u=dx-bx*ray, blur=.65f+ray*(.028f+.035f*diffuse);
@@ -3236,7 +3479,8 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
                         alpha+=int(sample(u-blur,v)>>24)+int(sample(u+blur,v)>>24);
                         alpha+=int(sample(u,v-blur)>>24);
                         if (v+blur<=dy-by*ray) alpha+=int(sample(u,v+blur)>>24);
-                        return alpha;
+                        const float fraction=std::clamp((ray-lift)*inverseHeight,0.f,1.f);
+                        return int(alpha*characterShadowOpacity(fraction));
                     };
                     int coverage=0;
                     if (!split) coverage=mask(height,a[1]-height);
@@ -3255,10 +3499,21 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
                                                             frontV+f*(backV-frontV)));
                         }
                     }
-                    shade += coverage*(light.sun/255.f)*(1-p.shadow/320.f)*.054f;
+                    cast=std::max(cast,shape.silhouette*coverage/(6.f*255.f));
                 }
-                if (shade>=1) dst[x]=blend(dst[x],0xff0f1520u,std::min(166,int(shade*(wet ? .42f : 1.f))));
+                const float extra=std::max(0.f,cast-map.shadowAt(ix,iy)/fullTerrainShadow);
+                out.cast=std::max(out.cast,uint8_t(extra*light.sun*fighterShadowStrength*surface));
             }
+        }
+    }
+    for (int v=0;v<area.h;++v)
+    {
+        auto* dst=row(target,area.y+v)+area.x;
+        for (int u=0;u<area.w;++u)
+        {
+            const auto [cast,contact]=shadows[v*area.w+u];
+            const int alpha=cast+contact-((cast*contact)>>8);
+            if (alpha) dst[u]=blend(dst[u],0xff0f1520u,alpha);
         }
     }
     if (pools.empty()) return;

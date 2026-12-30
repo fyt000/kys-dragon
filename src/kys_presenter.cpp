@@ -841,7 +841,35 @@ struct Presenter::Impl
             g.masksValid=true;
         }
 
-        // Core blend modes supported on D3D11, D3D12, OpenGL, and WebGL 1 / GLES2:
+        // The shadow pass needs MAX. Leave the queued page intact for the
+        // software compositor if the driver cannot union alpha coverage.
+        SDL_BlendMode strongest=SDL_ComposeCustomBlendMode(
+            SDL_BLENDFACTOR_ONE,SDL_BLENDFACTOR_ONE,SDL_BLENDOPERATION_MAXIMUM,
+            SDL_BLENDFACTOR_ONE,SDL_BLENDFACTOR_ONE,SDL_BLENDOPERATION_MAXIMUM);
+        const SDL_BlendMode subtractShade=SDL_ComposeCustomBlendMode(
+            SDL_BLENDFACTOR_ONE,SDL_BLENDFACTOR_ONE,SDL_BLENDOPERATION_REV_SUBTRACT,
+            SDL_BLENDFACTOR_ONE,SDL_BLENDFACTOR_ONE,SDL_BLENDOPERATION_REV_SUBTRACT);
+        const SDL_BlendMode tintShadow=SDL_ComposeCustomBlendMode(
+            SDL_BLENDFACTOR_ONE,SDL_BLENDFACTOR_ZERO,SDL_BLENDOPERATION_ADD,
+            SDL_BLENDFACTOR_ZERO,SDL_BLENDFACTOR_SRC_ALPHA,SDL_BLENDOPERATION_ADD);
+        if (!data.fighters.empty())
+        {
+            if (!SDL_SetTextureBlendMode(g.softRadial,strongest))
+            {
+                // GLES3 has core MAX, even when SDL gates color MAX on the
+                // GLES2 extension. Only alpha matters until the tint pass.
+                int major{};
+                if (std::string_view(SDL_GetRendererName(renderer))!="opengles2" ||
+                    !SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,&major) || major<3) return false;
+                strongest=SDL_ComposeCustomBlendMode(
+                    SDL_BLENDFACTOR_ZERO,SDL_BLENDFACTOR_ONE,SDL_BLENDOPERATION_ADD,
+                    SDL_BLENDFACTOR_ONE,SDL_BLENDFACTOR_ONE,SDL_BLENDOPERATION_MAXIMUM);
+                if (!SDL_SetTextureBlendMode(g.softRadial,strongest)) return false;
+            }
+            SDL_SetTextureBlendMode(g.softRadial,SDL_BLENDMODE_BLEND);
+            if (data.sun && !SDL_SetTextureBlendMode(g.sunMask,subtractShade)) return false;
+        }
+
         // premulOver produces premultiplied RGBA in g.target; maskAlpha scales both RGB & A by mask alpha;
         // screenBlend implements exact screenLight(dst, src) = dst + (1 - dst) * src.
         const SDL_BlendMode premulOver=SDL_ComposeCustomBlendMode(
@@ -863,14 +891,22 @@ struct Presenter::Impl
             SDL_SetRenderDrawColor(renderer,0,0,0,0);
             return SDL_RenderClear(renderer);
         };
-        auto finishMaskPass=[&](TextureHandle& maskTex,SDL_BlendMode compositeMode) -> bool {
-            SDL_SetTextureBlendMode(maskTex,maskAlpha);
-            if (!SDL_RenderTexture(renderer,maskTex,nullptr,nullptr)) return false;
-            if (!SDL_SetRenderTarget(renderer,parentTarget)) return false;
-            SDL_SetTextureBlendMode(g.target,compositeMode);
+        auto finishMaskPass=[&](TextureHandle& maskTex,SDL_BlendMode compositeMode,Uint8 alpha=255) -> bool {
+            const bool masked=SDL_SetTextureBlendMode(maskTex,compositeMode==SDL_BLENDMODE_BLEND ? tintShadow : maskAlpha)
+                && SDL_RenderTexture(renderer,maskTex,nullptr,nullptr);
+            if (!SDL_SetRenderTarget(renderer,parentTarget) || !masked ||
+                !SDL_SetTextureBlendMode(g.target,compositeMode)) return false;
             SDL_SetTextureColorMod(g.target,255,255,255);
-            SDL_SetTextureAlphaMod(g.target,255);
+            SDL_SetTextureAlphaMod(g.target,alpha);
             return SDL_RenderTexture(renderer,g.target,nullptr,&fullDst);
+        };
+        auto shadowGeometry=[&](SDL_Texture* texture) {
+            if (g.idx.empty()) return true;
+            const bool ok=SDL_SetTextureBlendMode(texture,strongest) &&
+                SDL_RenderGeometry(renderer,texture,g.verts.data(),int(g.verts.size()),g.idx.data(),int(g.idx.size()));
+            SDL_SetTextureBlendMode(texture,SDL_BLENDMODE_BLEND);
+            if (!ok) SDL_SetRenderTarget(renderer,parentTarget);
+            return ok;
         };
 
         auto pushQuad=[&](float x0,float y0,float x1,float y1,float x2,float y2,float x3,float y3,
@@ -912,41 +948,29 @@ struct Presenter::Impl
             if (!finishMaskPass(g.reflectMask,SDL_BLENDMODE_BLEND_PREMULTIPLIED)) return false;
         }
 
-        // Pass 2: Directional sun silhouette shadows (sheared fighter sprites masked by sunlit ground).
+        // Pass 2: Filter the projected silhouette at logical resolution before
+        // applying the receiver mask. Keep the soles sharp and soften the tip.
         if (data.sun>0 && !data.fighters.empty())
         {
             if (!clearMaskTarget()) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
-            const float bx=data.bearing/8.f, by=(4+std::abs(data.bearing))/32.f;
-            const float sunA=std::clamp((data.sun/255.f)*0.48f,0.f,0.58f);
-            const SDL_FColor shadowCol{15.f/255.f,21.f/255.f,32.f/255.f,sunA};
             for (const auto& f : data.fighters)
             {
                 if (!f.image.image) continue;
                 auto* tex=cachedHdTexture(renderer,f.image.image);
                 if (!tex) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
-                const float invW=1.f/tex->w, invH=1.f/tex->h;
-                const float u0=f.image.source.x*invW, u1=(f.image.source.x+f.image.source.w)*invW;
-                const float v0=f.image.source.y*invH, v1=(f.image.source.y+f.image.source.h)*invH;
-                const float left=float(f.x-f.image.x);
-                const float w=float(f.image.source.w)/f.image.scale;
-                const float footY=float(f.y)+f.feet[0][1];
-                const float topXShift=bx*f.reach;
-                const float topYShift=by*f.reach;
-                const float baseXShift=bx*f.lift;
-                const float baseYShift=by*f.lift;
                 g.verts.clear(); g.idx.clear();
-                pushQuad(left+topXShift,footY+topYShift,
-                         left+w+topXShift,footY+topYShift,
-                         left+w+baseXShift,footY+baseYShift,
-                         left+baseXShift,footY+baseYShift,
-                         u0,v0,u1,v1, shadowCol, shadowCol);
-                SDL_SetTextureBlendMode(tex,premulOver);
-                const bool ok=SDL_RenderGeometry(renderer,tex,g.verts.data(),int(g.verts.size()),
-                                                 g.idx.data(),int(g.idx.size()));
-                SDL_SetTextureBlendMode(tex,SDL_BLENDMODE_BLEND);
-                if (!ok) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
+                f.appendShadow(data.bearing,g.verts,g.idx);
+                if (!shadowGeometry(tex)) return false;
             }
-            if (!finishMaskPass(g.sunMask,SDL_BLENDMODE_BLEND_PREMULTIPLIED)) return false;
+            g.verts.clear(); g.idx.clear();
+            for (const auto& f : data.fighters) f.appendShadow(data.bearing,g.verts,g.idx,true);
+            if (!shadowGeometry(g.softRadial)) return false;
+            if (!SDL_RenderTexture(renderer,g.sunMask,nullptr,nullptr))
+            {
+                SDL_SetRenderTarget(renderer,parentTarget);
+                return false;
+            }
+            if (!finishMaskPass(g.groundMask,SDL_BLENDMODE_BLEND,data.castOpacity)) return false;
         }
 
         // Pass 3: Soft body + sole contact AO ellipses (batched into one SDL_RenderGeometry call).
@@ -973,12 +997,7 @@ struct Presenter::Impl
                              0.f,0.f,1.f,1.f, soleCol, soleCol);
                 }
             }
-            SDL_SetTextureBlendMode(g.softRadial,premulOver);
-            const bool ok=SDL_RenderGeometry(renderer,g.softRadial,g.verts.data(),int(g.verts.size()),
-                                             g.idx.data(),int(g.idx.size()));
-            SDL_SetTextureBlendMode(g.softRadial,SDL_BLENDMODE_BLEND);
-            if (!ok) { SDL_SetRenderTarget(renderer,parentTarget); return false; }
-            if (!finishMaskPass(g.groundMask,SDL_BLENDMODE_BLEND_PREMULTIPLIED)) return false;
+            if (!shadowGeometry(g.softRadial) || !finishMaskPass(g.groundMask,SDL_BLENDMODE_BLEND)) return false;
         }
 
         // Pass 4: Spell light pools (batched GPU screen blend masked by receiving ground).
@@ -1320,7 +1339,6 @@ struct Presenter::Impl
             if (const auto* sp=std::get_if<SpriteDraw>(&c.operation); sp && sp->accent) return false;
         }
         if (!streamPage(renderer,map)) return false;
-        gpuActive=true;
         advanceStaging(renderer);
         SDL_SetTextureColorMod(pageTexture,Uint8(light),Uint8(light),Uint8(light));
         pageSky=map.sky;
@@ -1762,6 +1780,7 @@ bool Presenter::present(SDL_Renderer* renderer)
     if (const auto* map=std::get_if<Impl::MapPage>(&impl_->commands.front().operation);
         map && impl_->presentPage(renderer,*map,w,h))
     {
+        impl_->gpuActive=true;
         impl_->commands.clear();
         impl_->battleContacts={};
         return true;
@@ -1769,7 +1788,6 @@ bool Presenter::present(SDL_Renderer* renderer)
     if (const auto* base=std::get_if<Impl::Blit>(&impl_->commands.front().operation);
         base && impl_->presentBlit(renderer,*base,w,h))
     {
-        impl_->gpuActive = false;
         impl_->commands.clear();
         impl_->battleContacts={};
         return true;

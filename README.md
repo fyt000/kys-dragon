@@ -16,7 +16,9 @@ Bring your own complete Dragon game directory, including the initial save
 records and the gameplay fixes you want. No original game distribution or
 personal save slots are required in Git. The bootstrap fetches a pinned mlcc
 revision and copies only game resources and the initial records into a **new**
-private directory. Omit `-GameData` to prepare the dependency alone.
+private directory. For matching DOS 1.2 scripts it also applies the
+[Shaolin hand-in fix](docs/苍龙逐日.md#已修复的剧情冲突--少林方丈) in that copy.
+The source directory stays untouched. Omit `-GameData` to prepare the dependency alone.
 
 ```powershell
 ./bootstrap.ps1 -GameData 'D:/my-local-dragon-game'
@@ -30,6 +32,14 @@ Use `--touch` for the touch controls. Native player saves go in the chosen game'
 `dN.grp` (slots 1 through 11). Only idle world and scene positions are saveable.
 The runtime RNG is fresh on normal load. The browser backup transports the same
 packed bytes.
+
+The optional desktop [in-game guide](docs/dragon-guide.md) covers all fourteen
+books, 正邪 routes, optional rewards and the endgame. Launch it with
+`./build/Release/kys-dragon.exe --mod work/game --guide examples/dragon-guide.json`.
+During exploration open **Esc → 攻略**. Select a book with **↑ ↓**, reveal the
+current hint with **Enter** and browse routes with **← →**. **江湖行記** lists
+possible item uses and shared side quests. Edit the [JSON](examples/dragon-guide.json)
+to change the advice. Use `--guide` alone for clues inferred from installed scripts.
 
 Four DOS role names contain literal `??` where a character was lost. Dragon
 shows [guarded UTF-8 spellings](docs/dragon-r-names.md) for those exact R

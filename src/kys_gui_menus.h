@@ -3,7 +3,9 @@
 #include "kys_gui_input.h"
 #include "kys_content.h"
 #include "kys_battle_gui.h"
+#include "mods/dragon_guide.h"
 #include <functional>
+#include <optional>
 namespace kysppc
 {
 struct GuiSessionCallbacks
@@ -32,6 +34,7 @@ public:
     UiTask<int> commonGridMenu(int x, int y, int cols, int cellW, int maxShowRows, std::span<const std::string> menuString, std::span<const bool> disabled = {});
     UiTask<int> selectOneTeamMember(int x, int y, const std::string& str, int list1, int list2, int list3 = -1);
     UiTask<void> menuEsc();
+    void enableGuide(const std::string& file) { guide.emplace(view, file); }
     UiTask<int> selectGuiItem();
     UiTask<void> menuSettings();
     UiTask<void> menuStatus();
@@ -58,6 +61,8 @@ public:
     void readFiles();
     UiTask<void> quitConfirm();
 private:
+    UiTask<void> menuGuide();
+    std::optional<mods::DragonGuide> guide;
     void drawItemDetails(int id, int x, int y, int width);
     UiTask<void> menuLeave();
     std::string settingsIniPath();

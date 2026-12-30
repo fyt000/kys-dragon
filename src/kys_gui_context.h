@@ -17,6 +17,7 @@ public:
     }
     void setEnvironment(EnvironmentOptions options) { preferences.environment = std::move(options); }
     void setWorldZoom(std::optional<WorldZoom> zoom) { preferences.worldZoom = zoom; }
+    void enableGuide(const std::string& file) { menus.enableGuide(file); }
     ~GuiSession() { input.tasks().stop(); }
     void initialize(bool phoneMode = false);
     void start(bool phoneMode);

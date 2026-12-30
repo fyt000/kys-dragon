@@ -360,7 +360,6 @@ UiTask<int> GuiMenus::selectOneTeamMember(int x, int y, const std::string& str, 
     co_return co_await commonMenu(x, y, w2, std::span{menuString}.first(static_cast<size_t>(amount)));
 }
 
-// 严格按Pascal版: 7项菜单(含传送), 循环选择
 UiTask<void> GuiMenus::menuEsc()
 {
     for (int member : view.state.campaign.teamList)
@@ -369,7 +368,8 @@ UiTask<void> GuiMenus::menuEsc()
         render.prefetchPortraits(view.state.campaign.roles[member].HeadNum);
         break;
     }
-    const std::vector<std::string> menuStr{"醫療", "解毒", "物品", "狀態", mods::active(view).partyMenuLabel(), "傳送", "系統"};
+    std::vector<std::string> menuStr{"醫療", "解毒", "物品", "狀態", mods::active(view).partyMenuLabel(), "傳送", "系統"};
+    if (guide) menuStr.emplace_back("攻略");
     static constexpr Uint32 colors[]{ui::recovery, ui::recovery, ui::technique};
 
     int i = 0;
@@ -377,7 +377,7 @@ UiTask<void> GuiMenus::menuEsc()
     auto parentLayer = render.layer([&]
         {
             if (childOpen && (i == 2 || i == 5 || i == 6))
-                render.list({24, 34, 78, 7}, menuStr, i, 21, colors);
+                render.list({24, 34, 78, int(menuStr.size())}, menuStr, i, 21, colors);
         });
     while (i >= 0)
     {
@@ -439,6 +439,7 @@ UiTask<void> GuiMenus::menuEsc()
             break;
         }
         case 4: co_await menuLeave(); break;
+        case 7: co_await menuGuide(); break;
         case 3:
         {
             if (int statusEvent = mods::active(view).statusMenuEvent(); statusEvent >= 0)

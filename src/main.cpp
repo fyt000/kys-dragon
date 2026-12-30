@@ -37,6 +37,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
     return checked([&] {
         bool phoneMode = false;
         std::optional<std::string> artwork;
+        std::optional<std::string> guide;
         kysppc::CombatArtwork combat;
         kysppc::EnvironmentOptions environment;
         std::optional<kysppc::WorldZoom> zoom;
@@ -45,13 +46,15 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
         {
             std::string_view option(argv[i]);
             if (option == "--mod" && i + 1 < argc) data = argv[++i];
+            else if (option == "--guide" && !guide)
+                guide = i + 1 < argc && !std::string_view(argv[i + 1]).starts_with("--") ? argv[++i] : "";
             else if (option == "--hd" && i + 1 < argc && !artwork) artwork = argv[++i];
             else if (option == "--classic" && !artwork) artwork = "";
             else if (option == "--world-view" && i + 1 < argc && !zoom) zoom = kysppc::parseWorldZoom(argv[++i]);
             else if (combat.parse(i, argc, argv)) continue;
             else if (environment.parse(i, argc, argv)) continue;
             else if (option == "--touch" || option == "phone") phoneMode = true;
-            else throw std::runtime_error(std::string("Usage: kys-dragon [--mod DIRECTORY] [--touch] [--hd DIRECTORY | --classic] ")
+            else throw std::runtime_error(std::string("Usage: kys-dragon [--mod DIRECTORY] [--guide [FILE]] [--touch] [--hd DIRECTORY | --classic] ")
                                           + "[--world-view wide|standard|close] " + combat.usage + " " + environment.usage);
         }
         combat.validate(artwork);
@@ -62,6 +65,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
         app->ui.setArtwork(artwork, combat);
         app->ui.setEnvironment(environment);
         app->ui.setWorldZoom(zoom);
+        if (guide) app->ui.enableGuide(*guide);
         app->ui.start(phoneMode);
         return SDL_APP_CONTINUE;
     });

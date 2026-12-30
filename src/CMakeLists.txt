@@ -131,7 +131,8 @@ if(KYS_BUILD_GUI)
         kys_frontend.cpp kys_gui_context.cpp kys_gui_resources.cpp kys_gui_renderer.cpp
         kys_gui_input.cpp kys_gui_menus.cpp kys_gui_exploration.cpp kys_gui_travel.cpp
         kys_draw.cpp kys_main.cpp kys_presenter.cpp kys_title_dragon.cpp kys_acrylic.cpp kys_sprite.cpp kys_hd_pack.cpp kys_environment.cpp kys_world.cpp
-        kys_audio.cpp kys_assets.cpp kys_gui_utils.cpp mods/dragon_fighters.cpp mods/dragon_portraits.cpp)
+        kys_audio.cpp kys_assets.cpp kys_gui_utils.cpp mods/dragon_fighters.cpp mods/dragon_portraits.cpp
+        mods/dragon_guide.cpp kys_gui_guide.cpp)
     # The offline combat atlas reads the same zero-based points as the renderer.
     dragon_table(kys_gui dragon_pivots)
     dragon_table(kys_gui dragon_speakers)
@@ -204,4 +205,9 @@ if(BUILD_TESTING AND KYS_BUILD_GUI AND NOT EMSCRIPTEN)
     add_executable(kys_environment_tests tests/environment_tests.cpp)
     target_link_libraries(kys_environment_tests PRIVATE kys_gui)
     add_test(NAME environment_regressions COMMAND kys_environment_tests)
+    add_executable(kys_guide_tests tests/guide_tests.cpp)
+    target_link_libraries(kys_guide_tests PRIVATE kys_gui)
+    add_test(NAME dragon_guide COMMAND kys_guide_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/../work/game" "${CMAKE_CURRENT_SOURCE_DIR}/../examples/dragon-guide.json")
+    set_tests_properties(dragon_guide PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 endif()

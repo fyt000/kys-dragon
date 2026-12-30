@@ -56,7 +56,7 @@ void GuiSession::frame()
         if (!preferences.environment.directory.empty() && preferences.environment.enabled &&
             !preferences.environment.fixedTime && now >= nextWeather)
         {
-            nextWeather = now + (display.layers.empty() ? 33 : 100);
+            nextWeather = now + (display.hasOverlay() ? 100 : 33);
             render.requestFrame();
         }
     }

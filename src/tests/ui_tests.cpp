@@ -784,6 +784,11 @@ void sceneHandoff(const char* localGame)
     ui.start(menuResult(exploration.walkInScene(), result));
     const bool started = ui.iterate();
     const auto layers = fixture.display.layers.size();
+    check(!fixture.display.hasOverlay(), "the scene cursor must not throttle live map lighting");
+    {
+        GuiLayer menu(fixture.display, [] {});
+        check(fixture.display.hasOverlay(), "a menu over the cursor must still slow map animation");
+    }
     enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_RIGHT);
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RIGHT);
     bool running = started;

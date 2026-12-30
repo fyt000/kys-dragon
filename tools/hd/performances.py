@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image
 
-from .actions import Sequence, limited_motion, over, position, projected, visible
+from .actions import Sequence, limited_motion, over, planted, position, projected, visible
 from .biome import contact
 from .legacy import Sprite
 from .motion_props import indices, sparks, trace
@@ -16,11 +16,18 @@ def kitchen(seq,art):
     for j,src in enumerate(seq.frames):
         sid = seq.alias[j]
         if n==3724:
+            # The alternate 3739 painting has a different table, apron and
+            # shoulder line. Reuse the matching raised-cleaver pose.
+            if sid == 3739:
+                sid = 3724
             sp = position(art[sid],src.bounds)
             if not j:
                 fixed = sp
-            # The last three frames transfer the chopped vegetables to a plate.
-            moving = (-12,-46,20,-26) if j<18 else (-12,-61,26,-22)
+            # The last three poses turn toward the plate and extend a row
+            # above the first. Keep the entire head and both arms together.
+            if src.bounds != fixed.bounds:
+                fixed = Sprite(projected(fixed,src.bounds),src.x,src.y,4)
+            moving = (-13,-64,26,-26 if j<18 else -22)
             part = limited_motion(fixed,sp,moving,1.15)
         else:
             sp = position(art[sid],src.bounds)
@@ -48,14 +55,13 @@ def player(seq,art):
             effect = np.isin(pix,[61,62,63,64,65,255])
         box = list(visible(src,mask & ~effect))
         box[3] -= 2
-        sp = position(art[sid],box)
         if n==3445 and j>=22:
-            if j==22:
-                fixed = sp
-            # Keep feet in place while looking around and rubbing the head.
-            rect = (min(sp.bounds[0],fixed.bounds[0]),-60,max(sp.bounds[2],fixed.bounds[2]),5)
-            same = Sprite(projected(fixed,rect),-rect[0],60,4)
-            sp = limited_motion(same,sp,(-24,-60,27,-20))
+            # The dizzy stars have faded. Leave room for the outstretched
+            # hands instead of fitting the trousers to the arm span.
+            sp = planted(art[sid],(-12,-54,19,-4),(-6,9),(box[3]-box[1])*4)
+            seq.emit(j,contact(sp,width=.6,depth=.32,lift=2))
+            continue
+        sp = position(art[sid],box)
         body = projected(contact(sp,width=.83,depth=.23),src.bounds)
         if effect.any():
             if n==3445:

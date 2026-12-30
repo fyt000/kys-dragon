@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PIL import Image
 from .assemble import pieces, split_assembly, split_grid
-from .biome import contact
+from .biome import contact, fit
 from .legacy import Sprite
 from .palette import match_green
 
@@ -101,6 +101,11 @@ def scene_redraws(masters):
     if jinhua.is_file():
         # A local copy of H15's staff stance. Use SMP's dimensions and ground shadow.
         art[2644], = split_grid(jinhua, 1, 1)
+    shi = masters / "set-shi-potian.png"
+    if shi.is_file():
+        # Scripts 375 and 392 show opposite facings of the same companion.
+        art[2576], = split_grid(shi, 1, 1)
+        art[3537] = art[2576].transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     return art
 
 
@@ -119,6 +124,12 @@ def actor_sprite(source,painting,k=4,*,shadow=True):
     im=painting.resize((w*k,h*k),Image.Resampling.LANCZOS)
     actor=Sprite(im,source.x-x,source.y-y,k)
     return contact(actor,width=.84,intensity=108,depth=.34,lift=2) if shadow else actor
+
+
+def shi_potian(data, sid, pose):
+    """Keep both standing poses the same height at their separate SMP pivots."""
+    body = fit(pose, data.sprite("scene", sid), height=51, base=0)
+    return contact(body, width=.84, intensity=108, depth=.34, lift=2)
 
 
 def paint_group(data,sid,image):
@@ -147,6 +158,9 @@ def bake_cast(data,out,masters,*,groups=None,redraws=None):
                 continue
             if sid in (4568,4570):
                 continue  # identical to 4560 and 4562, handled by exact-byte reuse
+            if sid == 3537 and sid in redraws:
+                out.add("scene", sid, shi_potian(data, sid, redraws[sid]), folder="people")
+                continue
             for i,sprite in paint_group(data,sid,redraws.get(sid, image)).items():
                 out.add("scene",i,sprite,folder="people",
                         lossless=sid in redraws or sid in EVENT_PARTS or 3575 <= sid <= 3578)

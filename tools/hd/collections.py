@@ -4,6 +4,7 @@ from __future__ import annotations
 from PIL import Image, ImageEnhance
 from .biome import add_scene, contact
 from .assemble import reference, split_grid, split_assembly, pieces
+from .characters import shi_potian
 from .legacy import Sprite, drawable
 
 
@@ -227,6 +228,9 @@ def bake_collections(data,out,masters,*,redraws=None):
             if sid in (1804,1805,2231,2232,4026):
                 # The temple uses one painting in bake_entrances. The portal
                 # post is cut from the assembled portal in gates.py.
+                continue
+            if sid == 2576 and sid in redraws:
+                add_scene(out, sid, shi_potian(data, sid, redraws[sid]), "people")
                 continue
             if sid==1252:
                 # Register the opposite facing independently, including its shadow.

@@ -112,7 +112,8 @@ def owner_map(parts):
     return owner
 
 
-def split_assembly(parts: list[Part], painting: Image.Image, scale: int, *, shadow=False):
+def split_assembly(parts: list[Part], painting: Image.Image, scale: int, *, shadow=False,
+                   foreground=None):
     """Cut one assembled, projected graphic into lossless, disjoint pieces."""
     l, t, r, b = layout_bounds(parts)
     projected = painting.resize(((r-l)*scale, (b-t)*scale), Image.Resampling.LANCZOS)
@@ -127,6 +128,10 @@ def split_assembly(parts: list[Part], painting: Image.Image, scale: int, *, shad
     owner = owner_map(parts)
     if shadow:
         owner = np.pad(owner, ((0, 12), (6, 6)), mode="edge")
+    if foreground is not None:
+        # Draw this rectangle after the last cell's static map layers.
+        x1, y1, x2, y2 = foreground
+        owner[max(0,y1-t):max(0,y2-t), max(0,x1-l):max(0,x2-l)] = len(parts)-1
     result = {}
     for i, p in enumerate(parts):
         mask = owner == i

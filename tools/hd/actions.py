@@ -4,7 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 from .assemble import layout_bounds, pieces, reference, split_assembly, split_grid
 from .biome import contact
@@ -97,6 +97,28 @@ def pose_art(masters, sheets):
     return images
 
 
+def action_art(masters):
+    # The battle-matched player sheets use the same cell order as the originals.
+    sheets = {}
+    for name, ids in POSES.items():
+        variant = f"hero-{name}"
+        sheets[variant if (masters / f"set-{variant}.png").is_file() else name] = ids
+    paintings = pose_art(masters, sheets)
+    # Older master checkouts contain these poses on the shared sheets.
+    path = masters / "set-waiter.png"
+    if path.is_file():
+        # The last cell repeats the resting pose.
+        paintings.update(zip(range(2559, 2566), split_grid(path, 4, 2)))
+    path = masters / "set-hero-excavation-end.png"
+    if path.is_file():
+        paintings.update(zip(range(3368, 3372), split_grid(path, 2, 2), strict=True))
+    for sid in (2577, 2579, 2581):
+        path = masters / f"set-shi-potian-{sid}.png"
+        if path.is_file():
+            paintings[sid] = next(split_grid(path, 1, 1))
+    return paintings
+
+
 def position(image, bounds, k=4):
     l,t,r,b = map(int,bounds)
     return Sprite(image.resize(((r-l)*k,(b-t)*k),Image.Resampling.LANCZOS),-l,-t,k)
@@ -152,7 +174,10 @@ class Sequence:
             # changes, while event 2883 remains on screen for the whole clip.
             cut = pieces(self.data,self.layout(0) if self.first == 2884 else layout)
             canvas = projected(sprite,layout_bounds(cut))
-            parts = split_assembly(cut,canvas,sprite.scale)
+            # Scene 55 draws a second, static guqin (2479/2480) twenty
+            # units above the desk. Both hands must draw after that layer.
+            foreground = (1,-30,39,-9) if self.first == 2892 else None
+            parts = split_assembly(cut,canvas,sprite.scale,foreground=foreground)
         for sid,part in parts.items():
             if sid == 2884:
                 sid += j
@@ -188,7 +213,12 @@ def on_table(seq, paintings, read):
             actor[34:,:] = False
             actor[:,:3] = False
         sid = seq.alias[j]
-        fg = position(paintings[sid],visible(source,actor))
+        actor_bounds = visible(source,actor)
+        if not j:
+            seated = actor_bounds
+        # The musician's raised hand changes the old bounding box. The
+        # instrument, strings and his resting hand stay on the table.
+        fg = position(paintings[sid],seated if n == 2892 else actor_bounds)
         plate = Image.new("RGBA",tuple(d*4 for d in source.image.size))
         for sprite,dx,dy in placements:
             over(plate,sprite,box,dx,dy)
@@ -202,9 +232,9 @@ def on_table(seq, paintings, read):
         if not j:
             fixed = sp
         if n == 2884:
-            sp = limited_motion(fixed,sp,(-34,-54,-18,-26),.75)
+            sp = limited_motion(fixed,sp,(-30,-54,-18,-35),.55)
         if n == 2892:
-            sp = limited_motion(fixed,sp,(4,-38,29,-16),1.25)
+            sp = limited_motion(fixed,sp,(5,-40,24,-18),.65)
         seq.emit(j,sp)
 
 def limited_motion(fixed, moving, box, softness=1):
@@ -219,41 +249,107 @@ def limited_motion(fixed, moving, box, softness=1):
     return Sprite(Image.composite(frame,fixed.image,mask),fixed.x,fixed.y,k)
 
 
+def planted(pose, bounds, feet, height):
+    """Register a whole drawing by the outside edges of the two boots."""
+    l,t,r,b = bounds
+    boots = np.asarray(pose.getchannel("A"))[-(pose.height//7):] > 128
+    xs = np.nonzero(boots)[1]
+    if not xs.size:
+        raise ValueError("Standing pose has no visible boots")
+    left, right = feet
+    scale = (right-left)*4 / (xs.max()-xs.min()+1)
+    dx = round((left-l)*4 - xs.min()*scale)
+    size = round(pose.width*scale), height
+    body = Image.new("RGBA", ((r-l)*4,(b-t)*4))
+    body.alpha_composite(pose.resize(size, Image.Resampling.LANCZOS), (dx, body.height-height))
+    return Sprite(body,-l,-t,4)
+
+
+def waiter(seq, paintings):
+    """Let the head, collar and shoulders dip together on each bow."""
+    l,t,r,b = visible(seq.frames[0])
+    poses = [paintings[seq.alias[j]] for j in seq.steps]
+    sy = (b-t-2)*4 / max(p.height for p in poses)
+    for j,pose in enumerate(poses):
+        body = planted(pose, (l,t,r,b-2), (-6.5,8.5), round(pose.height*sy))
+        seq.emit(j, contact(body,width=.85,depth=.32,lift=2))
+
+
+def innkeeper(seq, paintings, counter):
+    """Place the clerk's ledger on the same counter as the adjacent tiles."""
+    # One inn has a gap at the event cell. Include the solid cabinet, but
+    # don't double the ground shadow where the map already supplies it.
+    bounds = visible(seq.frames[0])
+    rect = (min(bounds[0],-counter.x), bounds[1]-2, max(bounds[2],int(counter.bounds[2])), 0)
+    wood = np.array(projected(counter,rect))
+    wood[wood[:,:,3] < 128] = 0
+    cabinet = Image.fromarray(wood)
+    # Follow the front edge of the paper and ink tray, discarding the
+    # differently proportioned standalone desk below the painted figure.
+    still = position(paintings[seq.first], bounds)
+    keep = Image.new("L", still.image.size)
+    ImageDraw.Draw(keep).polygon([(0,0),(128,0),(128,120),(110,129),(73,149),
+                                  (12,117),(0,108)],255)
+    keep = keep.filter(ImageFilter.GaussianBlur(1))
+    for j in seq.steps:
+        stroke = position(paintings[seq.alias[j]], bounds)
+        # Include the whole brush, even its tip above the hand. Leave the
+        # inkstone, resting hand and outer edges of the ledger stationary.
+        action = limited_motion(still,stroke,(-5,-46,0,-31),.35)
+        action.image.putalpha(ImageChops.multiply(action.image.getchannel("A"), keep))
+        frame = cabinet.copy()
+        over(frame,action,rect,dy=-2)
+        seq.emit(j,Sprite(frame,-rect[0],-rect[1],4))
+
+
+def reclining(seq, paintings):
+    """Script 372 puts the blue pose between the curtains of the bed in scene 94."""
+    for j in seq.steps:
+        sid = seq.alias[j]
+        pose = paintings[2579 if sid in (2578,2580) else sid]
+        bed = sid == 2578
+        # The bed is on layer 2. The other poses sit on the event layer,
+        # above the leading edge of the next raised floor tile.
+        bounds = (-10,-24,19,-1) if bed else (-13,-27,15,-2)
+        actor = position(pose,bounds)
+        l,t,r,b = bounds
+        rect = l-2,t-2,r+2,b+3
+        body = projected(actor,rect)
+        sp = Sprite(body,2-l,2-t,4)
+        if sid in (2578,2580):
+            sp = rim(sp,(104,192,232) if bed else (252,124,0),width=.5)
+        else:
+            # Contact follows the back and heels, not a standing foot oval.
+            shade = Image.new("RGBA",body.size,(16,20,24))
+            alpha = body.getchannel("A").filter(ImageFilter.GaussianBlur(3))
+            shade.putalpha(alpha.point(lambda a: a//2))
+            frame = Image.new("RGBA",body.size)
+            frame.alpha_composite(shade,(0,4))
+            frame.alpha_composite(body)
+            sp = Sprite(frame,sp.x,sp.y,4)
+        seq.emit(j,sp)
+
+
 def performers(seq, paintings):
     n = seq.first
     for j,src in enumerate(seq.frames):
         sid = seq.alias[j]
-        if sid in (2578,2580):
-            k = 4
-            # The blue and amber alternates trace exactly the prone pose.
-            base = position(paintings[2579],(-11,-24,17,8),k)
-            buf = projected(base,src.bounds)
-            sp = rim(Sprite(buf,src.x,src.y,k),(104,192,232) if sid==2578 else (252,124,0))
-        else:
-            bounds = list(visible(src))
-            if n == 2734:
-                # The HD version shows a non-graphic bow over the same 15 steps.
-                sid = {2744:2743,2748:2747}.get(sid,sid)
-            if n == 2734 and sid >= 2743:
-                p = np.asarray(src.image).astype(int)
-                body = (p[:,:,3]>0) & ~((p[:,:,0]>140)&(p[:,:,1]<35)&(p[:,:,2]<35))
-                bounds = list(visible(src,body))
-            has_shadow = n not in (2553,3080,3098)
-            if has_shadow and bounds[3]-bounds[1] >= 36:
-                bounds[3] -= 2
-            sp = position(paintings[sid],bounds)
-            if n == 2553:
-                if not j:
-                    still = sp
-                sp = limited_motion(still,sp,(-10,-42,5,-24),1.1)
-            if n == 2559:
-                if not j:
-                    still = sp
-                sp = limited_motion(still,sp,(-11,-45,13,-24),1.4)
-            if n in (2931,3171):
-                sp = match_green(seq.data,n+j,sp)
-            if has_shadow:
-                sp = contact(sp,width=.85,depth=.32,lift=2)
+        bounds = list(visible(src))
+        if n == 2734:
+            # The HD version shows a non-graphic bow over the same 15 steps.
+            sid = {2744:2743,2748:2747}.get(sid,sid)
+        if n == 2734 and sid >= 2743:
+            p = np.asarray(src.image).astype(int)
+            body = (p[:,:,3]>0) & ~((p[:,:,0]>140)&(p[:,:,1]<35)&(p[:,:,2]<35))
+            bounds = list(visible(src,body))
+        has_shadow = n not in (3080,3098)
+        if has_shadow and bounds[3]-bounds[1] >= 36:
+            bounds[3] -= 2
+        sp = position(paintings[sid],bounds)
+        if n in (2931,3171):
+            sp = match_green(seq.data,n+j,sp)
+        if has_shadow:
+            sp = contact(sp,width=.85,depth=.32,lift=2)
         seq.emit(j,sp)
 
 
@@ -262,9 +358,12 @@ def bake_actions(data,out,masters,font):
     from .motion_props import motion_props
     from .performances import bake_performances
 
-    paintings = pose_art(masters,POSES)
+    paintings = action_art(masters)
     read = lru_cache(None)(lambda sid: read_sprite(out,sid))
-    for n in (2553,2559,2577,2734,2861,2875,2884,2892,2931,2987,3063,3080,3098,3158,3171,3194,3302,3703):
+    innkeeper(Sequence(data,out,2553),paintings,read(1254))
+    waiter(Sequence(data,out,2559),paintings)
+    reclining(Sequence(data,out,2577),paintings)
+    for n in (2734,2861,2875,2884,2892,2931,2987,3063,3080,3098,3158,3171,3194,3302,3703):
         seq = Sequence(data,out,n)
         if n in TABLES:
             on_table(seq,paintings,read)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -15,6 +16,7 @@ try:
 except ImportError as exc:
     raise unittest.SkipTest("Install tools/hd/requirements.txt for art tests") from exc
 
+from tools.hd.actions import innkeeper, reclining, waiter
 from tools.hd.architecture import Elevations
 from tools.hd.assemble import Part, split_assembly
 from tools.hd.characters import paint_group, scene_redraws
@@ -112,6 +114,7 @@ class ArtTests(unittest.TestCase):
                 ("set-scene-swordswomen", 2, [3509, 3583, 2857, None]),
                 ("set-scene-emei-mei", 2, [2701, 3553]),
                 ("scene-jinhua-2614", 1, [2644]),
+                ("set-shi-potian", 1, [2576]),
             ]
             expected = {}
             for name, cols, ids in sheets:
@@ -125,10 +128,10 @@ class ArtTests(unittest.TestCase):
                         expected[sid] = color
                 sheet.save(masters / (name + ".png"))
             art = scene_redraws(masters)
-            self.assertEqual(set(art), set(expected) | {2699, 3060, 3571})
+            self.assertEqual(set(art), set(expected) | {2699, 3060, 3571, 3537})
             for sid, color in expected.items():
                 self.assertEqual(art[sid].getpixel((1, 1)), color)
-            for sid, opposite in [(2698, 2699), (3622, 3060), (3509, 3571)]:
+            for sid, opposite in [(2698, 2699), (3622, 3060), (3509, 3571), (2576, 3537)]:
                 np.testing.assert_array_equal(np.asarray(art[sid])[:, ::-1], np.asarray(art[opposite]))
 
     def test_dingxian_seat_is_split_after_fitting(self):
@@ -165,6 +168,57 @@ class ArtTests(unittest.TestCase):
             for sid in range(1143, 1164):
                 with self.subTest(sid=sid):
                     np.testing.assert_array_equal(silhouette(scene_cutout(data, sid, art)[sid]), expected)
+
+    def test_waiter_bows_with_his_collar_and_keeps_both_boots_planted(self):
+        src = Sprite(Image.new("RGBA", (22, 56), "black"), 10, 57)
+        frames = {}
+        seq = SimpleNamespace(frames=[src, src], steps=range(2), alias=[2559, 2560],
+                              emit=frames.__setitem__)
+        poses = {}
+        for sid, height, margin in [(2559, 216, 2), (2560, 204, 10)]:
+            pose = Image.new("RGBA", (60 + 2*margin, height))
+            pose.paste("red", (margin+15, 0, margin+45, 40))
+            pose.paste("white", (0, 40, pose.width, height-36))
+            for x in (margin, margin+46):
+                pose.paste("black", (x, height-36, x+14, height))
+            poses[sid] = pose
+        waiter(seq, poses)
+        a, b = (np.asarray(frames[j].image) for j in seq.steps)
+        np.testing.assert_array_equal(a[-72:], b[-72:])
+        for im, top in [(a, 0), (b, 12)]:
+            self.assertEqual(np.nonzero(im[:, :, 3] > 180)[0].min(), top)
+            self.assertEqual(im[top+39, 65, 1], 0)
+            self.assertEqual(im[top+40, 65, 1], 255)
+
+    def test_innkeeper_keeps_the_cabinet_fixed_while_writing(self):
+        src = Sprite(Image.new("RGBA", (32, 61), "black"), 13, 61)
+        frames = {}
+        seq = SimpleNamespace(first=2553, frames=[src, src], steps=range(2),
+                              alias=[2553, 2554], emit=frames.__setitem__)
+        cabinet = Sprite(Image.new("RGBA", (144, 140), "brown"), 18, 35, 4)
+        poses = {2553: Image.new("RGBA", (128, 244), "white"),
+                 2554: Image.new("RGBA", (128, 244), "blue")}
+        innkeeper(seq, poses, cabinet)
+        still, stroke = (np.asarray(frames[j].image) for j in seq.steps)
+        changed = np.any(still != stroke, axis=2)
+        self.assertTrue(changed.any())
+        self.assertFalse(changed[(frames[0].y-30)*4:].any())
+        left = (frames[0].x - cabinet.x) * cabinet.scale
+        np.testing.assert_array_equal(still[-60:, left:left+cabinet.image.width],
+                                      np.asarray(cabinet.image)[-60:])
+
+    def test_reclining_pose_clears_the_floor_and_reuses_identical_frames(self):
+        frames = {}
+        seq = SimpleNamespace(steps=range(6), alias=[2577, 2578, 2579, 2580, 2581, 2577],
+                              emit=frames.__setitem__)
+        reclining(seq, {sid: Image.new("RGBA", (100, 90), "white")
+                        for sid in (2577, 2579, 2581)})
+        for j, sp in frames.items():
+            ys, xs = np.nonzero(np.asarray(sp.image)[:, :, 3] > 180)
+            self.assertLess(ys.max(), sp.y * sp.scale)
+            if j == 1:  # The right curtain starts at x=20.
+                self.assertLess(xs.max(), (sp.x + 20) * sp.scale)
+        np.testing.assert_array_equal(np.asarray(frames[0].image), np.asarray(frames[5].image))
 
     def test_courtyard_keeps_straight_eaves_across_an_uneven_legacy_skyline(self):
         old = Image.new("RGBA",(36,24))
@@ -389,6 +443,21 @@ class ArtTests(unittest.TestCase):
             sprite = pieces[part.sid]
             assembled.alpha_composite(sprite.image, ((part.dx-sprite.x)*4, (part.dy-sprite.y)*4))
         self.assertEqual(assembled.tobytes(), rgba.tobytes())
+
+    def test_hands_cover_an_instrument_drawn_by_the_last_cell(self):
+        original = Sprite(Image.new("RGBA", (4, 4), "white"), 2, 3)
+        parts = [Part(2892, 0, 0, original), Part(2905, 4, 0, original)]
+        painting = Image.new("RGBA", (32, 16), "brown")
+        painting.paste("red", (4, 4, 20, 12))
+        pieces = split_assembly(parts, painting, 4, foreground=(-1, -2, 3, 0))
+        canvas = Image.new("RGBA", painting.size)
+        for part in parts:
+            if part.sid == 2905:
+                self.assertIsNone(canvas.crop((4, 4, 20, 12)).getbbox())
+                canvas.paste("black", (4, 4, 20, 12))
+            sp = pieces[part.sid]
+            canvas.alpha_composite(sp.image, ((part.dx+2-sp.x)*4, (part.dy+3-sp.y)*4))
+        self.assertEqual(canvas.tobytes(), painting.tobytes())
 
     def test_gate_sequences_keep_the_stationary_post(self):
         layouts = grouped_parts(set(range(4006, 4103)))

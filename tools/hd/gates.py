@@ -221,7 +221,8 @@ def serpent_blade(src,gold,grip,n):
         draw.line((cx+2,cy-2,cx-15,cy-2),fill="#fbd577",width=2)
         draw.line((cx-4,cy-12,cx-4,cy+12),fill="#50341b",width=7)
         draw.line((cx-5,cy-11,cx-5,cy+11),fill="#daa545",width=3)
-    if grip.any():
+    # In the airborne pose the painted fist covers the entire pommel.
+    if grip.any() and n != 3970:
         result.alpha_composite(trace(src,grip,color=(21,58,13),softness=.32,opacity=1.4))
         result.alpha_composite(trace(src,grip,softness=.25,opacity=1.2))
     return result
@@ -239,6 +240,9 @@ def golden_snake(data,out,art):
             body,*_ = stone_mask(data,n)
             src = data.sprite("scene",n)
             keyframes[n] = trace(src,body,k=1,softness=0)
+    # After the blade comes free it pivots at the painted fists. These
+    # offsets are in logical pixels, relative to the DOS grip positions.
+    hand_offsets = {3970:(11,-6), 3971:(8,-1), 3978:(4,0), 3979:(7,-2)}
     for j,src in enumerate(seq.frames):
         n = 3932+j
         body,drops,gold,grip = stone_mask(data,n)
@@ -251,12 +255,16 @@ def golden_snake(data,out,art):
         box = visible(src,body)
         canvas = projected(rock,src.bounds)
         sword = serpent_blade(src,gold,grip,n)
-        if n<3970:
-            canvas.alpha_composite(sword)
+        if 3972 <= n <= 3977:
+            dx, dy = 6, 4
+        elif n >= 3980:
+            dx, dy = 2, 0
+        else:
+            dx, dy = hand_offsets.get(n, (0,0))
+        # The blade passes behind the falling player's leg and forearm.
+        canvas.alpha_composite(sword, (4*dx, 4*dy))
         hero = position(art[sid],box)
         over(canvas,hero,src.bounds)
-        if n>=3970:
-            canvas.alpha_composite(sword)
         canvas.alpha_composite(sparks(src,drops,color=(201,217,250)))
         seq.emit(j,Sprite(canvas,src.x,src.y,4))
 

@@ -1680,6 +1680,7 @@ UiTask<int> GuiMenus::teleport()
                 {
                     const auto result = owner.beginAction(TeleportAction{tile.x, tile.y, scene});
                     if (!result.accepted) { co_await showSaveFailure(result); continue; }
+                    overviewLayer.hide();
                     co_await session.driveGuiGameOperation();
                     if (view.state.control.location == 1)
                     {
@@ -1800,6 +1801,7 @@ UiTask<int> GuiMenus::teleportByList()
     int scene = sceneIdx[menu];
     const auto result = owner.beginAction(TeleportAction{-1, -1, scene});
     if (!result.accepted) { co_await showSaveFailure(result); co_return 0; }
+    promptLayer.hide();
     co_await session.driveGuiGameOperation();
     saveGameSlot(owner, 11);
     co_await session.walkInScene();

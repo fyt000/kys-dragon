@@ -561,6 +561,34 @@ void sceneHandoff(const char* localGame)
     check(stayedInside, "a held arrow immediately walked back out of the yurt");
     check(exited, "a fresh press can exit");
     check(stayedOutside, "a held arrow immediately re-entered the yurt");
+
+    // Pause at the first destination frame, before the scene autosave and walk loop.
+    fixture.preferences.resolutionX = fixture.render.screenWidth();
+    fixture.preferences.resolutionY = fixture.render.screenHeight();
+    bool presenting = false;
+    fixture.callbacks.driveGuiGameOperation = [&]() -> UiTask<void> {
+        presenting = true;
+        co_await fixture.input.nextEvent();
+    };
+    for (bool byList : {false, true})
+    {
+        presenting = false;
+        ui.start(menuResult(byList ? fixture.menus.teleportByList() : fixture.menus.teleport(), result));
+        check(ui.iterate() && !fixture.display.layers.empty(), "teleport picker opens");
+        if (byList) enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+        else
+        {
+            SDL_Event click{};
+            click.type = SDL_EVENT_MOUSE_BUTTON_UP;
+            click.button.button = SDL_BUTTON_LEFT;
+            click.button.x = fixture.render.screenWidth() / 2.f;
+            click.button.y = fixture.render.screenHeight() / 2.f;
+            fixture.input.enqueueEvent(click);
+        }
+        check(ui.iterate() && presenting, "teleport starts destination presentation");
+        check(fixture.display.layers.empty(), "teleport picker hidden during destination presentation");
+        ui.stop();
+    }
 }
 
 void menuInput()

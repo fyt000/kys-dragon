@@ -130,32 +130,93 @@ def add_scene(out, sid, sp, folder, *, lossless=True, mask=True):
     out.add("scene", sid, sp, folder=folder, occlusion=occlusion, match_battle=True, lossless=lossless)
 
 
-def palace_panels(kits):
-    """Share one continuous carved elevation across each facing's three bays."""
-    v, u = np.mgrid[101:203, 27:45]
-    donor = np.where(u < 36, 53-u, 89-u)
-    for sid, picture, left, slope in ((851, 177, 54, -1), (854, 176, 20, 1)):
-        bay = kits.sprite("palace-estate", picture)
-        if bay.image.size != (148, 264):
-            raise ValueError("Unexpected palace bay registration")
-        # Work in the elevation of the 18x9 long face at 4x density.
-        # Extend each outer carving inward by reflection, replacing both
-        # rings and the meeting stiles from transom to sill in one piece.
-        rgb = np.array(bay.image)
-        rise = np.arange(72)[::slope]//2
-        rgb[v+rise[u], left+u, :3] = rgb[v+rise[donor], left+donor, :3]
-        panel = Sprite(Image.fromarray(rgb), bay.x, bay.y, bay.scale)
-        for offset in range(3):
-            yield sid+offset, panel
+def thin_wall(face, ports, *, screen=False, window=False):
+    """Extrude the union of the connected half-bays in legacy pivot space."""
+    # Map axes a (SE) and b (SW) project to (a-b, (a+b)/2).
+    # Each arm ends exactly halfway to the next tile. The shared central
+    # square makes the visible front and rear envelopes meet at the mitre.
+    r = 2 if screen else 3
+    arms = []
+    for bit, bounds in ((1, (-9, r, -r, r)), (2, (-r, r, -r, 9)),
+                        (4, (-r, 9, -r, r)), (8, (-r, r, -9, r))):
+        if ports & bit:
+            arms.append(bounds)
+    left = min(a-d for a, _, _, d in arms)
+    right = max(b-c for _, b, c, _ in arms)
+    x = left + (np.arange((right-left)*4)+.5)/4
+    rear, front = [], []
+    for a, b, c, d in arms:
+        lo = np.maximum(a-x/2, c+x/2)
+        hi = np.minimum(b-x/2, d+x/2)
+        rear.append(np.where(lo < hi, lo, np.inf))
+        front.append(np.where(lo < hi, hi, -np.inf))
+    back = np.min(rear, axis=0)
+    foot = np.max(front, axis=0)
+    # Keep the timber rail level across stone, lattice and carved bays.
+    height = 52
+    origin = 7.5 if screen else 8
+    top = np.floor(back.min()-origin) + origin - height
+    bottom = np.ceil(foot.max()-origin) + origin
+    y = top + (np.arange((bottom-top)*4)[:, None]+.5)/4
+    v = y - foot + height
+    # The front plane ends at a=9 or b=9 on exposed end grain.
+    plus = foot-x/2 == r
+    minus = foot+x/2 == r
+    u = np.where(plus, x+r, x-r)
+    u = ((u+9)*4).astype(int) % 72
+    # Only sample the solid margin on a narrow exposed end. Never wrap
+    # the vent, glazing or medallions around the end of a bay.
+    margin = 4 if screen or window else 17
+    u = np.where(plus | minus, u, (np.abs(x)-9+r)*margin/(2*r)).astype(int)
+    pixels = np.asarray(Image.fromarray(face.astype(np.uint8)).resize(
+        (72, height*4), Image.Resampling.LANCZOS))
+    rgb = pixels[np.clip((v*4).astype(int), 0, height*4-1), u].astype(float)
+    rgb *= np.where(plus, 1., np.where(minus, .84, .69))[None, :, None]
+    # Edge bands belong only to the long sides. Outlining a socket leaves
+    # a dark transverse stripe every 18 pixels on an assembled rail.
+    depth = y - back + height
+    rear_edge = (back-x/2 == -r) | (back+x/2 == -r)
+    rail = np.where(((depth < .45) & rear_edge) | ((v > -.35) & (plus | minus)), .65,
+                    np.where((v > -.7) & (plus | minus), 1.23, 1.))
+    rgb = np.where((v < 0)[..., None], rail[..., None]*[82, 53, 38], rgb)
+    alpha = np.clip(np.minimum(depth, foot-y)*4+.5, 0, 1)
+    image = Image.fromarray(np.clip(np.dstack((rgb, alpha*255)), 0, 255).astype(np.uint8))
+    return Sprite(image, -left-1, int(origin-top), 4)
+
+
+def thin_walls(kits):
+    wood = kits.face("palace-estate", 241, (128, 200)).copy()
+    # Reflect the outer halves of the carved medallions across their axes,
+    # replacing the pulls and meeting stiles below the transom.
+    wood[77:193, 45:64] = wood[77:193, 26:45][:, ::-1]
+    wood[77:193, 64:83] = wood[77:193, 83:102][:, ::-1]
+    for first, ports in ((851, 10), (854, 5)):
+        panel = thin_wall(wood, ports, screen=True)
+        for sid in range(first, first+3):
+            yield sid, panel
+
+    stone = kits.face("mountain-sect", 406, (128, 200))
+    plain = stone.copy()
+    # Reflect the two adjacent stones into the opening. This preserves
+    # mortar heights and the falloff of light under the timber beam.
+    plain[51:86, 32:64] = stone[51:86, :32][:, ::-1]
+    plain[51:86, 64:96] = stone[51:86, 96:][:, ::-1]
+    # Leave clearance for the scroll frames between adjacent vents on 859.
+    vented = plain.copy()
+    vent = Image.fromarray(stone[51:86, 32:96].astype(np.uint8))
+    vented[51:86, 31:83] = vent.resize((52, 35), Image.Resampling.LANCZOS)
+    for sid, ports in HALL.items():
+        yield sid, thin_wall(vented if sid <= 860 else plain, ports)
+
+    lattice = kits.face("palace-estate", 240, (128, 200))
+    for sid, ports in ((870, 5), (871, 10)):
+        yield sid, thin_wall(lattice, ports, window=True)
 
 
 def structures(data, out, kits):
-    for table, kit, base in [(GARDEN, "mountain-sect", 32),
-                             (HALL, "mountain-sect", 80)]:
-        for sid, ports in table.items():
-            if data.sprite("scene", sid):
-                add_scene(out, sid, kits.sprite(kit, base + mirror_mask(ports)), "walls")
-    for sid, panel in palace_panels(kits):
-        add_scene(out, sid, panel, "walls")
-    for sid, picture in {870: 170, 871: 165}.items():
-        add_scene(out, sid, kits.sprite("palace-estate", picture), "walls")
+    for sid, ports in GARDEN.items():
+        if data.sprite("scene", sid):
+            add_scene(out, sid, kits.sprite("mountain-sect", 32 + mirror_mask(ports)), "walls")
+    for sid, wall in thin_walls(kits):
+        if data.sprite("scene", sid):
+            add_scene(out, sid, wall, "walls")

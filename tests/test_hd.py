@@ -15,7 +15,7 @@ except ImportError as exc:
     raise unittest.SkipTest("Install tools/hd/requirements.txt for art tests") from exc
 
 from tools.hd.assemble import Part, split_assembly
-from tools.hd.biome import structures
+from tools.hd.biome import HALL, structures, thin_walls
 from tools.hd.legacy import HEADER, Sprite, decode, drawable, header
 from tools.hd.numbered import archive_numbered, grouped_parts, numbered
 from tools.hd.pack import Pack, Writer
@@ -43,40 +43,92 @@ class Source:
         return decode(self.raw(bank, sid), self.palette)
 
 
-class ArtTests(unittest.TestCase):
-    def test_palace_panels_share_carvings_by_facing_and_keep_bay_masks(self):
-        class Kit:
-            def sprite(self, kit, picture):
-                if picture == 199:
-                    raise AssertionError("Wall bays must not use the freestanding pillar")
-                wood = (60, 40, 30, 255) if picture == 177 else (90, 60, 45, 255)
-                image = Image.new("RGBA", (148, 264), wood)
-                image.putpixel((0, 0), (0, 0, 0, 154))
-                if picture in (176, 177):
-                    left = 54 if picture == 177 else 20
-                    # Mark both ring pulls and the central door joint.
-                    for u in (31, 35, 36, 41):
-                        image.putpixel((left+u, 166), (255, 215, 0, 255))
-                return Sprite(image, 17, 62, 4)
+class WallKit:
+    def sprite(self, kit, picture):
+        if kit != "mountain-sect" or not 32 <= picture < 48:
+            raise AssertionError("Only garden walls use whole kit sprites")
+        return Sprite(Image.new("RGBA", (148, 264), (picture, 40, 30, 255)), 17, 62, 4)
 
+    def face(self, kit, picture, size):
+        assert size == (128, 200)
+        assert (kit, picture) in {("palace-estate", 240), ("palace-estate", 241),
+                                   ("mountain-sect", 406)}
+        face = np.full((200, 128, 3), 70, np.float32)
+        if picture == 241:
+            face[125:145, 49:78, 0] = 255  # pulls
+            face[77:193, 62:66, 0] = 255  # joint
+        if picture == 406:
+            face[52:84, 33:95, 0] = 255  # grille
+        return face
+
+
+class ArtTests(unittest.TestCase):
+    def test_structure_masks_banks_and_garden(self):
         with tempfile.TemporaryDirectory() as temp:
             writer = Writer(Source(), Path(temp))
-            structures(writer.data, writer, Kit())
+            structures(writer.data, writer, WallKit())
             records = writer.entries["scene"]
-            self.assertNotEqual(records[851]["image"], records[854]["image"])
-            for i in range(851, 857):
-                entry = records[i]
-                self.assertEqual(entry["image"], records[851 if i < 854 else 854]["image"])
-                self.assertEqual(entry, writer.entries["battle"][i])
-                self.assertEqual((entry["x"], entry["y"], entry["scale"]), (17, 62, 4))
+            self.assertEqual(records, writer.entries["battle"])
+            garden = {872: 37, 873: 37, 874: 42, 875: 42, 877: 38, 879: 35,
+                      880: 44, 881: 38, 882: 35, 883: 44, 884: 41}
+            self.assertEqual(set(records), (set(range(851, 872)) - {863}) | set(garden))
+            for i, entry in records.items():
                 with Image.open(writer.output/entry["image"]) as image:
-                    self.assertEqual(image.size, (148, 264))
-                    pixels = np.array(image)
-                self.assertFalse(np.any(np.all(pixels[:, :, :3] == [255, 215, 0], axis=2)))
+                    pixels = np.array(image.convert("RGBA"))
+                if i in garden:
+                    self.assertEqual(tuple(pixels[0, 0]), (garden[i], 40, 30, 255))
+                    self.assertEqual((entry["x"], entry["y"]), (17, 62))
+                    continue
+                if i < 857:
+                    self.assertEqual(entry["image"], records[851 if i < 854 else 854]["image"])
+                self.assertEqual(bool((pixels[:, :, 0] > 150).any()), 857 <= i <= 860, i)
                 with Image.open(writer.output/entry["occlusion"]) as mask:
-                    expected = np.full((264, 148), 255, np.uint8)
-                    expected[0, 0] = 0
-                    np.testing.assert_array_equal(np.array(mask.convert("L")), expected)
+                    np.testing.assert_array_equal(np.array(mask.convert("L")), (pixels[:, :, 3] >= 155)*255)
+
+    def test_wall_registration_and_straight_shadow_contacts(self):
+        for sid, wall in thin_walls(WallKit()):
+            width = 22 if sid < 857 else 18 if sid in (867, 868) else 24
+            height = 63 if sid < 857 else 61 if sid in (866, 869) else 64
+            x = 10 if sid < 857 else 5 if sid == 867 else 11
+            y = 65 if sid < 857 else 63 if sid == 866 else 66
+            self.assertEqual((wall.x, wall.y, wall.scale), (x, y, 4), sid)
+            self.assertEqual(wall.image.size, (4*width, 4*height), sid)
+            if 861 <= sid <= 869:
+                continue
+            # Grid::prepare samples at K=2 and needs an uninterrupted 18x9 edge.
+            solid = np.array(wall.image)[1::2, 1::2, 3] >= 127
+            foot = len(solid)-1-solid[::-1].argmax(axis=0)
+            slope = -1 if sid in (851, 852, 853, 857, 858, 871) else 1
+            start = len(foot)-36 if slope < 0 else 0
+            run = foot[start:start+36]
+            self.assertTrue(np.all(run >= len(solid)*2//3), sid)
+            self.assertLessEqual(abs(2*(run-run[0])-slope*np.arange(36)).max(), 3, sid)
+            self.assertGreaterEqual(solid[:, start+18].sum(), len(solid)*2//3)
+
+    def test_lattice_and_stone_share_rail_and_footing(self):
+        walls = dict(thin_walls(WallKit()))
+        for window, stone in ((870, 859), (871, 857)):
+            np.testing.assert_array_equal(walls[window].image.getchannel("A"),
+                                          walls[stone].image.getchannel("A"))
+
+    def test_hall_sockets_cover_the_same_join_as_straight_bays(self):
+        walls = dict(thin_walls(WallKit()))
+
+        def mask(sid, dx=0, dy=0):
+            wall = walls[sid]
+            canvas = Image.new("L", (256, 360))
+            canvas.paste(wall.image.getchannel("A"), (4*(32+dx-wall.x), 4*(78+dy-wall.y)))
+            return np.array(canvas)
+
+        for sid, ports in HALL.items():
+            for bit, dx, dy, straight in ((1, -18, -9, 859), (2, -18, 9, 857),
+                                          (4, 18, 9, 859), (8, 18, -9, 857)):
+                if ports & bit:
+                    adjacent = mask(straight, dx, dy)
+                    overlap = adjacent.any(axis=0) & mask(straight).any(axis=0)
+                    joined = np.maximum(mask(sid), adjacent)
+                    expected = np.maximum(mask(straight), adjacent)
+                    self.assertTrue(np.all(joined[:, overlap] >= expected[:, overlap]), (sid, bit))
 
     def test_count_indices_and_skip_transparency(self):
         data = Source()
@@ -215,7 +267,7 @@ class WorldTests(unittest.TestCase):
         self.assertEqual(depth_offset(37, 36, 25), -1)
 
     def test_invisible_marker_changes_equal_depth_order(self):
-        # The world renderer creates an SDL surface for a 1×1 record.
+        # The world renderer creates an SDL surface for a 1脳1 record.
         # It enters the sort, then the blitter skips it.
         items = [(1, 2500), (3, 1100), (2, 1008), (2, 1013)]
         without = items[1:]

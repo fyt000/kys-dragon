@@ -69,6 +69,7 @@ void GuiMenus::readFiles()
     preferences.battleSpeed = ini.getInt("system", "BATTLE_SPEED", 10);
     preferences.walkSpeed = ini.getInt("system", "WALK_SPEED", 10);
     preferences.walkSpeed2 = ini.getInt("system", "WALK_SPEED2", preferences.walkSpeed);
+    preferences.walkSlowStart = ini.getInt("system", "WALK_SLOW_START", 0) != 0;
     preferences.smooth = ini.getInt("system", "SMOOTH", 1);
     preferences.simple = ini.getInt("system", "SIMPLE", 1);
     preferences.volume = ini.getInt("music", "VOLUME", 30);
@@ -950,8 +951,8 @@ UiTask<void> GuiMenus::menuGrowthSettings(const SDL_Rect& parent)
 
 UiTask<void> GuiMenus::menuSettings()
 {
-    constexpr int settingsMenuMax = 16;
-    constexpr ui::List layout{112, 27, 280, settingsMenuMax + 1, 22, 11};
+    constexpr int settingsMenuMax = 17;
+    constexpr ui::List layout{112, 16, 280, settingsMenuMax + 1, 22, 11};
     const SDL_Rect settings = layout.bounds();
     const int right = settings.x + settings.w - 16;
 
@@ -1023,13 +1024,13 @@ UiTask<void> GuiMenus::menuSettings()
     {
         render.panel(settings);
 
-        const std::string labels[17] = {
+        const std::string labels[settingsMenuMax + 1] = {
             "地圖延時", "場景延時", "戰鬥延時", "音樂音量", "音效音量", "經驗倍率",
-            "簡繁體", "全屏", "半即時", "觸摸行走", "戰鬥顯示血條",
+            "簡繁體", "全屏", "半即時", "觸摸行走", "行走慢啟動", "戰鬥顯示血條",
             hasConfigurableGrowth(view) ? "升級成長" : "升級屬性固定",
             "顯示場景名", "WMP 四向圖", "擴展地面", "畫面風格", "返回"
         };
-        const std::string states[16] = {
+        const std::string states[settingsMenuMax] = {
             formatNumericState(preferences.walkSpeed),
             formatNumericState(preferences.walkSpeed2),
             formatNumericState(preferences.battleSpeed),
@@ -1040,6 +1041,7 @@ UiTask<void> GuiMenus::menuSettings()
             preferences.fullscreen ? "打開" : "關閉",
             view.state.campaign.semiRealTime ? "打開" : "關閉",
             preferences.touchWalk ? "打開" : "關閉",
+            preferences.walkSlowStart ? "打開" : "關閉",
             preferences.showBattleHp ? "打開" : "關閉",
             hasConfigurableGrowth(view) ? growthSettingLabel() : view.state.campaign.maxAddPro ? "打開" : "關閉",
             preferences.showSubsceneName ? "打開" : "關閉",
@@ -1062,7 +1064,7 @@ UiTask<void> GuiMenus::menuSettings()
             }
             else
             {
-                const bool submenu = i == 11 && hasConfigurableGrowth(view);
+                const bool submenu = i == 12 && hasConfigurableGrowth(view);
                 render.label(states[i] + (submenu ? "  >" : ""), {right - 103, row.y, 103, row.h},
                              states[i] == "關閉" ? ui::muted : states[i] == "打開" ? ui::recovery : ui::technique, 17, ui::Align::Right);
             }
@@ -1082,7 +1084,7 @@ UiTask<void> GuiMenus::menuSettings()
         {
         case UiActionKind::Navigate:
             if (action->dy) i = (i + action->dy + settingsMenuMax + 1) % (settingsMenuMax + 1);
-            else if (!adjustNumericSetting(i, action->dx) && action->dx > 0 && i == 11 && hasConfigurableGrowth(view) && !action->repeat)
+            else if (!adjustNumericSetting(i, action->dx) && action->dx > 0 && i == 12 && hasConfigurableGrowth(view) && !action->repeat)
                 activate = true;
             render.requestFrame();
             break;
@@ -1144,10 +1146,14 @@ UiTask<void> GuiMenus::menuSettings()
             saveSystemToggleSettings();
             break;
         case 10:
+            preferences.walkSlowStart = !preferences.walkSlowStart;
+            saveToggleOptionToIni("system", "WALK_SLOW_START", preferences.walkSlowStart);
+            break;
+        case 11:
             preferences.showBattleHp = 1 - preferences.showBattleHp;
             saveSystemToggleSettings();
             break;
-        case 11:
+        case 12:
             if (hasConfigurableGrowth(view))
             {
                 co_await menuGrowthSettings(settings);
@@ -1158,15 +1164,15 @@ UiTask<void> GuiMenus::menuSettings()
                 saveSystemToggleSettings();
             }
             break;
-        case 12:
+        case 13:
             preferences.showSubsceneName = 1 - preferences.showSubsceneName;
             saveSystemToggleSettings();
             break;
-        case 13:
+        case 14:
             preferences.wmp4Pic = 1 - preferences.wmp4Pic;
             saveSystemToggleSettings();
             break;
-        case 14:
+        case 15:
             preferences.expandGround = 1 - preferences.expandGround;
             saveSystemToggleSettings();
             if (view.state.control.location == 1)
@@ -1179,12 +1185,12 @@ UiTask<void> GuiMenus::menuSettings()
             }
 
             break;
-        case 15:
+        case 16:
             preferences.smooth = preferences.smooth == 0 ? 2 : 0;
             saveIntegerSetting("system", "SMOOTH", preferences.smooth);
             render.applyRenderScale();
             break;
-        case 16:
+        case settingsMenuMax:
             i = -1;
             break;
         }

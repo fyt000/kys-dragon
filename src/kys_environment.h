@@ -110,8 +110,11 @@ public:
     SDL_Surface* worldBackdrop(int width, int height) const;
     bool finishMap(const WorldCoast* coast=nullptr,int lines=0);
     bool collectingWorld() const;
+    // A visit survives terrain rebuilds and battles. Only a presented
+    // world frame or a new session ends it, never a speculative page.
+    void leaveScene(Forecast outside=Weather::Auto);
     void layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle=false,
-                GroundMode mode=GroundMode::Open);
+                GroundMode mode=GroundMode::Open, int sceneId=-1);
     bool wallHanging(const HdRecord* support, const HdRecord* ornament) const;
     void beginScene(int width, int height, int originX, int originY);
     bool hasScene() const;

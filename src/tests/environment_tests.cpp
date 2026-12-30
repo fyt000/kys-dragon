@@ -290,6 +290,11 @@ void forecasts(Kit& kit)
     auto out=image(160,90,base);
     auto verify=[&](int id,Weather classic,std::initializer_list<Weather> allowed) {
         Picture tile(id,0,0,80,45);
+        SpriteGroup sprites(2);
+        sprites[1].hd=&tile.record;
+        int16_t tiles[6][64][64]{};
+        tiles[id==25 ? 1 : 0][32][32]=2;
+        env.layout(tiles,sprites);
         env.beginMapArea(area,options,MapKind::Scene);
         env.place(tile.draw);
         env.finishMap();
@@ -474,6 +479,71 @@ void worldWeather(Kit& kit)
         require(field==forest || (field==Weather::Clear && forest==Weather::Mist),
                 "A few world trees must never start or stop a storm");
     }
+}
+
+void sceneWeather(Kit& kit)
+{
+    auto live=kit.options;
+    live.fixedTime.reset();
+    Environment env;
+    env.open(live);
+    Picture grass(4,0,0,270,125), trees(25,215,0,55,125), snow(7,0,0,80,45), sand(22,0,0,80,45);
+    SpriteGroup sprites(26);
+    for (auto* p : {&grass,&trees,&snow,&sand}) sprites[p->record.id].hd=&p->record;
+    int16_t tiles[6][64][64]{};
+    auto enter=[&](int ground,int scene=1,bool battle=false) {
+        for (auto& row : tiles[0]) std::ranges::fill(row,int16_t(ground*2));
+        env.layout(tiles,sprites,battle,GroundMode::Open,scene);
+        env.beginScene(270,125,0,0);
+        env.place(grass.draw);
+        env.place(trees.draw);
+        env.beginView(0,0);
+        return env.weather();
+    };
+    env.leaveScene({Weather::Rain,Weather::Clear,20});
+    require(enter(4)==Weather::Rain,"Entry must inherit the visible world sky during a fade");
+    Environment page;
+    page.shareKit(env,MapKind::Scene);
+    page.beginMapArea({0,0,270,125},live,MapKind::Scene);
+    page.place(grass.draw);
+    page.place(trees.draw);
+    page.finishMap();
+    // Five pixels move the tree line across the old 20% threshold.
+    // Cross several calendar boundaries and revisit both sides.
+    for (int i=0;i<10;++i)
+    {
+        auto settings=live;
+        settings.fixedTime=i*245000;
+        page.resolveForecast(settings,{i%2 ? 5 : 0,0,260,120});
+        require(settings.pageForecast->weight(Weather::Rain)==256,"A camera or clock change replaced the entry sky");
+    }
+    require(enter(7)==Weather::Rain && enter(22,1,true)==Weather::Rain && enter(4)==Weather::Rain,
+            "Layout rebuilds, battle and return must retain the visit");
+    auto manual=live;
+    manual.weather=Weather::Clear;
+    env.setOptions(manual);
+    require(env.weather()==Weather::Clear,"Manual weather must override the visit");
+    env.setOptions(live);
+    require(env.weather()==Weather::Rain,"Returning to automatic weather must restore the visit");
+    env.leaveScene({Weather::Rain,Weather::Clear,200});
+    require(enter(4)==Weather::Clear,"Re-entering the same scene must use the new outdoor weather");
+    env.leaveScene(Weather::Storm);
+    require(enter(7)==Weather::Snow && enter(22,2)==Weather::Dust && enter(4,3)==Weather::Storm,
+            "Snow, desert and temperate scenes must adapt the same outdoor storm");
+    env.leaveScene(Weather::Rain);
+    require(enter(7)==Weather::Snow && enter(22,2)==Weather::Clear,"Rain must adapt to snow and desert");
+    env.leaveScene();
+    for (int x=0;x<16;++x) std::ranges::fill(tiles[1][x],int16_t(50));
+    env.setOptions(kit.options);
+    require(enter(4)==Weather::Mist,"Fallback climate must include trees outside the viewport");
+    auto later=kit.options;
+    later.fixedTime=480000;
+    env.setOptions(later);
+    require(enter(4)==Weather::Mist,"A clock update cannot reroll the current visit");
+    env.leaveScene();
+    const auto rolled=enter(4);
+    env.leaveScene();
+    require(enter(4)==rolled,"The same scene and forecast period must reproduce without world history");
 }
 
 void scrollingWater(Kit& kit)
@@ -958,14 +1028,15 @@ void worldDepthTies()
 
 void sceneTravel(Kit& kit)
 {
-    std::ofstream(kit.root/"pack.json")<<R"({"version":1,"logicalTile":[36,18],"banks":{"scene":7}})";
+    std::ofstream(kit.root/"pack.json")<<R"({"version":1,"logicalTile":[36,18],"banks":{"scene":26}})";
     fs::create_directories(kit.root/"art"/"travel");
     HdPack art;
     art.open("",kit.root.string());
     Picture pool(1,0,0,240,190,base), player(2,0,0,22,39,0xffb01d30);
     Picture sill(6,0,0,7,45,0xff2961d2), lotus(5,0,0,20,18,0xff0fa612);
-    SpriteGroup sprites(7);
-    for (auto* p : {&pool,&player,&sill,&lotus})
+    Picture trees(25,0,0,180,140);
+    SpriteGroup sprites(26);
+    for (auto* p : {&pool,&player,&sill,&lotus,&trees})
     {
         auto& r=p->record;
         auto& sprite=sprites[r.id];
@@ -1100,6 +1171,32 @@ void sceneTravel(Kit& kit)
     }
     update(false,0);
     require(draw(2,{},0)==old,"Full invalidation must replace the scene immediately");
+
+    // Force a page change into dense trees, rebuild the same scene, then
+    // leave and come back through the same entrance under a different sky.
+    const auto grove=[&] {
+        terrain.begin(false);
+        terrain.add({&sprites[25],cx+16*18,cy+16*9+70,0,false,false,1});
+        terrain.finish();
+    };
+    options.fixedTime.reset();
+    options.weather=Weather::Auto;
+    lighting.setOptions(options);
+    lighting.leaveScene(Weather::Clear);
+    lighting.layout(tiles,sprites,false,GroundMode::Open,1);
+    grove();
+    draw(2,{},0);
+    walk(scroll,2,{},0,32,48);
+    require(scroll.weather()==Weather::Clear,"Crossing a scene page must preserve the displayed sky");
+    lighting.layout(tiles,sprites,false,GroundMode::Open,1);
+    grove();
+    walk(scroll,2,{},0,32,48);
+    require(scroll.weather()==Weather::Clear,"Rebuilding the same scene must preserve the displayed sky");
+    lighting.leaveScene(Weather::Mist);
+    lighting.layout(tiles,sprites,false,GroundMode::Open,1);
+    grove();
+    walk(scroll,2,{},0,32,48);
+    require(scroll.weather()==Weather::Mist,"Re-entry must inherit the new outdoor sky");
 }
 
 void battleTravel(Kit& kit)
@@ -2772,6 +2869,7 @@ int main()
         reflectionsAndTime(kit);
         forecasts(kit);
         worldWeather(kit);
+        sceneWeather(kit);
         scrollingWater(kit);
         atmosphere(kit);
         ambientLife(kit);

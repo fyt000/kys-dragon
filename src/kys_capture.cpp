@@ -414,7 +414,9 @@ public:
                 throw std::runtime_error("No battle layouts to capture");
             if (!battleIds.empty() && size_t(*battleIds.rbegin())>=view.content.battleFieldOffsets.size())
                 throw std::runtime_error("Battle view ID outside the active layouts");
-            renderer.invalidateMap();
+            // Standalone battle previews have no parent visit. In particular,
+            // the last --scene-views camera must not dictate their weather.
+            renderer.resetMapVisit();
             for (int id=0; id<int(view.content.battleFieldOffsets.size()); ++id)
             {
                 if (!battleIds.empty() && !battleIds.contains(id)) continue;

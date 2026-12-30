@@ -165,6 +165,7 @@ public:
     void advanceSceneAnimation();
     void refreshPalette();
     void invalidateMap();
+    void resetMapVisit();
     void tic();
     void toc();
     void writePalette(const PaletteWriteEvent& cue);

@@ -1,4 +1,5 @@
 #include "kys_presenter.h"
+#include "kys_gui_resources.h"
 #include "kys_hd_pack.h"
 #include "kys_sprite.h"
 #include "kys_travel_camera.h"
@@ -1401,6 +1402,36 @@ void travelCameraTests()
     check(!c.advance(1033) && !c.shift().x && !c.shift().y, "Teleports do not scroll through the map");
 }
 
+void fpsCounterTests()
+{
+    auto output = surface(800, 450);
+    RendererHandle renderer;
+    renderer = SDL_CreateSoftwareRenderer(output);
+    check(bool(renderer), "FPS renderer");
+    FpsCounter fps;
+    fps.draw(renderer, 0);
+    fps.frames = 30;
+    fps.draw(renderer, 499);
+    check(fps.label == "-- FPS" && fps.frames == 30, "Wait for a full FPS sample");
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderClear(renderer);
+    fps.draw(renderer, 500);
+    check(fps.label == "60 FPS" && fps.frames == 0, "Count presented frames per half second");
+    check(SDL_RenderPresent(renderer), "Present FPS overlay");
+    int lit = 0;
+    for (int y = 0; y < output->h; ++y)
+        for (int x = 0; x < output->w; ++x)
+            if ((pixel(output, x, y) & 0xffffff) != 0)
+            {
+                check(x < 70 && y < 24, "FPS stays in the top left");
+                if ((pixel(output, x, y) & 0xff0000) > 0x800000) ++lit;
+            }
+    check(lit > 0, "FPS text is visible on a dark frame");
+    fps.frames = 15;
+    fps.draw(renderer, 1250);
+    check(fps.label == "20 FPS", "Use actual elapsed time for late frames");
+}
+
 void titleDragonTests()
 {
     auto screen=surface(800,450), output=surface(800,450);
@@ -1442,6 +1473,7 @@ int main()
         accentTests();
         fadeTests();
         transitionTests();
+        fpsCounterTests();
         titleDragonTests();
         worldViewportTests();
         worldUploadTests();

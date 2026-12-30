@@ -37,6 +37,19 @@ python -B -m tools.hd numbered build/original-ids output/numbered --zip
 
 墙体取色来自 Reimagined v5 的 `mountain-sect` 406、`palace-estate` 240、`mountain-cave` 48、49，环境包另用 50。轮廓和锚点沿用苍龙原图。`bake --dragon` 加入村庄细节。
 
+### 子场景人物补图
+
+`bake` 会在原稿目录中查找以下可选的透明 PNG。缺少某张补图时，对应图号仍用原图集。按从左到右、从上到下的顺序切格，镜像在按各自的 SMP 锚点和尺寸对齐前完成。
+
+| 本地原稿 | 列 × 行 | 图格与用途 |
+| --- | --- | --- |
+| `set-scene-abbess.png` | 2 × 2 | 灭绝师太 2679、2681，峨眉弟子 2698（镜像 2699），程英 3622（镜像 3060） |
+| `set-scene-swordswomen.png` | 2 × 2 | 岳灵珊 3509（镜像 3571）、3583，定闲和座椅茶几整图（拆为 2857、2858），末格不用 |
+| `set-scene-emei-mei.png` | 2 × 1 | 峨眉弟子背面 2701，梅超风 3553 |
+| `scene-jinhua-2614.png` | 1 × 1 | 金花婆婆战斗站姿 WMP 2614 的本地副本，适配 SMP 2644 并加接地阴影 |
+
+同一 SMP 图号的所有场景共用补图。2644 还用于何红药、谭婆等持杖老妇，2699 还用于蒙古包的韩小莹。补图不改变头像或战斗角色包。
+
 ## 校验
 
 ```powershell

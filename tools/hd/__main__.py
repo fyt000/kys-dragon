@@ -134,7 +134,7 @@ def bake(data, opts):
     from .bamboo import bamboo
     from .biome import Kits, structures
     from .collections import bake_collections, bake_entrances, reuse
-    from .characters import bake_cast
+    from .characters import bake_cast, scene_redraws
     from .inventory import bake_inventory
     from .overworld import bake_overworld, register_shared_frames
     from .standards import bake_standards
@@ -152,7 +152,8 @@ def bake(data, opts):
         bake_terrain(data,out,opts.masters,kits)
         structures(data,out,kits)
         bake_ground(data,out,opts.masters)
-        bake_collections(data,out,opts.masters)
+        redraws = scene_redraws(opts.masters)
+        bake_collections(data,out,opts.masters,redraws=redraws)
         bake_entrances(out,opts.masters)
         bamboo(data,out,opts.masters)
         village(data,out,opts.masters,kits)
@@ -161,7 +162,7 @@ def bake(data, opts):
         bake_travelers(data,out,opts.masters)
         bake_walls(data,out,opts.masters,kits)
         bake_inventory(data,out,opts.masters,opts.font)
-        bake_cast(data,out,opts.masters)
+        bake_cast(data,out,opts.masters,redraws=redraws)
         bake_standards(data,out,opts.masters,opts.font)
         bake_actions(data,out,opts.masters,opts.font)
         reuse(data,out,"scene","scene",range(len(data.bank["scene"])))

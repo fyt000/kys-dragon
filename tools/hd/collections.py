@@ -215,7 +215,8 @@ def bake_entrances(out,masters):
         add_scene(out,sid,sp,"building")
 
 
-def bake_collections(data,out,masters):
+def bake_collections(data,out,masters,*,redraws=None):
+    redraws = redraws or {}
     marker = data.sprite("scene",3529)
     if marker.image.getcolors() != [(1600,(0,0,0,255))]:
         raise ValueError("Expected the original solid black picture 3529")
@@ -236,9 +237,9 @@ def bake_collections(data,out,masters):
             elif sid==2180:
                 # The second bench faces the other way and spans two cells.
                 picture = bench.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-            for i,sp in scene_cutout(data,sid,picture).items():
+            for i,sp in scene_cutout(data,sid,redraws.get(sid, picture)).items():
                 folder = "people" if i in ACTORS else "grove" if i in TREES else "props"
-                add_scene(out,i,sp,folder,lossless=folder=="props")
+                add_scene(out,i,sp,folder,lossless=sid in redraws or folder=="props")
 
 
 def reuse(data,out,source,bank,ids):

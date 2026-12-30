@@ -17,6 +17,7 @@ except ImportError as exc:
 
 from tools.hd.architecture import Elevations
 from tools.hd.assemble import Part, split_assembly
+from tools.hd.characters import paint_group, scene_redraws
 from tools.hd.collections import bake_collections, gate_image, gate_pieces, scene_cutout
 from tools.hd.biome import HALL, structures, thin_walls
 from tools.hd.legacy import HEADER, Sprite, decode, drawable, header
@@ -101,6 +102,50 @@ class ArtTests(unittest.TestCase):
         gate = gate_image(source,(32,40))
         self.assertEqual(gate.getpixel((16,4)),(80,70,60,255))
         self.assertEqual(gate.getpixel((16,20))[3],0)
+
+    def test_optional_scene_redraws_and_opposite_facings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            masters = Path(tmp)
+            self.assertEqual(scene_redraws(masters), {})
+            sheets = [
+                ("set-scene-abbess", 2, [2679, 2681, 2698, 3622]),
+                ("set-scene-swordswomen", 2, [3509, 3583, 2857, None]),
+                ("set-scene-emei-mei", 2, [2701, 3553]),
+                ("scene-jinhua-2614", 1, [2644]),
+            ]
+            expected = {}
+            for name, cols, ids in sheets:
+                sheet = Image.new("RGBA", (cols * 12, len(ids) // cols * 12))
+                for i, sid in enumerate(ids):
+                    x, y = i % cols * 12, i // cols * 12
+                    color = (i + 1, len(expected), 90, 255)
+                    sheet.paste(color, (x+2, y+2, x+7, y+10))
+                    sheet.putpixel((x+7, y+3), (255, 0, 0, 255))
+                    if sid is not None:
+                        expected[sid] = color
+                sheet.save(masters / (name + ".png"))
+            art = scene_redraws(masters)
+            self.assertEqual(set(art), set(expected) | {2699, 3060, 3571})
+            for sid, color in expected.items():
+                self.assertEqual(art[sid].getpixel((1, 1)), color)
+            for sid, opposite in [(2698, 2699), (3622, 3060), (3509, 3571)]:
+                np.testing.assert_array_equal(np.asarray(art[sid])[:, ::-1], np.asarray(art[opposite]))
+
+    def test_dingxian_seat_is_split_after_fitting(self):
+        class Seat(Source):
+            def sprite(self, bank, sid):
+                return Sprite(Image.new("RGBA", (18, 21), "black"), 9, 18)
+
+        art = Image.new("RGBA", (36, 30), "brown")
+        art.paste("gold", (15, 10, 23, 18))
+        parts = paint_group(Seat(), 2857, art)
+        self.assertEqual(set(parts), {2857, 2858})
+        assembled = Image.new("RGBA", (144, 120))
+        for sid, dx, dy in [(2857, 0, 0), (2858, 18, 9)]:
+            part = parts[sid]
+            assembled.alpha_composite(part.image, (4*(dx+9-part.x), 4*(dy+18-part.y)))
+        expected = art.resize(assembled.size, Image.Resampling.LANCZOS)
+        np.testing.assert_array_equal(np.asarray(assembled), np.asarray(expected))
 
     def test_blocking_grass_keeps_its_silhouette_and_footing(self):
         # The two sides of the 金龙帮 entrance and the line on 钓鱼岛

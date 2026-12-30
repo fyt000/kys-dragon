@@ -79,6 +79,31 @@ CAST = {
 }
 
 
+def scene_redraws(masters):
+    """Optional Dragon scene sheets. Mirror the painting before fitting each SMP pivot."""
+    art = {}
+    abbess = masters / "set-scene-abbess.png"
+    if abbess.is_file():
+        # Miejue, her rear view, Emei disciple and Cheng Ying with the jade flute.
+        art[2679], art[2681], art[2698], art[3622] = split_grid(abbess, 2, 2)
+        art[2699] = art[2698].transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        art[3060] = art[3622].transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    swordswomen = masters / "set-scene-swordswomen.png"
+    if swordswomen.is_file():
+        # Yue Lingshan, her rear view and Dingxian's whole seat (2857+2858).
+        art[3509], art[3583], art[2857], _ = split_grid(swordswomen, 2, 2)
+        art[3571] = art[3509].transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    emei_mei = masters / "set-scene-emei-mei.png"
+    if emei_mei.is_file():
+        # Emei disciple from behind and Mei Chaofeng in her claw stance.
+        art[2701], art[3553] = split_grid(emei_mei, 2, 1)
+    jinhua = masters / "scene-jinhua-2614.png"
+    if jinhua.is_file():
+        # A local copy of H15's staff stance. Use SMP's dimensions and ground shadow.
+        art[2644], = split_grid(jinhua, 1, 1)
+    return art
+
+
 def actor_sprite(source,painting,k=4,*,shadow=True):
     """Ignore transparent animation gutters when sizing. Preserve the global pivot."""
     bounds=source.image.getchannel("A").getbbox()
@@ -106,7 +131,8 @@ def paint_group(data,sid,image):
     return {sid:actor_sprite(data.sprite("scene",sid),image,shadow=sid not in (2861,3081))}
 
 
-def bake_cast(data,out,masters,*,groups=None):
+def bake_cast(data,out,masters,*,groups=None,redraws=None):
+    redraws = redraws or {}
     for name in CAST if groups is None else groups:
         crops=split_grid(masters / f"set-{name}.png",4,4)
         if name == "guards":
@@ -121,5 +147,6 @@ def bake_cast(data,out,masters,*,groups=None):
                 continue
             if sid in (4568,4570):
                 continue  # identical to 4560 and 4562, handled by exact-byte reuse
-            for i,sprite in paint_group(data,sid,image).items():
-                out.add("scene",i,sprite,folder="people",lossless=sid in EVENT_PARTS or 3575 <= sid <= 3578)
+            for i,sprite in paint_group(data,sid,redraws.get(sid, image)).items():
+                out.add("scene",i,sprite,folder="people",
+                        lossless=sid in redraws or sid in EVENT_PARTS or 3575 <= sid <= 3578)

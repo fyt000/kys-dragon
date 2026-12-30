@@ -417,7 +417,7 @@ int shadowBearing(const EnvironmentOptions& options, bool world)
 struct Receiver
 {
     uint32_t mirror{}, detail{};
-    uint8_t kind{}, shadow{}, distance{}, substrate{};
+    uint8_t kind{}, shadow{}, distance{}, substrate{}; // Water distance or packed turf joint.
     uint8_t lamp{}, beam{}, stone{}, lit{}, glimmer{}, glow{}, backlight{}, mirrorLight{}, pool{};
     bool shelter:1{}, pond:1{}, fixture:1{}, mirrorActor:1{}, mirrorWall:1{}, dune:1{}, iceBank:1{}, surfBelow:1{};
     uint8_t rimLight{}, apron{}, lake{}, sconce{}, deckShade{};
@@ -1212,6 +1212,19 @@ struct Region : Grid
     Interiors interiors;
     std::vector<Receiver> material;
     std::vector<uint8_t> blur, clearance;
+    // Distance in the high nibble, nearest material in the low nibble.
+    // Keep both sides until the vertical sweep resolves the nearest joint.
+    struct Turf
+    {
+        uint8_t grass, other, bank;
+        void extend(Turf from)
+        {
+            grass=uint8_t(std::min(int(grass),from.grass+16));
+            other=uint8_t(std::min(int(other),from.other+16));
+            bank=uint8_t(std::min(int(bank),from.bank+1));
+        }
+    };
+    std::vector<Turf> turf;
     std::shared_ptr<WorldCoast> coast;
     std::vector<uint32_t> soil;
     std::vector<Imprint> items, previous;
@@ -1665,6 +1678,7 @@ struct Region : Grid
             coast->distances.resize(water ? pixels.size() : 0);
         }
         if (rooms) clearance.resize(pixels.size());
+        if (!world) turf.resize(pixels.size());
         // On both kinds of scrolling map, keep the stamped pixels intact
         // for the next slide. Only the small foreground copy needs the
         // filtered values in place when projecting the actor's shadow.
@@ -1727,6 +1741,19 @@ struct Region : Grid
                 if (edge)
                     for (int x=width-2; x>=0; --x)
                         edge[x]=uint8_t(std::min(int(edge[x]),edge[x+1]+1));
+                if (!world)
+                {
+                    auto* row=turf.data()+y*width;
+                    Turf nearest{255,255,255};
+                    for (int x=0;x<width;++x)
+                    {
+                        const auto k=src[x].kind;
+                        Turf seed=k==Grass ? Turf{Grass,255,255} : Turf{255,k,uint8_t(k==Water || src[x].stone ? 0 : 255)};
+                        seed.extend(nearest);
+                        row[x]=nearest=seed;
+                    }
+                    for (int x=width-2;x>=0;--x) row[x].extend(row[x+1]);
+                }
             }
         })) return false;
         if (!sweep(height,width,96,[&](int first,int last) {
@@ -1746,6 +1773,15 @@ struct Region : Grid
             };
             if (water) vertical(coast->distances.data());
             if (rooms) vertical(clearance.data());
+            if (!world)
+            {
+                for (int y=1;y<height;++y)
+                    for (int x=first;x<last;++x)
+                        turf[y*width+x].extend(turf[(y-1)*width+x]);
+                for (int y=height-2;y>=0;--y)
+                    for (int x=first;x<last;++x)
+                        turf[y*width+x].extend(turf[(y+1)*width+x]);
+            }
         })) return false;
         return sweep(height+width,height,16,[&](int first,int last) {
             for (int y=first; y<last; ++y)
@@ -1768,9 +1804,8 @@ struct Region : Grid
                             if (rooms) dst[x].clearance=clearance[y*width+x];
                         }
                     }
-                    continue;
                 }
-                for (int x=0; x<width; ++x)
+                else for (int x=0; x<width; ++x)
                 {
                     int sum=0;
                     for (int r=std::max(0,y-2); r<std::min(height,y+3); ++r) sum+=blur[r*width+x];
@@ -1783,6 +1818,21 @@ struct Region : Grid
                     if (distance) dst[x].distance=distance[x];
                     if (rooms) dst[x].clearance=clearance[y*width+x];
                 }
+                // Rebuild across the entire stamped overlap too. A new strip
+                // can introduce a closer neighbor on either side of the join.
+                if (!world)
+                    for (int x=0;x<width;++x)
+                    {
+                        const int i=y*width+x, k=dst[x].kind;
+                        if (k==Water) continue;
+                        const auto joint=k==Grass ? turf[i].other : turf[i].grass;
+                        auto& code=filtered.empty() ? dst[x].distance : filtered[i].distance;
+                        // Mixed water masks include a narrow painted earth lip.
+                        const int near=joint&15;
+                        const bool lawn=k==Grass && (near==Sand || near==Soil || near==Wall || near==Floor);
+                        code=(lawn || k==Sand || k==Soil || k==Paving) &&
+                             turf[i].bank>3*K && joint<7*16 ? joint : 0;
+                    }
             }
         });
     }
@@ -3318,6 +3368,38 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Weather wea
                         r=lerp8(r,red(p.detail),alpha);
                         g=lerp8(g,green(p.detail),alpha);
                         b=lerp8(b,blue(p.detail),alpha);
+                    }
+                }
+                // Static map-space noise keeps the joint fixed as light moves.
+                // Work on each art texel before lighting, including grouped 4x.
+                const int joint=filter ? filter[ix].distance : p.distance;
+                if (!map.world && joint && !p.stone && (meadow || k==Paving || k==Sand || k==Soil))
+                {
+                    const int neighbor=joint&15, d=joint>>4;
+                    const int noise=f.canopy[Fields::at(u,v)]+f.cloud[Fields::at(u>>1,v)]-256;
+                    int contact=0, amount=0;
+                    uint32_t tint=0;
+                    if (k==Paving)
+                    {
+                        tint=f.meadow[Fields::at(u,v)];
+                        amount=std::clamp(157-31*d+noise/3,0,168);
+                        contact=std::max(0,40-13*d);
+                    }
+                    else if (neighbor==Floor || neighbor==Wall)
+                        contact=std::max(0,46-11*d+noise/24);
+                    else if (neighbor==Sand || neighbor==Soil || k==Sand || k==Soil)
+                    {
+                        const auto sand=f.dunes[Fields::at(u,v*2)];
+                        tint=!meadow ? f.meadow[Fields::at(u,v)] :
+                             blend(sand,0xff805639,neighbor==Sand ? 88 : 175);
+                        amount=std::clamp(114-22*d+(meadow ? noise : -noise)/6,0,117);
+                    }
+                    const int lightness=256-(contact*(256-shadeLevel)>>8);
+                    for (auto& [r,g,b,base] : samples)
+                    {
+                        r=lerp8(r,red(tint),amount)*lightness>>8;
+                        g=lerp8(g,green(tint),amount)*lightness>>8;
+                        b=lerp8(b,blue(tint),amount)*lightness>>8;
                     }
                 }
                 int ambient = 205, highlight = 0;

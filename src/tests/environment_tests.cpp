@@ -107,6 +107,7 @@ struct Kit
             {"id":17,"kind":8,"source":17},{"id":18,"kind":7,"source":18},
             {"id":19,"kind":8,"source":19},
             {"id":25,"kind":10,"source":25},
+            {"id":26,"kind":6,"source":26},{"id":27,"kind":5,"source":27},
             {"id":20,"kind":9,"source":20,"window":true},
             {"id":21,"kind":9,"source":21,"window":true}])";
         manifest=R"({"version":1,"tile":[36,18],"lotusPivot":[19,25],"materials":["none","grass","sand",
@@ -1682,6 +1683,86 @@ void wallLighting(Kit& kit)
     compare(rack,0);
 }
 
+void turfJoints(Kit& kit)
+{
+    auto options=kit.options;
+    options.weather=Weather::Clear;
+    options.light=Sunlight::Day;
+    options.reflections=false;
+    Environment fresh, rolling;
+    fresh.open(options);
+    rolling.shareKit(fresh,MapKind::Scene);
+    Picture lawn(4,-30,-30,150,110);
+    auto input=image(320,180,0xff988878);
+    for (int y=0;y<180;++y)
+        for (int x=0;x<320;++x)
+            pixel(input.get(),x,y)+=(x%2)*3+(y%2)*0x700;
+    auto page=[&](Environment& env,Picture& tile,int x,int y,bool reuse,bool grass) {
+        const SDL_Rect area{x,y,80,45};
+        env.beginMapArea(area,options,MapKind::Scene,reuse);
+        if (grass)
+        {
+            auto d=lawn.draw;
+            d.x-=x;
+            d.y-=y;
+            env.place(d,-1,-1,-1,0);
+        }
+        auto d=tile.draw;
+        d.x-=x;
+        d.y-=y;
+        env.place(d,-1,-1,-1,1);
+        while (!env.rasterMapRows(7)) {}
+        while (!env.finishMap(nullptr,11)) {}
+        auto out=image(320,180,0);
+        if (reuse)
+        {
+            for (SDL_Rect strip : {SDL_Rect{0,0,161,180},{161,0,159,180}})
+            {
+                SDL_SetSurfaceClipRect(out.get(),&strip);
+                for (int top=0;top<180;top+=32)
+                {
+                    const SDL_Rect band{0,top,320,std::min(32,180-top)};
+                    env.shadeMap(out.get(),4,area,area,options,input.get(),&band);
+                }
+            }
+        }
+        else env.shadeMap(out.get(),4,area,area,options,input.get());
+        return pixels(out.get());
+    };
+    const auto grass=page(fresh,lawn,0,0,false,false);
+    for (int id : {26,22,27,3,6})
+    {
+        Picture tile(id,40,10,65,60);
+        const auto mixed=page(fresh,tile,0,0,false,true);
+        Picture solid(id,-30,-30,150,110);
+        const auto plain=page(fresh,solid,0,0,false,false);
+        const int i=90*320+160;
+        if (id==3 || id==6)
+        {
+            require(mixed[i]==plain[i],"Raised surfaces must stay free of turf");
+            require((mixed[i-1]&255)<(grass[i-1]&255),"Missing grass-side footing shadow");
+        }
+        else
+        {
+            require(mixed[i]!=plain[i] && mixed[i+6]!=plain[i+6] && mixed[i+14]==plain[i+14],
+                    "Ground transition must taper into the original surface");
+            if (id==26)
+                require(mixed[i-1]==grass[i-1] && (mixed[i]>>16&255)<(plain[i]>>16&255),
+                        "Paving must recess on the curb side only");
+            else require(mixed[i-1]!=grass[i-1] && mixed[i-14]==grass[i-14],
+                         "Clearing must blend on both sides");
+        }
+        // Move both joins through the retained rectangle, including a
+        // newly exposed tile just beyond the old right edge.
+        for (SDL_Point pos : {SDL_Point{-41,0},{-36,3},{0,0},{3,-34},{-2,-30},{0,0}})
+        {
+            const auto expected=page(fresh,tile,pos.x,pos.y,false,true);
+            require(expected==page(rolling,tile,pos.x,pos.y,true,true),
+                    "Sliding or splitting a 4x terrain page changed a turf joint");
+        }
+    }
+}
+
 void courtyardMaterials()
 {
     Kit kit;
@@ -1769,6 +1850,11 @@ void courtyardMaterials()
     env.beginView(0,0);
     const auto garden=paint(env), calm=render(pool);
     require(garden[center]==calm[center] && garden!=calm,"Garden pond lost calm water or its stone rim");
+    env.beginScene(80,45,0,0);
+    env.place(pool.draw,4,5,0);
+    env.beginView(0,0);
+    const auto bare=paint(env);
+    require(garden[6]==bare[6] && garden[6]!=calm[6],"Grass must not tint the exposed stone rim");
 }
 
 void groundExpansion()
@@ -2046,6 +2132,7 @@ int main()
         stanceContacts(kit);
         wallProjection(kit);
         wallLighting(kit);
+        turfJoints(kit);
         courtyardMaterials();
         interiors(kit);
         return 0;

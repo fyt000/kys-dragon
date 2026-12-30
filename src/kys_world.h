@@ -11,6 +11,7 @@ struct GameContent;
 class HdPack;
 class HdMapCache;
 class Presenter;
+struct FloorCursor;
 
 // World ground is painted in traversal order, then buildings and traveller
 // use the original depth partition. Optional padding is measured in cells.
@@ -52,6 +53,7 @@ public:
                     Presenter& presenter, TPosition origin, const uint8_t* palette,
                     int cx, int cy, int width, int height, int scale);
     BattleDepth battleDepth() const;
+    void coverCursor(FloorCursor& cursor, int depth, bool raised) const;
     void addBattleFighter(SpriteDraw& draw, std::span<const std::array<float,2>> feet);
     void addBattleEffect(const HdDraw& draw);
     Weather weather() const;

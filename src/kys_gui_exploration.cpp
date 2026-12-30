@@ -150,7 +150,7 @@ UiTask<void> GuiExplorationInput::walk()
     render.requestFrame();
     animation.mainMapStill = 0;
     animation.mainMapStillCount = 0;
-    auto cursorLayer = render.layer([&] {
+    auto cursorLayer = render.floorLayer([&] {
         if (view.state.control.location == 0 && walking == Walking::Idle && preferences.worldAnimationEnabled > 0)
             drawCursor();
     });
@@ -390,7 +390,7 @@ UiTask<int> GuiExplorationInput::walkInScene()
     int amiCount = 0;
     int speed = 0;
     int localStillcount = 0;
-    auto cursorLayer = render.layer([&] {
+    auto cursorLayer = render.floorLayer([&] {
         if (view.state.control.location == 1 && walking == Walking::Idle && preferences.sceneAnimationMode > 0)
             drawCursor();
     });

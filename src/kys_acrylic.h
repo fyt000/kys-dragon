@@ -25,7 +25,7 @@ private:
     std::array<Layer, static_cast<size_t>(ui::Panel::Count)> skins;
     // Four exposed edges give at most 16 variants of each field tile.
     std::array<Layer, 16> reach, effect, trace;
-    Layer& skin(ui::PanelDraw draw, SDL_Rect dst);
+    Layer& skin(ui::PanelDraw draw);
     bool sample(SDL_Renderer* renderer, SDL_Rect frame);
     void sample(SDL_Surface* target, SDL_Rect frame);
 };

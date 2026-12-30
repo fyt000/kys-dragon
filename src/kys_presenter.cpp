@@ -60,10 +60,11 @@ struct Presenter::Impl
     struct Command
     {
         SDL_Rect destination, clip;
-        std::variant<Blit, Glyph, Rectangle, ui::PanelDraw, Uint32, SpriteDraw, Environment*, MapPage> operation;
+        std::variant<Blit, Glyph, Rectangle, ui::PanelDraw, FloorCursor, Uint32, SpriteDraw, Environment*, MapPage> operation;
         SDL_Point viewport{}; // Zoomed map extent. Empty uses the UI dimensions.
     };
     std::vector<Command> commands;
+    TextureHandle cursorMask;
     TileBatch tiles;
     std::unique_ptr<TitleDragon> dragon;
     struct SizedFont { FontHandle font; uint64_t used{}; };
@@ -1140,6 +1141,11 @@ struct Presenter::Impl
                 if (!SDL_RenderTexture(renderer,glyph.texture,nullptr,&rect))
                 { if (clipped) SDL_SetRenderClipRect(renderer,nullptr); return false; }
             }
+            else if (const auto* cursor=std::get_if<FloorCursor>(&command.operation))
+            {
+                if (!cursor->draw(renderer,cursorMask,dst))
+                { if (clipped) SDL_SetRenderClipRect(renderer,nullptr); return false; }
+            }
             else if (const auto* style=std::get_if<ui::PanelDraw>(&command.operation))
             {
                 if (!acrylic.draw(renderer,frame,dst,scaled(command.clip,uiX,uiY),*style))
@@ -1293,7 +1299,7 @@ struct Presenter::Impl
         if (!full(commands.front().clip)) return false;
         int light=255;
         auto end=commands.size();
-        const ui::PanelDraw* cursor=nullptr;
+        const FloorCursor* cursor=nullptr;
         const bool hasContacts=battleContacts.light && battleContacts.light->hasFighters();
         if (end>1 && !hasContacts)
         {
@@ -1304,10 +1310,10 @@ struct Presenter::Impl
                 light=255-fade->alpha*255/100;
                 --end;
             }
-            else if (const auto* panel=std::get_if<ui::PanelDraw>(&overlay.operation);
-                     full(overlay.clip) && panel && panel->style==ui::Panel::MapCursor)
+            else if (const auto* floor=std::get_if<FloorCursor>(&overlay.operation);
+                     full(overlay.clip) && floor)
             {
-                cursor=panel;
+                cursor=floor;
                 --end;
             }
         }
@@ -1358,7 +1364,7 @@ struct Presenter::Impl
         const auto extent=commands.back().viewport;
         const float sx=float(width)/(extent.x ? extent.x : frame.w);
         const float sy=float(height)/(extent.y ? extent.y : frame.h);
-        return acrylic.draw(renderer,frame,scaled(commands.back().destination,sx,sy),{0,0,width,height},*cursor);
+        return cursor->draw(renderer,cursorMask,scaled(cursor->bounds,sx,sy));
     }
 
     // GPU-accelerated path for cached terrain blits (battle targeting cursor
@@ -1500,6 +1506,10 @@ struct Presenter::Impl
             {
                 SDL_FillSurfaceRect(target, &dst, *color);
             }
+            else if (const auto* cursor = std::get_if<FloorCursor>(&command.operation))
+            {
+                cursor->draw(target,dst,clip);
+            }
             else if (const auto* style = std::get_if<ui::PanelDraw>(&command.operation))
             {
                 acrylic.draw(target,{0,0,screen->get()->w,screen->get()->h},dst,clip,*style);
@@ -1608,11 +1618,11 @@ void Presenter::rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha,
 { impl_->commands.push_back({ rect, impl_->bounds(), Impl::Rectangle{ inside, frame, alpha, framed } }); }
 void Presenter::panel(SDL_Rect rect, ui::Panel style, Uint8 edges)
 { impl_->commands.push_back({rect,impl_->bounds(),ui::PanelDraw{style,edges}}); }
-void Presenter::mapCursor(SDL_Point center, SDL_Point viewport)
+FloorCursor& Presenter::mapCursor(SDL_Point center, SDL_Point viewport)
 {
-    constexpr int w = ui::mapCursorWidth;
-    const SDL_Rect rect{center.x-w/2,center.y-w/4,w,w/2};
-    impl_->commands.push_back({rect,impl_->bounds(),ui::PanelDraw{ui::Panel::MapCursor},viewport});
+    FloorCursor cursor(center);
+    impl_->commands.push_back({cursor.bounds,impl_->bounds(),std::move(cursor),viewport});
+    return std::get<FloorCursor>(impl_->commands.back().operation);
 }
 void Presenter::picture(const HdSample& art, SDL_Rect rect, Uint32 color)
 {
@@ -1673,6 +1683,7 @@ void Presenter::clear(SDL_Surface* target)
 }
 void Presenter::shutdown()
 {
+    impl_->cursorMask.reset();
     impl_->last=nullptr;
     impl_->heldSlot=nullptr;
     impl_->held.reset();

@@ -128,7 +128,7 @@ if(KYS_BUILD_GUI)
     add_library(kys_gui STATIC
         kys_frontend.cpp kys_gui_context.cpp kys_gui_resources.cpp kys_gui_renderer.cpp
         kys_gui_input.cpp kys_gui_menus.cpp kys_gui_exploration.cpp kys_gui_travel.cpp
-        kys_draw.cpp kys_main.cpp kys_presenter.cpp kys_title_dragon.cpp kys_acrylic.cpp kys_sprite.cpp kys_hd_pack.cpp kys_environment.cpp kys_world.cpp
+        kys_draw.cpp kys_main.cpp kys_presenter.cpp kys_floor_cursor.cpp kys_title_dragon.cpp kys_acrylic.cpp kys_sprite.cpp kys_hd_pack.cpp kys_environment.cpp kys_world.cpp
         kys_audio.cpp kys_assets.cpp kys_gui_utils.cpp mods/dragon_fighters.cpp mods/dragon_portraits.cpp
         mods/dragon_guide.cpp kys_gui_guide.cpp)
     # The offline combat atlas reads the same zero-based points as the renderer.

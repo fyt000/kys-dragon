@@ -15,6 +15,7 @@ struct GuiDisplayState
     {
         size_t id;
         std::function<void()> paint;
+        bool floor = false;
     };
     std::vector<Layer> layers;
     std::function<void()> background;
@@ -30,10 +31,12 @@ class GuiLayer
 {
     GuiDisplayState& state;
     size_t id;
+    bool floor;
 
 public:
-    GuiLayer(GuiDisplayState& state, std::function<void()> paint) : state(state), id(++state.nextId)
-    { state.layers.push_back({ id, std::move(paint) }); state.frameRequested = true; }
+    GuiLayer(GuiDisplayState& state, std::function<void()> paint, bool floor = false)
+        : state(state), id(++state.nextId), floor(floor)
+    { state.layers.push_back({ id, std::move(paint), floor }); state.frameRequested = true; }
     void hide()
     {
         state.frameRequested = true;
@@ -45,7 +48,7 @@ public:
     void show(std::function<void()> paint)
     {
         hide();
-        state.layers.push_back({ id, std::move(paint) });
+        state.layers.push_back({ id, std::move(paint), floor });
     }
     ~GuiLayer() { hide(); }
     GuiLayer(const GuiLayer&) = delete;

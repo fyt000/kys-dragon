@@ -317,7 +317,11 @@ void worldViewportTests()
     sprite.hd.scale=2;
     sprite.hd.source={0,0,8,8};
     sprite.x=8; sprite.y=4; sprite.alpha=50;
-    const auto gold = [&](int x, int y) { return ((pixel(output,x,y)>>8)&255)>150; };
+    const auto coral = [&](int x, int y) {
+        const auto c=pixel(output,x,y);
+        return std::abs(int(c>>16&255)-169)<=3 && std::abs(int(c>>8&255)-103)<=3 &&
+               std::abs(int(c&255)-73)<=3;
+    };
     for (int pass=0; pass<3; ++pass)
     {
         if (pass==0) presenter.fill(screen,nullptr,0xff000000);
@@ -327,8 +331,10 @@ void worldViewportTests()
         const SDL_Rect hud{68,40,2,2};
         if (pass!=2) presenter.fill(screen,&hud,0xff00ffff);
         check(presenter.present(renderer) && SDL_RenderPresent(renderer),"Show world cursor");
-        check(gold(45,50) && gold(134,50) && gold(90,28) && gold(90,72),
-              "Map cursor tips should follow the projected cell at fractional zoom");
+        check(coral(48,50) && coral(131,50) && coral(90,29) && coral(90,71),
+              "Coral cursor tips should follow the projected cell at fractional zoom");
+        check(pixel(output,44,50)==0xff000000 && pixel(output,52,50)==0xff000000,
+              "The narrow ring stays inside the tile without a dark outer stroke");
         check(pixel(output,90,50)==0xff000000 && pixel(output,50,30)==0xff000000,
               "The cursor leaves the tile center and surrounding terrain visible");
         if (pass!=2)
@@ -340,12 +346,26 @@ void worldViewportTests()
                   "A zoomed world must leave the UI at native scale");
         }
     }
-    check(presenter.repeatFrame(renderer) && SDL_RenderPresent(renderer) && pixel(output,90,28)==0xff000000,
+    check(presenter.repeatFrame(renderer) && SDL_RenderPresent(renderer) && pixel(output,90,29)==0xff000000,
           "The cursor stays out of the cached map during transitions");
     presenter.fill(screen,nullptr,0xff000000);
     presenter.mapCursor({0,22});
-    check(presenter.present(renderer) && SDL_RenderPresent(renderer) && gold(35,44) && !gold(41,44),
+    check(presenter.present(renderer) && SDL_RenderPresent(renderer) && coral(34,44) && !coral(41,44),
           "A clipped scene cursor returns to native tile scale after world zoom");
+    for (bool cached : {false,true})
+    {
+        if (cached) presenter.mapPage(page,{0,0,128,72},nullptr,{},{});
+        else presenter.fill(screen,nullptr,0xff000000);
+        auto& cursor=presenter.mapCursor({40,22});
+        cursor.cover(nullptr,sprite.hd,38,12);
+        std::array<int16_t,80*45> depth{};
+        for (int y=18;y<26;++y) std::fill_n(depth.begin()+80*y+20,6,101);
+        cursor.coverDepth(depth.data(),80,45,1,0,0,100);
+        check(presenter.present(renderer) && SDL_RenderPresent(renderer) &&
+              pixel(output,80,27)==0xff000000 && pixel(output,46,44)==0xff000000 &&
+              coral(113,44) && coral(80,60),
+              "Sprites and foreground depth hide only the covered parts of the floor cursor");
+    }
     presenter.shutdown();
 }
 

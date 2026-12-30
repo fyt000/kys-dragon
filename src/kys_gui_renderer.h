@@ -52,6 +52,7 @@ public:
     void drawCPic(int num, int px, int py, int shadow, int alpha, uint32_t mixColor, int mixAlpha);
     void redraw();
     GuiLayer layer(std::function<void()> paint) { return GuiLayer(display, std::move(paint)); }
+    GuiLayer floorLayer(std::function<void()> paint) { return GuiLayer(display, std::move(paint), true); }
     GuiBackground background(std::function<void()> paint) { return GuiBackground(display, std::move(paint)); }
     void repaint();
     void paintScriptOverlays();
@@ -184,7 +185,7 @@ private:
     ArtworkStatus preparePortraits(int head);
     void artworkIndicator(SDL_Rect box, ArtworkStatus status);
     void drawWorldTiles();
-    void drawWorldSprite(int num, TPosition position);
+    void paintFloor();
     void drawWorldLabels();
     TPosition battleCamera{};
     void blitTerrain(int x, int y, bool battle, bool buildings = false);

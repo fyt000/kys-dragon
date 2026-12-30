@@ -84,6 +84,8 @@ public:
     SpriteGroup fSprites[1000];
     // Release pending terrain work before its bound sprite groups.
     MapScroll map;
+    // Foreground already flattened into the direct renderer's lit backdrop.
+    std::vector<HdDraw> directForeground;
     bool scrolling = false;
     size_t travelLayer{};
     bool waitingForWorld{};

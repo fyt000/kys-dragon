@@ -16,27 +16,6 @@ bool glass(Panel style) { return style == Panel::Window || style == Panel::Capti
 
 Uint32 rgba(Uint32 rgb, int a) { return rgb | (Uint32(std::clamp(a, 0, 255)) << 24); }
 
-// Rasterize at the displayed tile size. The edge of a 36 x 18 cell is
-// |x| + 2|y| = 18. Centre the stroke on the actual picking boundary.
-Uint32 mapCursor(int x, int y, int w, int h)
-{
-    const float u = std::abs((x + .5f) / w - .5f) * ui::mapCursorWidth;
-    const float v = std::abs((y + .5f) / h - .5f) * ui::mapCursorWidth;
-    const float d = (u + v - 18) / std::sqrt(5.f);
-    const float tip = std::max(0.f, 1 - std::min(u, v) / 6);
-    // A one-pixel transition around each stroke keeps the fine diagonals
-    // smooth at fractional zoom. The dark outline separates gold from sand.
-    const float scale = float(w) / ui::mapCursorWidth;
-    const float edge = std::abs(d) * scale - std::max(.60f, .34f * scale) - .48f * scale * tip * tip;
-    const float gold = std::clamp(.5f - edge, 0.f, 1.f);
-    const float ink = std::clamp(.5f - edge + std::max(.75f, .48f * scale), 0.f, 1.f);
-    const float light = std::clamp(.5f + d + tip, 0.f, 1.f);
-    const int r = 53 + int(gold * 202);
-    const int g = 29 + int(gold * (142 + light * 70));
-    const int b = 20 + int(gold * (56 + light * 116));
-    return rgba((r << 16) | (g << 8) | b, int(ink * 210 + gold * 45));
-}
-
 // A narrow sword stroke down a line of affected tiles. At the end of
 // each arm the wash tapers into a small pointed nib on the last tile.
 Uint32 swordTrace(float along, float across, float coverage)
@@ -195,18 +174,16 @@ Slice layout(SDL_Rect dst, float scale, Panel style)
 SDL_FRect asFloat(SDL_Rect r) { return {float(r.x), float(r.y), float(r.w), float(r.h)}; }
 } // namespace
 
-Acrylic::Layer& Acrylic::skin(ui::PanelDraw draw, SDL_Rect dst)
+Acrylic::Layer& Acrylic::skin(ui::PanelDraw draw)
 {
     const auto style = draw.style;
     auto* variants = style == Panel::Reach ? &reach : style == Panel::Effect ? &effect :
                      style == Panel::Trace ? &trace : nullptr;
     auto& layer = variants ? (*variants)[draw.edges & ui::AllEdges] : skins[static_cast<size_t>(style)];
-    const bool cursor = style == Panel::MapCursor;
-    if (cursor && layer.pixels && (layer.pixels->w != dst.w || layer.pixels->h != dst.h)) layer = {};
     if (!layer.pixels)
     {
-        const int w = cursor ? dst.w : variants ? 36 * density : pixels;
-        const int h = cursor ? dst.h : variants ? 18 * density : pixels;
+        const int w = variants ? 36 * density : pixels;
+        const int h = variants ? 18 * density : pixels;
         layer.pixels = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
         if (!layer.pixels) return layer;
         for (int y = 0; y < h; ++y)
@@ -215,7 +192,7 @@ Acrylic::Layer& Acrylic::skin(ui::PanelDraw draw, SDL_Rect dst)
             for (int x = 0; x < w; ++x)
             {
                 const float px = (x + .5f) / density, py = (y + .5f) / density;
-                row[x] = cursor ? mapCursor(x, y, w, h) : variants ? fieldInk(draw, px, py) : ink(style, px, py);
+                row[x] = variants ? fieldInk(draw, px, py) : ink(style, px, py);
             }
         }
         SDL_SetSurfaceBlendMode(layer.pixels, SDL_BLENDMODE_BLEND);
@@ -261,7 +238,6 @@ bool Acrylic::draw(SDL_Renderer* renderer, SDL_Rect frame, SDL_Rect dst, SDL_Rec
     const auto style = draw.style;
     if (dst.w <= 0 || dst.h <= 0) return true;
     auto* target = SDL_GetRenderTarget(renderer);
-    // The map cursor can draw straight to the window without a UI target.
     const float scale = target ? float(target->h) / frame.h : 1.f;
     if (glass(style))
     {
@@ -276,7 +252,7 @@ bool Acrylic::draw(SDL_Renderer* renderer, SDL_Rect frame, SDL_Rect dst, SDL_Rec
             if (!SDL_SetRenderClipRect(renderer, clipped ? &clip : nullptr) || !drawn) return false;
         }
     }
-    auto& layer = skin(draw, dst);
+    auto& layer = skin(draw);
     if (!layer.texture && layer.pixels)
     {
         layer.texture = SDL_CreateTextureFromSurface(renderer, layer.pixels);
@@ -337,7 +313,7 @@ void Acrylic::draw(SDL_Surface* target, SDL_Rect frame, SDL_Rect dst, SDL_Rect c
             SDL_SetSurfaceClipRect(target, &clip);
         }
     }
-    if (auto* image = skin(draw, dst).pixels.get())
+    if (auto* image = skin(draw).pixels.get())
     {
         const auto slice = layout(dst, float(target->h) / frame.h, style);
         const int b = slice.border;

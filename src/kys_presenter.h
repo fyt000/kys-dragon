@@ -1,5 +1,6 @@
 #pragma once
 #include "kys_gui_style.h"
+#include "kys_floor_cursor.h"
 #include "kys_sprite.h"
 #include <memory>
 namespace kysppc
@@ -20,7 +21,7 @@ public:
     bool fill(SDL_Surface* target, const SDL_Rect* rect, Uint32 color);
     void rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed);
     void panel(SDL_Rect rect, ui::Panel style, Uint8 edges = ui::AllEdges);
-    void mapCursor(SDL_Point center, SDL_Point viewport = {});
+    FloorCursor& mapCursor(SDL_Point center, SDL_Point viewport = {});
     void picture(const HdSample& art, SDL_Rect rect, Uint32 color = 0xffffff);
     void titleCover(const std::shared_ptr<SDL_Surface>& image, SDL_Rect rect, uint64_t timeMs);
     void sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport = {});

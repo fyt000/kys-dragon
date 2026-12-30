@@ -93,16 +93,13 @@ std::optional<SDL_Keycode> GuiInput::releasedKey() const
     if (event_.type != SDL_EVENT_MOUSE_BUTTON_UP) return std::nullopt;
     if (event_.button.button == SDL_BUTTON_RIGHT) return SDLK_ESCAPE;
     if (event_.button.button != SDL_BUTTON_LEFT) return SDL_Keycode{0};
-    const auto point = action();
-    if (preferences.cellPhone == 1 && point.x > preferences.centerX * 2 - 100 && point.y < 100)
-        return SDLK_Y;
     return SDLK_SPACE;
 }
 
 bool GuiInput::confirmationHeld() const
 {
     const bool* keys = SDL_GetKeyboardState(nullptr);
-    return keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER] || keys[SDL_SCANCODE_SPACE] ||
+    return touch.confirming() || keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER] || keys[SDL_SCANCODE_SPACE] ||
         (!steering.captured() && (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK));
 }
 
@@ -183,7 +180,7 @@ TPosition GuiInput::mouseTile() const
 bool GuiInput::movementHeld() const
 {
     const bool* keys = SDL_GetKeyboardState(nullptr);
-    return keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_RIGHT] || keys[SDL_SCANCODE_UP] || keys[SDL_SCANCODE_DOWN];
+    return touch.moving() || keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_RIGHT] || keys[SDL_SCANCODE_UP] || keys[SDL_SCANCODE_DOWN];
 }
 
 bool GuiInput::mouseInRegion(int x, int y, int w, int h)
@@ -206,59 +203,6 @@ void GuiInput::cleanKeyValue()
 }
 
 // ---- 事件处理 ----
-
-bool GuiInput::inReturn(int x, int y)
-{
-    return inRegion(x, y, preferences.virtualAx, preferences.virtualAy, 100, 100);
-}
-
-bool GuiInput::inEscape(int x, int y)
-{
-    return inRegion(x, y, preferences.virtualBx, preferences.virtualBy, 100, 100);
-}
-
-uint32_t GuiInput::inVirtualKey(int x, int y, uint32_t& key)
-{
-    int crossX = preferences.virtualCrossX;
-    int crossY = preferences.virtualCrossY;
-    int keySize = preferences.virtualKeySize;
-
-    uint32_t result = 0;
-
-    // Tab区域1: 右下角 200x200（与Pascal版一致）
-    if (inRegion(x, y, preferences.centerX * 2 - 200, preferences.centerY * 2 - 200, 200, 200))
-    {
-        result = SDLK_TAB;
-    }
-    // Tab区域2: 十字键左侧+下方大区域
-    if (inRegion(x, y, 0, crossY, keySize * 2 + crossX, preferences.centerY * 2 - crossY))
-    {
-        result = SDLK_TAB;
-    }
-    // Up button
-    if (inRegion(x, y, crossX, crossY, keySize, keySize))
-    {
-        result = SDLK_UP;
-    }
-    // Left button
-    if (inRegion(x, y, crossX - keySize, crossY + keySize, keySize, keySize))
-    {
-        result = SDLK_LEFT;
-    }
-    // Down button
-    if (inRegion(x, y, crossX, crossY + keySize * 2, keySize, keySize))
-    {
-        result = SDLK_DOWN;
-    }
-    // Right button
-    if (inRegion(x, y, crossX + keySize, crossY + keySize, keySize, keySize))
-    {
-        result = SDLK_RIGHT;
-    }
-
-    key = result;
-    return result;
-}
 
 void GuiInput::enqueueEvent(const SDL_Event& event)
 {
@@ -328,25 +272,20 @@ uint32_t GuiInput::checkBasicEvent()
         return 0;
     }
 
-    // 刷掉无用事件
-    SDL_FlushEvent(SDL_EVENT_JOYSTICK_AXIS_MOTION);
-    SDL_FlushEvent(SDL_EVENT_FINGER_MOTION);
-    if (preferences.cellPhone == 1)
+    if (event_.type >= SDL_EVENT_FINGER_DOWN && event_.type <= SDL_EVENT_FINGER_CANCELED)
     {
-        SDL_FlushEvent(SDL_EVENT_MOUSE_MOTION);
+        const bool repaint = touch.stickVisible();
+        event_ = touch.finger(event_.tfinger, preferences.resolutionX, preferences.resolutionY,
+                              event_.type == SDL_EVENT_FINGER_DOWN && floatingStickEnabled());
+        if (repaint || touch.stickVisible()) render.requestFrame();
     }
-
-    /*
-    if (CellPhone == 1 && ShowVirtualKey != 0)
+    if (event_.type == SDL_EVENT_WINDOW_FOCUS_LOST || event_.type == SDL_EVENT_WINDOW_RESIZED ||
+        event_.type == SDL_EVENT_WILL_ENTER_BACKGROUND)
     {
-        int mx, my;
-        SDL_GetMouseState2(mx, my);
-        inVirtualKey(mx, my, VirtualKeyValue);
+        if (touch.moving()) steering.cancel();
+        touch.cancel();
+        dialogueAdvance.reset();
     }
-    else
-    {
-        VirtualKeyValue = 0;
-    }*/
 
     // 检测ESC键抬起，设置全局标志（防止自动战斗动画消耗事件后被后续事件覆盖）
     if (event_.type == SDL_EVENT_KEY_UP && event_.key.key == SDLK_ESCAPE)
@@ -418,144 +357,12 @@ uint32_t GuiInput::checkBasicEvent()
     case SDL_EVENT_DID_ENTER_BACKGROUND:
         handleLifecycleEvent(event_.type);
         break;
-    case SDL_EVENT_FINGER_MOTION:
-        /*if (CellPhone == 1)
-        {
-            if (event.tfinger.fingerID == 1)
-            {
-                uint32_t msCount = SDL_GetTicks() - FingerTick;
-                uint32_t msWait = 50;
-                if (BattleSelecting)
-                {
-                    msWait = 100;
-                }
-                if (msCount > 500)
-                {
-                    FingerCount = 1;
-                }
-                if ((FingerCount <= 2 && msCount > 200) || (FingerCount > 2 && msCount > msWait))
-                {
-                    FingerCount++;
-                    FingerTick = SDL_GetTicks();
-                    event.type = SDL_EVENT_KEY_DOWN;
-                    event.key.key = AngleToDirection(event.tfinger.dy, event.tfinger.dx);
-                }
-            }
-        }*/
-        break;
-    case SDL_EVENT_MOUSE_MOTION:
-        /*if (CellPhone == 1)
-        {
-            FingerCount = 0;
-            int mx, my;
-            SDL_GetMouseState2(mx, my);
-            if (inEscape(mx, my))
-            {
-                event.type = 0;
-            }
-            if (inReturn(mx, my))
-            {
-                event.type = 0;
-            }
-            inVirtualKey(mx, my, VirtualKeyValue);
-        }*/
-        break;
-    case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        /*if (CellPhone == 1 && ShowVirtualKey != 0)
-        {
-            int mx, my;
-            SDL_GetMouseState2(mx, my);
-            inVirtualKey(mx, my, VirtualKeyValue);
-            if (VirtualKeyValue != 0)
-            {
-                event.type = SDL_EVENT_KEY_DOWN;
-                event.key.key = VirtualKeyValue;
-            }
-        }*/
-        break;    // 必须break，避免fallthrough到KEY_UP/MOUSE_BUTTON_UP
     case SDL_EVENT_KEY_UP:
-    case SDL_EVENT_MOUSE_BUTTON_UP:
-        /*if (CellPhone == 1 && event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_LEFT)
-        {
-            int mx, my;
-            SDL_GetMouseState2(mx, my);
-            inVirtualKey(mx, my, VirtualKeyValue);
-            if (inEscape(mx, my))
-            {
-                event.button.button = SDL_BUTTON_RIGHT;
-                event.key.key = SDLK_ESCAPE;
-                BattleAutoEscapePressed = true;
-                kyslog("Change to escape");
-            }
-            else if (inReturn(mx, my))
-            {
-                event.type = SDL_EVENT_KEY_UP;
-                event.key.key = SDLK_RETURN;
-                kyslog("Change to return");
-            }
-            else if (ShowVirtualKey != 0 && VirtualKeyValue != 0)
-            {
-                event.type = SDL_EVENT_KEY_UP;
-                event.key.key = VirtualKeyValue;
-            }
-            else if (Where == 2 && BattleSelecting)
-            {
-                event.button.button = 0;
-            }
-            if (FingerCount >= 1)
-            {
-                event.button.button = 0;
-            }
-        }*/
         if (event_.key.key == SDLK_KP_ENTER)
         {
             event_.key.key = SDLK_RETURN;
         }
         break;
-    }
-    return result;
-}
-
-int GuiInput::angleToDirection(double y, double x)
-{
-    // 与Pascal版一致: arctan2(-y, x)，方向区域各占PI/2
-    double angle = atan2(-y, x);
-    const double angleregion = std::numbers::pi / 4;
-    int result = 0;
-    if (fabs(angle + std::numbers::pi / 8) < angleregion)
-    {
-        result = SDLK_RIGHT;
-    }
-    if (fabs(angle - std::numbers::pi * 3 / 8) < angleregion)
-    {
-        result = SDLK_UP;
-    }
-    if (fabs(angle - std::numbers::pi * 7 / 8) < angleregion || angle < -std::numbers::pi * 7 / 8)
-    {
-        result = SDLK_LEFT;
-    }
-    if (fabs(angle + std::numbers::pi * 5 / 8) < angleregion)
-    {
-        result = SDLK_DOWN;
-    }
-    if (preferences.screenRotate == 1)
-    {
-        if (result == SDLK_UP)
-        {
-            result = SDLK_LEFT;
-        }
-        else if (result == SDLK_DOWN)
-        {
-            result = SDLK_RIGHT;
-        }
-        else if (result == SDLK_LEFT)
-        {
-            result = SDLK_DOWN;
-        }
-        else if (result == SDLK_RIGHT)
-        {
-            result = SDLK_UP;
-        }
     }
     return result;
 }

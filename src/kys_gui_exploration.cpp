@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <numbers>
 
 namespace kysppc
 {
@@ -137,8 +138,47 @@ void GuiExplorationInput::drawCursor()
     render.drawMapCursor(input.mouseTile());
 }
 
+void GuiExplorationInput::drawStick()
+{
+    const auto& stick = input.touch;
+    // Keep the centre at the original contact, even when the thumb moves
+    // outside the ring. Both platforms draw in the same logical coordinates.
+    for (int i = 0; i < 32; ++i)
+    {
+        const double a = i * 2 * std::numbers::pi / 32;
+        render.fill({int(stick.anchor.x + 40*std::cos(a))-2, int(stick.anchor.y + 40*std::sin(a))-2, 4, 4}, ui::bronze, 78);
+    }
+    render.panel({int(stick.knob.x)-12, int(stick.knob.y)-12, 24, 24}, ui::Panel::Focus);
+}
+
+TPosition GuiExplorationInput::sceneTouch(float x, float y) const
+{
+    auto tile = render.mapTileAt(x, y);
+    const auto& pos = view.state.exploration;
+    const auto& layers = view.state.campaign.sceneTiles[pos.currentScene];
+    const auto& events = view.state.campaign.sceneEvents[pos.currentScene];
+    // A finger usually lands above an NPC's feet. Prefer a directly hit
+    // event, then the closest visible interactive sprite in the same column.
+    if (unsigned(tile.x)<64 && unsigned(tile.y)<64 && layers[3][tile.x][tile.y]>=0) return tile;
+    const auto shift = render.cameraShift();
+    float best = 1;
+    for (int id = 0; id < 200; ++id)
+    {
+        const auto& object = events[id];
+        const int tx = object[10], ty = object[9];
+        if (unsigned(tx)>=64 || unsigned(ty)>=64 || layers[3][tx][ty] != id || object[2]<0 || object[5]<=0) continue;
+        const auto p = render.getPositionOnScreen(tx, ty, pos.sceneX, pos.sceneY);
+        const float dx = (x - p.x - shift.x) / 12;
+        const float dy = (y - p.y - shift.y + layers[4][tx][ty] + 18) / 20;
+        const float score = dx*dx + dy*dy;
+        if (score < best) { best = score; tile = {tx,ty}; }
+    }
+    return tile;
+}
+
 UiTask<void> GuiExplorationInput::walk()
 {
+    auto touchMode = input.touch.enter(TouchMode::World);
     if (view.state.control.location >= 3)
     {
         co_return;
@@ -147,6 +187,7 @@ UiTask<void> GuiExplorationInput::walk()
     uint32_t next_time = SDL_GetTicks();
 
     Walking walking = Walking::Idle;
+    bool stickWalking = false;
     int speed = 0;
     render.requestFrame();
     animation.mainMapStill = 0;
@@ -154,6 +195,7 @@ UiTask<void> GuiExplorationInput::walk()
     auto cursorLayer = render.floorLayer([&] {
         if (view.state.control.location == 0 && walking == Walking::Idle && preferences.worldAnimationEnabled > 0)
             drawCursor();
+        if (input.touch.mode == TouchMode::World && input.touch.stickVisible()) drawStick();
     });
 
     const UiBindings controls{.navigation = UiNavigation::Movement,
@@ -206,6 +248,7 @@ UiTask<void> GuiExplorationInput::walk()
                 owner.beginAction(FaceAction{action->dx < 0 ? 2 : action->dx > 0 ? 1 : action->dy < 0 ? 0 : 3});
                 if (walking != Walking::Keyboard) speed = 0;
                 walking = Walking::Keyboard;
+                stickWalking = input.touch.moving();
                 releaseAfterStep = false;
                 break;
             case UiActionKind::StopMoving:
@@ -227,7 +270,7 @@ UiTask<void> GuiExplorationInput::walk()
             case UiActionKind::PointerMove:
                 // Hover can face the idle player. It must not redirect the
                 // keyboard step queued by an earlier event in the same poll.
-                if (walking == Walking::Idle && preferences.showVirtualKey == 0)
+                if (walking == Walking::Idle && !preferences.cellPhone)
                 {
                     const int mx2 = int(action->x), my2 = int(action->y);
                     if (mx2 < preferences.centerX && my2 < preferences.centerY)
@@ -290,6 +333,12 @@ UiTask<void> GuiExplorationInput::walk()
             }
         }
 
+        // A resize or a modal can cancel the stick without a key-up event.
+        if (stickWalking && walking == Walking::Keyboard && !input.movementHeld() && !releaseAfterStep)
+        {
+            walking = Walking::Idle;
+            speed = 0;
+        }
         const int heading = updateSteering(walking, speed);
         if (walking != Walking::Idle)
         {
@@ -385,15 +434,18 @@ UiTask<void> GuiExplorationInput::walk()
 
 UiTask<int> GuiExplorationInput::walkInScene()
 {
+    auto touchMode = input.touch.enter(TouchMode::Scene);
     uint32_t next_time = SDL_GetTicks();
     reset();
     Walking walking = Walking::Idle;
+    bool stickWalking = false;
     int amiCount = 0;
     int speed = 0;
     int localStillcount = 0;
     auto cursorLayer = render.floorLayer([&] {
         if (view.state.control.location == 1 && walking == Walking::Idle && preferences.sceneAnimationMode > 0)
             drawCursor();
+        if (input.touch.mode == TouchMode::Scene && input.touch.stickVisible()) drawStick();
     });
 
     // SceneEnteredEvent and save restoration have already presented the
@@ -443,6 +495,7 @@ UiTask<int> GuiExplorationInput::walkInScene()
                 owner.beginAction(FaceAction{action->dx < 0 ? 2 : action->dx > 0 ? 1 : action->dy < 0 ? 0 : 3});
                 if (walking != Walking::Keyboard) speed = 0;
                 walking = Walking::Keyboard;
+                stickWalking = input.touch.moving();
                 releaseAfterStep = false;
                 break;
             case UiActionKind::StopMoving:
@@ -480,12 +533,14 @@ UiTask<int> GuiExplorationInput::walkInScene()
                     if (walking == Walking::Idle)
                     {
                         walking = Walking::Path;
-                        auto [axp, ayp] = render.mapTileAt(action->x, action->y);
+                        auto [axp, ayp] = action->fromTouch() ? sceneTouch(action->x, action->y) : render.mapTileAt(action->x, action->y);
                         if (ayp >= 0 && ayp <= 63 && axp >= 0 && axp <= 63)
                         {
                             const auto& pos = view.state.exploration;
-                            const bool event = view.state.campaign.sceneTiles[pos.currentScene][3][axp][ayp] >= 0;
-                            const bool approach = event && !canWalkInScene(view, axp, ayp);
+                            const int id = view.state.campaign.sceneTiles[pos.currentScene][3][axp][ayp];
+                            const bool event = id >= 0 && id < 200;
+                            const bool approach = event && (!canWalkInScene(view, axp, ayp) ||
+                                (action->fromTouch() && view.state.campaign.sceneEvents[pos.currentScene][id][2] >= 0));
                             if (event && abs(axp - pos.sceneX) + abs(ayp - pos.sceneY) == 1)
                             {
                                 const int d = axp < pos.sceneX ? 0 : axp > pos.sceneX ? 3 : ayp < pos.sceneY ? 2 : 1;
@@ -512,6 +567,12 @@ UiTask<int> GuiExplorationInput::walkInScene()
             }
         }
 
+        // A resize or a modal can cancel the stick without a key-up event.
+        if (stickWalking && walking == Walking::Keyboard && !input.movementHeld() && !releaseAfterStep)
+        {
+            walking = Walking::Idle;
+            speed = 0;
+        }
         const int heading = updateSteering(walking, speed);
         if (walking != Walking::Idle)
         {

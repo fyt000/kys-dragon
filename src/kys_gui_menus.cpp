@@ -86,25 +86,12 @@ void GuiMenus::readFiles()
     preferences.touchWalk = ini.getInt("system", "TOUCH_WALK", 1);
     preferences.rendererDriverIndex = ini.getInt("system", "RENDERER", 0);
 
-    if (preferences.cellPhone != 0)
-    {
-        preferences.showVirtualKey = ini.getInt("system", "VirtualKey", 1);
-        preferences.virtualCrossX = ini.getInt("system", "VirtualCrossX", 100);
-        preferences.virtualCrossY = ini.getInt("system", "VirtualCrossY", 250);
-        int w = preferences.centerX * 2, h = preferences.centerY * 2;
-        preferences.virtualAx = ini.getInt("system", "VirtualAX", w - 200);
-        preferences.virtualAy = ini.getInt("system", "VirtualAY", h - 100);
-        preferences.virtualBx = ini.getInt("system", "VirtualBX", w - 100);
-        preferences.virtualBy = ini.getInt("system", "VirtualBY", h - 200);
-
-        render.loadVirtualKeys();
-    }
-    else
-    {
-        preferences.showVirtualKey = 0;
-        preferences.touchWalk = 1;
-    }
-
+    // Browser touch controls use the web canvas, without phone-mode fullscreen.
+    bool touchDevice = preferences.cellPhone != 0;
+#ifdef __EMSCRIPTEN__
+    touchDevice |= EM_ASM_INT({ return Module.touchControls ? 1 : 0; }) != 0;
+#endif
+    if (!touchDevice) preferences.touchWalk = 1;
     render.loadInterfaceAssets();
 }
 
@@ -120,6 +107,7 @@ UiTask<int> GuiMenus::commonMenu(int x, int y, int w, std::span<const std::strin
 UiTask<int> GuiMenus::menu(int x, int y, int w, std::vector<std::string> options, int default_,
                            std::function<void(int)> fn, std::span<const Uint32> colors)
 {
+    auto touchMode = input.touch.enter(TouchMode::Menu);
     if (options.empty()) co_return -1;
     const int max = static_cast<int>(options.size()) - 1;
     int menu = std::clamp(default_, 0, max);
@@ -163,6 +151,11 @@ UiTask<int> GuiMenus::menu(int x, int y, int w, std::vector<std::string> options
     {
         switch (action->kind)
         {
+        case UiActionKind::Scroll:
+            first = std::clamp(first + action->dy, 0, max + 1 - rows);
+            menu = std::clamp(menu, first, first + rows - 1);
+            render.requestFrame();
+            break;
         case UiActionKind::Navigate:
             menu = (menu + action->dy + max + 1) % (max + 1);
             first = std::clamp(first, std::max(0, menu - rows + 1), menu);
@@ -190,6 +183,7 @@ UiTask<int> GuiMenus::menu(int x, int y, int w, std::vector<std::string> options
 // 仅有两个选项的横排选单 - 严格按Pascal版
 UiTask<int> GuiMenus::commonMenu2(int x, int y, int w, std::span<const std::string, 2> menuString)
 {
+    auto touchMode = input.touch.enter(TouchMode::Menu);
 
     int menu = 0;
     const int half = w / 2;
@@ -244,6 +238,7 @@ UiTask<int> GuiMenus::commonMenu2(int x, int y, int w, std::span<const std::stri
 
 UiTask<int> GuiMenus::commonGridMenu(int x, int y, int cols, int cellW, int maxShowRows, std::span<const std::string> menuString, std::span<const bool> disabled)
 {
+    auto touchMode = input.touch.enter(TouchMode::Menu);
     const int maxItem = static_cast<int>(menuString.size()) - 1;
 
     if (maxItem < 0)
@@ -255,7 +250,7 @@ UiTask<int> GuiMenus::commonGridMenu(int x, int y, int cols, int cellW, int maxS
     maxShowRows = std::min(totalRows, maxShowRows);
     auto hit = [&](float px, float py)
     {
-        if (preferences.cellPhone == 1 || px < x || px >= x + cols * cellW ||
+        if (px < x || px >= x + cols * cellW ||
             py < y + 3 || py >= y + 3 + maxShowRows * 22) return -1;
         const int item = (topRow + (int(py) - y - 3) / 22) * cols + (int(px) - x) / cellW;
         return item <= maxItem ? item : -1;
@@ -288,6 +283,11 @@ UiTask<int> GuiMenus::commonGridMenu(int x, int y, int cols, int cellW, int maxS
     {
         switch (action->kind)
         {
+        case UiActionKind::Scroll:
+            topRow = std::clamp(topRow + action->dy, 0, totalRows - maxShowRows);
+            menu = std::clamp(menu, topRow * cols, std::min(maxItem, (topRow + maxShowRows) * cols - 1));
+            render.requestFrame();
+            break;
         case UiActionKind::Navigate:
         case UiActionKind::PageSelection:
         {
@@ -362,6 +362,7 @@ UiTask<int> GuiMenus::selectOneTeamMember(int x, int y, const std::string& str, 
 
 UiTask<void> GuiMenus::menuEsc()
 {
+    auto touchMode = input.touch.enter(TouchMode::Menu);
     for (int member : view.state.campaign.teamList)
     {
         if (size_t(member) >= std::size(view.state.campaign.roles)) continue;
@@ -470,6 +471,7 @@ UiTask<void> GuiMenus::menuEsc()
 
 UiTask<int> GuiMenus::selectGuiItem()
 {
+    auto touchMode = input.touch.enter(TouchMode::Menu);
     auto& sortById = sortInventoryById;
     if (unsigned(view.state.control.location) > 2) co_return -1;
     const bool battle = view.state.control.location == 2;
@@ -603,8 +605,15 @@ UiTask<int> GuiMenus::selectGuiItem()
                     continue;
                 }
                 const bool pointer = action->fromPointer() || action->kind == UiActionKind::PointerMove;
-                if (pointer && preferences.cellPhone && !preferences.touchWalk) continue;
                 const int index = hit(action->x, action->y);
+                if (action->kind == UiActionKind::Scroll)
+                {
+                    const int lastRow = std::max(0, (amount + columns - 1) / columns - rows);
+                    first = std::clamp(first / columns + action->dy, 0, lastRow) * columns;
+                    selected = std::clamp(selected, first, std::min(amount-1, first+columns*rows-1));
+                    render.requestFrame();
+                    continue;
+                }
                 if (action->kind == UiActionKind::Confirm)
                 {
                     if (pointer && index < 0) continue;
@@ -827,6 +836,7 @@ std::string GuiMenus::growthSettingLabel()
 
 UiTask<void> GuiMenus::menuGrowthSettings(const SDL_Rect& parent)
 {
+    auto touchMode = input.touch.enter(TouchMode::Menu);
     const int x = parent.x + parent.w + 7, y = parent.y;
     const int width = std::min(390, render.screenWidth() - x - 10);
     constexpr int rowHeight = 48;
@@ -949,6 +959,7 @@ UiTask<void> GuiMenus::menuGrowthSettings(const SDL_Rect& parent)
 
 UiTask<void> GuiMenus::menuSettings()
 {
+    auto touchMode = input.touch.enter(TouchMode::Menu);
     constexpr int settingsMenuMax = 16;
     constexpr ui::List layout{112, 16, 280, settingsMenuMax + 1, 22, 11};
     const SDL_Rect settings = layout.bounds();
@@ -1205,6 +1216,7 @@ UiTask<void> GuiMenus::menuSettings()
 
 UiTask<void> GuiMenus::menuStatus()
 {
+    auto touchMode = input.touch.enter(TouchMode::Menu);
     render.requestFrame();
 
     if (view.state.control.location == 2)
@@ -1592,6 +1604,7 @@ UiTask<void> GuiMenus::menuQuit()
 
 UiTask<int> GuiMenus::teleport()
 {
+    auto touchMode = input.touch.enter(TouchMode::Menu);
     WorldMapOverview overview(render.screenWidth(), render.screenHeight());
     auto sceneAt = [&](int x, int y)
     {
@@ -1810,6 +1823,7 @@ UiTask<int> GuiMenus::teleportByList()
 // EnterString (from event system, moved here for accessibility)
 UiTask<bool> GuiMenus::enterString(std::string& str, int x, int y, int w, int h)
 {
+    auto touchMode = input.touch.enter(TouchMode::Text);
 #ifdef __EMSCRIPTEN__
     webBeginString(str);
     for (;;)
@@ -1876,6 +1890,7 @@ UiTask<bool> GuiMenus::enterString(std::string& str, int x, int y, int w, int h)
 
 UiTask<int> GuiMenus::selectTeamMembers()
 {
+    auto touchMode = input.touch.enter(TouchMode::Menu);
     const auto roster = owner.battleRoster();
     if (!roster) co_return 0;
 
@@ -1932,6 +1947,7 @@ UiTask<int> GuiMenus::selectTeamMembers()
 
 UiTask<BattleCommand> GuiMenus::selectGuiBattleCommand(int actor)
 {
+    auto touchMode = input.touch.enter(TouchMode::Battle);
     int menu = co_await battleMenu(actor);
     BattleCommand command;
     if (menu < 0) co_return command;
@@ -1986,8 +2002,47 @@ UiTask<BattleCommand> GuiMenus::selectGuiBattleCommand(int actor)
     co_return command;
 }
 
+TPosition GuiMenus::battleTouch(float px, float py, int originX, int originY, bool preferActor)
+{
+    const float dx = px - preferences.centerX, dy = py - preferences.centerY;
+    TPosition tile{originX + int(std::lround((2*dy-dx)/36)), originY + int(std::lround((2*dy+dx)/36))};
+    if (!preferActor) return tile;
+    const auto& battle = view.state.battle;
+    float best = 1;
+    for (int i = 0; i < battle.battleRoleCount; ++i)
+    {
+        const auto& actor = battle.battleRoles[i];
+        if (actor.Dead) continue;
+        const auto p = render.getPositionOnScreen(actor.X, actor.Y, originX, originY);
+        const float distance = std::hypot((px-p.x)/13, (py-p.y+16)/21);
+        if (distance < best) { tile = {actor.X,actor.Y}; best = distance; }
+    }
+    return tile;
+}
+
+UiTask<void> GuiMenus::inspectBattleTile(TPosition tile)
+{
+    if (unsigned(tile.x)>=64 || unsigned(tile.y)>=64) co_return;
+    const auto& battle = view.state.battle;
+    const int actor = battle.battleField[2][tile.x][tile.y];
+    auto mode = input.touch.enter(TouchMode::Menu);
+    auto sheet = render.layer([&] {
+        if (actor >= 0 && actor < battle.battleRoleCount)
+            showStatus(battle.battleRoles[actor].rnum);
+        else
+            render.caption(std::format("位置 {}，{}   {}", tile.y, tile.x,
+                battleTerrainPassable(view.state, tile.x, tile.y) ? "空地" : "障礙"),
+                preferences.centerX-125, 90, 250);
+    });
+    render.requestFrame();
+    co_await waitAnyKey();
+    sheet.hide();
+    render.requestFrame();
+}
+
 UiTask<int> GuiMenus::battleMenu(int bnum)
 {
+    auto touchMode = input.touch.enter(TouchMode::Battle);
     static const char* word[] = { "移動", "攻擊", "用毒", "解毒", "醫療", "物品", "等待", "狀態", "休息", "自動" };
     constexpr Uint32 colors[]{ui::ivory, ui::vitality, ui::poison, ui::recovery, ui::recovery,
                               ui::technique, ui::ivory, ui::ivory, ui::ivory, ui::ivory};
@@ -2022,6 +2077,12 @@ UiTask<int> GuiMenus::battleMenu(int bnum)
     {
         if (action->kind == UiActionKind::Cancel) break;
         const int row = layout.hit(action->x, action->y);
+        if (action->fromTouch() && row < 0 && (action->kind == UiActionKind::Confirm || action->kind == UiActionKind::Inspect))
+        {
+            const auto& battle = view.state.battle;
+            co_await inspectBattleTile(battleTouch(action->x, action->y, battle.battleCursorX, battle.battleCursorY, true));
+            continue;
+        }
         if (action->kind == UiActionKind::Confirm)
         {
             if (!action->fromPointer()) co_return actions[menu];
@@ -2039,6 +2100,7 @@ UiTask<int> GuiMenus::battleMenu(int bnum)
 
 UiTask<GuiBattleAimResult> GuiMenus::selectGuiBattleAim(const GuiBattleAim& request)
 {
+    auto touchMode = input.touch.enter(TouchMode::Target);
     int x = request.originX, y = request.originY;
     if (request.area == 1)
     {
@@ -2056,8 +2118,10 @@ UiTask<GuiBattleAimResult> GuiMenus::selectGuiBattleAim(const GuiBattleAim& requ
     else if (request.action == BattleAction::Move) title = "移動";
     const int nameWidth = std::clamp(drawLength(title) * 10, 48, 138);
     const int left = preferences.centerX - (nameWidth + 130) / 2;
+    bool preview = false;
     auto draw = [&] {
         const int targets = render.drawBattleCursor(request, x, y);
+        if (preview) render.caption("再點一次確認 · 長按查看", preferences.centerX-130, 66, 260);
         const int actor = view.state.battle.battleField[2][x][y];
         if (actor >= 0 && actor < view.state.battle.battleRoleCount)
             showSimpleStatus(view.state.battle.battleRoles[actor].rnum, render.screenWidth() - 198, 44);
@@ -2079,13 +2143,20 @@ UiTask<GuiBattleAimResult> GuiMenus::selectGuiBattleAim(const GuiBattleAim& requ
             render.caption("選擇攻擊方向", preferences.centerX - 74, 32, 148);
     };
     auto aimBackground = render.background(draw);
-    input.setBattleSelecting(true);
     render.requestFrame();
     const UiBindings controls{.navigation = request.area == 1 ? UiNavigation::Release : UiNavigation::Press};
     while (auto action = co_await input.nextAction(controls))
     {
         if (action->kind == UiActionKind::Cancel) break;
         const bool direction = request.area == 1;
+        if (action->kind == UiActionKind::Inspect)
+        {
+            preview = false;
+            co_await inspectBattleTile(battleTouch(action->x, action->y, request.originX, request.originY, true));
+            continue;
+        }
+        if (action->kind == UiActionKind::FocusLost || action->kind == UiActionKind::Navigate)
+            preview = false;
         if (action->kind == UiActionKind::Navigate)
         {
             const int tx = (direction ? request.originX : x) + action->dy;
@@ -2095,7 +2166,7 @@ UiTask<GuiBattleAimResult> GuiMenus::selectGuiBattleAim(const GuiBattleAim& requ
         }
         if (action->kind == UiActionKind::PointerMove || action->fromPointer())
         {
-            if (!preferences.touchWalk) continue;
+            if (!preferences.touchWalk && !action->fromTouch()) continue;
             // A tap can arrive without a motion event. Round the inverse
             // projection symmetrically on both sides of the camera.
             const float dx = action->x - preferences.centerX, dy = action->y - preferences.centerY;
@@ -2109,21 +2180,34 @@ UiTask<GuiBattleAimResult> GuiMenus::selectGuiBattleAim(const GuiBattleAim& requ
             }
             else
             {
-                tx += int(std::lround((2 * dy - dx) / 36));
-                ty += int(std::lround((2 * dy + dx) / 36));
+                const auto cell = battleTouch(action->x, action->y, request.originX, request.originY,
+                    action->fromTouch() && request.action != BattleAction::Move);
+                tx = cell.x;
+                ty = cell.y;
             }
-            if (!request.selectable(tx, ty)) continue;
+            if (!request.selectable(tx, ty))
+            {
+                preview = false;
+                render.requestFrame();
+                continue;
+            }
+            if (action->fromTouch() && (!preview || x != tx || y != ty))
+            {
+                x = tx; y = ty;
+                preview = true;
+                render.requestFrame();
+                continue;
+            }
+            preview = false;
             if (action->kind == UiActionKind::PointerMove && tx == x && ty == y) continue;
             x = tx; y = ty;
         }
         if (action->kind == UiActionKind::Confirm && request.selectable(x, y))
         {
-            input.setBattleSelecting(false);
             co_return GuiBattleAimResult{true, x, y};
         }
         render.requestFrame();
     }
-    input.setBattleSelecting(false);
     co_return GuiBattleAimResult{false, x, y};
 }
 
@@ -2169,6 +2253,7 @@ UiTask<int> GuiMenus::selectMagic(int rnum)
 
 UiTask<bool> GuiMenus::teamModeMenu(std::vector<BattleAutoMode>& choices)
 {
+    auto touchMode = input.touch.enter(TouchMode::Menu);
     // Pascal: per-character auto mode selection
 
     std::string modestring[4] = { "手動", "全攻", "平衡", "混子" };

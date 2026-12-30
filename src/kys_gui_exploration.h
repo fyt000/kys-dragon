@@ -21,6 +21,8 @@ private:
     bool handleSteering(const UiAction& action);
     int updateSteering(Walking& walking, int& tick);
     void drawCursor();
+    void drawStick();
+    TPosition sceneTouch(float x, float y) const;
     UiTask<StepResult> stepGuiGame(int direction, StepMode mode = StepMode::Keyboard, bool first = false);
     UiTask<InteractionReport> interactGuiGame();
     void planWalk(int x, int y, bool approach);

@@ -1,0 +1,8 @@
+local.properties
+.gradle/
+build/
+.cxx/
+vcpkg_installed/
+*.apk
+*.aab
+*.keystore

@@ -18,7 +18,7 @@ namespace kysppc
 {
 struct SurfaceResources
 {
-    SurfaceHandle titleBackdrop, screen, mapGround, mapBuildings, virtualKeyU, virtualKeyD, virtualKeyL, virtualKeyR, virtualKeyA, virtualKeyB;
+    SurfaceHandle titleBackdrop, screen, mapGround, mapBuildings;
     std::shared_ptr<SDL_Surface> titleCover, titleLabels, overview;
     bool titleLabelsLoaded = false;
     std::map<int, std::shared_ptr<SDL_Surface>> itemSurface, headSurface, classicHeads;

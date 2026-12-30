@@ -13,6 +13,32 @@ $env:KYS_GAME = (Resolve-Path (Read-Host '游戏副本目录')).Path
 ./build/Release/kys-dragon.exe --mod $env:KYS_GAME
 ```
 
+## Android 构建
+
+在 Windows 上完成上述初始化，设置 `VCPKG_ROOT`、`JAVA_HOME`（JDK 17）和 `ANDROID_HOME`。Android SDK 需安装平台 35、Build Tools 34.0.0、NDK 30.0.14904198 和 CMake 4.1.2。安装到设备还需 Platform Tools。在仓库根目录运行：
+
+```powershell
+python -m pip install -r web/requirements.txt
+./android/build.ps1
+& "$env:ANDROID_HOME/platform-tools/adb.exe" install -r output/KYS-Dragon-arm64-local.apk
+```
+
+可用 `-Sdk D:\Android` 指定 SDK，`-GameData` 指定已初始化的游戏副本。默认读取 `KYS_GAME` 或仓库的 `game-data/`，构建高清版，需要[高清包](artwork/README.md)的 `hd/pack.json`。Android 与网页共用下文的 WebP Q80 和 KHD1 打包逻辑，移除有高清替代图的原版像素，保留没有匹配替代图的在用图号。可用 `-Fighters` 和 `-Vfx` 指定额外的高清战斗包，私有原件快照保存在 `$HOME/.kys-dragon/android-sources/`。加 `-DebugBuild` 可生成调试版。脚本通过 vcpkg 安装 ARM64 依赖，SDL 的 Java 和原生库必须使用同一版本。
+
+本地安装包使用当前用户的 Android 调试证书，包名为 `com.kysgame.dragon`，仅支持 `arm64-v8a`。首次启动或资源包变更时会解压到应用私有目录。打包只读取 `save/` 下的四个初始数据文件。使用同一证书覆盖安装可保留手机存档和设置，卸载会删除它们。安装包含游戏资源，请留在本地。
+
+## 触控操作
+
+Android 和触屏网页共用以下操作。手机建议横屏。以鼠标为主的触屏电脑打开网页时保留桌面布局，首次用手指触碰游戏画面时才显示虚拟按键。
+
+- 轻点右下角的 **＋** 收起或显示按键。长按 **＋** 调整大小、左右内距、底部高度和不透明度，或启用浮动摇杆。设置保存在本机应用或当前网站中，和游戏存档分开。
+- 左下方向键支持点按、按住行走和滑动转向。**A** 确认或交互，**B** 取消或打开菜单。A、B 在松手时生效，系统中断触摸时不会误触。Android 系统返回键也可取消。闲置按键会变淡。
+- 探索时，点地面自动寻路，点有交互事件的人物可走近交谈。启用浮动摇杆后，在游戏画面左半边拖动即可行走，松手停止。进入菜单时方向键会重新出现。大地图支持双指缩放。
+- 在长列表、网格菜单和物品栏中上下滑动可滚动，轻点选取。对话、过场和输入姓名时按键自动隐藏。轻点画面翻页，按住画面连续推进对话。输入姓名时使用系统输入法。
+- 战斗指令菜单中点场上的人物可查看状态。选目标时，轻点一格预览，再点同一格或按 **A** 确认，按 **B** 取消。按住约半秒再松手可查看人物或地形，轻点关闭详情。鼠标仍为单击确认。
+
+Android 按键通过 SDLActivity 的 `onNativeKeyDown` 和 `onNativeKeyUp` 传入。网页的 [touch-controls.js](../web/touch-controls.js) 通过画布的键盘事件进入 SDL，打包时内联到启动页。两端都由 SDL 更新按住状态。游戏画面内的手势和各界面的按键显隐由 [kys_touch.cpp](../src/kys_touch.cpp) 统一处理。禁用 SDL 的触摸转鼠标事件，避免一次点按触发两次操作。
+
 ## 网页构建
 
 初始化后设置 [`EMSDK`](https://emscripten.org/docs/getting_started/downloads.html) 和 `VCPKG_ROOT`。默认需要[高清包](artwork/README.md)的 `hd/pack.json`。
@@ -51,6 +77,8 @@ $index.files.Values | Where-Object { $_.packaged -eq $path } | ForEach-Object {
 网页构建同时生成 `output/KYS-Dragon-assets.zip`。在 HTTPS 或 localhost 上打开 `/?local`（本地示例为 `http://127.0.0.1:8765/?local`），点击「直接使用本地 ZIP」并选择配套原包，即可在启动前切换到本机资源。浏览器按需读取并校验各资源包，无需解压或完整复制。网页和游戏程序仍从站点加载。普通链接直接联网启动，游戏中也可通过右上角「资源管理」切换。
 
 直接读取只对当前页面有效。需要长期离线使用时，选择「从本地 ZIP 安装到缓存」。两种方式都保留独立存档。头像和物品图标加载时显示转圈，菜单仍可操作。场景和地图绘制仍等待所需资源就绪。
+
+安装 Playwright 和 Chromium 后，可在本地服务运行时执行 `node web/check-touch.cjs`，端口号作为可选参数传入。脚本使用临时浏览器配置，验证单线程和多线程触控、设置持久化、取消按压、姓名输入、剧情按键显隐和桌面默认布局。
 
 ## 测试
 

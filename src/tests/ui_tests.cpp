@@ -969,10 +969,54 @@ void menuInput()
     pointer(175, 110);
     check(!ui.iterate() && result == 3, "grid click selection includes the current scroll offset");
 
+    auto finger = [](Uint32 type, float x, float y, SDL_FingerID id = 1, Uint64 time = 1) {
+        SDL_Event event{};
+        event.type = type;
+        event.tfinger.timestamp = time;
+        event.tfinger.fingerID = id;
+        event.tfinger.x = x / 800;
+        event.tfinger.y = y / 450;
+        return event;
+    };
+    auto tap = [&](float x, float y, Uint64 duration = 0) {
+        fixture.input.enqueueEvent(finger(SDL_EVENT_FINGER_DOWN, x, y));
+        fixture.input.enqueueEvent(finger(SDL_EVENT_FINGER_UP, x, y, 1, 1 + duration));
+    };
+    TouchInput gestures;
+    auto send = [&](Uint32 type, float x, float y, SDL_FingerID id = 1) {
+        return gestures.finger(finger(type, x, y, id).tfinger, 800, 450, true);
+    };
+    {
+        auto world = gestures.enter(TouchMode::World);
+        send(SDL_EVENT_FINGER_DOWN, 100, 100);
+        check(send(SDL_EVENT_FINGER_MOTION, 150, 100).key.key == SDLK_RIGHT && gestures.moving(),
+              "left-side drag steers continuously");
+        check(send(SDL_EVENT_FINGER_DOWN, 300, 100, 2).type == SDL_EVENT_KEY_UP && !gestures.moving(),
+              "pinch releases stick movement");
+        auto pinch = translateUiAction(send(SDL_EVENT_FINGER_MOTION, 390, 100, 2), {.worldZoom = true});
+        check(pinch.kind == UiActionKind::Zoom && pinch.dy == 1, "pinch out zooms the world");
+        check(!send(SDL_EVENT_FINGER_UP, 150, 100).type && !send(SDL_EVENT_FINGER_UP, 390, 100, 2).type,
+              "pinch never becomes a walk command");
+        auto dialogue = gestures.enter(TouchMode::Dialogue);
+        send(SDL_EVENT_FINGER_DOWN, 300, 100);
+        check(gestures.confirming(), "dialogue accepts sustained touch");
+        check(!send(SDL_EVENT_FINGER_CANCELED, 300, 100).type && !gestures.confirming(),
+              "cancelled touch does not advance dialogue");
+    }
+    check(gestures.mode == TouchMode::Title, "nested controls restore the parent screen");
     fixture.preferences.cellPhone = 1;
+    ui.start(menuResult(menus.key(), result));
+    check(ui.iterate(), "waiting for a phone dialogue tap");
+    tap(760, 45);
+    check(!ui.iterate() && result == SDLK_SPACE, "top-right taps use the normal dialogue action");
     open(menus.commonGridMenu(100, 100, 2, 50, 2, options));
-    pointer(175, 110);
-    check(ui.iterate() && result == -2, "phone-mode grid still ignores pointer confirmation");
+    fixture.input.enqueueEvent(finger(SDL_EVENT_FINGER_DOWN, 175, 142));
+    fixture.input.enqueueEvent(finger(SDL_EVENT_FINGER_MOTION, 175, 110));
+    fixture.input.enqueueEvent(finger(SDL_EVENT_FINGER_UP, 175, 110));
+    check(ui.iterate() && result == -2, "phone grid swipes scroll without selecting");
+    tap(175, 110);
+    check(!ui.iterate() && result == 3, "tap selects the scrolled grid cell");
+    open(menus.commonGridMenu(100, 100, 2, 50, 2, options));
     enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_RIGHT);
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
     check(!ui.iterate() && result == 1, "phone-mode grid keeps keyboard navigation and confirmation");
@@ -999,6 +1043,19 @@ void menuInput()
     check(!ui.iterate() && aim.accepted && aim.x == 32 && aim.y == 31,
           "upper left tile accepts a direct click without prior motion");
     check(!fixture.display.background, "targeting releases the battle background");
+
+    ui.start(chooseTile());
+    check(ui.iterate(), "touch targeting opens");
+    tap(382, 216, SDL_MS_TO_NS(500));
+    check(ui.iterate() && fixture.input.touch.mode == TouchMode::Menu, "long press opens inspection");
+    tap(382, 216);
+    check(ui.iterate() && fixture.input.touch.mode == TouchMode::Target, "dismiss inspection without aiming");
+    tap(382, 216);
+    check(ui.iterate(), "first tap previews");
+    tap(418, 234);
+    check(ui.iterate(), "moving the preview does not confirm");
+    tap(418, 234);
+    check(!ui.iterate() && aim.accepted && aim.x == 32 && aim.y == 33, "second tap confirms the same tile");
 
     request.selection.distance[31][32] = -1;
     check(!request.selectable(31,32) && request.selectable(32,29) && !request.selectable(32,28),

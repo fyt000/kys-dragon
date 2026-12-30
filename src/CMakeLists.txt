@@ -8,6 +8,14 @@ project(kys_dragon VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+if(ANDROID)
+    # Gradle supplies the NDK toolchain. Resolve target packages from the
+    # matching vcpkg installation, never from the host.
+    list(PREPEND CMAKE_FIND_ROOT_PATH "${ANDROID_DEPS_DIR}")
+    list(PREPEND CMAKE_PREFIX_PATH "${ANDROID_DEPS_DIR}")
+    set(CMAKE_FIND_PACKAGE_PREFER_CONFIG ON)
+endif()
+
 if(EMSCRIPTEN AND WASM_DEPS_DIR)
     option(KYS_WEB_THREADS "Schedule raster jobs on Emscripten pthread workers" OFF)
     if(KYS_WEB_THREADS)
@@ -127,7 +135,7 @@ if(KYS_BUILD_GUI)
     endif()
     add_library(kys_gui STATIC
         kys_frontend.cpp kys_gui_context.cpp kys_gui_resources.cpp kys_gui_renderer.cpp
-        kys_gui_input.cpp kys_gui_menus.cpp kys_gui_exploration.cpp kys_gui_travel.cpp
+        kys_gui_input.cpp kys_touch.cpp kys_gui_menus.cpp kys_gui_exploration.cpp kys_gui_travel.cpp
         kys_draw.cpp kys_main.cpp kys_presenter.cpp kys_floor_cursor.cpp kys_title_dragon.cpp kys_acrylic.cpp kys_sprite.cpp kys_hd_pack.cpp kys_environment.cpp kys_world.cpp
         kys_audio.cpp kys_assets.cpp kys_gui_utils.cpp mods/dragon_fighters.cpp mods/dragon_portraits.cpp
         mods/dragon_guide.cpp kys_gui_guide.cpp)
@@ -136,8 +144,13 @@ if(KYS_BUILD_GUI)
     dragon_table(kys_gui dragon_speakers)
     target_link_libraries(kys_gui PUBLIC kys_backend kys_ui SDL3::SDL3 SDL3_image::SDL3_image SDL3_ttf::SDL3_ttf SDL3_mixer::SDL3_mixer)
     target_link_libraries(kys_gui PRIVATE glaze::glaze)
-    add_executable(kys main.cpp)
-    set_target_properties(kys PROPERTIES OUTPUT_NAME kys-dragon)
+    if(ANDROID)
+        add_library(kys SHARED main.cpp)
+        set_target_properties(kys PROPERTIES OUTPUT_NAME main)
+    else()
+        add_executable(kys main.cpp)
+        set_target_properties(kys PROPERTIES OUTPUT_NAME kys-dragon)
+    endif()
     target_link_libraries(kys PRIVATE kys_gui)
     if(KYS_BUILD_UI_DEMO AND NOT EMSCRIPTEN)
         add_executable(kys_ui_demo examples/ui_flow.cpp)

@@ -238,6 +238,25 @@ def write_player_zip(assets: Path, manifest: dict, target: Path) -> None:
     print(f"Player ZIP: {target} ({target.stat().st_size:,} bytes)")
 
 
+def prepare_runtime(source: Path, overrides: dict, sources: ArtSources, *, keep_classic: bool = False):
+    """Use identical HD replacements and original-ID fallbacks on web and Android."""
+    files = runtime_art(source, overrides)
+    encoded, indexes = prepare_art(files, sources)
+    compact, omitted = {}, set()
+    if "hd/pack.json" in files and not keep_classic:
+        compact, omitted = compact_banks(source, encoded, indexes, stance_range(source))
+    if compact:
+        omitted.update({"resource/title.grp", "resource/title.idx"})
+    if (source / "resource/open.webp").is_file():
+        omitted.add("resource/open.png")
+    return encoded, compact, omitted
+
+
+def omit_original(relative: str, omitted: set[str]) -> bool:
+    # The weather field in biomes/cloud.png is independent of the retired DOS overlay.
+    return relative in omitted or relative.lower() in ("resource/cloud.idx", "resource/cloud.grp")
+
+
 def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: bool = False,
             fighters: Path | None = None, vfx: Path | None = None,
             source_archive: Path | None = None, keep_classic: bool = False) -> None:
@@ -254,19 +273,14 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
     if vfx is not None:
         overrides["vfx"] = vfx
     sources = ArtSources(source_archive or output.parent / "web-sources", [source, output, *overrides.values()])
-    files = runtime_art(source, overrides)
-    encoded, indexes = prepare_art(files, sources)
-    compact, omitted = {}, set()
-    if "hd/pack.json" in files and not keep_classic:
-        compact, omitted = compact_banks(source, encoded, indexes, stance_range(source))
-        if compact:
-            for stem in ("kys-dragon", "kys-dragon-mt"):
-                if b"KHD1" not in (output / (stem + ".js")).read_bytes():
-                    raise ValueError("Rebuild the web engine without -PackageOnly for KHD1 sprite support")
+    encoded, compact, omitted = prepare_runtime(source, overrides, sources, keep_classic=keep_classic)
+    if compact:
+        for stem in ("kys-dragon", "kys-dragon-mt"):
+            if b"KHD1" not in (output / (stem + ".js")).read_bytes():
+                raise ValueError("Rebuild the web engine without -PackageOnly for KHD1 sprite support")
     original_bytes = add_art(encoded, groups)
     webp_bytes_saved = sum(art.original_bytes - len(art.data) for art in encoded.values() if art.size)
     font_bytes_saved = 0
-    cover = "resource/open.webp" if (source / "resource/open.webp").is_file() else "resource/open.png"
     for path in sorted(source.rglob("*")):
         if not path.is_file():
             continue
@@ -280,12 +294,7 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
             continue
         data = path.read_bytes()
         original_bytes += len(data)
-        # The weather field in biomes/cloud.png is independent of the retired
-        # DOS overlay. Keep the original pair only in the private snapshot.
-        skip = (relative in omitted or relative.lower() in ("resource/cloud.idx", "resource/cloud.grp")
-                or (relative == "resource/open.png" and relative != cover))
-        if compact and relative in ("resource/title.grp", "resource/title.idx"):
-            skip = True
+        skip = omit_original(relative, omitted)
         if skip or relative in compact or path.suffix.lower() in (".png", ".webp"):
             sources.save(relative, path, data, None if skip else relative)
         if skip:
@@ -328,6 +337,7 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
         for path, offset, size in members:
             manifest["files"][path] = [filename, size]
         total += len(compressed)
+    cover = "resource/open.webp" if "/game/resource/open.webp" in manifest["files"] else "resource/open.png"
     startup = ["kysmod.ini", cover]
     if "/game/resource/title-menu.webp" in manifest["files"]:
         startup.append("resource/title-menu.webp")
@@ -351,7 +361,7 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
     if player_zip is not None:
         write_player_zip(assets, manifest, player_zip)
     html = Path(__file__).with_name("index.html").read_text(encoding="utf-8")
-    for script in ("save-backup", "asset-store", "resources"):
+    for script in ("save-backup", "asset-store", "resources", "touch-controls"):
         marker = "<!-- " + script.upper().replace("-", "_") + "_SCRIPT -->"
         html = html.replace(marker, "<script>\n" +
                             Path(__file__).with_name(script + ".js").read_text(encoding="utf-8") + "\n</script>")

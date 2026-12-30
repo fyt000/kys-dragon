@@ -82,7 +82,6 @@ public:
     void drawProgress();
     void drawProgress(std::span<const TBattleRole> actors);
     void drawProgress(std::span<const TBattleRole> actors, bool progressMode);
-    void drawVirtualKey();
     void initialSceneOnePosition(int x, int y, int x1, int y1, int w, int h, int depth);
     void initialSceneOnePosition(const SceneImage& image, int x, int y, int x1, int y1, int w, int h, int depth);
     void readTiles();
@@ -124,7 +123,6 @@ public:
     void captureFrame(SDL_Surface* output);
     void updateEnvironment(std::string notice = {});
     Weather currentWeather() const;
-    void loadVirtualKeys();
     void loadInterfaceAssets();
     void prepareBattleMap(const BattleSceneImage& scene);
     void beginBattlePresentation();

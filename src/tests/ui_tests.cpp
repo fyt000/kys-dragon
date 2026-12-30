@@ -10,6 +10,7 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -68,6 +69,8 @@ void actionTranslation()
     event.key.repeat = true;
     const auto move = translateUiAction(event);
     check(move.kind == UiActionKind::Navigate && move.dy == -1 && move.repeat, "menu navigation retains key repeat");
+    check(translateUiAction(event, {.navigation = UiNavigation::Movement}).kind == UiActionKind::None,
+          "OS key repeat must not start a second walk after a map change");
     event.type = SDL_EVENT_KEY_UP;
     event.key.key = SDLK_RETURN;
     check(translateUiAction(event, {.enter = UiActionKind::Interact}).kind == UiActionKind::Interact, "exploration binds activation to interaction");
@@ -434,10 +437,11 @@ UiTask<void> menuResult(UiTask<int> task, int& result)
     result = co_await std::move(task);
 }
 
-void sceneHandoff()
+void sceneHandoff(const char* localGame)
 {
     const auto* path = std::getenv("KYS_GAME");
-    if (!path || !*path) return;
+    if (!path || !*path) path = localGame;
+    if (!path || !std::filesystem::exists(std::filesystem::path(path) / "kysmod.ini")) return;
     InputFixture fixture{Game(path)};
     auto& game = fixture.game;
     check(game.submitAndDrain(BeginNewGameAction{9173}).accepted, "begin Dragon campaign");
@@ -454,7 +458,7 @@ void sceneHandoff()
     fixture.callbacks.driveGuiGameOperation = []() -> UiTask<void> { co_return; };
     int transitions = 0;
     fixture.callbacks.playGuiGameEvents = [&]() -> UiTask<void> {
-        const auto step = game.advanceAutomatic({0});
+        const auto step = game.advanceAutomatic();
         for (const auto& cue : step.events)
             if (const auto* fade = std::get_if<ScreenFadeEvent>(&cue))
             {
@@ -487,6 +491,76 @@ void sceneHandoff()
     check(fixture.display.layers.empty(), "scene cursor removed on exit");
     check(transitions == 1, "walking out should request a single map transition");
     check(!ScreenFadeEvent{true}.travel && !ScreenFadeEvent{false}.travel, "script fades still use black");
+
+    // Mouse motion can arrive between a key press and release in the same
+    // poll. Hovering opposite the village must not redirect the keyboard step.
+    check(game.navigate(235, 358).reached, "stand two tiles outside the village");
+    ui.start(exploration.walk());
+    check(ui.iterate(), "ready for world input");
+    enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_LEFT);
+    SDL_Event pointer{};
+    pointer.type = SDL_EVENT_MOUSE_MOTION;
+    pointer.motion.x = float(fixture.preferences.resolutionX - 1);
+    pointer.motion.y = float(fixture.preferences.resolutionY - 1);
+    fixture.input.enqueueEvent(pointer);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_LEFT);
+    const auto& pos = game.state().exploration;
+    const auto until = std::chrono::steady_clock::now() + 2s;
+    while (game.state().control.location == 0 && pos.worldY == 358 &&
+           std::chrono::steady_clock::now() < until)
+    {
+        check(ui.iterate(), "world input loop must remain active");
+        SDL_Delay(1);
+    }
+    ui.stop();
+    check(game.state().control.location == 1 && pos.currentScene == 70 && transitions == 2,
+          "pointer motion redirected a keyboard step away from the village entrance");
+
+    // Unlock the yurt with the introduction letter. Its north approach and
+    // the tile immediately inside its exit both use the Down arrow.
+    game.navigate(31, 41);
+    check(game.travel(36).reached, "walk to Qingcheng");
+    game.advanceAutomatic();
+    check(game.interact(4, 234).interacted, "give the letter to Yu Canghai");
+    game.advanceAutomatic();
+    game.navigate(45, 29);
+    check(game.navigate(106, 50).reached, "approach the yurt from the north");
+    game.advanceAutomatic(); // Discard the fades from setting up the route.
+    transitions = 0;
+    ui.start(exploration.walk());
+    check(ui.iterate(), "ready to approach the yurt");
+    auto down = [&](bool repeat)
+    {
+        SDL_Event arrow{};
+        arrow.type = SDL_EVENT_KEY_DOWN;
+        arrow.key.key = SDLK_DOWN;
+        arrow.key.repeat = repeat;
+        fixture.input.enqueueEvent(arrow);
+        if (repeat) enqueue(ui, SDL_EVENT_KEY_UP, SDLK_DOWN);
+        // Hold the physical key until the game's own timer has walked the
+        // remaining steps. Give queued repeats and releases a poll as well.
+        const int before = transitions;
+        const auto end = std::chrono::steady_clock::now() + 2s;
+        for (int poll = 0; (poll < 8 || (!repeat && before == transitions)) &&
+             std::chrono::steady_clock::now() < end; ++poll)
+        {
+            ui.iterate();
+            SDL_Delay(1);
+        }
+    };
+    down(false);
+    const bool entered = game.state().control.location == 1 && pos.currentScene == 6 && transitions == 1;
+    down(true);
+    const bool stayedInside = game.state().control.location == 1 && pos.sceneX == 38 && pos.sceneY == 20 && transitions == 1;
+    down(false);
+    const bool exited = game.state().control.location == 0 && transitions == 2;
+    down(true);
+    const bool stayedOutside = game.state().control.location == 0 && pos.worldX == 108 && pos.worldY == 50 && transitions == 2;
+    ui.stop();
+    check(entered, "Down enters the yurt");
+    check(stayedInside, "a held arrow immediately walked back out of the yurt");
+    check(exited, "a fresh press can exit");
+    check(stayedOutside, "a held arrow immediately re-entered the yurt");
 }
 
 void menuInput()
@@ -670,7 +744,7 @@ void repeatedClose()
     check(exited && destroyed && fixture.display.layers.empty(), "a second close exits and unwinds modal layers");
 }
 
-int main()
+int main(int argc, char** argv)
 {
     try
     {
@@ -679,7 +753,7 @@ int main()
         callbackLifecycle();
         inputWaits();
         idleMovement();
-        sceneHandoff();
+        sceneHandoff(argc > 1 ? argv[1] : nullptr);
         {
             InputFixture fixture;
             runUi(fixture.input.tasks(),environmentKeys(fixture));

@@ -163,7 +163,9 @@ UiTask<void> GuiExplorationInput::walk()
                 speed = 0;
                 break;
             case UiActionKind::PointerMove:
-                if (preferences.showVirtualKey == 0)
+                // Hover can face the idle player. It must not redirect the
+                // keyboard step queued by an earlier event in the same poll.
+                if (walking == 0 && preferences.showVirtualKey == 0)
                 {
                     const int mx2 = int(action->x), my2 = int(action->y);
                     if (mx2 < preferences.centerX && my2 < preferences.centerY)

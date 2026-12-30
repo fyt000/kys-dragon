@@ -369,6 +369,7 @@ uint32_t GuiInput::checkBasicEvent()
         break;
     case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
         event_.type = SDL_EVENT_KEY_DOWN;
+        event_.key.repeat = false;
         if (event_.jbutton.button == joyUp)
         {
             event_.key.key = SDLK_UP;

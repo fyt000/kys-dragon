@@ -110,18 +110,19 @@ in 江湖行記 as the corresponding parts of the world open up.
 
 ## What the local data supports
 
-The scan used this checkout's Dragon DOS 1.2 snapshot. K numbers are script
+The scan used this checkout's Dragon DOS 1.2 snapshot. The [quest corrections](苍龙逐日.md#钓鱼岛与其他剧情修复)
+add eleven instructions, including one item test at the start of K285. K numbers are script
 IDs. PCs in the scan are offsets in 16-bit words. Counts include instructions
 in alternate arms and terminators, so a grant site does not guarantee a
 successful route.
 
 | Observation | What the automatic guide does with it |
 | --- | --- |
-| 1,095 scripts, 22,429 decoded instructions, 106 scenes | Uses the engine's paginated `inspectScript` decoder. Reads whole records even when a return occurs in one branch. |
+| 1,095 scripts, 22,429 decoded instructions (22,440 with corrections), 106 scenes | Uses the engine's paginated `inspectScript` decoder. Reads whole records even when a return occurs in one branch. |
 | 29 positive grants in 26 scripts for items 144–157 | Indexes opcodes 2 and 32 by book. K693 independently checks those fourteen items to unlock the tournament. |
 | 12 groups of inn patrons associated with 13 books | Looks for a grant script that replaces or advances the dialogue of multiple patrons with the same initial scene and conversation. Reads their current, matching talk IDs from the save. Only plain conversations are displayed. |
-| 60 tests of the item being used and 4 more handlers that check and consume a carried item | Matches opcode 4 and a narrow possession-and-removal pattern against owned quest items and mapped item triggers behind open world entrances. Omits money and items that invoke their own script. The four destinations for the introduction letter are a useful first test. |
-| 5 of the 26 reward scripts have a simple mandatory opening check | K15, K33, K303, K416 and K908 start with a stat, party or item test whose failure goes straight to a refusal or return. K33 needs both 閻基 and 田歸農. K348 also offers another way to get the book, so its ethics test is insufficient evidence for a mandatory requirement. |
+| 60 tests of the item being used (61 with corrections) and 4 more handlers that check and consume a carried item | Matches opcode 4 and a narrow possession-and-removal pattern against owned quest items and mapped item triggers behind open world entrances. Omits money and items that invoke their own script. The four destinations for the introduction letter are a useful first test. |
+| 5 of the 26 reward scripts have a simple mandatory opening check (6 with corrections) | K15, K33, K303, K416, K908 and the corrected K285 start with a stat, party or item test whose failure goes straight to a refusal or return. K33 needs both 閻基 and 田歸農. K348 also offers another way to get the book, so its ethics test is insufficient evidence for a mandatory requirement. |
 | 14 item handlers K929–942 remove a book and change a stand | Derives the stand and placed picture from the handlers. In this data they are scene 25, slots 79–92. An empty bag alone cannot distinguish a placed book from a missing one. |
 
 The rumour link is a heuristic. 飛狐外傳 and 雪山飛狐 share one group.

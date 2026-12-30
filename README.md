@@ -16,8 +16,9 @@ Bring your own complete Dragon game directory, including the initial save
 records and the gameplay fixes you want. No original game distribution or
 personal save slots are required in Git. The bootstrap fetches a pinned mlcc
 revision and copies only game resources and the initial records into a **new**
-private directory. For matching DOS 1.2 scripts it also applies the
-[Shaolin hand-in fix](docs/苍龙逐日.md#已修复的剧情冲突--少林方丈) in that copy.
+private directory. For matching DOS 1.2 data it also applies the
+[Shaolin hand-in fix](docs/苍龙逐日.md#已修复的剧情冲突--少林方丈) and the
+[island, quest and rescue battle fixes](docs/苍龙逐日.md#钓鱼岛与其他剧情修复) in that copy.
 The source directory stays untouched. Omit `-GameData` to prepare the dependency alone.
 
 ```powershell
@@ -26,6 +27,12 @@ The source directory stays untouched. Omit `-GameData` to prepare the dependency
 ctest --test-dir build/Release --output-on-failure
 ./build/Release/kys-dragon.exe --mod work/game
 ```
+
+Existing installations keep game data outside Git. With the game closed, run
+`python -B tools/fix_dragon_events.py work/game` to check the quest scripts and
+battle records. Append `--backup work/before-dragon-events` to back up the
+originals in a new directory and install the corrections. The [separate
+Shaolin check](tools/fix_shaolin.py) remains independent. Neither tool edits player saves.
 
 Use `--touch` for the touch controls. Native player saves go in the chosen game's
 `save/` directory. Keep each player's slots together as `rN.grp`, `sN.grp` and

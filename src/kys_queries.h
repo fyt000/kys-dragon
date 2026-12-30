@@ -19,6 +19,7 @@ struct BattleSelection
     int16_t adjacent[64][64]{};
 };
 BattleSelection buildBattleSelection(BattleStateView state, int actor, BattleSelectionMode mode, int step);
+bool battleTerrainPassable(BattleStateView state, int x, int y);
 std::vector<int> inventorySlots(const GameStateView& state, int itemType = 100);
 std::vector<BattleAutoMode> battleAutoModeChoices(BattleStateView state);
 std::vector<int> learnedMagicSlots(const GameStateView& state, int role);

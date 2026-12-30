@@ -70,7 +70,12 @@ void scan(const DragonGuide& guide, const Game& game)
     std::cout << checks.size() << " scripts, " << instructions << " instructions, " << grants << " grants in "
               << scripts.size() << " scripts, " << groups.size() << " rumour groups, " << used << " item checks\n";
     check(grants == 29 && scripts.size() == 26 && groups.size() == 12, "Dragon 1.2 book coverage");
-    check(used == 64 && checks.at(18) == 202 && checks.at(15) == -1, "recognized item handlers");
+    // Corrected Dragon data adds the head check to Xie Xun's hand-in.
+    const auto xie = inspectScript(game.view(), 285, 0, 1);
+    const bool verifiesHead = xie.instructions.at(0).opcode == 4;
+    check(checks.at(285) == (verifiesHead ? 219 : -1) && checks.at(303) == 219,
+          "recognize the head hand-ins present in the installed scripts");
+    check(used == (verifiesHead ? 65 : 64) && checks.at(18) == 202 && checks.at(15) == -1, "recognized item handlers");
     check(checks.at(203) == 217 && checks.at(206) == 218 && checks.at(634) == -1 && checks.at(1008) == -1,
           "only suggest a possession check when it consumes the item");
 }

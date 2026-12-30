@@ -15,12 +15,70 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <queue>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace kysppc
 {
+
+namespace
+{
+// Guests can share a party start and some war records place enemies on
+// scenery. Reserve every valid starting square before finding the nearest
+// free ground for each misplaced actor. Keep the ordering deterministic.
+void placeFormation(BattleData& battle, BattleStateView state)
+{
+    auto& occupied = battle.battleField[2];
+    for (int i = 0; i < battle.battleRoleCount; ++i)
+    {
+        const auto& actor = battle.battleRoles[i];
+        if (occupied[actor.X][actor.Y] < 0 && battleTerrainPassable(state, actor.X, actor.Y))
+            occupied[actor.X][actor.Y] = i;
+    }
+    for (int i = 0; i < battle.battleRoleCount; ++i)
+    {
+        auto& actor = battle.battleRoles[i];
+        if (occupied[actor.X][actor.Y] == i) continue;
+        bool seen[64][64]{};
+        std::queue<BattlePosition> queue;
+        queue.push({actor.X, actor.Y});
+        seen[actor.X][actor.Y] = true;
+        while (!queue.empty())
+        {
+            const auto p = queue.front();
+            queue.pop();
+            if (occupied[p.x][p.y] < 0 && battleTerrainPassable(state, p.x, p.y))
+            {
+                actor.X = p.x;
+                actor.Y = p.y;
+                occupied[p.x][p.y] = i;
+                break;
+            }
+            for (auto [x, y] : {BattlePosition{p.x - 1, p.y}, {p.x + 1, p.y}, {p.x, p.y - 1}, {p.x, p.y + 1}})
+            {
+                if (!battleTerrainPassable(state, x, y) || seen[x][y]) continue;
+                seen[x][y] = true;
+                queue.push({x, y});
+            }
+        }
+        if (occupied[actor.X][actor.Y] != i) throw std::runtime_error("No free battle starting tile");
+    }
+}
+
+// Defeated actors keep their last position for animation. Another fighter
+// may now occupy it, so never clear a square while iterating the old roster.
+void rebuildOccupancy(BattleData& battle)
+{
+    for (auto& row : battle.battleField[2]) std::ranges::fill(row, -1);
+    for (int i = 0; i < battle.battleRoleCount; ++i)
+    {
+        const auto& actor = battle.battleRoles[i];
+        if (!actor.Dead) battle.battleField[2][actor.X][actor.Y] = i;
+    }
+}
+}
 
 bool BattleSystem::initialBField()
 {
@@ -137,17 +195,7 @@ void BattleSystem::reArrangeBRole()
             }
         }
     }
-    for (int i1 = 0; i1 < 64; i1++)
-    {
-        for (int i2 = 0; i2 < 64; i2++)
-        {
-            data_->battleField[2][i1][i2] = -1;
-        }
-    }
-    for (int i = 0; i < data_->battleRoleCount; i++)
-    {
-        data_->battleField[2][data_->battleRoles[i].X][data_->battleRoles[i].Y] = (data_->battleRoles[i].Dead == 0) ? i : -1;
-    }
+    rebuildOccupancy(*data_);
 }
 
 int BattleSystem::battleStatus()
@@ -402,17 +450,7 @@ void BattleSystem::wait(int bnum)
         data_->battleRoles[i] = data_->battleRoles[i + 1];
     }
 
-    for (int i = 0; i < data_->battleRoleCount; i++)
-    {
-        if (data_->battleRoles[i].Dead == 0)
-        {
-            data_->battleField[2][data_->battleRoles[i].X][data_->battleRoles[i].Y] = i;
-        }
-        else
-        {
-            data_->battleField[2][data_->battleRoles[i].X][data_->battleRoles[i].Y] = -1;
-        }
-    }
+    rebuildOccupancy(*data_);
 }
 
 void BattleSystem::restoreRoleStatus()
@@ -1591,6 +1629,7 @@ bool BattleSystem::advanceBattleOperation()
         return true;
     case BattleOperationStage::Roster: return false;
     case BattleOperationStage::Enter:
+        placeFormation(*data_, inputs().state);
         transfer_.location = 2;
         for (int actor = 0; actor < data_->battleRoleCount; ++actor) { data_->battleRoles[actor].AutoMode = 1; data_->battleRoles[actor].BHead = actor; }
         events_.emplace_back(BattleStartedEvent{data_->currentBattle, data_->battleRecord.MusicNum, inputs().state.campaign.semiRealTime == 1, captureBattleScene()});

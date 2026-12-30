@@ -4,8 +4,10 @@ from pathlib import Path
 import shutil
 
 if __package__:
+    from .fix_dragon_events import corrections
     from .fix_shaolin import UnknownScripts, patched_scripts
 else:
+    from fix_dragon_events import corrections
     from fix_shaolin import UnknownScripts, patched_scripts
 
 BASELINE = ("ranger.idx", "ranger.grp", "allsin.grp", "alldef.grp")
@@ -39,6 +41,9 @@ def stage(source: Path, destination: Path) -> None:
             if patched != original:
                 scripts.write_bytes(patched)
                 print("Preserved the Shaolin item hand-in in the staged copy.")
+        for file, (_, updated) in corrections(destination, skip_unknown=True).items():
+            file.write_bytes(updated)
+            print(f"Corrected Dragon {file.name} in the staged copy.")
     print(f"Staged {len(files)} files in {destination}")
 
 

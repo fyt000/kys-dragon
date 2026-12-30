@@ -58,6 +58,9 @@ inline UiAction translateUiAction(const SDL_Event& event, UiBindings bindings = 
         }
         if (action.dx || action.dy)
         {
+            // Walking already repeats on its own timer. An OS repeat can
+            // otherwise restart it after a map change, including on an exit.
+            if (!released && action.repeat && bindings.navigation == UiNavigation::Movement) return action;
             if (released && bindings.leftCancels && action.dx < 0) action.kind = UiActionKind::Cancel;
             else if (released && bindings.navigation == UiNavigation::Movement) action.kind = UiActionKind::StopMoving;
             else if (released == (bindings.navigation == UiNavigation::Release)) action.kind = UiActionKind::Navigate;

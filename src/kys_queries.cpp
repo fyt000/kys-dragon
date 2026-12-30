@@ -11,6 +11,14 @@
 namespace kysppc
 {
 
+bool battleTerrainPassable(BattleStateView state, int x, int y)
+{
+    if (x < 0 || x >= 64 || y < 0 || y >= 64 || state.battle.battleField[1][x][y] > 0) return false;
+    const int ground = state.battle.battleField[0][x][y] / 2;
+    return !((ground >= 179 && ground <= 190) || ground == 261 || ground == 511 ||
+             (ground >= 224 && ground <= 232) || (ground >= 662 && ground <= 674));
+}
+
 namespace
 {
 int signof(int value) { return (value > 0) - (value < 0); }
@@ -49,7 +57,7 @@ void seekSelection(BattleStateView state, BattleSelection& result, int x, int y,
             {
                 kind[d] = 5;
             }
-            else if (state.battle.battleField[1][nx][ny] > 0)
+            else if (!battleTerrainPassable(state, nx, ny))
             {
                 kind[d] = 1;
             }
@@ -57,17 +65,9 @@ void seekSelection(BattleStateView state, BattleSelection& result, int x, int y,
             {
                 kind[d] = state.battle.battleRoles[state.battle.battleField[2][nx][ny]].Team == myteam ? 2 : 3;
             }
-            else
+            else if (result.initialRange[nx][ny] < 0)
             {
-                int ground = state.battle.battleField[0][nx][ny] / 2;
-                if ((ground >= 179 && ground <= 190) || ground == 261 || ground == 511 || (ground >= 224 && ground <= 232) || (ground >= 662 && ground <= 674))
-                {
-                    kind[d] = 6;
-                }
-                else if (result.initialRange[nx][ny] < 0)
-                {
-                    kind[d] = 8;
-                }
+                kind[d] = 8;
             }
             for (int j = 0; j < 4; ++j)
             {
@@ -202,7 +202,7 @@ bool worldPathTilePassable(const ExplorationView& game, int x, int y)
 
 bool checkCanEnter(const ExplorationView& game, int snum)
 {
-    if (snum < 0 || snum >= 201)
+    if (snum < 0 || snum >= game.state.campaign.sceneAmount)
     {
         return false;
     }

@@ -3,6 +3,11 @@ from argparse import ArgumentParser
 from pathlib import Path
 import shutil
 
+if __package__:
+    from .fix_shaolin import UnknownScripts, patched_scripts
+else:
+    from fix_shaolin import UnknownScripts, patched_scripts
+
 BASELINE = ("ranger.idx", "ranger.grp", "allsin.grp", "alldef.grp")
 FOLDERS = ("cc", "fight", "head", "list", "music", "resource", "sound")
 
@@ -22,6 +27,18 @@ def stage(source: Path, destination: Path) -> None:
     for path in files:
         (destination / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / path, destination / path)
+    scripts = destination / "resource/kdef.grp"
+    index = scripts.with_suffix(".idx")
+    if index.is_file():
+        original = scripts.read_bytes()
+        try:
+            patched = patched_scripts(index.read_bytes(), original)
+        except UnknownScripts:
+            print("Unrecognized Shaolin scripts. Copied event data unchanged.")
+        else:
+            if patched != original:
+                scripts.write_bytes(patched)
+                print("Preserved the Shaolin item hand-in in the staged copy.")
     print(f"Staged {len(files)} files in {destination}")
 
 

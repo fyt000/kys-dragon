@@ -47,7 +47,7 @@ private:
     GuiMenus menus{owner, render, input, preferences, audio, callbacks};
     GuiExplorationInput exploration{owner, render, input, menus, preferences, animation, audio, callbacks};
     int previousBattleMusic = -1;
-    uint64_t nextPalette = 0, nextCloud = 0, nextWeather = 0;
+    uint64_t nextPalette = 0, nextWeather = 0;
     void frame();
     void resetPresentation()
     {

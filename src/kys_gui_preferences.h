@@ -34,7 +34,6 @@ struct GuiPreferences
     int volume = 30, soundVolume = 30, sound3D = 1;    // 音乐音量, 音效音量, 是否启用3D音效
     int startMusic = 16;
     int sceneAnimationMode = 2;            // 0: off; legacy modes 1/2 use the session frame clock
-    int cloudAmount = 60;    // 云的数量
     int walkSpeed = 10, walkSpeed2 = 10, battleSpeed = 10;    // 行走时的主延时, 如果觉得行走速度慢可以修改这里
     int worldAnimationEnabled = 1;                                             // 主地图动态效果
     int showSubsceneName = 0;                                  // 主地图是否显示当前子场景名称

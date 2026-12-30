@@ -35,16 +35,6 @@ struct TCol
     uint8_t r = 0, g = 0, b = 0;
 };
 
-struct TCloud
-{
-    int Picnum = 0;
-    int Shadow = 0;
-    int Alpha = 0;
-    uint32 mixColor = 0;
-    int mixAlpha = 0;
-    int Positionx = 0, Positiony = 0, Speedx = 0, Speedy = 0;
-};
-
 // ---- 游戏核心数据结构 ----
 // 这些结构体使用union实现按元素/按数组两种访问方式, 对应Pascal中的variant record
 

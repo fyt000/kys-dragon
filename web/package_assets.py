@@ -14,9 +14,9 @@ import shutil
 import struct
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
-from PIL import Image
 from fontTools import subset
 from fontTools.ttLib import TTFont
+from art_package import ArtSources, compact_banks, prepare_art, webp
 
 
 PACK_ROOTS = ("hd", "portraits", "fighters", "vfx")
@@ -101,12 +101,12 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
     return files
 
 
-def add_art(source: Path, groups: dict, overrides: dict[str, Path] | None = None) -> int:
+def add_art(encoded: dict, groups: dict) -> int:
     sizes = defaultdict(int)
     chunks = defaultdict(int)
     total = 0
-    for relative, (disk_path, group_name) in runtime_art(source, overrides).items():
-        data = disk_path.read_bytes()
+    for art in encoded.values():
+        relative, group_name, data = art.name, art.group, art.data
         if group_name not in ("art-index", "fighters-index", "vfx-index", "biomes"):
             if group_name.startswith("portraits-"):
                 limit = 512 * 1024
@@ -120,7 +120,7 @@ def add_art(source: Path, groups: dict, overrides: dict[str, Path] | None = None
             sizes[group_name] += len(data)
             group_name += f"-{chunks[group_name]}"
         groups[group_name].append(("/game/" + relative, data))
-        total += len(data)
+        total += art.original_bytes
     return total
 
 
@@ -200,7 +200,7 @@ def group(path: str) -> str:
                 return bundle
         if name.endswith(".ttf"):
             return "fonts"
-        if name in ("mmap.grp", "cloud.grp"):
+        if name == "mmap.grp":
             return "world"
         if name == "smp":
             return "scenes"
@@ -239,7 +239,8 @@ def write_player_zip(assets: Path, manifest: dict, target: Path) -> None:
 
 
 def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: bool = False,
-            fighters: Path | None = None, vfx: Path | None = None) -> None:
+            fighters: Path | None = None, vfx: Path | None = None,
+            source_archive: Path | None = None, keep_classic: bool = False) -> None:
     if not (source / "kysmod.ini").is_file():
         raise ValueError(f"Game data is missing: {source / 'kysmod.ini'}")
     assets = output / "assets"
@@ -252,16 +253,24 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
         overrides["fighters"] = fighters
     if vfx is not None:
         overrides["vfx"] = vfx
-    original_bytes = add_art(source, groups, overrides)
-    webp_bytes_saved = 0
+    sources = ArtSources(source_archive or output.parent / "web-sources", [source, output, *overrides.values()])
+    files = runtime_art(source, overrides)
+    encoded, indexes = prepare_art(files, sources)
+    compact, omitted = {}, set()
+    if "hd/pack.json" in files and not keep_classic:
+        compact, omitted = compact_banks(source, encoded, indexes, stance_range(source))
+        if compact:
+            for stem in ("kys-dragon", "kys-dragon-mt"):
+                if b"KHD1" not in (output / (stem + ".js")).read_bytes():
+                    raise ValueError("Rebuild the web engine without -PackageOnly for KHD1 sprite support")
+    original_bytes = add_art(encoded, groups)
+    webp_bytes_saved = sum(art.original_bytes - len(art.data) for art in encoded.values() if art.size)
     font_bytes_saved = 0
     cover = "resource/open.webp" if (source / "resource/open.webp").is_file() else "resource/open.png"
     for path in sorted(source.rglob("*")):
         if not path.is_file():
             continue
         relative = path.relative_to(source).as_posix()
-        if relative == "resource/open.png" and relative != cover:
-            continue
         if relative.partition("/")[0].lower() in ART_ROOTS:
             continue
         # Only the original new-game tables belong in distributable packages.
@@ -271,6 +280,17 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
             continue
         data = path.read_bytes()
         original_bytes += len(data)
+        # The weather field in biomes/cloud.png is independent of the retired
+        # DOS overlay. Keep the original pair only in the private snapshot.
+        skip = (relative in omitted or relative.lower() in ("resource/cloud.idx", "resource/cloud.grp")
+                or (relative == "resource/open.png" and relative != cover))
+        if compact and relative in ("resource/title.grp", "resource/title.idx"):
+            skip = True
+        if skip or relative in compact or path.suffix.lower() in (".png", ".webp"):
+            sources.save(relative, path, data, None if skip else relative)
+        if skip:
+            continue
+        data = compact.get(relative, data)
         if relative == "resource/chinese.ttf":
             groups["font-fallback"].append(("/game/resource/chinese-full.ttf", data))
             selected = web_font(data, source)
@@ -284,14 +304,13 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
         # The classic Dragon portrait fallback checks these three loose
         # files byte for byte before borrowing or suppressing a picture.
         if path.suffix.lower() == ".png" and relative.lower() not in {"head/93.png", "head/111.png", "head/140.png"}:
-            stream = io.BytesIO()
-            with Image.open(path) as image:
-                image.save(stream, "WEBP", quality=80, method=6)
-            if stream.tell() < len(data):
-                webp_bytes_saved += len(data) - stream.tell()
-                data = stream.getvalue()
+            converted, _ = webp(data)
+            webp_bytes_saved += len(data) - len(converted)
+            data = converted
         groups[group(relative)].append(("/game/" + relative, data))
     manifest = {"files": {}, "bundles": {}, "sizes": {}, "hashes": {}}
+    if compact:
+        manifest["spriteFormat"] = "KHD1"
     total = 0
     for name, entries in sorted(groups.items()):
         raw = bytearray()
@@ -299,7 +318,7 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
         for path, data in entries:
             members.append([path, len(raw), len(data)])
             raw.extend(data)
-        level = 1 if name.startswith(("hd-", "portraits-", "fighters-", "vfx-")) and not name.endswith("-index") else 9
+        level = 0 if name.startswith(("hd-", "portraits-", "fighters-", "vfx-")) and not name.endswith("-index") else 9
         compressed = gzip.compress(raw, compresslevel=level, mtime=0)
         filename = f"{name}-{hashlib.sha256(compressed).hexdigest()[:16]}.pack.gz"
         (assets / filename).write_bytes(compressed)
@@ -309,7 +328,7 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
         for path, offset, size in members:
             manifest["files"][path] = [filename, size]
         total += len(compressed)
-    startup = ["kysmod.ini", "resource/title.grp", cover]
+    startup = ["kysmod.ini", cover]
     if "/game/resource/title-menu.webp" in manifest["files"]:
         startup.append("resource/title-menu.webp")
     manifest["startup"] = sorted({manifest["files"]["/game/" + name][0] for name in startup})
@@ -326,8 +345,9 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
     manifest["play"] = sorted({manifest["files"][path][0] for path in play if path in manifest["files"]}
                               | {name for name in manifest["bundles"]
                                  if name.startswith(("hd-walk-0-", "hd-travel-0-"))})
-    (assets / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False,
-                                                     separators=(",", ":")), encoding="utf-8")
+    manifest_bytes = json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode()
+    sources.snapshot(manifest_bytes)
+    (assets / "manifest.json").write_bytes(manifest_bytes)
     if player_zip is not None:
         write_player_zip(assets, manifest, player_zip)
     html = Path(__file__).with_name("index.html").read_text(encoding="utf-8")
@@ -376,10 +396,14 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--player-zip", type=Path)
+    parser.add_argument("--source-archive", type=Path, default=Path.home() / ".kys-dragon/web-sources",
+                        help="Private content-addressed backup of original artwork")
+    parser.add_argument("--keep-classic", action="store_true", help="Retain the full classic sprite banks")
     parser.add_argument("--fighters", type=Path, help="Override the fighters HD pack directory")
     parser.add_argument("--vfx", type=Path, help="Override the EFT VFX HD pack directory")
     parser.add_argument("--sf3", action="store_true", help="Shrink the MIDI instrument bank at the cost of slower track changes")
     args = parser.parse_args()
     package(args.source.resolve(), args.output.resolve(), args.player_zip, sf3=args.sf3,
+            source_archive=args.source_archive, keep_classic=args.keep_classic,
             fighters=args.fighters.resolve() if args.fighters else None,
             vfx=args.vfx.resolve() if args.vfx else None)

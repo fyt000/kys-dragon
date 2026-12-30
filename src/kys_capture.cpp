@@ -193,7 +193,6 @@ public:
             gui->preferences.resolutionY = height;
             gui->menus.readFiles();
             gui->menus.setModVersion();
-            gui->preferences.cloudAmount = 0;
             gui->render.initializeSurfaces();
             gui->render.initialFonts();
             surface.reset(SDL_CreateSurface(width, height, SDL_PIXELFORMAT_ARGB8888));

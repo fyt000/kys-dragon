@@ -102,7 +102,6 @@ void menu(Game& game, const std::string& file, const fs::path& captures, std::st
     preferences.resolutionY = 450;
     menus.readFiles();
     menus.setModVersion();
-    preferences.cloudAmount = 0;
     render.initializeSurfaces();
     render.initialFonts();
     menus.enableGuide(file);

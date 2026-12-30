@@ -235,9 +235,16 @@ void HdPack::bind(const std::string& name, const std::vector<int>& ends, const s
             if (record.id < 0 || record.source > UINT32_MAX || !validArt(record) || size_t(record.id) >= ends.size()) continue;
             const auto start = record.id ? ends[record.id - 1] : 0;
             const auto finish = ends[record.id];
-            if (start >= 0 && finish > start && size_t(finish) <= bytes.size()
-                && SDL_crc32(0, bytes.data() + start, finish - start) == record.source)
-                group[record.id].hd = &record;
+            if (start < 0 || finish <= start || size_t(finish) > bytes.size()) continue;
+            const auto* data = bytes.data() + start;
+            // The web packer checks the original CRC before discarding replaced
+            // pixels. A zero-sized RLE header keeps decodeSprites surface-free.
+            uint32_t source;
+            if (finish - start == 12 && std::memcmp(data, "\0\0\0\0KHD1", 8) == 0)
+                std::memcpy(&source, data + 8, sizeof(source));
+            else
+                source = SDL_crc32(0, data, finish - start);
+            if (source == record.source) group[record.id].hd = &record;
         }
     };
     if (disableFighters && name.starts_with("fight/")) return;

@@ -58,13 +58,6 @@ void GuiSession::frame()
             nextWeather = now + (display.layers.empty() ? 33 : 100);
             render.requestFrame();
         }
-        if (location == 0 && preferences.worldAnimationEnabled > 0 && now >= nextCloud &&
-            (preferences.environment.directory.empty() || !preferences.environment.enabled))
-        {
-            render.advanceClouds();
-            nextCloud = now + 40;
-            render.requestFrame();
-        }
     }
     render.presentFrame();
 }
@@ -118,10 +111,6 @@ UiTask<void> GuiSession::start()
     preferences.nowTime = preferences.beginTime;
     animation.mainMapStep = 0;
     preferences.fullscreen = 0;
-    for (int i = 0; i < preferences.cloudAmount; i++)
-    {
-        render.cloudCreate(i);
-    }
 
     const ui::List layout{preferences.titlePosition.x - 24, preferences.titlePosition.y - 22, 132, 3, 32, 10};
     int menu = 0;

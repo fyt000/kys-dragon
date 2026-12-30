@@ -584,9 +584,6 @@ void GuiRenderer::readTiles()
         colors[i] = { uint8_t(gui->aCol[i * 3] * 4), uint8_t(gui->aCol[i * 3 + 1] * 4), uint8_t(gui->aCol[i * 3 + 2] * 4), 255 };
     }
     SDL_SetPaletteColors(gui->palette, colors, 0, 256);
-    const auto path = view.content.appPath;
-    // Cloud creation needs the count before world sprites are first drawn.
-    gui->cPicAmount = int(readBinaryVector<int>(path + "resource/cloud.idx").size());
 }
 
 void GuiRenderer::ensureMapTiles(MapTiles tiles)
@@ -599,12 +596,7 @@ void GuiRenderer::ensureMapTiles(MapTiles tiles)
         {
             gui->mSprites = loadSprites(path + "resource/mmap.idx", path + "resource/mmap.grp", gui->palette, &gui->hd, "world");
         }
-        if (gui->cSprites.empty())
-        {
-            gui->cSprites = loadSprites(path + "resource/cloud.idx", path + "resource/cloud.grp", gui->palette, &gui->hd, "cloud");
-        }
         gui->mPicAmount = int(gui->mSprites.size());
-        gui->cPicAmount = int(gui->cSprites.size());
         break;
     case MapTiles::Scene:
         if (gui->sSprites.empty())
@@ -710,39 +702,6 @@ void GuiRenderer::initialFonts()
     if (text)
     {
         preferences.chineseFontSpaceWidth = text->w;
-    }
-}
-
-void GuiRenderer::cloudCreateOnSide(int num)
-{
-    auto& gui = *this->gui;
-    if (num < 0 || num >= preferences.cloudAmount)
-    {
-        return;
-    }
-    if ((int)gui.cloud.size() <= num)
-    {
-        gui.cloud.resize(num + 1);
-    }
-    gui.cloud[num].Picnum = visualRandom() % std::max(1, gui.cPicAmount);
-    gui.cloud[num].Shadow = 0;
-    gui.cloud[num].Alpha = 10 + visualRandom() % 50;
-    gui.cloud[num].mixColor = (uint32_t)(visualRandom() % 256) + ((uint32_t)(visualRandom() % 256) << 8)
-        + ((uint32_t)(visualRandom() % 256) << 16) + ((uint32_t)(visualRandom() % 256) << 24);
-    gui.cloud[num].mixAlpha = 10 + visualRandom() % 50;
-    gui.cloud[num].Positionx = 0;
-    gui.cloud[num].Positiony = visualRandom() % 8640;
-    gui.cloud[num].Speedx = 1 + visualRandom() % 3;
-    gui.cloud[num].Speedy = 0;
-}
-
-void GuiRenderer::cloudCreate(int num)
-{
-    auto& gui = *this->gui;
-    cloudCreateOnSide(num);
-    if (num >= 0 && num < (int)gui.cloud.size())
-    {
-        gui.cloud[num].Positionx = visualRandom() % 17280;
     }
 }
 
@@ -1064,20 +1023,6 @@ void GuiRenderer::loadInterfaceAssets()
     memcpy(gui->aCol2, gui->aCol, 768);
 
     readTiles();
-}
-
-void GuiRenderer::advanceClouds()
-{
-    for (int i = 0; i < preferences.cloudAmount && i < (int)gui->cloud.size(); i++)
-    {
-        gui->cloud[i].Positionx += gui->cloud[i].Speedx;
-        gui->cloud[i].Positiony += gui->cloud[i].Speedy;
-        if (gui->cloud[i].Positionx > 17279 || gui->cloud[i].Positionx < 0 || gui->cloud[i].Positiony > 8639 || gui->cloud[i].Positiony < 0)
-        {
-            cloudCreateOnSide(i);
-        }
-    }
-
 }
 
 void GuiRenderer::writePalette(const PaletteWriteEvent& cue)
@@ -1443,8 +1388,7 @@ void GuiRenderer::drawIPic(int num, int px, int py, Uint64* decodeDeadline)
     {
         // An item reward can arrive indoors before the first world draw.
         const auto& root = view.content.appPath;
-        const auto status = requestAssetFiles(root + "resource/mmap.idx\n" + root + "resource/mmap.grp\n" +
-                                              root + "resource/cloud.idx\n" + root + "resource/cloud.grp");
+        const auto status = requestAssetFiles(root + "resource/mmap.idx\n" + root + "resource/mmap.grp");
         if (status != ArtworkStatus::Ready) return artworkIndicator(bounds, status);
         ensureMapTiles(MapTiles::World);
     }
@@ -1527,30 +1471,6 @@ int GuiRenderer::drawFighter(const BattleActorImage& image, int num, TPosition p
         (char*)gui->blockImg.data(), (const char*)&gui->blockScreen,
         gui->imageWidth, gui->imageHeight,
         depth, mixColor, mixAlpha, 0, {}, mods::dragonFighterVariant(image));
-}
-
-void GuiRenderer::drawCPic(int num, int px, int py, int shadow, int alpha)
-{
-
-    if (num < 0 || num >= gui->cPicAmount)
-    {
-        return;
-    }
-    drawSprite((const char*)gui->aCol, num, px, py, gui->cSprites,
-        nullptr, nullptr, shadow, alpha);
-}
-
-void GuiRenderer::drawCPic(int num, int px, int py, int shadow, int alpha, uint32_t mixColor, int mixAlpha)
-{
-
-    if (num < 0 || num >= gui->cPicAmount)
-    {
-        return;
-    }
-    const auto extent=worldView();
-    drawSprite((const char*)gui->aCol, num, px, py, gui->cSprites,
-        nullptr, nullptr, shadow, alpha,
-        nullptr, nullptr, 0, 0, 0, mixColor, mixAlpha,0,{extent.width,extent.height});
 }
 
 // ---- 主绘制调度 ----
@@ -1828,7 +1748,6 @@ void GuiRenderer::drawMMap()
     if (gui->scrolling || gui->environment.active()) paintFloor();
     if (gui->hd.hasBase()) gui->hd.setDensity(gui->terrain.density);
     drawWorldLabels();
-    if (!gui->environment.active()) drawClouds();
     drawVirtualKey();
 }
 
@@ -2582,22 +2501,7 @@ int GuiRenderer::drawBattleCursor(const GuiBattleAim& request, int aimX, int aim
     return targets;
 }
 
-// ---- 云、进度条、虚拟按键 ----
-
-void GuiRenderer::drawClouds()
-{
-
-    for (int i = 0; i < preferences.cloudAmount && i < (int)gui->cloud.size(); i++)
-    {
-        if (gui->cloud[i].Picnum >= 0 && gui->cloud[i].Picnum < gui->cPicAmount)
-        {
-            int x = gui->cloud[i].Positionx - (-view.state.exploration.worldX * 18 + view.state.exploration.worldY * 18 + 8640 - preferences.centerX);
-            int y = gui->cloud[i].Positiony - (view.state.exploration.worldX * 9 + view.state.exploration.worldY * 9 + 9 - preferences.centerY);
-            drawCPic(gui->cloud[i].Picnum, x, y, gui->cloud[i].Shadow, gui->cloud[i].Alpha,
-                gui->cloud[i].mixColor, gui->cloud[i].mixAlpha);
-        }
-    }
-}
+// ---- 进度条、虚拟按键 ----
 
 void GuiRenderer::drawProgress()
 {

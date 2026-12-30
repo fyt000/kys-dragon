@@ -48,8 +48,6 @@ public:
     void drawEPic(int num, int px, int py, int shadow, int alpha, int depth, uint32_t mixColor, int mixAlpha);
     int drawFighter(const BattleActorImage& image, int num, TPosition pos, int alpha, int depth,
                     uint32_t mixColor, int mixAlpha, bool wmp = false);
-    void drawCPic(int num, int px, int py, int shadow, int alpha);
-    void drawCPic(int num, int px, int py, int shadow, int alpha, uint32_t mixColor, int mixAlpha);
     void redraw();
     GuiLayer layer(std::function<void()> paint) { return GuiLayer(display, std::move(paint)); }
     GuiLayer floorLayer(std::function<void()> paint) { return GuiLayer(display, std::move(paint), true); }
@@ -91,7 +89,6 @@ public:
     void initialBFieldPosition(const BattleMapImage& map, int x, int y);
     void loadBfieldPart(int cx, int cy);
     int drawBattleCursor(const GuiBattleAim& request, int aimX, int aimY);
-    void drawClouds();
     void drawProgress();
     void drawProgress(std::span<const TBattleRole> actors);
     void drawProgress(std::span<const TBattleRole> actors, bool progressMode);
@@ -164,9 +161,6 @@ public:
     void beginBattlePresentation();
     void endBattlePresentation();
     void prepareBattleAssets(const BattleStartedEvent& started);
-    void cloudCreate(int num);
-    void cloudCreateOnSide(int num);
-    void advanceClouds();
     void changeCol();
     void advanceSceneAnimation();
     void refreshPalette();

@@ -840,6 +840,17 @@ void packTests()
     SpriteGroup group(3);
     pack.bind("scene",ends,bytes,group);
     check(group[1].hd && !group[2].hd, "Check the original bank and record CRC before replacing");
+    std::vector<uint8_t> compact{0,0,0,0,'K','H','D','1',0,0,0,0};
+    std::memcpy(compact.data()+8, &crc, sizeof(crc));
+    const std::vector<int> compactEnds{0,12,12};
+    auto packed = decodeSprites(compactEnds,compact,nullptr);
+    pack.bind("scene",compactEnds,compact,packed);
+    check(!packed[1].surface && packed[1].hd && pack.sample(packed[1]).image,
+          "A compact archive binds the verified HD picture without a classic surface");
+    compact[8] ^= 1;
+    SpriteGroup stale(3);
+    pack.bind("scene",compactEnds,compact,stale);
+    check(!stale[1].hd,"A compact archive still checks the source signature");
     HdTileset sheet;
     sheet.id = 1;
     sheet.layer = 1;

@@ -74,13 +74,13 @@ public:
     TPosition blockScreen;
 
     int mPicAmount = 0, sPicAmount = 0, bPicAmount = 0;
-    int ePicAmount = 0, cPicAmount = 0;
+    int ePicAmount = 0;
 
     ResourceHandle<SDL_Palette, SDL_DestroyPalette> palette;
     HdPack hd;
     Environment environment;
     HdMapCache terrain;
-    SpriteGroup mSprites, sSprites, wSprites, eSprites, hSprites, cSprites;
+    SpriteGroup mSprites, sSprites, wSprites, eSprites, hSprites;
     SpriteGroup fSprites[1000];
     // Release pending terrain work before its bound sprite groups.
     MapScroll map;
@@ -97,9 +97,6 @@ public:
     std::vector<int> headEnds;
     std::vector<uint8_t> headBytes;
     std::vector<std::pair<int, std::string>> progressHeads;
-
-    std::vector<TCloud> cloud;
-
 
     int16_t extendedGround[64][64]{};    // 用来使场景边缘的显示效果改善
     int imageWidth = 0, imageHeight = 0;

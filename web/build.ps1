@@ -5,6 +5,7 @@ param(
     [string]$VcpkgRoot = $env:VCPKG_ROOT,
     [string]$Fighters,
     [string]$Vfx,
+    [string]$SourceArchive,
     [switch]$AllowClassicFallback,
     [switch]$CompressSoundFont,
     [switch]$PackageOnly
@@ -43,6 +44,8 @@ Write-Host "Game data source: $GameData"
 
 function Export-GameData {
     $options = @()
+    if ($SourceArchive) { $options += @('--source-archive', $SourceArchive) }
+    if ($AllowClassicFallback) { $options += '--keep-classic' }
     if ($CompressSoundFont) { $options += '--sf3' }
     $fightersDir = $Fighters
     if (-not $fightersDir -and -not (Test-Path -LiteralPath (Join-Path $GameData 'fighters/pack.json'))) {

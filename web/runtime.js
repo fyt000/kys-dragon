@@ -3,6 +3,8 @@ Module.preRun.push(function () {
     addRunDependency('dragon-data');
     (async function () {
         const manifest = await Module.assetManifest;
+        if (manifest.spriteFormat && manifest.spriteFormat !== 'KHD1')
+            throw new Error('Unsupported sprite archive format');
         const packs = new Map();
         FS.mkdirTree('/game');
         for (const [path, entry] of Object.entries(manifest.files)) {

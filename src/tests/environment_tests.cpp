@@ -790,6 +790,17 @@ void scrollingMaterials(Kit& kit)
                     "Cancelling a slide retained an incomplete light or shadow");
         }
     }
+    // The rounded end can reach behind the caster on the sunward side.
+    // Removing a narrow character must also clear that part of the mask.
+    options.light=Sunlight::Golden;
+    options.weather=Weather::Clear;
+    Picture field(4,0,0,106,73), narrow(2,46,8,3,30);
+    layer={&field,&narrow};
+    const SDL_Rect page{0,0,106,73};
+    render(rolling,page,true);
+    layer.pop_back();
+    require(render(rolling,page,true)==render(reference,page,false),
+            "Removing a character left the back of its oval on the cached map");
 }
 
 void shorelinePatch(Kit& kit)
@@ -1815,6 +1826,39 @@ void bridgeShadow(Kit& kit)
     require(changes>100,"The bridge must shade water below its planks");
 }
 
+void scenePlayerShadow(Kit& kit)
+{
+    auto options=kit.options;
+    options.weather=Weather::Clear;
+    options.reflections=false;
+    Environment env;
+    env.open(options);
+    constexpr int w=120,h=90;
+    Picture lawn(4,0,0,w,h), body(2,68,10,16,48,0xffffffff);
+    auto render=[&](bool player,bool npc) {
+        env.beginScene(w,h,0,0);
+        env.place(lawn.draw);
+        if (npc) env.place(body.draw);
+        env.beginView(0,0);
+        if (player) env.player(body.draw);
+        auto out=image(w*2,h*2,base);
+        env.paint(out.get(),2,2);
+        return out;
+    };
+    auto clear=render(false,false), moving=render(true,false), stationary=render(false,true);
+    // Across the middle of the golden-hour cast, the moving player should
+    // have the same soft edge as a person baked into the terrain.
+    int partial=0;
+    for (int x=70;x<133;++x)
+    {
+        const auto red=[&](const Image& im) { return int(pixel(im.get(),x,133)>>16 & 255); };
+        require(std::abs(red(moving)-red(stationary))<=3,"Scene player skipped the terrain shadow filter");
+        const int shade=red(clear)-red(moving);
+        if (shade>2 && shade<20) ++partial;
+    }
+    require(partial>=4,"Scene player shadow needs a gradual edge");
+}
+
 void stanceContacts(Kit& kit)
 {
     Environment env;
@@ -1875,6 +1919,42 @@ void stanceContacts(Kit& kit)
             auto blank=render(feet);
             for (auto foot : feet) ink(int(foot[0])-3,int(foot[1])-5,6,5);
             auto cast=render(feet,true);
+            const auto data=env.gpuBattleContacts(options);
+            std::vector<SDL_Vertex> vertices;
+            std::vector<int> indices;
+            data.fighters.at(0).appendShadow(data.bearing,vertices,indices);
+            require(!indices.empty(),"Missing GPU stance geometry");
+            for (const auto& foot : feet)
+            {
+                const float edge=foot[0]+(foot[0]<0 ? 3.f : -3.f);
+                require(std::ranges::any_of(vertices,[&](const SDL_Vertex& v) {
+                    return v.position.x==x+edge && v.position.y==y+foot[1] &&
+                           v.tex_coord.y==(im.y+foot[1])/48.f;
+                }),"GPU shadow must project each shoe from its own sole");
+            }
+            float root=0,tip=0;
+            for (const auto& v : vertices)
+            {
+                require(v.tex_coord.y<=42.f/48,"GPU cast projected below the feet");
+                if (v.tex_coord.y==0) tip=v.color.a;
+                if (v.tex_coord.y==42.f/48) root=v.color.a;
+            }
+            require(tip>0 && tip<root,"GPU shadow must fade towards the head");
+            // The lower strip collapses at the rear shoe. The surviving
+            // triangle must use the sole UV on either side of the stance.
+            for (size_t i=0;i<indices.size();i+=3)
+            {
+                const auto p=vertices.at(indices[i]).position;
+                const auto q=vertices.at(indices[i+1]).position;
+                const auto r=vertices.at(indices[i+2]).position;
+                if ((q.x-p.x)*(r.y-p.y)==(q.y-p.y)*(r.x-p.x)) continue;
+                for (int j=0;j<3;++j)
+                {
+                    const auto& v=vertices.at(indices[i+j]);
+                    if (v.position.y==y+back[1])
+                        require(v.tex_coord.y<=(im.y+back[1])/48.f,"GPU triangle sampled below the rear boot");
+                }
+            }
             if (sunny)
                 for (auto foot : feet)
                     for (int edge : {-2,0,2})
@@ -1890,7 +1970,7 @@ void stanceContacts(Kit& kit)
             require(pixels(render(single).get())==pixels(blank.get()),"Low blade projected above sole");
             ink(int(front[0])-3,1,6,5);
             cast=render(single);
-            // At the center the sole and diffuse ovals alone hit the shade cap.
+            // Sample just inside the shoe edge where cast and contact meet.
             const int u=(x+int(front[0])+2)*k,v=(y+6)*k;
             if (sunny) require(pixel(cast.get(),u,v)<pixel(blank.get(),u,v),"Detached single support");
         }
@@ -1912,6 +1992,94 @@ void stanceContacts(Kit& kit)
             }
         }
     }
+}
+
+void battleShadowCoverage(Kit& kit)
+{
+    Environment env;
+    auto options=kit.options;
+    options.weather=Weather::Clear;
+    options.reflections=false;
+    options.light=Sunlight::Golden;
+    env.open(options);
+    int16_t tiles[2][64][64]{};
+    env.layout(tiles,{},true);
+    constexpr int w=160,h=96;
+    Picture lawn(4,0,0,w,h), tree(25,86,-24,60,66), body(2,100,45,32,44), narrow(2,100,45,8,44);
+    body.draw.hd.x=16;
+    narrow.draw.hd.x=4;
+    body.draw.hd.y=narrow.draw.hd.y=44;
+    const std::array<std::array<float,2>,1> feet{{{0,0}}};
+    auto setup=[&](bool canopy) {
+        env.beginScene(w,h,0,0);
+        env.place(lawn.draw);
+        if (canopy) env.place(tree.draw);
+        env.beginView(0,0);
+    };
+    auto render=[&](std::initializer_list<SpriteDraw> actors) {
+        env.clearFighters();
+        for (auto actor : actors) env.fighter(actor,feet);
+        auto out=image(w,h,0xffffffff);
+        env.paintContacts(out.get(),1,1,options,{0,0,w,h});
+        return pixels(out.get());
+    };
+    setup(false);
+    auto other=body.draw;
+    other.x+=5;
+    const auto single=render({body.draw}), shifted=render({other});
+    const auto both=render({body.draw,other});
+    require(single==render({body.draw,body.draw}),"Duplicate fighter darkened its shadow or contact");
+    require(both==render({other,body.draw}),"Fighter shade changed with draw order");
+    const int overlap=54*w+76;
+    require(single[overlap]!=0xffffffff && shifted[overlap]!=0xffffffff &&
+            both[overlap]==std::min(single[overlap],shifted[overlap]),"Casts must keep only the stronger shadow");
+    const auto thin=render({narrow.draw});
+    require(thin[52*w+81]<thin[55*w+81] && thin[52*w+81]<thin[49*w+81],
+            "Thin cast must have a soft core along the sun direction");
+    require(thin==render({narrow.draw,narrow.draw}),"Duplicate fallback oval stacked");
+    const auto open=env.gpuBattleContacts(options);
+    auto fighter=open.fighters.at(0);
+    fighter.image=body.draw.hd;
+    auto weights=[&](int width,int bearing) {
+        fighter.image.source.w=width*2;
+        std::array<float,2> alpha{};
+        for (int i=0;i<2;++i)
+        {
+            std::vector<SDL_Vertex> vertices;
+            std::vector<int> indices;
+            fighter.appendShadow(bearing,vertices,indices,i==1);
+            for (const auto& v : vertices) alpha[i]=std::max(alpha[i],v.color.a);
+            if (i && !vertices.empty())
+                require((vertices[1].position.x-vertices[0].position.x)*bearing>0,
+                        "Fallback oval did not rotate with the sun");
+        }
+        return alpha;
+    };
+    for (int bearing : {-8,8})
+    {
+        const auto thinWeights=weights(8,bearing), partial=weights(12,bearing), wide=weights(32,bearing);
+        require(thinWeights[0]==0 && thinWeights[1]==1 && partial[0]>0 && partial[0]<1 &&
+                partial[1]==1 && wide[0]==1 && wide[1]==0,"GPU silhouette-to-oval transition");
+    }
+    setup(true);
+    const auto shaded=render({body.draw});
+    require(shaded[overlap]==0xffffffff,"Fighter darkened a stronger tree shadow");
+    require(shaded[45*w+100]!=0xffffffff,"Canopy shade erased the boot contact");
+    require(env.gpuBattleContacts(options).terrainId!=open.terrainId,
+            "Changing terrain at the same camera must invalidate the GPU shadow mask");
+    std::vector<uint32_t> ground,existing,reflections;
+    bool reflective{};
+    require(env.buildBattleContactMasks({0,0,w,h},options,ground,existing,reflections,reflective) &&
+            (existing[overlap]>>24)>200 && (ground[45*w+100]>>24)==255,
+            "GPU mask must preserve canopy coverage and allow ground contacts");
+    const auto expectedMask=existing;
+    env.beginMapArea({0,0,w,h},options,MapKind::Battle,true);
+    env.place(lawn.draw);
+    env.place(tree.draw);
+    env.beginView(0,0);
+    require(render({body.draw})==shaded,"Scrolling battle used unfiltered terrain shade");
+    require(env.buildBattleContactMasks({0,0,w,h},options,ground,existing,reflections,reflective) &&
+            existing==expectedMask,"GPU contact mask differs on a scrolling battle page");
 }
 
 void overcastContacts(Kit& kit)
@@ -2622,7 +2790,9 @@ int main()
         worldRelief(kit);
         bridgeShadow(kit);
         overcastContacts(kit);
+        scenePlayerShadow(kit);
         stanceContacts(kit);
+        battleShadowCoverage(kit);
         wallProjection(kit);
         wallLighting(kit);
         turfJoints(kit);

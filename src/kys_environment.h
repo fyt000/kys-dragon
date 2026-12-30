@@ -128,6 +128,8 @@ public:
         int x{}, y{}, count{};
         std::array<std::array<float, 2>, 2> feet{};
         float lift{}, reach{};
+        void appendShadow(int bearing, std::vector<SDL_Vertex>& vertices, std::vector<int>& indices,
+                          bool oval=false) const;
     };
     struct GpuBattlePool
     {
@@ -139,6 +141,7 @@ public:
         uint64_t terrainId{};
         int viewX{}, viewY{}, bearing{};
         int sun{}, rain{}, haze{};
+        uint8_t castOpacity{};
         uint64_t tick{};
         bool reflections{};
         std::vector<GpuBattleFighter> fighters;

@@ -305,6 +305,13 @@ class ReplayTests(unittest.TestCase):
     @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
                          and (GAME/"biomes/biome.json").is_file(), "Install Dragon terrain and biomes")
     def test_world_zoom_preserves_lit_terrain_at_equal_density(self):
+        # Compare every terrain pixel without a screen-space horizon. Mist
+        # and dust add a veil even in daylight, so fix the weather as well.
+        self.compare_world_zoom("daylight", "--light", "day", "--weather", "clear")
+        # Repeat the same tour with the normal light and regional weather.
+        self.compare_world_zoom("horizon")
+
+    def compare_world_zoom(self, mode, *lighting):
         try:
             from PIL import Image, ImageChops
         except ImportError:
@@ -314,19 +321,26 @@ class ReplayTests(unittest.TestCase):
         tour = self.actions[:6] + [{"tool":"navigate","arguments":{"x":x,"y":y}}
                                    for x,y in [(267,220),(333,225),(60,58),(330,83)]]
         for zoom,size in [("wide","1600x900"),("standard","1280x720"),("close","1024x576")]:
-            folder=self.root/zoom
+            folder=self.root/mode/zoom
             self.invoke("--capture",folder,"--steps","6,7,8,9,10","--world-view",zoom,
-                        "--size",size,"--at-ms","2300","--benchmark-route",commands=tour)
+                        "--size",size,"--at-ms","2300","--benchmark-route",*lighting,commands=tour)
             if zoom=="wide":
                 continue
             for step in range(6,11):
                 name=f"{step:04}.png"
-                with Image.open(self.root/"wide"/name) as wide, Image.open(folder/name) as frame:
+                with Image.open(self.root/mode/"wide"/name) as wide, Image.open(folder/name) as frame:
                     x=(wide.width-frame.width)//2
                     y=(wide.height-frame.height)//2
                     center=wide.crop((x,y,x+frame.width,y+frame.height)).convert("RGB")
-                    diff=ImageChops.difference(center,frame.convert("RGB"))
-                    self.assertIsNone(diff.getbbox(),(step,zoom))
+                    bounds=ImageChops.difference(center,frame.convert("RGB")).getbbox()
+                    if mode == "daylight":
+                        self.assertIsNone(bounds,(step,zoom))
+                    else:
+                        # Environment::paintHorizon follows the upper 31% of
+                        # each viewport. The remaining map must match exactly.
+                        self.assertIsNotNone(bounds,(step,zoom))
+                        self.assertEqual(bounds[1],0,(step,zoom))
+                        self.assertLessEqual(bounds[3],int(frame.height*.31),(step,zoom))
 
     @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
                          and (GAME/"biomes/biome.json").is_file(), "Install Dragon terrain and biomes")

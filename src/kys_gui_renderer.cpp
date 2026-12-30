@@ -207,8 +207,9 @@ void GuiRenderer::presentFrame()
         if (t>=1.) endMapTransition();
     }
     // Keep the live overlay out of cached transitions and offline captures.
-    gui->fps.draw(gui->renderer, SDL_GetTicks());
-    if (SDL_RenderPresent(gui->renderer)) ++gui->fps.frames;
+    if (preferences.showFps) gui->fps.draw(gui->renderer, SDL_GetTicks());
+    else if (gui->fps.sampleStart) gui->fps = {};
+    if (SDL_RenderPresent(gui->renderer) && preferences.showFps) ++gui->fps.frames;
     gui->hd.trim();
 #ifdef __EMSCRIPTEN__
     EM_ASM({ Module.gamePresented($0); }, emscripten_get_now() - frameStart);

@@ -528,7 +528,9 @@ void settingsMenu()
     {
         InputFixture fixture;
         check(!fixture.preferences.walkSlowStart, "walking starts at normal speed by default");
+        check(!fixture.preferences.showFps, "FPS overlay starts hidden");
         fixture.menus.readFiles();
+        check(fixture.preferences.showFps == enabled, "FPS defaults off and persists when enabled");
         check(fixture.preferences.walkSlowStart == enabled && fixture.preferences.walkSpeed == 23,
               "slow start defaults off and persists independently of walk speed");
         auto& ui = fixture.input.tasks();
@@ -538,10 +540,17 @@ void settingsMenu()
         enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
         enqueue(ui, SDL_EVENT_KEY_UP, SDLK_ESCAPE);
         check(!ui.iterate() && fixture.preferences.walkSlowStart != enabled, "toggle slow start from settings");
+        ui.start(fixture.menus.menuSettings());
+        check(ui.iterate(), "reopen settings");
+        for (int i = 0; i < 2; ++i) enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_UP);
+        enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+        enqueue(ui, SDL_EVENT_KEY_UP, SDLK_ESCAPE);
+        check(!ui.iterate() && fixture.preferences.showFps != enabled, "toggle FPS from settings");
     }
     InputFixture restored;
     restored.menus.readFiles();
     check(!restored.preferences.walkSlowStart, "disabling slow start persists");
+    check(!restored.preferences.showFps, "disabling FPS persists");
 
     auto& ui = restored.input.tasks();
     ui.start(restored.menus.menuSettings());
@@ -552,11 +561,14 @@ void settingsMenu()
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
     enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
-    check(!ui.iterate(), "return follows the last two graphics settings");
+    enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    check(!ui.iterate(), "return follows the FPS setting");
     InputFixture graphics;
     graphics.menus.readFiles();
     check(graphics.preferences.expandGround == 1 && graphics.preferences.smooth == 0,
           "ground expansion and display style persist after the scene name setting");
+    check(graphics.preferences.showFps, "FPS follows display style");
 }
 
 void walkingControls()

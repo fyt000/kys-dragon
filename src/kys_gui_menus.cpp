@@ -79,6 +79,7 @@ void GuiMenus::readFiles()
     preferences.showSubsceneName = ini.getInt("system", "SHOW_SUBSCENE_NAME", 0);
     preferences.showBattleHp = ini.getInt("system", "SHOW_BATTLE_HP", 1);
     preferences.fullscreen = ini.getInt("system", "FULLSCREEN", 0);
+    preferences.showFps = ini.getInt("system", "SHOW_FPS", 0) != 0;
     preferences.chineseFontSize = ini.getInt("system", "CHINESE_FONT_SIZE", 20);
     preferences.englishFontSize = ini.getInt("system", "ENGLISH_FONT_SIZE", 19);
     preferences.nightEffect = ini.getInt("system", "NIGHT_EFFECT", 0);
@@ -960,7 +961,7 @@ UiTask<void> GuiMenus::menuGrowthSettings(const SDL_Rect& parent)
 UiTask<void> GuiMenus::menuSettings()
 {
     auto touchMode = input.touch.enter(TouchMode::Menu);
-    constexpr int settingsMenuMax = 16;
+    constexpr int settingsMenuMax = 17;
     constexpr ui::List layout{112, 16, 280, settingsMenuMax + 1, 22, 11};
     const SDL_Rect settings = layout.bounds();
     const int right = settings.x + settings.w - 16;
@@ -1037,7 +1038,7 @@ UiTask<void> GuiMenus::menuSettings()
             "地圖延時", "場景延時", "戰鬥延時", "音樂音量", "音效音量", "經驗倍率",
             "簡繁體", "全屏", "半即時", "觸摸行走", "行走慢啟動", "戰鬥顯示血條",
             hasConfigurableGrowth(view) ? "升級成長" : "升級屬性固定",
-            "顯示場景名", "擴展地面", "畫面風格", "返回"
+            "顯示場景名", "擴展地面", "畫面風格", "顯示 FPS", "返回"
         };
         const std::string states[settingsMenuMax] = {
             formatNumericState(preferences.walkSpeed),
@@ -1055,7 +1056,8 @@ UiTask<void> GuiMenus::menuSettings()
             hasConfigurableGrowth(view) ? growthSettingLabel() : view.state.campaign.maxAddPro ? "打開" : "關閉",
             preferences.showSubsceneName ? "打開" : "關閉",
             preferences.expandGround ? "打開" : "關閉",
-            preferences.smooth == 0 ? "銳利" : "平滑"
+            preferences.smooth == 0 ? "銳利" : "平滑",
+            preferences.showFps ? "打開" : "關閉"
         };
         for (int i = 0; i <= settingsMenuMax; ++i)
         {
@@ -1193,6 +1195,10 @@ UiTask<void> GuiMenus::menuSettings()
             preferences.smooth = preferences.smooth == 0 ? 2 : 0;
             saveIntegerSetting("system", "SMOOTH", preferences.smooth);
             render.applyRenderScale();
+            break;
+        case 16:
+            preferences.showFps = !preferences.showFps;
+            saveToggleOptionToIni("system", "SHOW_FPS", preferences.showFps);
             break;
         case settingsMenuMax:
             i = -1;

@@ -3,6 +3,7 @@
 #include "kys_bands.h"
 #include "kys_environment.h"
 #include "kys_gui_resources.h"
+#include "kys_title_dragon.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -29,6 +30,7 @@ struct Presenter::Impl
         SDL_ScaleMode mode;
         uint64_t cacheKey{};
         std::shared_ptr<SDL_Surface> art;
+        std::optional<uint64_t> titleTime;
     };
     struct Glyph
     {
@@ -59,6 +61,7 @@ struct Presenter::Impl
     };
     std::vector<Command> commands;
     TileBatch tiles;
+    std::unique_ptr<TitleDragon> dragon;
     struct SizedFont { FontHandle font; uint64_t used{}; };
     std::map<std::pair<TTF_Font*, int>, SizedFont> fonts;
     uint64_t fontUseTick{};
@@ -805,10 +808,10 @@ struct Presenter::Impl
     // render dim, highlights, sprites, and HUD directly on the GPU.
     bool presentBlit(SDL_Renderer* renderer, const Blit& base, int width, int height)
     {
-        if (!base.cacheKey || !base.image || base.source.w<=0 || base.source.h<=0) return false;
+        if ((!base.cacheKey && !base.titleTime) || !base.image || base.source.w<=0 || base.source.h<=0) return false;
         const SDL_Rect frame{0,0,screen->get()->w,screen->get()->h};
         if (!SDL_RectsEqual(&commands.front().clip,&frame) ||
-            !SDL_RectsEqual(&commands.front().destination,&frame)) return false;
+            (!base.titleTime && !SDL_RectsEqual(&commands.front().destination,&frame))) return false;
         for (size_t i=1;i<commands.size();++i)
         {
             const auto& c=commands[i];
@@ -816,7 +819,7 @@ struct Presenter::Impl
                 std::holds_alternative<MapPage>(c.operation)) return false;
             if (const auto* sp=std::get_if<SpriteDraw>(&c.operation); sp && sp->accent) return false;
         }
-        auto* baseTex=cachedBlitTexture(renderer,base);
+        auto* baseTex=base.titleTime ? cachedHdTexture(renderer,base.art) : cachedBlitTexture(renderer,base);
         if (!baseTex) return false;
         SDL_SetTextureBlendMode(baseTex,SDL_BLENDMODE_NONE);
         SDL_SetTextureColorMod(baseTex,base.modulation.r,base.modulation.g,base.modulation.b);
@@ -831,8 +834,16 @@ struct Presenter::Impl
         }
         auto* previous=SDL_GetRenderTarget(renderer);
         if (!SDL_SetRenderTarget(renderer,composed)) return false;
-        const bool drawn=SDL_RenderTexture(renderer,baseTex,nullptr,nullptr) &&
-                         overlays(renderer,commands.size(),frame,width,height);
+        bool drawn;
+        if (base.titleTime)
+        {
+            if (!dragon) dragon=std::make_unique<TitleDragon>();
+            const auto dst=scaled(commands.front().destination,float(width)/frame.w,float(height)/frame.h);
+            drawn=SDL_SetRenderDrawColor(renderer,0,0,0,255) && SDL_RenderClear(renderer) &&
+                  dragon->draw(renderer,baseTex,dst,*base.titleTime);
+        }
+        else drawn=SDL_RenderTexture(renderer,baseTex,nullptr,nullptr);
+        drawn=drawn && overlays(renderer,commands.size(),frame,width,height);
         if (!SDL_SetRenderTarget(renderer,previous) || !drawn ||
             !SDL_RenderTexture(renderer,composed,nullptr,nullptr)) return false;
         last=&composed;
@@ -878,6 +889,7 @@ struct Presenter::Impl
             SDL_SetSurfaceClipRect(target, &clip);
             if (const auto* draw = std::get_if<Blit>(&command.operation))
             {
+                if (draw->titleTime) SDL_FillSurfaceRect(target,nullptr,0xff000000);
                 SDL_BlendMode blend;
                 SDL_Color modulation;
                 SDL_GetSurfaceBlendMode(draw->image, &blend);
@@ -1042,6 +1054,11 @@ void Presenter::picture(const HdSample& art, SDL_Rect rect, Uint32 color)
     if (!art.image) return;
     impl_->commands.push_back({rect,impl_->bounds(),Impl::Blit{art.image.get(),art.source,SDL_BLENDMODE_BLEND,
         {Uint8(color>>16),Uint8(color>>8),Uint8(color),255},SDL_SCALEMODE_LINEAR,0,art.image}});
+}
+void Presenter::titleCover(const std::shared_ptr<SDL_Surface>& image, SDL_Rect rect, uint64_t timeMs)
+{
+    impl_->commands.push_back({rect, impl_->bounds(), Impl::Blit{image.get(), {0,0,image->w,image->h},
+        SDL_BLENDMODE_NONE, {255,239,211,255}, SDL_SCALEMODE_LINEAR, 0, image, timeMs}});
 }
 void Presenter::environment(Environment& effect, SDL_Point viewport)
 {

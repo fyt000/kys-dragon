@@ -21,6 +21,7 @@ public:
     void rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed);
     void panel(SDL_Rect rect, ui::Panel style, Uint8 edges = ui::AllEdges);
     void picture(const HdSample& art, SDL_Rect rect, Uint32 color = 0xffffff);
+    void titleCover(const std::shared_ptr<SDL_Surface>& image, SDL_Rect rect, uint64_t timeMs);
     void sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport = {});
     void environment(Environment& effect, SDL_Point viewport = {});
     // A nonzero revision identifies immutable lit pixels, even when the

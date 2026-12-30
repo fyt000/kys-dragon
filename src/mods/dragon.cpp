@@ -29,7 +29,7 @@ public:
     bool renameHomeScene() const override { return false; }
     bool clearPreviousEventTile(int targetScene, int currentScene) const override { return targetScene == currentScene; }
 
-    PresentationDefaults presentationDefaults() const override { return {"蒼龍逐日 · KYS Dragon", 200, 250, {}, 200}; }
+    PresentationDefaults presentationDefaults() const override { return {"蒼龍逐日 · KYS Dragon", 170, 278, {}, 200}; }
 
     int hiddenWeaponAnimation(int roleId, const TRole& role, int itemId) const override
     {

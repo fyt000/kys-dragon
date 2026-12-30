@@ -1317,6 +1317,38 @@ void travelCameraTests()
     check(!c.advance(1033) && !c.shift().x && !c.shift().y, "Teleports do not scroll through the map");
 }
 
+void titleDragonTests()
+{
+    auto screen=surface(800,450), output=surface(800,450);
+    RendererHandle renderer;
+    renderer=SDL_CreateSoftwareRenderer(output);
+    check(bool(renderer),"Title renderer");
+    Presenter presenter;
+    presenter.bindTarget(screen);
+    auto cover=std::shared_ptr<SDL_Surface>(SDL_CreateSurface(640,400,SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+    check(bool(cover),"Title texture");
+    SDL_FillSurfaceRect(cover.get(),nullptr,0xff000000);
+    const SDL_Rect lettering{310,50,260,35}, brow{455,178,50,5};
+    for (auto r : {lettering,brow}) SDL_FillSurfaceRect(cover.get(),&r,0xffffffff);
+    auto draw=[&](uint64_t time) {
+        presenter.titleCover(cover,{80,25,640,400},time);
+        const SDL_Rect menu{150,270,120,40};
+        presenter.fill(screen,&menu,0xff123456);
+        check(presenter.present(renderer),"Present animated title");
+        SDL_RenderPresent(renderer);
+        check(pixel(output,5,5)==0xff000000 && pixel(output,170,290)==0xff123456,
+              "Letterbox and menu stay in place");
+        std::vector<uint32_t> pixels;
+        for (int y=0;y<450;++y)
+            for (int x=0;x<800;++x) pixels.push_back(pixel(output,x,y));
+        return pixels;
+    };
+    const auto a=draw(0), b=draw(3000);
+    check(a!=b && a==draw(12000),"Title motion is timed and loops exactly");
+    check(std::equal(a.begin(),a.begin()+800*115,b.begin()),"Calligraphy stays still");
+    check((b[213*800+559]&0xff0000)>(a[213*800+559]&0xff0000),"Pupil lights up");
+}
+
 int main()
 {
     try
@@ -1326,6 +1358,7 @@ int main()
         accentTests();
         fadeTests();
         transitionTests();
+        titleDragonTests();
         worldViewportTests();
         worldUploadTests();
         damageTests();

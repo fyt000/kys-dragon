@@ -126,6 +126,9 @@ void GuiRenderer::presentFrame()
     }
     if (display.background || view.state.control.location >= 2) animation.camera.reset();
     if (animation.camera.advance(SDL_GetTicks())) requestFrame();
+    if (!display.background && view.state.control.location == 3 && gui->surfaces().titleCover &&
+        !preferences.environment.fixedTime && SDL_GetTicks() >= gui->nextTitleFrame)
+        requestFrame();
     if (!display.frameRequested && !display.background && view.state.control.location <= 2 &&
         !preferences.environment.fixedTime && gui->scrolling && gui->map.active())
         requestFrame();
@@ -1454,9 +1457,20 @@ void GuiRenderer::redraw()
     case 2: drawBField(); break;
     case 3:
     {
-        // Center the original title once. Even a 4K load menu now starts
-        // with a single cached 800 x 450 blit, like an unlit map.
+        // Keep the HD cover at source resolution until the final screen blit.
+        auto& cover = gui->surfaces().titleCover;
         auto& title = gui->surfaces().titleBackdrop;
+        if (!cover && !title)
+            cover.reset(loadSurfaceFromFile(checkFileName(view, "resource/open.webp")), SDL_DestroySurface);
+        if (cover)
+        {
+            const SDL_Rect dst{(screenWidth() - 640) / 2, (screenHeight() - 400) / 2, 640, 400};
+            const auto now = SDL_GetTicks();
+            gui->nextTitleFrame = now + 32;
+            gui->presenter.titleCover(cover, dst, preferences.environment.fixedTime.value_or(now));
+            drawVirtualKey();
+            break;
+        }
         if (!title)
         {
             title = SDL_CreateSurface(screenWidth(), screenHeight(), SDL_PIXELFORMAT_ARGB8888);

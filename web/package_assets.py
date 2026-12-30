@@ -255,10 +255,13 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
     original_bytes = add_art(source, groups, overrides)
     webp_bytes_saved = 0
     font_bytes_saved = 0
+    cover = "resource/open.webp" if (source / "resource/open.webp").is_file() else "resource/open.png"
     for path in sorted(source.rglob("*")):
         if not path.is_file():
             continue
         relative = path.relative_to(source).as_posix()
+        if relative == "resource/open.png" and relative != cover:
+            continue
         if relative.partition("/")[0].lower() in ART_ROOTS:
             continue
         if re.fullmatch(r"save/[rsd]\d+\.grp", relative, re.IGNORECASE):
@@ -303,7 +306,7 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
         for path, offset, size in members:
             manifest["files"][path] = [filename, size]
         total += len(compressed)
-    startup = ["kysmod.ini", "resource/title.grp", "resource/open.png"]
+    startup = ["kysmod.ini", "resource/title.grp", cover]
     if "/game/resource/title-menu.webp" in manifest["files"]:
         startup.append("resource/title-menu.webp")
     manifest["startup"] = sorted({manifest["files"]["/game/" + name][0] for name in startup})

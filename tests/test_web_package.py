@@ -64,6 +64,15 @@ class WebAssets(unittest.TestCase):
         self.assertEqual(set(decoded), set(manifest["files"]))
         return manifest, decoded
 
+    def test_hd_cover_replaces_classic_at_startup(self):
+        cover = self.game / "resource/open.webp"
+        pack.Image.new("RGB", (16, 10)).save(cover, quality=80)
+        manifest, decoded = self.bundle()
+        path = "/game/resource/open.webp"
+        self.assertEqual(decoded[path], cover.read_bytes())
+        self.assertIn(manifest["files"][path][0], manifest["startup"])
+        self.assertNotIn("/game/resource/open.png", decoded)
+
     def test_registered_art_only(self):
         self.install("hd", "world", [
             dict(id=3, image="art/trees/a.webp", occlusion="art/trees/cover.png", grid="art/trees/grid.webp"),

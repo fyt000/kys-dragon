@@ -18,7 +18,7 @@ namespace kysppc
 struct SurfaceResources
 {
     SurfaceHandle titleBackdrop, screen, mapGround, mapBuildings, virtualKeyU, virtualKeyD, virtualKeyL, virtualKeyR, virtualKeyA, virtualKeyB;
-    std::shared_ptr<SDL_Surface> titleLabels, overview;
+    std::shared_ptr<SDL_Surface> titleCover, titleLabels, overview;
     bool titleLabelsLoaded = false;
     std::map<int, std::shared_ptr<SDL_Surface>> itemSurface, headSurface, classicHeads;
     std::map<std::string, SurfaceHandle> images;
@@ -57,6 +57,7 @@ public:
     RendererHandle renderer;
     FontHandle chineseFont, englishFont, fullChineseFont;
     bool fullChineseFontAttempted = false;
+    uint64_t nextTitleFrame = 0;
     int displayedBattleMap = -1;
     int activeScene = -1;
     decltype(SceneImage::tiles) sceneTiles{};

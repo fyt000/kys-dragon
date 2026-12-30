@@ -1610,6 +1610,32 @@ void wallProjection(Kit& kit)
         }
     require(changed>100,"A missing wall bay must open a gap in the shadow");
 
+    // Wide roofed walls (like GARDEN 874) carry overhanging eaves and a rear
+    // side return outside their 18x9 straight face. Neither may create darker
+    // overlap bands across adjacent bays or phantom shadows behind the wall.
+    Picture roofed(6,34,-24,30,40,0);
+    for (int x=0; x<60; ++x)
+        for (int y=0; y<80; ++y)
+        {
+            const bool front=x>=12 && x<48 && y>=(x-12)/2 && y<=60+(x-12)/2;
+            const bool eave=x<12 && y>=4 && y<=14;
+            const bool ret=x>=48 && y>=18-(x-48)/2 && y<=78-(x-48)/2;
+            pixel(roofed.draw.hd.image.get(),x,y)=front || eave || ret ? 0xffffffff : 0;
+        }
+    env.beginScene(80,45,0,0);
+    env.place(lawn.draw);
+    env.place(roofed.draw);
+    auto nextRoofed=roofed.draw;
+    nextRoofed.x+=18;
+    nextRoofed.y+=9;
+    env.place(nextRoofed);
+    env.beginView(0,0);
+    auto roofedOut=paint(env);
+    for (int y=0; y<90; ++y)
+        for (int x=0; x<68; ++x)
+            require(roofedOut[y*160+x]==straight[y*160+x],
+                    "Overhanging eaves or return faces polluted the straight wall shadow");
+
     Picture frame(5,46,5,10,22);
     frame.record.y=28;
     require(env.wallHanging(&wall.record,&frame.record) && !env.wallHanging(&lawn.record,&frame.record),

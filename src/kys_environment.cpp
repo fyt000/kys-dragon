@@ -981,30 +981,86 @@ struct Grid
         const int reach=h*bearing/(longShadow ? 8 : 10);
         const int u0=std::max(0,firstX-left-std::max(0,reach));
         const int u1=std::min(int(item.contact.size()),lastX-left-std::min(0,reach));
+        if (item.faceHeight)
+        {
+            // Project a straight 18x9 wall bay solely from its front baseline so
+            // overhanging roof eaves and hidden side returns never double-shade
+            // adjacent bays or drop phantom roof shadows behind the wall.
+            constexpr int span=18*K;
+            const int base0=item.contact[item.faceStart];
+            const int sign=item.contact[item.faceStart+span-1]>base0 ? 1 : -1;
+            const int rise=4+std::abs(bearing);
+            const int minBase=top+std::min(base0,base0+(sign*span)/2);
+            const int maxBase=top+std::max(base0,base0+(sign*span)/2);
+            const int begin=std::max(1,((first-maxBase)*32+rise-1)/rise);
+            const int end=std::min(item.faceHeight,((last-minBase+1)*32-1)/rise);
+            for (int elevation=begin; elevation<=end; ++elevation)
+            {
+                const int dx=elevation*bearing/8, dy=elevation*rise/32;
+                const bool bridge=dx!=(elevation-1)*bearing/8 && dy!=(elevation-1)*rise/32;
+                const uint8_t shade=uint8_t(std::max(64,158-elevation/4));
+                const bool checkHole=elevation<item.faceHeight-9*K;
+                const int xBase=left+item.faceStart+dx;
+                const int i0=std::max(0,firstX-xBase);
+                const int i1=std::min(span,lastX-1-xBase);
+                for (int i=i0; i<=i1; ++i)
+                {
+                    if (checkHole)
+                    {
+                        const int ui=item.faceStart+std::clamp(i,1,span-2);
+                        const int rowY=item.contact[ui]-elevation;
+                        if (rowY<0) continue;
+                        const int sx=image.source.x+(2*ui+1)*image.scale/(2*K);
+                        const int sy=image.source.y+(2*rowY+1)*image.scale/(2*K);
+                        if ((row(image.image.get(),sy)[sx]>>24)<127) continue;
+                    }
+                    const int shadeX=xBase+i;
+                    const int shadeY=top+base0+(sign*i)/2+dy;
+                    if (inside(shadeX,shadeY))
+                    {
+                        auto& p=pixel(shadeX,shadeY);
+                        p.shadow=std::max(p.shadow,shade);
+                    }
+                    if (bridge && inside(shadeX,shadeY-1))
+                    {
+                        auto& p=pixel(shadeX,shadeY-1);
+                        p.shadow=std::max(p.shadow,shade);
+                    }
+                }
+            }
+        }
         for (int u=u0;u<u1;++u)
         {
             const int base=item.contact[u], x=left+u, level=top+base;
             if (base<1 || level>=last || level+(wall ? 2*base+1 : base)<first) continue;
             const int sx=image.source.x+(2*u+1)*image.scale/(2*K);
-            const int rise=4+std::abs(bearing), run=broad ? 48 : 32;
-            const int begin=std::max(1,((first-level)*run+rise-1)/rise);
-            const bool face=item.faceHeight && u>=item.faceStart && u<item.faceStart+18*K;
-            const int end=std::min(face ? item.faceHeight : base,((last-level)*run-1)/rise);
-            for (int elevation=begin; elevation<=end; ++elevation)
+            if (!item.faceHeight)
             {
-                // Extend just the cap. Keep apertures below it transparent.
-                if (!face || elevation<item.faceHeight-9*K)
+                const int rise=4+std::abs(bearing), run=broad ? 48 : 32;
+                const int begin=std::max(1,((first-level)*run+rise-1)/rise);
+                const int end=std::min(base,((last-level+1)*run-1)/rise);
+                const int denom=longShadow ? 8 : 10;
+                for (int elevation=begin; elevation<=end; ++elevation)
                 {
                     const int sy=image.source.y+(2*(base-elevation)+1)*image.scale/(2*K);
                     if ((row(image.image.get(),sy)[sx]>>24)<127) continue;
-                }
-                const int shadeX = x + elevation*bearing/(longShadow ? 8 : 10);
-                const int shadeY = top+base + elevation*(4+std::abs(bearing))/(broad ? 48 : 32);
-                if (inside(shadeX,shadeY))
-                {
-                    auto& p = pixel(shadeX,shadeY);
-                    const int strength = world && broad ? 177 : 196;
-                    p.shadow = uint8_t(std::max(int(p.shadow),std::max(78,strength-elevation/3)));
+                    const int dx=elevation*bearing/denom;
+                    const int dy=elevation*rise/run;
+                    const int shadeX = x + dx;
+                    const int shadeY = level + dy;
+                    const uint8_t shade = uint8_t(std::max(wall ? 64 : 78,
+                        wall ? 158-elevation/4 : (world && broad ? 177 : 196)-elevation/3));
+                    if (inside(shadeX,shadeY))
+                    {
+                        auto& p = pixel(shadeX,shadeY);
+                        p.shadow = std::max(p.shadow,shade);
+                    }
+                    if (wall && dx!=(elevation-1)*bearing/denom && dy!=(elevation-1)*rise/run &&
+                        inside(shadeX,shadeY-1))
+                    {
+                        auto& p = pixel(shadeX,shadeY-1);
+                        p.shadow = std::max(p.shadow,shade);
+                    }
                 }
             }
             if (x<firstX || x>=lastX) continue;

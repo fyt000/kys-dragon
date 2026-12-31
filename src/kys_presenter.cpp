@@ -84,6 +84,7 @@ struct Presenter::Impl
     };
 
     std::vector<Command> commands;
+    std::string_view softwareReason;
     TextureHandle accentTexture;
     TextureHandle nightTexture;
     std::vector<SDL_Vertex> nightVertices;
@@ -308,15 +309,51 @@ struct Presenter::Impl
     TextureHandle spriteLinear, spriteNearest;
     TextureHandle composed, worldTexture;
     SurfaceHandle output;
-    TextureHandle texture, pageTexture, stagingTexture;
+    TextureHandle texture;
     TextureHandle held;
     TextureHandle* last = nullptr;
     TextureHandle* heldSlot = nullptr;
-    uint64_t uploadedRevision{ }, uploadedPatchRevision{ }, stagingRevision{ }, stagingFailedRevision{ };
-    SDL_Rect uploaded{ }, previousActor{ }, stagingUploaded{ }, stagingTarget{ };
-    SDL_Point textureOrigin{ }, stagingOrigin{ };
-    int textureLimit{ }, stagingRowsDone{ }, stagingSliceRows{ };
-    bool stagingReady{ }, pageActive{ };
+
+    // The visible and predicted pages follow the same filtering and size
+    // rules. Keep the upload bounds with the texture when swapping them.
+    struct PageTexture
+    {
+        TextureHandle texture;
+        uint64_t revision{ };
+        SDL_Point origin{ };
+        SDL_Rect uploaded{ };
+
+        bool fit(SDL_Renderer* renderer, SDL_Surface* page, SDL_Rect view, int limit, SDL_Rect& visible)
+        {
+            const SDL_Rect bounds{ 0, 0, page->w, page->h };
+            const SDL_Rect padded{ view.x - 1, view.y - 1, view.w + 2, view.h + 2 };
+            const int w = std::min(page->w, limit), h = std::min(page->h, limit);
+            if (!SDL_GetRectIntersection(&padded, &bounds, &visible) || visible.w > w || visible.h > h) return false;
+            if (!texture || texture->w != w || texture->h != h)
+            {
+                revision = 0;
+                texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
+                if (!texture) return false;
+                SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
+                SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE);
+            }
+            // A 4x page can exceed the GPU limit even though the crop fits.
+            // Recenter the window only when the camera crosses its edge.
+            if (!revision || visible.x < origin.x || visible.x + visible.w > origin.x + w || visible.y < origin.y
+                || visible.y + visible.h > origin.y + h)
+            {
+                origin = { std::clamp(visible.x - (w - visible.w) / 2, 0, page->w - w),
+                    std::clamp(visible.y - (h - visible.h) / 2, 0, page->h - h) };
+                revision = 0;
+            }
+            return true;
+        }
+    } currentPage, staged;
+
+    uint64_t uploadedPatchRevision{ }, stagingFailedRevision{ };
+    SDL_Rect previousActor{ };
+    int textureLimit{ }, stagingHeight{ }, stagingSliceRows{ };
+    bool pageActive{ };
 
     struct StagePage
     {
@@ -341,6 +378,7 @@ struct Presenter::Impl
     void clearCommands()
     {
         commands.clear();
+        softwareReason = { };
         stageRequest = { };
         battleContacts = { };
         worldTiles = { };
@@ -380,16 +418,16 @@ struct Presenter::Impl
         {
             const int count = std::min(rows, end - first);
             const SDL_Rect source{ area.x, first, area.w, count };
-            const SDL_Rect strip{ area.x - textureOrigin.x, first - textureOrigin.y, area.w, count };
+            const SDL_Rect strip{ area.x - currentPage.origin.x, first - currentPage.origin.y, area.w, count };
             SDL_Rect part;
             if (!SDL_GetRectIntersection(&source, &actor, &part))
             {
-                if (!uploadRegion(pageTexture, strip, map.page, area.x, first)) return false;
+                if (!uploadRegion(currentPage.texture, strip, map.page, area.x, first)) return false;
             }
             else if (SDL_RectsEqual(&source, &part))
             {
-                if (!uploadRegion(
-                        pageTexture, strip, map.patch, map.source.x + part.x - actor.x, map.source.y + first - actor.y))
+                if (!uploadRegion(currentPage.texture, strip, map.patch, map.source.x + part.x - actor.x,
+                        map.source.y + first - actor.y))
                     return false;
             }
             else
@@ -404,7 +442,7 @@ struct Presenter::Impl
                     const auto* src = argbRow(map.patch, map.source.y + y - actor.y);
                     std::copy_n(src + (map.source.x + part.x - actor.x), part.w, dst + (part.x - area.x));
                 }
-                if (!stats.update(pageTexture, &strip, upload.data(), area.w * 4)) return false;
+                if (!stats.update(currentPage.texture, &strip, upload.data(), area.w * 4)) return false;
             }
         }
         return true;
@@ -415,48 +453,17 @@ struct Presenter::Impl
         const auto& view = map.view;
         const auto& dest = map.destination;
         const SDL_Rect actor{ view.x + dest.x, view.y + dest.y, dest.w, dest.h };
-        const SDL_Rect page{ 0, 0, map.page->w, map.page->h };
-        // One texel of margin for the linear filter on larger displays.
-        const SDL_Rect padded{ view.x - 1, view.y - 1, view.w + 2, view.h + 2 };
-        SDL_Rect visible, overlap;
-        if (!SDL_GetRectIntersection(&padded, &page, &visible)) return false;
-        // A 4x page can exceed a 4096-wide texture even though its visible
-        // crop fits. Keep an overlapping window. Rebase only at its edges.
-        const int w = std::min(page.w, textureLimit), h = std::min(page.h, textureLimit);
-        if (visible.w > w || visible.h > h) return false;
-        if (stagingRevision && stagingRevision == map.revision && stagingTexture && stagingTexture->w == w
-            && stagingTexture->h == h)
+        if (staged.revision && staged.revision == map.revision)
         {
-            std::swap(pageTexture, stagingTexture);
-            uploadedRevision = stagingRevision;
+            std::swap(currentPage, staged);
+            staged.revision = 0;
             uploadedPatchRevision = 0;
-            uploaded = stagingUploaded;
-            textureOrigin = stagingOrigin;
             previousActor = { };
-            stagingRevision = 0;
-            stagingUploaded = { };
-            stagingReady = false;
         }
-        if (!pageTexture || pageTexture->w != w || pageTexture->h != h)
-        {
-            uploadedRevision = 0;
-            uploadedPatchRevision = 0;
-            textureOrigin = { };
-            pageTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
-            if (!pageTexture) return false;
-            SDL_SetTextureScaleMode(pageTexture, SDL_SCALEMODE_LINEAR);
-            SDL_SetTextureBlendMode(pageTexture, SDL_BLENDMODE_NONE);
-        }
-        if (visible.x < textureOrigin.x || visible.x + visible.w > textureOrigin.x + w || visible.y < textureOrigin.y
-            || visible.y + visible.h > textureOrigin.y + h)
-        {
-            textureOrigin = { std::clamp(visible.x - (w - visible.w) / 2, 0, page.w - w),
-                std::clamp(visible.y - (h - visible.h) / 2, 0, page.h - h) };
-            uploadedRevision = 0;
-            uploadedPatchRevision = 0;
-        }
-        const auto old = std::exchange(uploadedRevision, 0);
-        if (old && old == map.revision && SDL_GetRectIntersection(&uploaded, &visible, &overlap))
+        SDL_Rect visible, overlap;
+        if (!currentPage.fit(renderer, map.page, view, textureLimit, visible)) return false;
+        const auto old = std::exchange(currentPage.revision, 0);
+        if (old && old == map.revision && SDL_GetRectIntersection(&currentPage.uploaded, &visible, &overlap))
         {
             // A pan exposes two strips. In the overlap only the old and
             // new traveller footprints can differ, including occluders.
@@ -474,82 +481,50 @@ struct Presenter::Impl
         }
         else if (!updatePage(map, visible, actor))
             return false;
-        uploadedRevision = map.revision;
+        currentPage.revision = map.revision;
         uploadedPatchRevision = map.patchRevision;
-        uploaded = visible;
+        currentPage.uploaded = visible;
         previousActor = actor;
-        pageView = { float(view.x - textureOrigin.x), float(view.y - textureOrigin.y), float(view.w), float(view.h) };
+        pageView = { float(view.x - currentPage.origin.x), float(view.y - currentPage.origin.y), float(view.w),
+            float(view.h) };
         return true;
     }
 
     void advanceStaging(SDL_Renderer* renderer)
     {
         const auto req = std::exchange(stageRequest, { });
-        if (!req.page || !req.revision || req.revision == uploadedRevision || req.revision == stagingFailedRevision
-            || !textureLimit)
+        if (!req.page || !req.revision || req.revision == currentPage.revision || req.revision == stagingFailedRevision)
             return;
-        const SDL_Rect page{ 0, 0, req.page->w, req.page->h };
-        const SDL_Rect padded{ req.view.x - 1, req.view.y - 1, req.view.w + 2, req.view.h + 2 };
+        if (staged.revision != req.revision) staged.revision = 0;
         SDL_Rect visible;
-        if (!SDL_GetRectIntersection(&padded, &page, &visible))
+        if (!staged.fit(renderer, req.page, req.view, textureLimit, visible))
         {
             stagingFailedRevision = req.revision;
+            staged.revision = 0;
             return;
         }
-        const int w = std::min(page.w, textureLimit), h = std::min(page.h, textureLimit);
-        if (visible.w > w || visible.h > h)
+        // Switching mid-upload only needs the remaining rows and the traveller.
+        auto& done = staged.uploaded;
+        if (!staged.revision)
+        {
+            staged.revision = req.revision;
+            done = { visible.x, visible.y, visible.w, 0 };
+            stagingHeight = visible.h;
+            constexpr int budgetPixels = 768 * 1024;    // 3 MiB of RGBA per frame.
+            const int slices = (visible.w * visible.h + budgetPixels - 1) / budgetPixels;
+            stagingSliceRows = (visible.h + slices - 1) / slices;
+        }
+        const int count = std::min(stagingSliceRows, stagingHeight - done.h);
+        if (!count) return;
+        const int first = done.y + done.h;
+        const SDL_Rect strip{ done.x - staged.origin.x, first - staged.origin.y, done.w, count };
+        if (!uploadRegion(staged.texture, strip, req.page, done.x, first))
         {
             stagingFailedRevision = req.revision;
+            staged.revision = 0;
             return;
         }
-        if (!stagingTexture || stagingTexture->w != w || stagingTexture->h != h)
-        {
-            stagingRevision = 0;
-            stagingUploaded = { };
-            stagingReady = false;
-            stagingTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
-            if (!stagingTexture)
-            {
-                stagingFailedRevision = req.revision;
-                return;
-            }
-            SDL_SetTextureScaleMode(stagingTexture, SDL_SCALEMODE_LINEAR);
-            SDL_SetTextureBlendMode(stagingTexture, SDL_BLENDMODE_NONE);
-        }
-        if (stagingRevision != req.revision || visible.x < stagingOrigin.x
-            || visible.x + visible.w > stagingOrigin.x + w || visible.y < stagingOrigin.y
-            || visible.y + visible.h > stagingOrigin.y + h)
-        {
-            stagingRevision = req.revision;
-            stagingOrigin = { std::clamp(visible.x - (w - visible.w) / 2, 0, page.w - w),
-                std::clamp(visible.y - (h - visible.h) / 2, 0, page.h - h) };
-            stagingTarget = visible;
-            stagingRowsDone = 0;
-            stagingUploaded = { };
-            stagingReady = false;
-            // Split evenly into ~3 MiB slices so each frame's upload stays
-            // bounded and balanced while keeping strips >= 128 rows tall.
-            constexpr int budgetPixels = 768 * 1024;
-            const int slices = std::max(1, (stagingTarget.w * stagingTarget.h + budgetPixels - 1) / budgetPixels);
-            stagingSliceRows = std::max(1, (stagingTarget.h + slices - 1) / slices);
-        }
-        if (stagingReady) return;
-        const int count = std::min(stagingSliceRows, stagingTarget.h - stagingRowsDone);
-        if (count > 0)
-        {
-            const int first = stagingTarget.y + stagingRowsDone;
-            const SDL_Rect strip{ stagingTarget.x - stagingOrigin.x, first - stagingOrigin.y, stagingTarget.w, count };
-            if (!uploadRegion(stagingTexture, strip, req.page, stagingTarget.x, first))
-            {
-                stagingFailedRevision = req.revision;
-                stagingRevision = 0;
-                stagingUploaded = { };
-                return;
-            }
-            stagingRowsDone += count;
-            stagingUploaded = { stagingTarget.x, stagingTarget.y, stagingTarget.w, stagingRowsDone };
-        }
-        if (stagingRowsDone >= stagingTarget.h) stagingReady = true;
+        done.h += count;
     }
 
     void clearText()
@@ -1559,7 +1534,7 @@ struct Presenter::Impl
 
     bool drawPage(SDL_Renderer* renderer, const MapPage* localLights = nullptr)
     {
-        if (!SDL_RenderTexture(renderer, pageTexture, &pageView, nullptr)) return false;
+        if (!SDL_RenderTexture(renderer, currentPage.texture, &pageView, nullptr)) return false;
         // Match the software pass, where lamp halos precede the moving cave light.
         if (!nightIndices.empty())
         {
@@ -1648,7 +1623,7 @@ struct Presenter::Impl
         }
         if (!streamPage(renderer, map)) return false;
         advanceStaging(renderer);
-        SDL_SetTextureColorMod(pageTexture, Uint8(light), Uint8(light), Uint8(light));
+        SDL_SetTextureColorMod(currentPage.texture, Uint8(light), Uint8(light), Uint8(light));
         pageSky = map.sky;
         if (light != 255)
         {
@@ -1688,7 +1663,7 @@ struct Presenter::Impl
         else
         {
             if (!drawPage(renderer)) return false;
-            last = &pageTexture;
+            last = &currentPage.texture;
         }
         if (!cursor) return true;
         const auto extent = commands.back().viewport;
@@ -1971,13 +1946,16 @@ void Presenter::titleCover(const std::shared_ptr<SDL_Surface>& image, SDL_Rect r
 
 void Presenter::environment(Environment& effect, SDL_Point viewport)
 {
-    if (effect.active()) impl_->commands.push_back({ { }, impl_->bounds(), &effect, viewport });
+    if (!effect.active()) return;
+    impl_->softwareReason = "direct-environment";
+    impl_->commands.push_back({ { }, impl_->bounds(), &effect, viewport });
 }
 
 void Presenter::mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination,
     uint64_t revision, SDL_Color sky, uint64_t patchRevision, const RainLayer* rain, const NightLights* lights,
     SDL_Rect lightView, const CaveLayer* cave)
 {
+    if (!impl_->commands.empty()) impl_->softwareReason = "multiple-pages";
     const SDL_Rect screen{ 0, 0, impl_->screen->get()->w, impl_->screen->get()->h };
     impl_->commands.push_back({ screen, impl_->bounds(),
         Impl::MapPage{ page, view, patch, source, destination, revision, sky, patchRevision,
@@ -1994,7 +1972,7 @@ bool Presenter::canStagePage(uint64_t revision) const
 { return impl_->pageActive && (!revision || impl_->stagingFailedRevision != revision); }
 
 bool Presenter::pageStaged(uint64_t revision) const
-{ return revision && impl_->stagingRevision == revision && impl_->stagingReady; }
+{ return revision && impl_->staged.revision == revision && impl_->staged.uploaded.h == impl_->stagingHeight; }
 
 void Presenter::sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport)
 {
@@ -2056,16 +2034,12 @@ void Presenter::shutdown()
     impl_->spriteLinear.reset();
     impl_->spriteNearest.reset();
     impl_->texture.reset();
-    impl_->pageTexture.reset();
-    impl_->stagingTexture.reset();
+    impl_->currentPage = { };
+    impl_->staged = { };
     impl_->composed.reset();
     impl_->worldTexture.reset();
-    impl_->uploadedRevision = 0;
     impl_->uploadedPatchRevision = 0;
-    impl_->stagingRevision = 0;
     impl_->stagingFailedRevision = 0;
-    impl_->stagingUploaded = { };
-    impl_->stagingReady = false;
     impl_->pageActive = false;
     impl_->textureLimit = 0;
     std::vector<Uint32>{ }.swap(impl_->upload);
@@ -2083,10 +2057,10 @@ bool Presenter::holdFrame()
     if (!impl_->last || !*impl_->last || impl_->held) return false;
     // Only a dissolve needs a frozen copy of the atmosphere. During normal travel
     // draw the batch straight over the resident page without a target switch.
-    if (impl_->last == &impl_->pageTexture
+    if (impl_->last == &impl_->currentPage.texture
         && (!impl_->rainIndices.empty() || !impl_->nightIndices.empty() || !impl_->caveIndices.empty()))
     {
-        auto* renderer = SDL_GetRendererFromTexture(impl_->pageTexture);
+        auto* renderer = SDL_GetRendererFromTexture(impl_->currentPage.texture);
         int w, h;
         if (!renderer || !SDL_GetRenderOutputSize(renderer, &w, &h)
             || !impl_->renderTo(renderer, impl_->composed, w, h,
@@ -2102,9 +2076,7 @@ bool Presenter::holdFrame()
     impl_->heldSky = impl_->pageSky;
     impl_->held = std::move(*impl_->last);
     impl_->last = nullptr;
-    impl_->stagingRevision = 0;
-    impl_->stagingUploaded = { };
-    impl_->stagingReady = false;
+    impl_->staged.revision = 0;
     impl_->stageRequest = { };
     SDL_SetTextureBlendMode(impl_->held, SDL_BLENDMODE_BLEND);
     return true;
@@ -2112,7 +2084,7 @@ bool Presenter::holdFrame()
 
 bool Presenter::repeatFrame(SDL_Renderer* renderer)
 {
-    if (impl_->last == &impl_->pageTexture) return impl_->drawPage(renderer);
+    if (impl_->last == &impl_->currentPage.texture) return impl_->drawPage(renderer);
     return impl_->last && *impl_->last && SDL_RenderTexture(renderer, *impl_->last, nullptr, nullptr);
 }
 
@@ -2120,7 +2092,7 @@ void Presenter::blendHeldFrame(SDL_Renderer* renderer, Uint8 opacity)
 {
     if (!impl_->held || !opacity) return;
     SDL_SetTextureAlphaMod(impl_->held, opacity);
-    const auto* view = impl_->heldSlot == &impl_->pageTexture ? &impl_->heldView : nullptr;
+    const auto* view = impl_->heldSlot == &impl_->currentPage.texture ? &impl_->heldView : nullptr;
     SDL_RenderTexture(renderer, impl_->held, view, nullptr);
     if (view) Impl::horizon(renderer, impl_->heldSky, opacity);
 }
@@ -2161,13 +2133,8 @@ bool Presenter::drawAccelerated(SDL_Renderer* renderer, int w, int h, SurfaceHan
         return false;
     };
     if (impl_->commands.empty()) return fail("empty");
-    for (const auto& cmd : std::span(impl_->commands).subspan(1))
-    {
-        if (std::holds_alternative<Environment*>(cmd.operation)) return fail("direct-environment");
-        if (std::holds_alternative<Impl::MapPage>(cmd.operation)) return fail("multiple-pages");
-    }
-    const auto& first = impl_->commands.front().operation;
-    const auto* map = std::get_if<Impl::MapPage>(&first);
+    if (!impl_->softwareReason.empty()) return fail(impl_->softwareReason);
+    const auto* map = std::get_if<Impl::MapPage>(&impl_->commands.front().operation);
     if (stats.driver == "none") stats.begin(renderer);
     impl_->sprites.begin(renderer, stats, maxTextureSide(renderer));
     if (map)
@@ -2177,7 +2144,6 @@ bool Presenter::drawAccelerated(SDL_Renderer* renderer, int w, int h, SurfaceHan
     }
     else
     {
-        if (std::holds_alternative<Environment*>(first)) return fail("direct-environment");
         stats.path = impl_->worldTiles.end ? "world" : "layers";
         if (!impl_->presentLayers(renderer, w, h)) return fail("layers");
     }

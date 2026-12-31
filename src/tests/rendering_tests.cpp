@@ -495,10 +495,11 @@ void widePageTests()
     for (int y = 0; y < page->h; ++y)
         for (int x = 0; x < page->w; ++x)
             static_cast<Uint32*>(page->pixels)[y * page->pitch / 4 + x] = 0xff000000u | (y << 16) | x;
-    for (int x : { 504, 894, 896, 1008, 880, 112, 110, 0, 950 })
+    const auto show = [&](int x, uint64_t revision)
     {
         const SDL_Rect view{ x, 1, 3200, 340 }, dst{ 1596, 323, 8, 6 };
-        p.mapPage(page, view, actor, crop, dst, 42);
+        p.stats.begin(renderer);
+        p.mapPage(page, view, actor, crop, dst, revision);
         check(p.present(renderer) && SDL_RenderPresent(renderer), "Rebase a scrolling texture");
         for (int v = 0; v < view.h; ++v)
             for (int u = 0; u < view.w; ++u)
@@ -507,7 +508,24 @@ void widePageTests()
                 const Uint32 expected = SDL_PointInRect(&pt, &dst) ? 0xffdd6633 : pixel(page, x + u, 1 + v);
                 check(pixel(output, u, v) == expected, "A texture rebase lost the map origin or actor");
             }
+    };
+    for (int x : { 504, 894, 896, 1008, 880, 112, 110, 0, 950 }) show(x, 42);
+
+    // Turn across the texture boundary before the predicted crop finishes.
+    const SDL_Rect next{ 10, 1, 3200, 340 };
+    p.stageMapPage(page, next, 43);
+    show(950, 42);
+    check(!p.pageStaged(43), "The wide crop should need more than one upload slice");
+    show(next.x, 43);
+    check(p.stats.uploadBytes < next.w * next.h * 4u, "Preserve the staged rows during a partial handoff");
+    for (int slice = 0; slice < 4 && !p.pageStaged(44); ++slice)
+    {
+        p.stageMapPage(page, next, 44);
+        show(next.x, 43);
     }
+    check(p.pageStaged(44), "Finish the next crop in the recycled texture");
+    show(next.x, 44);
+    check(p.stats.uploadBytes == crop.w * crop.h * 4u, "Upload only the new actor on a completed page");
     p.shutdown();
 }
 

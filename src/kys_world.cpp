@@ -444,6 +444,8 @@ struct MapScroll::Impl
     int row{ }, stageWaits{ };
     std::atomic<bool> obsolete{ };
     int reserve = 4;
+    static constexpr int stallLimit = 3;
+    int stalledPages{ };
     PageTurns walk;
     uint64_t finished{ };
     uint64_t foreground = 4'000'000;
@@ -464,6 +466,15 @@ struct MapScroll::Impl
     void setReserve(bool fixed)
     {
         const auto ms = finished - submitted;
+        // Count only page changes that actually blocked a walking frame.
+        // A slow prediction that finished ahead of the camera costs no frame.
+        if (!fixed && !overlayOpen && scale == 4 && front.page
+            && !SDL_RectsEqual(&front.page->bounds, &next.page->bounds)
+            && SDL_HasRectIntersection(&front.page->bounds, &next.page->bounds))
+        {
+            constexpr uint64_t frameBudgetMs = 16;
+            stalledPages = finished > lastDraw + frameBudgetMs ? stalledPages + 1 : 0;
+        }
         if (fixed)
             reserve = 4;
         else if (ms >= (reserve == 10 ? 170 : 200))
@@ -1244,6 +1255,10 @@ MapScroll::MapScroll(bool backgroundJobs) : backgroundJobs(backgroundJobs) { }
 MapScroll::~MapScroll() = default;
 
 void MapScroll::reset() { impl.reset(); }
+
+// Stay at the lower density until invalidation. Probing 4x every few frames
+// would throw away the page cache and cause another visible stall.
+bool MapScroll::reduceTerrainDensity() const { return impl && impl->stalledPages >= Impl::stallLimit; }
 
 void MapScroll::setOverlayOpen(bool open)
 {

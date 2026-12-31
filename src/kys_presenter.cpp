@@ -422,12 +422,6 @@ struct Presenter::Impl
         if (!SDL_GetRectIntersection(&padded, &page, &visible)) return false;
         // A 4x page can exceed a 4096-wide texture even though its visible
         // crop fits. Keep an overlapping window. Rebase only at its edges.
-        if (!textureLimit)
-        {
-            const auto props = SDL_GetRendererProperties(renderer);
-            textureLimit = int(SDL_GetNumberProperty(props, SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 4096));
-            if (textureLimit <= 0) textureLimit = 4096;
-        }
         const int w = std::min(page.w, textureLimit), h = std::min(page.h, textureLimit);
         if (visible.w > w || visible.h > h) return false;
         if (stagingRevision && stagingRevision == map.revision && stagingTexture && stagingTexture->w == w
@@ -1039,7 +1033,8 @@ struct Presenter::Impl
         slot->key = 0;
         // Cache the walking margin with the view. Subsequent pans need a
         // different source rectangle but no redraw or second copy target.
-        const auto region = terrain ? draw.terrain->colorRegion(view) : view;
+        auto region = terrain ? draw.terrain->colorRegion(view) : view;
+        if (region.w > textureLimit || region.h > textureLimit) region = view;
         if (terrain)
         {
             if (!drawTerrain(renderer, draw, region, slot->texture)) return nullptr;
@@ -2146,6 +2141,17 @@ void Presenter::releaseFrame()
     impl_->heldSlot = nullptr;
 }
 
+int Presenter::maxTextureSide(SDL_Renderer* renderer)
+{
+    if (!impl_->textureLimit)
+    {
+        const auto props = SDL_GetRendererProperties(renderer);
+        const auto limit = SDL_GetNumberProperty(props, SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
+        impl_->textureLimit = limit > 0 ? int(limit) : 4096;
+    }
+    return impl_->textureLimit;
+}
+
 bool Presenter::drawAccelerated(SDL_Renderer* renderer, int w, int h, SurfaceHandle* capture)
 {
     impl_->pageActive = false;
@@ -2163,7 +2169,7 @@ bool Presenter::drawAccelerated(SDL_Renderer* renderer, int w, int h, SurfaceHan
     const auto& first = impl_->commands.front().operation;
     const auto* map = std::get_if<Impl::MapPage>(&first);
     if (stats.driver == "none") stats.begin(renderer);
-    impl_->sprites.begin(renderer, stats);
+    impl_->sprites.begin(renderer, stats, maxTextureSide(renderer));
     if (map)
     {
         if (!impl_->presentPage(renderer, *map, w, h)) return fail("page");

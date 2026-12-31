@@ -182,6 +182,7 @@ private:
     void drawWorldTiles();
     void paintFloor();
     void drawWorldLabels();
+    int mapScale(int outputW, int outputH, int viewW, int viewH);
     int mapDensity(MapView mode);
     TPosition battleCamera{ };
     void blitTerrain(int x, int y, bool battle);

@@ -21,7 +21,7 @@ struct SpriteImage
 class SpriteBatch
 {
 public:
-    void begin(SDL_Renderer* renderer, RenderStats& stats);
+    void begin(SDL_Renderer* renderer, RenderStats& stats, int textureLimit);
     bool resident(const SpriteImage& image) const;
     bool upload(SpriteImage& image, SDL_Surface* pixels, SDL_ScaleMode filter);
     bool draw(const SpriteImage& image, SDL_Rect src, SDL_FRect dst, SDL_Color color);

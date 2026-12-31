@@ -908,7 +908,12 @@ void GuiRenderer::ensureTerrainResolution()
         int outputWidth = preferences.resolutionX, outputHeight = preferences.resolutionY;
         if (gui->renderer) SDL_GetRenderOutputSize(gui->renderer, &outputWidth, &outputHeight);
         outputWidth = std::max(outputWidth, outputHeight * screenWidth() / screenHeight());
-        const auto next = std::clamp((outputWidth + screenWidth() - 1) / screenWidth(), 2, 4);
+        int next = std::clamp((outputWidth + screenWidth() - 1) / screenWidth(), 2, 4);
+        if (gui->renderer && gui->hd.hasBase())
+        {
+            const int limit = gui->presenter.maxTextureSide(gui->renderer);
+            next = std::min(next, std::max(2, (limit - 2) / std::max(screenWidth(), screenHeight())));
+        }
         gui->hd.setDensity(next);
         // A standalone combat pack still filters its sprites for the display.
         // Keep the classic map dimensions and 1:1 depth coordinates in that case.
@@ -1513,14 +1518,18 @@ void GuiRenderer::drawMapCursor(TPosition tile)
 // maps. SDL scales the composited crop just once at the display boundary.
 // On low-core, single-threaded, or WebGL hosts avoid the 4x supersampling
 // cliff at 1080p where 4x software rasterization quadruples CPU and upload cost.
-static int mapScale(int width, int height, int w, int h)
+int GuiRenderer::mapScale(int width, int height, int w, int h)
 {
+    if (width <= 2 * w && height <= 2 * h) return 2;
+    // The streamed crop needs a texel on each side for linear filtering.
+    if (gui->renderer && 4 * std::max(w, h) + 2 > gui->presenter.maxTextureSide(gui->renderer)) return 2;
+    if (!preferences.environment.fixedTime && gui->environment.active() && gui->map.reduceTerrainDensity()) return 2;
 #if defined(KYS_SINGLE_THREADED) || defined(__EMSCRIPTEN__)
     if (width <= 1920 && height <= 1080) return 2;
 #else
     if (width <= 1920 && height <= 1080 && availableHardwareCores() <= 2) return 2;
 #endif
-    return width > 2 * w || height > 2 * h ? 4 : 2;
+    return 4;
 }
 
 void GuiRenderer::drawMMap()

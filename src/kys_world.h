@@ -36,6 +36,7 @@ public:
     ~MapScroll();
     void reset();
     void setOverlayOpen(bool open);
+    bool reduceTerrainDensity() const;
     // Only a transition with a held outgoing frame may defer the first draw.
     // Pending queues nothing. Call again to advance the same terrain job.
     // As for a resident page, reset the cache when changing environment options.

@@ -4,15 +4,10 @@
 
 namespace kysppc
 {
-void SpriteBatch::begin(SDL_Renderer* driver, RenderStats& counters)
+void SpriteBatch::begin(SDL_Renderer* driver, RenderStats& counters, int textureLimit)
 {
-    if (!renderer)
-    {
-        renderer = driver;
-        const auto properties = SDL_GetRendererProperties(renderer);
-        maxSide = int(SDL_GetNumberProperty(properties, SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 2048));
-        if (maxSide <= 0) maxSide = 2048;
-    }
+    renderer = driver;
+    maxSide = textureLimit;
     stats = &counters;
     ++frame;
     current = nullptr;

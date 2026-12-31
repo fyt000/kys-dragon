@@ -16,6 +16,9 @@
 #include <SDL3_image/SDL_image.h>
 #include <filesystem>
 #include <fstream>
+#include <format>
+#include <initializer_list>
+#include <string_view>
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -1169,38 +1172,99 @@ void acceleratedEffects(const char* driver)
     p.shutdown();
 }
 
-TEST_CASE("Local artwork packs override matching records only", "[rendering]")
+namespace
 {
-    namespace fs = std::filesystem;
-    dragon_test::Scratch scratch;
-    const auto& root = scratch.dir;
+namespace fs = std::filesystem;
 
-    fs::create_directories(root / "art/test");
-    fs::create_directory(root / "scene");
+// Each test owns a separate installation. Keep the tiny pack format explicit
+// so the loader never produces its own expected input.
+struct ArtworkPacks
+{
+    dragon_test::Scratch scratch;
+    const fs::path& root = scratch.dir;
+    const std::string mod = root.string() + "/";
     const std::vector<uint8_t> bytes{ 1, 2, 3 };
     const std::vector<int> ends{ 1, 2, 3 };
-    const auto crc = SDL_crc32(0, bytes.data() + 1, 1);
-    std::ofstream(root / "pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"scene":2}})";
-    std::ofstream(root / "scene/index.json")
-        << R"({"version":1,"bank":"scene","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)"
-        << crc << R"(},{"id":2,"x":0,"y":0,"scale":2,"image":"art/test/other.png","source":0}]})";
-    auto base = surface(2, 2);
-    SDL_FillSurfaceRect(base, nullptr, 0xff804020);
-    UNSCOPED_INFO("Write the base fixture");
-    REQUIRE(IMG_SavePNG(base, (root / "art/test/base.png").string().c_str()));
-    auto variant = surface(4, 2);
-    SDL_FillSurfaceRect(variant, nullptr, 0xff555555);
-    SDL_Rect right{ 2, 0, 2, 2 };
-    SDL_FillSurfaceRect(variant, &right, 0xff20aa60);
-    UNSCOPED_INFO("Write the alternate fixture");
-    REQUIRE(IMG_SavePNG(variant, (root / "art/test/choice.png").string().c_str()));
+    const uint32_t crc = SDL_crc32(0, bytes.data() + 1, 1);
 
+    struct Bank
+    {
+        std::string_view name;
+        std::vector<std::string> records;
+    };
+
+    std::string record(int id = 1, std::string_view image = "base", std::string_view extra = { }) const
+    {
+        return std::format(
+            R"({{"id":{},"x":0,"y":0,"scale":2,"image":"art/test/{}.png","source":{}{} }})", id, image, crc, extra);
+    }
+
+    void page(const fs::path& folder, std::string_view name, uint32_t color, int width = 2) const
+    {
+        auto pixels = surface(width, 2);
+        REQUIRE(SDL_FillSurfaceRect(pixels, nullptr, color));
+        const auto file = folder / "art/test" / (std::string(name) + ".png");
+        INFO(file.string());
+        REQUIRE(IMG_SavePNG(pixels, file.string().c_str()));
+    }
+
+    void install(const fs::path& folder, std::initializer_list<Bank> banks) const
+    {
+        fs::create_directories(folder / "art/test");
+        std::ofstream manifest(folder / "pack.json");
+        manifest << R"({"version":1,"logicalTile":[36,18],"banks":{)";
+        const char* separator = "";
+        for (const auto& [bank, records] : banks)
+        {
+            CAPTURE(bank);
+            manifest << separator << '"' << bank << R"(":)" << records.size();
+            separator = ",";
+            fs::create_directories(folder / bank);
+            std::ofstream index(folder / bank / "index.json");
+            index << R"({"version":1,"bank":")" << bank << R"(","sprites":[)";
+            for (size_t i = 0; i < records.size(); ++i) index << (i ? "," : "") << records[i];
+            index << "]}";
+            index.close();
+            REQUIRE(index.good());
+        }
+        manifest << "}}";
+        manifest.close();
+        REQUIRE(manifest.good());
+    }
+
+    SpriteGroup bind(HdPack& pack, const std::string& bank) const
+    {
+        SpriteGroup sprites(ends.size());
+        pack.bind(bank, ends, bytes, sprites);
+        return sprites;
+    }
+
+    void scenePack() const
+    {
+        install(root,
+            { { "scene", { record(), R"({"id":2,"x":0,"y":0,"scale":2,"image":"art/test/other.png","source":0})" } } });
+        page(root, "base", 0xff804020);
+    }
+
+    void combatPacks(std::string_view image = "base", uint32_t color = 0xff123456) const
+    {
+        for (const auto& [folder, bank] : { std::pair{ "fighters", "fight/8" }, { "vfx", "eft" } })
+        {
+            install(root / folder, { { bank, { record(1, image) } } });
+            page(root / folder, image, color);
+        }
+    }
+};
+}
+
+TEST_CASE_METHOD(ArtworkPacks, "Classic and compact archives require matching artwork signatures", "[rendering][packs]")
+{
+    scenePack();
     HdPack pack;
     pack.open("", root.string());
-    SpriteGroup group(3);
-    pack.bind("scene", ends, bytes, group);
-    UNSCOPED_INFO("Check the original bank and record CRC before replacing");
-    REQUIRE((group[1].hd && !group[2].hd));
+    const auto group = bind(pack, "scene");
+    REQUIRE(group[1].hd);
+    CHECK_FALSE(group[2].hd);
     std::vector<uint8_t> compact{ 0, 0, 0, 0, 'K', 'H', 'D', '1', 0, 0, 0, 0 };
     std::memcpy(compact.data() + 8, &crc, sizeof(crc));
     const std::vector<int> compactEnds{ 0, 12, 12 };
@@ -1213,6 +1277,22 @@ TEST_CASE("Local artwork packs override matching records only", "[rendering]")
     pack.bind("scene", compactEnds, compact, stale);
     UNSCOPED_INFO("A compact archive still checks the source signature");
     REQUIRE(!stale[1].hd);
+}
+
+TEST_CASE_METHOD(
+    ArtworkPacks, "Connected tile replacements preserve terrain depth and dynamic events", "[rendering][packs]")
+{
+    scenePack();
+    auto variant = surface(4, 2);
+    SDL_FillSurfaceRect(variant, nullptr, 0xff555555);
+    SDL_Rect right{ 2, 0, 2, 2 };
+    SDL_FillSurfaceRect(variant, &right, 0xff20aa60);
+    UNSCOPED_INFO("Write the alternate fixture");
+    REQUIRE(IMG_SavePNG(variant, (root / "art/test/choice.png").string().c_str()));
+    HdPack pack;
+    pack.open("", root.string());
+    auto group = bind(pack, "scene");
+    REQUIRE(group[1].hd);
     HdTileset sheet;
     sheet.id = 1;
     sheet.layer = scene::Building;
@@ -1226,8 +1306,8 @@ TEST_CASE("Local artwork packs override matching records only", "[rendering]")
     rule.match = { { 1, scene::Building }, { 1, scene::Ground, -1, 0 } };
     rule.phaseX = true;
     sheet.rules.push_back(rule);
-    int16_t tiles[6][64][64]{ };
-    tiles[1][1][1] = tiles[0][0][1] = 2;
+    scene::Tiles tiles{ };
+    tiles[scene::Building][1][1] = tiles[scene::Ground][0][1] = 2;
     TerrainCache cache;
     cache.configure(8, 8, 2);
     pack.setDensity(cache.density);
@@ -1288,10 +1368,10 @@ TEST_CASE("Local artwork packs override matching records only", "[rendering]")
     UNSCOPED_INFO("A connected floor replacement must skip raised ground");
     REQUIRE((run(DrawLayer::Ground) == 0xff20aa60 && run(DrawLayer::RaisedGround) == 0xff804020));
     sheet.layer = scene::Building;
-    tiles[4][0][1] = 1;
+    tiles[scene::Elevation][0][1] = 1;
     UNSCOPED_INFO("Ignore elevated neighbors");
     REQUIRE(run(DrawLayer::Building) == 0xff804020);
-    tiles[4][0][1] = 0;
+    tiles[scene::Elevation][0][1] = 0;
     sheet.rules[0].row = 1;
     UNSCOPED_INFO("Invalid atlas region falls back to base");
     REQUIRE(run(DrawLayer::Building) == 0xff804020);
@@ -1299,54 +1379,10 @@ TEST_CASE("Local artwork packs override matching records only", "[rendering]")
     sheet.art.image = "art/test/missing.png";
     UNSCOPED_INFO("Missing optional page falls back to base");
     REQUIRE(run(DrawLayer::Building) == 0xff804020);
+}
 
-    // Two roots may store a different PNG at the same relative path.
-    const auto overlay = root / "fighters";
-    fs::create_directories(overlay / "fight/8");
-    fs::create_directories(overlay / "art/test");
-    fs::create_directories(overlay / "battle");
-    fs::create_directories(overlay / "eft");
-    std::ofstream(overlay / "pack.json")
-        << R"({"version":1,"logicalTile":[36,18],"banks":{"fight/8":1,"battle":1,"eft":1}})";
-    for (std::string bank : { "fight/8", "battle", "eft" })
-        std::ofstream(overlay / bank / "index.json")
-            << R"({"version":1,"bank":")" << bank
-            << R"(","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","packIndex":55,)"
-               R"("fighters":{"feng-qingyang":{"x":7,"y":12,"scale":2,"image":"art/test/sword.png","feet":[[1,2]],"packIndex":55}},)"
-               R"("source":)"
-            << crc << "}]}";
-    SDL_FillSurfaceRect(base, nullptr, 0xff123456);
-    UNSCOPED_INFO("Write overlay page");
-    REQUIRE(IMG_SavePNG(base, (overlay / "art/test/base.png").string().c_str()));
-    SDL_FillSurfaceRect(base, nullptr, 0xffabcdef);
-    UNSCOPED_INFO("Write alternate fighter page");
-    REQUIRE(IMG_SavePNG(base, (overlay / "art/test/sword.png").string().c_str()));
-    SDL_FillSurfaceRect(base, nullptr, 0xff123456);
-    HdPack layers;
-    layers.open("", root.string(), { overlay.string(), overlay.string(), CombatArtwork::VfxExtras::Required }, 2, 3);
-    SpriteGroup scene(3), fight(3), battle(3), vfx(3);
-    layers.bind("scene", ends, bytes, scene);
-    layers.bind("fight/8", ends, bytes, fight);
-    layers.bind("battle", ends, bytes, battle);
-    layers.bind("eft", ends, bytes, vfx);
-    UNSCOPED_INFO("Fighter WMP pack cannot overwrite scenery below the stance range");
-    REQUIRE(!battle[1].hd);
-    auto plain = layers.sample(scene[1]), actor = layers.sample(fight[1]), flash = layers.sample(vfx[1]);
-    UNSCOPED_INFO("The loader owns the art root and isolates overlay and base cache paths");
-    REQUIRE((plain.image && actor.image && flash.image && pixel(plain.image.get(), 0, 0) == 0xff804020
-        && pixel(actor.image.get(), 0, 0) == 0xff123456 && pixel(flash.image.get(), 0, 0) == 0xff123456));
-    SpriteGroup changed(3);
-    layers.bind("fight/8", ends, { 1, 9, 3 }, changed);
-    UNSCOPED_INFO("Stale fighter CRC preserves a mod's original action");
-    REQUIRE(!changed[1].hd);
-
-    std::ofstream(overlay / "pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"battle":1}})";
-    HdPack standing;
-    standing.open((root / "no-base").string() + "/", std::nullopt, { overlay.string() }, 1, 2);
-    SpriteGroup idle(3);
-    standing.bind("battle", ends, bytes, idle);
-    UNSCOPED_INFO("WMP stances can be mounted independently");
-    REQUIRE((standing.enabled() && !standing.hasBase() && idle[1].hd));
+TEST_CASE("The sword variant requires an unchanged fighter snapshot", "[rendering][packs]")
+{
     BattleActorImage feng{ };
     feng.actor.rnum = feng.role.HeadNum = 140;
     feng.role.AmiFrameNum[2] = 10;
@@ -1373,8 +1409,45 @@ TEST_CASE("Local artwork packs override matching records only", "[rendering]")
     other.role.AmiFrameNum[2] = 9;
     UNSCOPED_INFO("Respect a mod's changed action length");
     REQUIRE(mods::dragonFighterVariant(other).empty());
+}
+
+TEST_CASE_METHOD(ArtworkPacks, "Fighter overlays keep distinct roots and respect bank boundaries", "[rendering][packs]")
+{
+    scenePack();
+    const auto overlay = root / "fighters";
+    const auto fighter = record(1, "base",
+        R"(,"packIndex":55,"fighters":{"feng-qingyang":{"x":7,"y":12,"scale":2,"image":"art/test/sword.png","feet":[[1,2]],"packIndex":55}})");
+    auto installCast = [&]
+    {
+        install(overlay, { { "fight/8", { fighter } }, { "battle", { fighter } }, { "eft", { fighter } } });
+    };
+    installCast();
+    page(overlay, "base", 0xff123456);
+    page(overlay, "sword", 0xffabcdef);
+    HdPack layers;
+    layers.open("", root.string(), { overlay.string(), overlay.string(), CombatArtwork::VfxExtras::Required }, 2, 3);
+    const auto scene = bind(layers, "scene"), fight = bind(layers, "fight/8");
+    const auto battle = bind(layers, "battle"), vfx = bind(layers, "eft");
+    UNSCOPED_INFO("Fighter WMP pack cannot overwrite scenery below the stance range");
+    REQUIRE(!battle[1].hd);
+    auto plain = layers.sample(scene[1]), actor = layers.sample(fight[1]), flash = layers.sample(vfx[1]);
+    UNSCOPED_INFO("The loader owns the art root and isolates overlay and base cache paths");
+    REQUIRE((plain.image && actor.image && flash.image && pixel(plain.image.get(), 0, 0) == 0xff804020
+        && pixel(actor.image.get(), 0, 0) == 0xff123456 && pixel(flash.image.get(), 0, 0) == 0xff123456));
+    SpriteGroup changed(3);
+    layers.bind("fight/8", ends, { 1, 9, 3 }, changed);
+    UNSCOPED_INFO("Stale fighter CRC preserves a mod's original action");
+    REQUIRE(!changed[1].hd);
+    install(overlay, { { "battle", { fighter } } });
+    HdPack standing;
+    standing.open((root / "no-base").string() + "/", std::nullopt, { overlay.string() }, 1, 2);
+    const auto idle = bind(standing, "battle");
+    UNSCOPED_INFO("WMP stances can be mounted independently");
+    REQUIRE((standing.enabled() && !standing.hasBase() && idle[1].hd));
+    constexpr auto sword = "feng-qingyang";
     auto verifySword = [&](HdPack& hd, const CachedSprite& sprite)
     {
+        REQUIRE(sprite.hd);
         const auto* pose = sprite.hd->fighter(sword);
         UNSCOPED_INFO("The sword inherits the CRC and has its own foot contacts");
         REQUIRE((pose && pose->source == crc && pose->id == 1 && pose->feet && pose->feet->size() == 1));
@@ -1386,12 +1459,9 @@ TEST_CASE("Local artwork packs override matching records only", "[rendering]")
     };
     verifySword(layers, fight[1]);
     verifySword(standing, idle[1]);
-    const auto mod = root.string() + "/";
     HdPack installed;
     installed.open(mod, std::nullopt, { }, 1, 2);
-    SpriteGroup installedIdle(3), noEffects(3);
-    installed.bind("battle", ends, bytes, installedIdle);
-    installed.bind("eft", ends, bytes, noEffects);
+    const auto installedIdle = bind(installed, "battle"), noEffects = bind(installed, "eft");
     UNSCOPED_INFO("Auto-discover installed stances independently of EFT");
     REQUIRE((installedIdle[1].hd && !noEffects[1].hd));
     verifySword(installed, installedIdle[1]);
@@ -1401,13 +1471,10 @@ TEST_CASE("Local artwork packs override matching records only", "[rendering]")
     unrelated.open(mod, std::nullopt, { }, 2, 3);
     UNSCOPED_INFO("Ignore an unrelated optional WMP pack");
     REQUIRE(!unrelated.enabled());
-    std::ofstream(overlay / "pack.json")
-        << R"({"version":1,"logicalTile":[36,18],"banks":{"fight/8":1,"battle":1,"eft":1}})";
+    installCast();
     HdPack automaticCast;
     automaticCast.open(mod, std::nullopt);
-    SpriteGroup installedFight(3), noEft(3);
-    automaticCast.bind("fight/8", ends, bytes, installedFight);
-    automaticCast.bind("eft", ends, bytes, noEft);
+    const auto installedFight = bind(automaticCast, "fight/8"), noEft = bind(automaticCast, "eft");
     UNSCOPED_INFO("Only fighter banks are mounted from the installed cast");
     REQUIRE((installedFight[1].hd && !noEft[1].hd));
     verifySword(automaticCast, installedFight[1]);
@@ -1415,28 +1482,25 @@ TEST_CASE("Local artwork packs override matching records only", "[rendering]")
     classicCast.open(mod, std::string{ });
     UNSCOPED_INFO("Classic mode bypasses the installed cast");
     REQUIRE(!classicCast.enabled());
+}
 
+TEST_CASE_METHOD(ArtworkPacks, "Portrait variants remain bound to the original record", "[rendering][packs]")
+{
+    scenePack();
+    combatPacks();
     const auto portraits = root / "portraits";
-    fs::create_directories(portraits / "head");
-    fs::create_directories(portraits / "art/test");
-    std::ofstream(portraits / "pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"head":1}})";
-    std::ofstream(portraits / "head/index.json")
-        << R"({"version":1,"bank":"head","sprites":[{"id":1,"x":0,"y":1,"scale":2,"width":2,"height":2,)"
-           R"("image":"art/test/base.png","portraits":{"ninja":"art/test/face.png","large":"art/test/large.png",)"
-           R"("missing":"art/test/missing.png","escape":"art/test/../../../art/test/base.png"},"source":)"
-        << crc << "}]}";
-    UNSCOPED_INFO("Write portrait");
-    REQUIRE(IMG_SavePNG(base, (portraits / "art/test/base.png").string().c_str()));
-    UNSCOPED_INFO("Write oversized portrait");
-    REQUIRE(IMG_SavePNG(variant, (portraits / "art/test/large.png").string().c_str()));
-    SDL_FillSurfaceRect(base, nullptr, 0xff765432);
-    UNSCOPED_INFO("Write named portrait");
-    REQUIRE(IMG_SavePNG(base, (portraits / "art/test/face.png").string().c_str()));
+    const auto head = R"({"id":1,"x":0,"y":1,"scale":2,"width":2,"height":2,"image":"art/test/base.png",)"
+                      R"("portraits":{"ninja":"art/test/face.png","large":"art/test/large.png",)"
+                      R"("missing":"art/test/missing.png","escape":"art/test/../../../art/test/base.png"},"source":)"
+        + std::to_string(crc) + "}";
+    install(portraits, { { "head", { head } } });
+    page(portraits, "base", 0xff123456);
+    page(portraits, "large", 0xff555555, 4);
+    page(portraits, "face", 0xff765432);
     auto verifyFaces = [&](HdPack& hd)
     {
         hd.setDensity(2);
-        SpriteGroup heads(3);
-        hd.bind("head", ends, bytes, heads);
+        const auto heads = bind(hd, "head");
         UNSCOPED_INFO("Attach a head bank by its original index");
         REQUIRE((heads[1].hd && !heads[0].hd));
         auto original = hd.sample(heads[1]);
@@ -1461,9 +1525,7 @@ TEST_CASE("Local artwork packs override matching records only", "[rendering]")
     verifyFaces(automatic);
     HdPack explicitBase;
     explicitBase.open(mod, root.string());
-    SpriteGroup noHeads(3), noCast(3);
-    explicitBase.bind("head", ends, bytes, noHeads);
-    explicitBase.bind("fight/8", ends, bytes, noCast);
+    const auto noHeads = bind(explicitBase, "head"), noCast = bind(explicitBase, "fight/8");
     UNSCOPED_INFO("Explicit HD selection suppresses automatic portrait and fighter discovery");
     REQUIRE((!noHeads[1].hd && !noCast[1].hd));
     CombatArtwork selection;
@@ -1476,117 +1538,61 @@ TEST_CASE("Local artwork packs override matching records only", "[rendering]")
     selection.portraits = root.string();
     UNSCOPED_INFO("An explicit portrait pack needs a head bank");
     REQUIRE_THROWS_AS(HdPack{ }.open(mod, std::nullopt, selection), std::runtime_error);
+}
 
-    // Auto-mount <mod>/fighters and <mod>/vfx by default, matching portraits.
-    const auto autoFighters = root / "fighters", autoVfx = root / "vfx";
-    fs::create_directories(autoFighters / "fight/8");
-    fs::create_directories(autoFighters / "art/test");
-    fs::create_directories(autoVfx / "eft");
-    fs::create_directories(autoVfx / "art/test");
-    std::ofstream(autoFighters / "pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"fight/8":1}})";
-    std::ofstream(autoFighters / "fight/8/index.json")
-        << R"({"version":1,"bank":"fight/8","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)"
-        << crc << "}]}";
-    std::ofstream(autoVfx / "pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"eft":1}})";
-    std::ofstream(autoVfx / "eft/index.json")
-        << R"({"version":1,"bank":"eft","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)"
-        << crc << "}]}";
-    UNSCOPED_INFO("Write fighter png");
-    REQUIRE(IMG_SavePNG(base, (autoFighters / "art/test/base.png").string().c_str()));
-    UNSCOPED_INFO("Write vfx png");
-    REQUIRE(IMG_SavePNG(base, (autoVfx / "art/test/base.png").string().c_str()));
-    HdPack autoCombat;
-    autoCombat.open(mod, std::nullopt);
-    SpriteGroup autoF(3), autoE(3);
-    autoCombat.bind("fight/8", ends, bytes, autoF);
-    autoCombat.bind("eft", ends, bytes, autoE);
-    UNSCOPED_INFO("Auto-mount <mod>/fighters and <mod>/vfx by default");
-    REQUIRE((autoF[1].hd && autoE[1].hd));
-    CombatArtwork suppressed;
-    suppressed.noFighters = true;
-    suppressed.noVfx = true;
-    HdPack noCombat;
-    noCombat.open(mod, std::nullopt, suppressed);
-    SpriteGroup noF(3), noE(3);
-    noCombat.bind("fight/8", ends, bytes, noF);
-    noCombat.bind("eft", ends, bytes, noE);
-    UNSCOPED_INFO("--no-fighters and --no-vfx suppress automatic combat packs");
-    REQUIRE((!noF[1].hd && !noE[1].hd));
+TEST_CASE_METHOD(ArtworkPacks, "Installed fighter and effect packs can be disabled independently", "[rendering][packs]")
+{
+    combatPacks();
+    for (bool fighters : { false, true })
+        for (bool vfx : { false, true })
+        {
+            CAPTURE(fighters, vfx);
+            CombatArtwork selection;
+            selection.noFighters = !fighters;
+            selection.noVfx = !vfx;
+            HdPack pack;
+            pack.open(mod, std::nullopt, selection);
+            CHECK(bool(bind(pack, "fight/8")[1].hd) == fighters);
+            CHECK(bool(bind(pack, "eft")[1].hd) == vfx);
+        }
+}
 
-    // Combined base pack: --no-fighters/--no-vfx suppress combat banks & fighter stances while keeping terrain.
+TEST_CASE_METHOD(ArtworkPacks, "Suppressing combat in a combined pack keeps terrain", "[rendering][packs]")
+{
     const auto combined = root / "combined";
-    fs::create_directories(combined / "battle");
-    fs::create_directories(combined / "fight/8");
-    fs::create_directories(combined / "eft");
-    fs::create_directories(combined / "art/test");
-    std::ofstream(combined / "pack.json")
-        << R"({"version":1,"logicalTile":[36,18],"banks":{"battle":2,"fight/8":1,"eft":1}})";
-    std::ofstream(combined / "battle/index.json")
-        << R"({"version":1,"bank":"battle","sprites":[{"id":0,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)"
-        << crc << R"(},{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)" << crc << "}]}";
-    std::ofstream(combined / "fight/8/index.json")
-        << R"({"version":1,"bank":"fight/8","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)"
-        << crc << "}]}";
-    std::ofstream(combined / "eft/index.json")
-        << R"({"version":1,"bank":"eft","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)"
-        << crc << "}]}";
-    UNSCOPED_INFO("Write combined png");
-    REQUIRE(IMG_SavePNG(base, (combined / "art/test/base.png").string().c_str()));
-    HdPack filteredBase;
-    filteredBase.open(mod, combined.string(), suppressed, 1, 2);
-    SpriteGroup baseBattle(3), baseF(3), baseE(3);
-    const std::vector<int> twoEnds{ 1, 2, 3 };
-    const std::vector<uint8_t> twoBytes{ 2, 2, 3 };
-    filteredBase.bind("battle", twoEnds, twoBytes, baseBattle);
-    filteredBase.bind("fight/8", ends, bytes, baseF);
-    filteredBase.bind("eft", ends, bytes, baseE);
-    UNSCOPED_INFO("--no-fighters and --no-vfx disable combat categories in combined base packs while keeping terrain");
-    REQUIRE((baseBattle[0].hd && !baseBattle[1].hd && !baseF[1].hd && !baseE[1].hd));
+    install(combined, { { "battle", { record(0), record() } }, { "fight/8", { record() } }, { "eft", { record() } } });
+    page(combined, "base", 0xff123456);
+    CombatArtwork suppressed;
+    suppressed.noFighters = suppressed.noVfx = true;
+    HdPack pack;
+    pack.open(mod, combined.string(), suppressed, 1, 2);
+    SpriteGroup battle(3);
+    pack.bind("battle", ends, { 2, 2, 3 }, battle);
+    CHECK(battle[0].hd);
+    CHECK_FALSE(battle[1].hd);
+    CHECK_FALSE(bind(pack, "fight/8")[1].hd);
+    CHECK_FALSE(bind(pack, "eft")[1].hd);
     suppressed.extras = CombatArtwork::VfxExtras::Required;
-    UNSCOPED_INFO("--no-vfx cannot be combined with --vfx-extras");
     REQUIRE_THROWS_AS(suppressed.validate(std::nullopt), std::runtime_error);
+}
 
-    // Separate <mod>/fighters and <mod>/vfx override matching records in a combined <mod>/hd pack.
-    const auto combinedMod = root / "combined-mod";
-    fs::create_directories(combinedMod / "hd/fight/8");
-    fs::create_directories(combinedMod / "hd/eft");
-    fs::create_directories(combinedMod / "hd/art/test");
-    fs::create_directories(combinedMod / "fighters/fight/8");
-    fs::create_directories(combinedMod / "fighters/art/test");
-    fs::create_directories(combinedMod / "vfx/eft");
-    fs::create_directories(combinedMod / "vfx/art/test");
-    std::ofstream(combinedMod / "hd/pack.json")
-        << R"({"version":1,"logicalTile":[36,18],"banks":{"fight/8":1,"eft":1}})";
-    std::ofstream(combinedMod / "hd/fight/8/index.json")
-        << R"({"version":1,"bank":"fight/8","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)"
-        << crc << "}]}";
-    std::ofstream(combinedMod / "hd/eft/index.json")
-        << R"({"version":1,"bank":"eft","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/base.png","source":)"
-        << crc << "}]}";
-    std::ofstream(combinedMod / "fighters/pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"fight/8":1}})";
-    std::ofstream(combinedMod / "fighters/fight/8/index.json")
-        << R"({"version":1,"bank":"fight/8","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/over.png","source":)"
-        << crc << "}]}";
-    std::ofstream(combinedMod / "vfx/pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"eft":1}})";
-    std::ofstream(combinedMod / "vfx/eft/index.json")
-        << R"({"version":1,"bank":"eft","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"art/test/over.png","source":)"
-        << crc << "}]}";
-    UNSCOPED_INFO("Write combined base png");
-    REQUIRE(IMG_SavePNG(base, (combinedMod / "hd/art/test/base.png").string().c_str()));
-    SDL_FillSurfaceRect(base, nullptr, 0xff112233);
-    UNSCOPED_INFO("Write fighter override png");
-    REQUIRE(IMG_SavePNG(base, (combinedMod / "fighters/art/test/over.png").string().c_str()));
-    UNSCOPED_INFO("Write vfx override png");
-    REQUIRE(IMG_SavePNG(base, (combinedMod / "vfx/art/test/over.png").string().c_str()));
-    HdPack prec;
-    prec.open(combinedMod.string() + "/", std::nullopt);
-    SpriteGroup pf(3), pe(3);
-    prec.bind("fight/8", ends, bytes, pf);
-    prec.bind("eft", ends, bytes, pe);
-    auto pfs = prec.sample(pf[1]), pes = prec.sample(pe[1]);
-    UNSCOPED_INFO("Installed <mod>/fighters and <mod>/vfx override matching records in a combined <mod>/hd pack");
-    REQUIRE((pfs.image && pes.image && pixel(pfs.image.get(), 0, 0) == 0xff112233
-        && pixel(pes.image.get(), 0, 0) == 0xff112233));
+TEST_CASE_METHOD(
+    ArtworkPacks, "Installed fighter and effect banks override matching base records", "[rendering][packs]")
+{
+    const auto base = root / "hd";
+    install(base, { { "fight/8", { record() } }, { "eft", { record() } } });
+    page(base, "base", 0xff123456);
+    combatPacks("over", 0xff112233);
+    HdPack pack;
+    pack.open(mod, std::nullopt);
+    for (const auto* bank : { "fight/8", "eft" })
+    {
+        CAPTURE(bank);
+        const auto sprites = bind(pack, bank);
+        const auto sample = pack.sample(sprites[1]);
+        REQUIRE(sample.image);
+        CHECK(pixel(sample.image.get(), 0, 0) == 0xff112233);
+    }
 }
 
 TEST_CASE("Dragon hidden weapons select the matching throw", "[rendering]")

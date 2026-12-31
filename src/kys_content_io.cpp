@@ -1,7 +1,6 @@
 #include "kys_content.h"
 #include "kys_content_io.h"
-#include "kys_rules.h"
-#include "INIReader.h"
+#include "kys_rule_loading.h"
 #include "filefunc.h"
 #include <cstdio>
 #include <cstring>
@@ -181,7 +180,7 @@ std::unique_ptr<const GameContent> loadGameContent(
     readFileInto(std::as_writable_bytes(std::span{ content.leaveList }), content.appPath + "list/leave.bin");
     readFileInto(std::as_writable_bytes(std::span{ content.effectList }), content.appPath + "list/effect.bin");
     readFileInto(std::as_writable_bytes(std::span{ content.levelUpList }), content.appPath + "list/levelup.bin");
-    loadGameRules(content, filename);
+    loadGameRules(content, ini);
     readFileInto(
         std::as_writable_bytes(std::span{ content.matchList }.first(static_cast<size_t>(content.maxWeaponMatch))),
         content.appPath + "list/match.bin");

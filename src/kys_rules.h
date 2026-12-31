@@ -77,7 +77,6 @@ struct GameRuleDescription
 };
 
 GameRuleDescription describeGameRules(RuleView inputs);
-void loadGameRules(GameContent& content, const std::string& iniPath);
 int nextLevelExperience(RuleView inputs, const TRole& role);    // -1 at cap
 int advanceRoleLevels(RuleExecution inputs, TRole& role);       // one settlement; zero when no level is due
 

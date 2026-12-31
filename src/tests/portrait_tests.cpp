@@ -3,6 +3,7 @@
 #include "kys_content_io.h"
 #include "kys_event.h"
 #include "kys_presentation_events.h"
+#include "kys_rule_loading.h"
 #include "mods/dragon_portraits.h"
 #include "mods/mod.h"
 #include "test_support.h"
@@ -10,8 +11,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
-#include <iostream>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -55,13 +54,11 @@ TEST_CASE("Portrait overrides match guarded role records", "[portraits]")
     UNSCOPED_INFO("Use the historical role during playback, independent of the live head");
     REQUIRE((content->portraitVariant(502, role).empty() && content->portraitVariant(502, snapshot) == "ninja"));
 
-    dragon_test::Scratch scratch;
-    const auto path = scratch.dir / "faces.ini";
-
     auto load = [&](const std::string& settings)
     {
-        std::ofstream(path) << "[dragon_role_portraits]\n" << settings << "\n";
-        mods::loadDefinition(*content, path.string());
+        INIReaderNormal ini;
+        ini.loadString("[dragon_role_portraits]\n" + settings + "\n");
+        mods::loadDefinition(*content, ini);
     };
     load("R502=blue_ninja-2\nR93=ninja\ndialogue=original");
     UNSCOPED_INFO("Accept a key only for an existing guard");

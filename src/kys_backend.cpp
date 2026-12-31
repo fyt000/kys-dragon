@@ -22,6 +22,7 @@
 #include <chrono>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 namespace kysppc
 {
@@ -578,7 +579,7 @@ DebugResult Game::debug(const DebugCommand& command)
         return { "DEBUG state mutation / script invocation; excludes normal progression evidence",
             rejectAction("Invalid role") };
     if (!(command.field >= -1 && command.field < static_cast<int>(std::size(runtime.state.campaign.roles[0].Data))
-            && command.value >= -32768 && command.value <= 32767))
+            && std::in_range<int16_t>(command.value)))
         return { "DEBUG state mutation / script invocation; excludes normal progression evidence",
             rejectAction("Invalid role field/value") };
     if (!(command.script >= -1 && command.script < static_cast<int>(runtime.content.scriptOffsets.size())))

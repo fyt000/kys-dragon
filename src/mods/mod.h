@@ -30,7 +30,6 @@ struct PresentationDefaults
 };
 
 // A resolved mod owns its rules, data compatibility and character setup.
-// INI selectors are interpreted only by LoadDefinition.
 class Definition
 {
 public:
@@ -88,8 +87,6 @@ const Definition& dragon();
 std::vector<RoleNameOverride> dragonRoleNameOverrides();
 void setDragonPortraitDefaults(GameContent& content);
 const Definition& active(RuleView game);
-const Definition& find(int version);
-void loadDefinition(GameContent& content, const std::string& iniPath);
 }    //namespace mods
 
 }    // namespace kysppc

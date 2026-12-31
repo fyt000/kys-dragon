@@ -8,6 +8,7 @@
 #include "kys_item_fields.h"
 #include "kys_queries.h"
 #include "kys_random.h"
+#include "kys_rule_loading.h"
 #include "kys_script.h"
 #include "kys_view.h"
 #include "test_support.h"
@@ -24,6 +25,77 @@
 namespace
 {
 using namespace kysppc;
+
+void loadSettings(GameContent& content, const std::string& settings)
+{
+    INIReaderNormal ini;
+    ini.loadString(settings + "\n");
+    loadGameRules(content, ini);
+}
+
+TEST_CASE("Rule overrides preserve DOS defaults on reload", "[rules]")
+{
+    auto content = std::make_unique<GameContent>();
+    const auto& config = content->initialRuleConfig;
+    loadSettings(*content,
+        "[system]\nMODVersion=12\n[rules]\nprofile=dragon_dos12\ngrowth_mode=maximum\n"
+        "max_level=4\nxp_thresholds=1, 150 , 65535\nmax_hp=32767\npoison_hurt=0\n"
+        "hp_growth_factor=0\nmp_growth_factor=100\nattack_growth_factor=7\n"
+        "defence_growth_factor=2\nspeed_growth_factor=5");
+    CHECK(config.growthMode == GrowthMode::Maximum);
+    CHECK(config.growth.hp == 0);
+    CHECK(config.growth.mp == 100);
+    CHECK(config.growth.attack == 7);
+    CHECK(config.growth.defence == 2);
+    CHECK(config.growth.speed == 5);
+    CHECK(content->maxLevel == 4);
+    CHECK(config.xpThresholds == std::vector<uint16_t>{ 1, 150, 65535 });
+    CHECK(content->maxHp == std::numeric_limits<int16_t>::max());
+    CHECK(content->poisonHurt == 0);
+
+    for (auto mode : { "", "growth_mode=original", "growth_mode=fixed_random", "growth_mode=average" })
+    {
+        CAPTURE(mode);
+        loadSettings(*content, std::string("[rules]\n") + mode);
+        CHECK(config.growthMode == GrowthMode::Original);
+        CHECK(config.growth.hp == LevelGrowth{ }.hp);
+        CHECK(config.growth.mp == LevelGrowth{ }.mp);
+        CHECK(config.growth.attack == LevelGrowth{ }.attack);
+        CHECK(config.growth.defence == LevelGrowth{ }.defence);
+        CHECK(config.growth.speed == LevelGrowth{ }.speed);
+        CHECK(content->maxHp == 999);
+        CHECK(content->maxLevel == 30);
+        REQUIRE(std::ssize(config.xpThresholds) == content->maxLevel - 1);
+        CHECK(config.xpThresholds.front() == 50);
+        CHECK(config.xpThresholds.back() == 52000);
+    }
+}
+
+TEST_CASE("Each level needs an increasing positive 16-bit XP threshold", "[rules]")
+{
+    auto content = std::make_unique<GameContent>();
+    for (auto table : { "10", "1,1", "3,2", "0,1", "-1,2", "1,65536", "1,2x", "1,2,", "1,,2", "1, ,2" })
+    {
+        CAPTURE(table);
+        REQUIRE_THROWS_AS(
+            loadSettings(*content, std::string("[rules]\nmax_level=3\nxp_thresholds=") + table), std::runtime_error);
+    }
+    REQUIRE_THROWS_AS(loadSettings(*content, "[rules]\nmax_level=31"), std::runtime_error);
+}
+
+TEST_CASE("Rule selectors and numeric overrides reject incompatible settings", "[rules]")
+{
+    auto content = std::make_unique<GameContent>();
+    for (auto setting : { "profile=other", "combat=other", "progression=other", "growth_mode=random", "max_level=0",
+             "max_hp=32768", "max_mp=-1", "max_stamina=0", "min_knowledge=-1", "life_hurt=0", "poison_hurt=-1",
+             "defence_growth_factor=101", "speed_growth_factor=-1", "attack_growth_factor=2x" })
+    {
+        CAPTURE(setting);
+        REQUIRE_THROWS_AS(loadSettings(*content, std::string("[rules]\n") + setting), std::runtime_error);
+    }
+    REQUIRE_THROWS_AS(loadSettings(*content, "[system]\nMODVersion=13"), std::runtime_error);
+    REQUIRE_THROWS_AS(loadSettings(*content, "[system]\nMODVersion=12x"), std::runtime_error);
+}
 
 struct Fixture
 {

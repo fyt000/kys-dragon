@@ -14,6 +14,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace kysppc::mods
 {
@@ -220,7 +221,8 @@ DragonGuide::DragonGuide(const GameView& game, const std::string& file)
                     })
                 || (h.picture
                     && (h.picture->scene < 0 || h.picture->scene >= scenes || h.picture->slot < 0
-                        || h.picture->slot >= scene::eventSlots || h.picture->id < 0 || h.picture->id > 32767))
+                        || h.picture->slot >= scene::eventSlots || h.picture->id < 0
+                        || !std::in_range<int16_t>(h.picture->id)))
                 || !trigger(h.talk) || !trigger(h.use) || !trigger(h.step) || !trigger(h.also) || !trigger(h.unless)
                 || (h.unless > 0 && (h.unless == h.also || h.unless == primary))
                 || (h.talk > 0) + (h.use > 0) + (h.step > 0) > 1 || !valid(h.scene, scenes)

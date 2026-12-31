@@ -1,6 +1,6 @@
 #include "mod.h"
 #include "kys_content.h"
-#include "INIReader.h"
+#include "kys_rule_loading.h"
 #include "PotConv.h"
 #include <algorithm>
 #include <charconv>
@@ -10,25 +10,20 @@ namespace kysppc::mods
 {
 const Definition& active(RuleView) { return dragon(); }
 
-const Definition& find(int version)
-{
-    if (version != dragon().version()) throw std::runtime_error("KYS Dragon requires MODVersion=12");
-    return dragon();
-}
-
 bool Definition::attackRequirementMet(int attack, int minimum, int maximum) const
 { return attack >= minimum && attack <= maximum; }
 
-void loadDefinition(GameContent& content, const std::string& iniPath)
+const Definition& loadDefinition(GameContent& content, const INIReaderNormal& ini)
 {
-    INIReaderNormal ini;
-    ini.loadFile(iniPath);
-    const auto version = ini.getString("system", "MODVersion", "12");
+    const auto& mod = dragon();
+    const auto version = ini.getString("system", "MODVersion", std::to_string(mod.version()));
     int id{ };
     const auto [end, error] = std::from_chars(version.data(), version.data() + version.size(), id);
     if (error != std::errc{ } || end != version.data() + version.size())
         throw std::runtime_error("Invalid [system] MODVersion");
-    content.modVersion = find(id).version();
+    if (id != mod.version())
+        throw std::runtime_error("KYS Dragon requires MODVersion=" + std::to_string(mod.version()));
+    content.modVersion = id;
     content.roleNameOverrides.clear();
     for (auto& entry : dragonRoleNameOverrides())
     {
@@ -61,7 +56,8 @@ void loadDefinition(GameContent& content, const std::string& iniPath)
         if (variant == "original") variant.clear();
     }
     for (const char* key : { "profile", "progression", "combat" })
-        if (ini.hasKey("rules", key) && ini.getString("rules", key) != dragon().ruleProfile())
+        if (ini.hasKey("rules", key) && ini.getString("rules", key) != mod.ruleProfile())
             throw std::runtime_error(std::string("Dragon uses DOS 1.2 rules only. Remove [rules] ") + key);
+    return mod;
 }
 }    // namespace kysppc::mods

@@ -1,4 +1,5 @@
 #include "kys_backend.h"
+#include "kys_view.h"
 #include "kys_save.h"
 #include "kys_save_slots.h"
 

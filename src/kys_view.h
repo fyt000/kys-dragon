@@ -1,26 +1,11 @@
 #pragma once
 
-#include <memory>
-#include "kys_rule_view.h"
 #include "kys_campaign_data.h"
-#include "kys_script.h"
-#include "kys_exploration.h"
-#include "kys_battle.h"
-#include "kys_control.h"
+#include "kys_rule_view.h"
+#include "kys_state.h"
 
 namespace kysppc
 {
-
-struct GameControlData;
-struct CampaignData;
-struct ScriptData;
-struct ExplorationData;
-struct BattleData;
-struct GameStateView;
-struct GameContent;
-class Campaign;
-struct BattleMapImage;
-
 struct SceneStateView
 {
     const GameControlData& control;
@@ -65,24 +50,9 @@ struct GameStateView
     operator BattleStateView() const { return { campaign, exploration, battle, random }; }
 };
 
-// Rebuilt or cached from campaign state; excluded from content and saves.
-struct CampaignDerivedData
-{
-    const short (&entrance)[480][480];
-};
-
-struct ScriptView
-{
-    ScriptStateView state;
-    const GameContent& content;
-
-    operator RuleView() const { return { state.campaign, content }; }
-};
-
 struct BattleView
 {
     BattleStateView state;
-    const Campaign& campaign;
     const GameContent& content;
 
     operator RuleView() const { return { state.campaign, content }; }
@@ -91,9 +61,7 @@ struct BattleView
 struct ExplorationView
 {
     ScriptStateView state;
-    const Campaign& campaign;
     const GameContent& content;
-    const CampaignDerivedData& derived;
 
     operator RuleView() const { return { state.campaign, content }; }
 };
@@ -103,17 +71,13 @@ struct ExplorationView
 struct GameView
 {
     GameStateView state;
-    const Campaign& campaign;
     const GameContent& content;
-    const CampaignDerivedData& derived;
 
     operator RuleView() const { return { state.campaign, content }; }
 
-    operator ScriptView() const { return { state, content }; }
+    operator BattleView() const { return { state, content }; }
 
-    operator BattleView() const { return { state, campaign, content }; }
-
-    operator ExplorationView() const { return { state, campaign, content, derived }; }
+    operator ExplorationView() const { return { state, content }; }
 };
 
 }    // namespace kysppc

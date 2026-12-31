@@ -1,15 +1,16 @@
 #pragma once
-#include "kys_records.h"
+#include "kys_map_geometry.h"
 #include "kys_gui_renderer.h"
 #include "kys_presentation_events.h"
 #include "kys_presenter.h"
 #include "kys_hd_pack.h"
 #include "kys_world.h"
 #include <SDL3/SDL.h>
-#include "kys_audio.h"
+#include "kys_text.h"
 #include "kys_resource_handle.h"
 #include <SDL3_ttf/SDL_ttf.h>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -50,35 +51,29 @@ public:
     Data& operator=(const Data&) = delete;
     bool initializeVideo();
     void initializeFonts();
-    void releaseSurfaces();
 
 private:
-    // Declaration order keeps SDL and the presenter alive until their dependants die.
+    // SDL must outlive all of its resources. The presenter borrows the screen
+    // handle and caches textures for the renderer until shutdown.
     SdlSubsystems subsystems_;
 
 public:
-    Presenter presenter;
-
-private:
-    std::unique_ptr<SurfaceResources> surfaces_;
-
-public:
-    SurfaceResources& surfaces() { return *surfaces_; }
-
-    const SurfaceResources& surfaces() const { return *surfaces_; }
-
-    MutexHandle mutex;
+    std::mutex sceneMutex;
     WindowHandle window;
     RendererHandle renderer;
     CaptureRenderer captureRenderer = CaptureRenderer::Cpu;
     FontHandle chineseFont, englishFont, fullChineseFont;
+    SurfaceResources surfaces;
+    Presenter presenter;
+    ChineseConversion conversion;
     bool fullChineseFontAttempted = false;
     uint64_t nextTitleFrame = 0;
     FpsCounter fps;
     int displayedBattleMap = -1;
     int activeScene = -1;
     decltype(SceneImage::tiles) sceneTiles{ };
-    int sceneExpansion{ }, sceneAnimationMode{ };
+    bool sceneExpansion = false;
+    int sceneAnimationMode{ };
     bool mapDirty = true;
     bool sceneAnimationDirty = false;
     bool battleSnapshotPrepared = false;
@@ -113,8 +108,4 @@ public:
     int imageWidth = 0, imageHeight = 0;
 };
 
-constexpr uint32 rMask = 0xFF0000;
-constexpr uint32 gMask = 0xFF00;
-constexpr uint32 bMask = 0xFF;
-constexpr uint32 aMask = 0xFF000000;
 }    // namespace kysppc

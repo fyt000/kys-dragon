@@ -15,7 +15,6 @@ using namespace dragon_test;
 
 namespace
 {
-constexpr int dx[]{ -1, 0, 0, 1 }, dy[]{ 0, 1, -1, 0 };
 
 void press(Game& game, int direction)
 { complete(game, game.submitAndDrain(StepAction{ direction, StepMode::Keyboard })); }
@@ -26,33 +25,34 @@ void prepare(CampaignData& data)
 {
     for (int i = 0; i < data.sceneAmount; ++i)
     {
-        data.scenes[i].EnCondition = 0;
-        for (auto& event : data.sceneEvents[i]) event[4] = 0;
+        data.scenes[i].EnCondition = SceneAccess::Open;
+        for (auto& event : data.sceneEvents[i]) event[scene::EventStepScript] = 0;
     }
     // Keep the real reset script on the exit of Black Dragon Marsh.
-    data.sceneEvents[21][0][4] = 440;
+    data.sceneEvents[21][0][scene::EventStepScript] = 440;
 }
 
 // Search with keyboard collision rules, then actually walk each step. A
 // destination can be reachable on paper and still fail to trigger travel.
 bool walkTo(Game& game, int x, int y)
 {
-    if (x < 0 || y < 0 || x >= 64 || y >= 64) return false;
+    if (!scene::valid(x, y)) return false;
     const auto& pos = game.state().exploration;
-    const int start = pos.sceneX * 64 + pos.sceneY, target = x * 64 + y;
+    const int start = scene::index(pos.sceneX, pos.sceneY), target = scene::index(x, y);
     const auto& map = game.state().campaign.scenes[pos.currentScene];
-    std::array<int, 4096> incoming;
+    std::array<int, scene::cells> incoming;
     incoming.fill(-1);
-    incoming[start] = 4;
+    incoming[start] = facing::count;
     std::queue<int> queue;
     queue.push(start);
     while (!queue.empty() && incoming[target] < 0)
     {
         const int here = queue.front();
         queue.pop();
-        for (int d = 0; d < 4; ++d)
+        for (int d = 0; d < facing::count; ++d)
         {
-            const int nx = here / 64 + dx[d], ny = here % 64 + dy[d], next = nx * 64 + ny;
+            const auto [dx, dy] = facing::offsets[d];
+            const int nx = here / scene::side + dx, ny = here % scene::side + dy, next = scene::index(nx, ny);
             if (!canWalkInScene(game.view(), nx, ny) || incoming[next] >= 0) continue;
             if (next != target && map.JumpScene >= 0 && nx == map.JumpX1 && ny == map.JumpY1) continue;
             bool exits = false;
@@ -69,7 +69,7 @@ bool walkTo(Game& game, int x, int y)
     {
         const int d = incoming[p];
         route.push_back(d);
-        p -= dx[d] * 64 + dy[d];
+        p -= facing::offsets[d].x * scene::side + facing::offsets[d].y;
     }
     for (int d : std::views::reverse(route)) press(game, d);
     return true;
@@ -80,15 +80,16 @@ void leave(Game& game, int scene)
     const auto& map = game.state().campaign.scenes[scene];
     for (int i = 0; i < 3; ++i)
         if (walkTo(game, map.ExitX[i], map.ExitY[i])) break;
-    check(game.state().control.location == 0, std::format("scene {} stayed open at exit", scene));
+    UNSCOPED_INFO(std::format("scene {} stayed open at exit", scene));
+    REQUIRE(game.state().control.location == GameLocation::World);
 }
 
 void expectScene(const Game& game, int scene)
 {
     const auto& pos = game.state().exploration;
-    check(game.state().control.location == 1 && pos.currentScene == scene,
-        std::format(
-            "expected scene {}, got location {}, scene {}", scene, game.state().control.location, pos.currentScene));
+    UNSCOPED_INFO(std::format(
+        "expected scene {}, got location {}, scene {}", scene, int(game.state().control.location), pos.currentScene));
+    REQUIRE((game.state().control.location == GameLocation::Scene && pos.currentScene == scene));
 }
 
 void gates(Game& game, const Scratch& temp, CampaignData& data)
@@ -96,50 +97,56 @@ void gates(Game& game, const Scratch& temp, CampaignData& data)
     const auto& pos = game.state().exploration;
     // Prepare Hu Fei's conversation after K15. K16 chooses one of three
     // treasure caves according to silver. Keep its actual unlock and rewards.
-    data.scenes[24].EnCondition = 0;
-    data.sceneEvents[24][12][0] = 1;
-    data.sceneEvents[24][12][2] = 16;
+    data.scenes[24].EnCondition = SceneAccess::Open;
+    data.sceneEvents[24][12][scene::EventBlocking] = 1;
+    data.sceneEvents[24][12][scene::EventTalkScript] = 16;
     data.roles[0].Speed = 70;
     for (auto& item : data.inventory)
         if (item.Number == game.view().content.moneyId) item.Amount = 4999;
-    temp.loadWorld(game, data);
-    check(!checkCanEnter(game.view(), data.sceneAmount) && game.view().derived.entrance[0][0] == -1,
-        "unused entrances are absent");
+    loadWorld(temp, game, data);
+    UNSCOPED_INFO("unused entrances are absent");
+    REQUIRE((!checkCanEnter(game.view(), data.sceneAmount) && game.view().state.exploration.entrance[0][0] == -1));
     complete(game, game.submitAndDrain(TeleportAction{ 15, 17 }));
-    check(!canSteerOnWorld(game.view(), 0, 17) && !canSteerOnWorld(game.view(), 15, 479),
-        "steering pauses at map borders");
-    check(!canSteerOnWorld(game.view(), 14, 17), "steering pauses at the locked Snow Mountain gate");
+    UNSCOPED_INFO("steering pauses at map borders");
+    REQUIRE((!canSteerOnWorld(game.view(), 0, 17) && !canSteerOnWorld(game.view(), 15, 479)));
+    UNSCOPED_INFO("steering pauses at the locked Snow Mountain gate");
+    REQUIRE(!canSteerOnWorld(game.view(), 14, 17));
     press(game, 0);
-    check(game.state().control.location == 0 && pos.worldX == 15, "Snow Mountain requires speed above 70");
+    UNSCOPED_INFO("Snow Mountain requires speed above 70");
+    REQUIRE((game.state().control.location == GameLocation::World && pos.worldX == 15));
     data.teamList[1] = 2;
     data.roles[2].Speed = 71;
-    data.sceneEvents[2][1][4] = 0;    // Skip K41's story battle on arrival.
-    temp.loadWorld(game, data);
-    check(canSteerOnWorld(game.view(), 14, 17), "steering can enter the unlocked gate");
+    data.sceneEvents[2][1][scene::EventStepScript] = 0;    // Skip K41's story battle on arrival.
+    loadWorld(temp, game, data);
+    UNSCOPED_INFO("steering can enter the unlocked gate");
+    REQUIRE(canSteerOnWorld(game.view(), 14, 17));
     press(game, 0);
     expectScene(game, 2);
     leave(game, 2);
 
     complete(game, game.submitAndDrain(TeleportAction{ 33, 46 }));
-    check(canSteerOnWorld(game.view(), 34, 45), "a locked cave on open ground still allows movement");
+    UNSCOPED_INFO("a locked cave on open ground still allows movement");
+    REQUIRE(canSteerOnWorld(game.view(), 34, 45));
     press(game, 3);
     press(game, 2);
-    check(game.state().control.location == 0 && pos.worldX == 34 && pos.worldY == 45,
-        "locked cave must remain ordinary walkable terrain");
+    UNSCOPED_INFO("locked cave must remain ordinary walkable terrain");
+    REQUIRE((game.state().control.location == GameLocation::World && pos.worldX == 34 && pos.worldY == 45));
     complete(game, game.submitAndDrain(TeleportAction{ 187, 223 }));
     press(game, 2);
     expectScene(game, 24);
     interact(game, 12);
-    check(checkCanEnter(game.view(), 85) && !checkCanEnter(game.view(), 84) && !checkCanEnter(game.view(), 5),
-        "K16 unlocks only the low-silver cave");
+    UNSCOPED_INFO("K16 unlocks only the low-silver cave");
+    REQUIRE((checkCanEnter(game.view(), 85) && !checkCanEnter(game.view(), 84) && !checkCanEnter(game.view(), 5)));
     leave(game, 24);
     complete(game, game.submitAndDrain(TeleportAction{ 33, 46 }));
     press(game, 3);
-    check(game.state().control.location == 0 && pos.worldX == 34 && pos.worldY == 46, "side approach");
+    UNSCOPED_INFO("side approach");
+    REQUIRE((game.state().control.location == GameLocation::World && pos.worldX == 34 && pos.worldY == 46));
     press(game, 2);
     expectScene(game, 85);
     leave(game, 85);
-    check(pos.worldX == 34 && pos.worldY == 46, "cave exit returns to adjacent ground");
+    UNSCOPED_INFO("cave exit returns to adjacent ground");
+    REQUIRE((pos.worldX == 34 && pos.worldY == 46));
     press(game, 2);
     expectScene(game, 85);
     leave(game, 85);
@@ -147,7 +154,8 @@ void gates(Game& game, const Scratch& temp, CampaignData& data)
     press(game, 1);
     expectScene(game, 85);
     leave(game, 85);
-    check(pos.worldX == 34 && pos.worldY == 44, "straight approach still enters on arrival");
+    UNSCOPED_INFO("straight approach still enters on arrival");
+    REQUIRE((pos.worldX == 34 && pos.worldY == 44));
 }
 
 void linkedScenes(Game& game, const Scratch& temp, CampaignData& data)
@@ -158,8 +166,8 @@ void linkedScenes(Game& game, const Scratch& temp, CampaignData& data)
     for (auto [x, y] : { std::pair{ 47, 30 }, { 42, 37 }, { 34, 21 }, { 34, 37 }, { 30, 29 } })
         data.sceneTiles[55][1][x][y] = 0;
     data.sceneTiles[95][0][48][12] = 986;
-    data.sceneEvents[95][10][2] = 343;
-    temp.loadWorld(game, data);
+    data.sceneEvents[95][10][scene::EventTalkScript] = 343;
+    loadWorld(temp, game, data);
     const auto& pos = game.state().exploration;
     int links = 0;
     for (int scene = 0; scene < data.sceneAmount; ++scene)
@@ -169,37 +177,46 @@ void linkedScenes(Game& game, const Scratch& temp, CampaignData& data)
         ++links;
         const int x = from.MainEntranceX1, y = from.MainEntranceY1;
         int d = 0;
-        while (d < 4 && !worldTilePassable(game.view(), x - dx[d], y - dy[d])) ++d;
-        check(d < 4, "no approach");
-        complete(game, game.submitAndDrain(TeleportAction{ x - dx[d], y - dy[d] }));
+        while (d < facing::count && !worldTilePassable(game.view(), x - facing::offsets[d].x, y - facing::offsets[d].y))
+            ++d;
+        UNSCOPED_INFO("no approach");
+        REQUIRE(d < facing::count);
+        complete(game, game.submitAndDrain(TeleportAction{ x - facing::offsets[d].x, y - facing::offsets[d].y }));
         press(game, d);
         expectScene(game, scene);
         if (scene == 11) interact(game, 105);                                // K265
         if (scene == 15 || scene == 86 || scene == 87) interact(game, 1);    // K54
         if (scene == 55) interact(game, 19);                                 // K800
         if (scene == 95) interact(game, 10);                                 // K343
-        check(walkTo(game, from.JumpX1, from.JumpY1), "blocked link from " + std::to_string(scene));
+        UNSCOPED_INFO("blocked link from " + std::to_string(scene));
+        REQUIRE(walkTo(game, from.JumpX1, from.JumpY1));
         expectScene(game, from.JumpScene);
         const auto& to = data.scenes[from.JumpScene];
-        check(pos.sceneX == to.EntranceX && pos.sceneY == to.EntranceY, "linked arrival");
+        UNSCOPED_INFO("linked arrival");
+        REQUIRE((pos.sceneX == to.EntranceX && pos.sceneY == to.EntranceY));
         if (scene == 11)
         {
             // The passage under Bright Peak is one way. K266 enables K267.
             interact(game, 0);
             interact(game, 3);
             leave(game, 13);
-            check(game.state().campaign.sceneEvents[11][0][4] == 268, "next Bright Peak arrival must start K268");
+            UNSCOPED_INFO("next Bright Peak arrival must start K268");
+            REQUIRE(game.state().campaign.sceneEvents[11][0][scene::EventStepScript] == 268);
         }
         else
         {
-            check(walkTo(game, to.JumpX1, to.JumpY1), "blocked return to " + std::to_string(scene));
+            UNSCOPED_INFO("blocked return to " + std::to_string(scene));
+            REQUIRE(walkTo(game, to.JumpX1, to.JumpY1));
             expectScene(game, scene);
-            check(pos.sceneX == from.JumpX2 && pos.sceneY == from.JumpY2, "linked return");
+            UNSCOPED_INFO("linked return");
+            REQUIRE((pos.sceneX == from.JumpX2 && pos.sceneY == from.JumpY2));
             leave(game, scene);
         }
-        check(pos.worldX == x - dx[d] && pos.worldY == y - dy[d], "linked world return");
+        UNSCOPED_INFO("linked world return");
+        REQUIRE((pos.worldX == x - facing::offsets[d].x && pos.worldY == y - facing::offsets[d].y));
     }
-    check(links == 9, "all Dragon scene links");
+    UNSCOPED_INFO("all Dragon scene links");
+    REQUIRE(links == 9);
 }
 
 void doors(Game& game, const fs::path& dir)
@@ -211,32 +228,34 @@ void doors(Game& game, const fs::path& dir)
     {
         const auto road = game.navigate(235, 358);    // Dragon's initial world coordinates at 小村.
         complete(game, road.outcome);
-        check(road.reached && game.state().control.location == 0, "cannot walk back to the village");
+        UNSCOPED_INFO("cannot walk back to the village");
+        REQUIRE((road.reached && game.state().control.location == GameLocation::World));
     };
     walkBack();
     std::set<int> visited;
     for (int x = 1; x < 479; ++x)
         for (int y = 1; y < 479; ++y)
         {
-            const int scene = game.view().derived.entrance[x][y];
+            const int scene = game.view().state.exploration.entrance[x][y];
             if (scene < 0) continue;
             ++gates;
             const int before = approaches;
-            for (int d = 0; d < 4; ++d)
+            for (int d = 0; d < facing::count; ++d)
             {
-                const int ax = x - dx[d], ay = y - dy[d];
+                const int ax = x - facing::offsets[d].x, ay = y - facing::offsets[d].y;
                 if (!worldTilePassable(game.view(), ax, ay)) continue;
                 // The world path uses ordinary keyboard steps. Some approach
                 // tiles automatically enter the scene on arrival, so walk
                 // from one tile further out if we cannot stop beside a door.
                 if (!game.navigate(ax, ay).reached)
                 {
-                    check(game.state().control.location == 0, "path entered an unrelated door");
-                    if (!game.navigate(ax - dx[d], ay - dy[d]).reached)
+                    UNSCOPED_INFO("path entered an unrelated door");
+                    REQUIRE(game.state().control.location == GameLocation::World);
+                    if (!game.navigate(ax - facing::offsets[d].x, ay - facing::offsets[d].y).reached)
                     {
-                        check((scene == 84 && ax == 16 && ay == 25) || (scene == 98 && ax == 174 && ay == 389)
-                                || (scene == 102 && ax == 432 && ay == 142) || (scene == 104 && ax != 31),
-                            std::format("isolated approach to scene {} at ({},{})", scene, ax, ay));
+                        UNSCOPED_INFO(std::format("isolated approach to scene {} at ({},{})", scene, ax, ay));
+                        REQUIRE(((scene == 84 && ax == 16 && ay == 25) || (scene == 98 && ax == 174 && ay == 389)
+                            || (scene == 102 && ax == 432 && ay == 142) || (scene == 104 && ax != 31)));
                         continue;
                     }
                 }
@@ -245,11 +264,12 @@ void doors(Game& game, const fs::path& dir)
                 expectScene(game, scene);
                 const auto& map = state.scenes[scene];
                 const bool firstVisit = visited.insert(scene).second;
-                check(pos.sceneX == map.EntranceX && pos.sceneY == map.EntranceY,
-                    "incorrect arrival in scene " + std::to_string(scene));
+                UNSCOPED_INFO("incorrect arrival in scene " + std::to_string(scene));
+                REQUIRE((pos.sceneX == map.EntranceX && pos.sceneY == map.EntranceY));
                 if (scene == 104)    // The final island intentionally has no return to the world.
                 {
-                    check(game.loadSlot(dir, 1).accepted, "reset after island");
+                    UNSCOPED_INFO("reset after island");
+                    REQUIRE(game.loadSlot(dir, 1).accepted);
                     walkBack();
                     continue;
                 }
@@ -262,15 +282,15 @@ void doors(Game& game, const fs::path& dir)
                     {
                         // Three redundant exits sit behind a working exit.
                         // The second Shaoshi exit is in a wall.
-                        check((scene == 56 && (ex == 26 || ex == 27) && ey == 47)
-                                || (scene == 75 && ex == 56 && ey == 29) || (scene == 93 && ex == 36 && ey == 55),
-                            std::format("unexpected unreachable exit in scene {} at ({},{})", scene, ex, ey));
+                        UNSCOPED_INFO(std::format("unexpected unreachable exit in scene {} at ({},{})", scene, ex, ey));
+                        REQUIRE(((scene == 56 && (ex == 26 || ex == 27) && ey == 47)
+                            || (scene == 75 && ex == 56 && ey == 29) || (scene == 93 && ex == 36 && ey == 55)));
                         continue;
                     }
                     if (firstVisit) ++exits;
-                    check(game.state().control.location == 0 && pos.worldX == ax && pos.worldY == ay
-                            && pos.worldFacing == 3 - d,
-                        std::format("incorrect return from scene {} exit ({},{})", scene, ex, ey));
+                    UNSCOPED_INFO(std::format("incorrect return from scene {} exit ({},{})", scene, ex, ey));
+                    REQUIRE((game.state().control.location == GameLocation::World && pos.worldX == ax
+                        && pos.worldY == ay && pos.worldFacing == 3 - d));
                     press(game, d);
                     expectScene(game, scene);
                 }
@@ -280,12 +300,15 @@ void doors(Game& game, const fs::path& dir)
             if (approaches > before)
                 ++reachable;
             else
-                check(scene == 17 && x == 341 && y == 120, "unexpected inaccessible world door");
+            {
+                UNSCOPED_INFO("unexpected inaccessible world door");
+                REQUIRE((scene == 17 && x == 341 && y == 120));
+            }
         }
     std::cout << visited.size() << " scenes, " << reachable << "/" << gates << " accessible world entrances, "
               << approaches << " walkable approaches, " << exits << " directly reachable exits\n";
-    check(visited.size() == 97 && gates == 116 && reachable == 115 && approaches == 136 && exits == 175,
-        "Dragon world entrance coverage");
+    UNSCOPED_INFO("Dragon world entrance coverage");
+    REQUIRE((visited.size() == 97 && gates == 116 && reachable == 115 && approaches == 136 && exits == 175));
 }
 
 void teleportReturns(Game& game)
@@ -299,40 +322,59 @@ void teleportReturns(Game& game)
         complete(game, game.beginAction(TeleportAction{ .scene = scene }));
         expectScene(game, scene);
         leave(game, scene);
-        check(worldTilePassable(game.view(), pos.worldX, pos.worldY),
-            std::format("scene {} returned to blocked tile ({},{})", scene, pos.worldX, pos.worldY));
+        UNSCOPED_INFO(std::format("scene {} returned to blocked tile ({},{})", scene, pos.worldX, pos.worldY));
+        REQUIRE(worldTilePassable(game.view(), pos.worldX, pos.worldY));
         const int facing = pos.worldFacing;
-        check(pos.worldX == door.MainEntranceX1 + dx[facing] && pos.worldY == door.MainEntranceY1 + dy[facing],
-            "face away from entrance on returning to world");
+        UNSCOPED_INFO("face away from entrance on returning to world");
+        REQUIRE((pos.worldX == door.MainEntranceX1 + facing::offsets[facing].x
+            && pos.worldY == door.MainEntranceY1 + facing::offsets[facing].y));
         const auto route = game.navigate(236, 356);    // Road outside the village
         complete(game, route.outcome);
-        check(route.reached, "trapped after leaving scene " + std::to_string(scene));
+        UNSCOPED_INFO("trapped after leaving scene " + std::to_string(scene));
+        REQUIRE(route.reached);
         ++checked;
     }
-    check(checked == 96, "all returning world scenes must be reachable by teleport");
+    UNSCOPED_INFO("all returning world scenes must be reachable by teleport");
+    REQUIRE(checked == 96);
 }
 }
 
-int main(int argc, char** argv)
-try
+struct TravelFixture
 {
-    check(argc == 2, "Usage: kys_travel_tests GAME");
-    const char* root = std::getenv("KYS_GAME");
-    if (!root || !*root) root = argv[1];
-    if (!fs::exists(fs::path(root) / "kysmod.ini")) return 77;
     Scratch temp;
-    Game game(root);
-    start(game);
-    auto data = std::make_unique<CampaignData>(game.state().campaign);
-    gates(game, temp, *data);
-    prepare(*data);
-    temp.loadWorld(game, *data);
-    doors(game, temp.dir);
-    teleportReturns(game);
-    linkedScenes(game, temp, *data);    // K266 installs a mandatory fight on the next visit.
-    return 0;
-} catch (const std::exception& error)
+    Game game{ requireGame(gameDirectory()) };
+    std::unique_ptr<CampaignData> data;
+
+    TravelFixture()
+    {
+        start(game);
+        data = std::make_unique<CampaignData>(game.state().campaign);
+    }
+
+    void openWorld()
+    {
+        prepare(*data);
+        loadWorld(temp, game, *data);
+    }
+};
+
+TEST_CASE_METHOD(TravelFixture, "Gates check party speed and treasure unlocks", "[integration][travel]")
+{ gates(game, temp, *data); }
+
+TEST_CASE_METHOD(TravelFixture, "World doors work on foot and after loading a save", "[integration][travel]")
 {
-    std::cerr << error.what() << '\n';
-    return 1;
+    openWorld();
+    doors(game, temp.dir);
+}
+
+TEST_CASE_METHOD(TravelFixture, "Teleporting preserves the return path", "[integration][travel]")
+{
+    openWorld();
+    teleportReturns(game);
+}
+
+TEST_CASE_METHOD(TravelFixture, "Linked scenes can be crossed in both directions", "[integration][travel]")
+{
+    openWorld();
+    linkedScenes(game, temp, *data);
 }

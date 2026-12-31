@@ -105,7 +105,7 @@ std::string stateDigest(const GameView& game)
     h.packed(b.battleField);
     h.packed(b.battleRecord);
     h.sequence(b.battleRoles, b.battleRoleCount);
-    for (int v : { b.currentBattle, b.battleCursorX, b.battleCursorY, b.battleAimX, b.battleAimY, b.battleResult,
+    for (int v : { b.currentBattle, b.battleCursorX, b.battleCursorY, b.battleAimX, b.battleAimY, int(b.battleResult),
              b.battleRound })
         h.packed(v);
     h.packed(b.nextBattleDecision);

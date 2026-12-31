@@ -1,5 +1,6 @@
 // Self-contained fixture for the native optional biome layer. No game archives.
 #include "kys_environment.h"
+#include "test_support.h"
 #include "kys_hd_pack.h"
 #include "kys_interiors.h"
 #include "kys_presenter.h"
@@ -10,7 +11,6 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <stdexcept>
 
 using namespace kysppc;
@@ -18,26 +18,13 @@ namespace fs = std::filesystem;
 
 namespace
 {
-void require(bool value, const char* message)
-{
-    if (!value) throw std::runtime_error(message);
-}
-
-template <class Function> void rejects(Function test)
-{
-    try
-    {
-        test();
-    } catch (const std::runtime_error&) { return; }
-    throw std::runtime_error("Invalid biome input was accepted");
-}
-
 using Image = std::shared_ptr<SDL_Surface>;
 
 Image image(int w, int h, uint32_t color)
 {
     Image s(SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888), SDL_DestroySurface);
-    require(s && SDL_FillSurfaceRect(s.get(), nullptr, color), "Surface allocation");
+    UNSCOPED_INFO("Surface allocation");
+    REQUIRE((s && SDL_FillSurfaceRect(s.get(), nullptr, color)));
     return s;
 }
 
@@ -57,12 +44,16 @@ std::vector<uint32_t> pixels(SDL_Surface* surface)
 
 struct Kit
 {
-    const fs::path root = fs::temp_directory_path() / ("dragon-weather-" + std::to_string(SDL_GetPerformanceCounter()));
+    dragon_test::Scratch scratch;
+    const fs::path& root = scratch.dir;
     EnvironmentOptions options;
     std::string manifest;
 
     void save(const std::string& name, const Image& src)
-    { require(IMG_SavePNG(src.get(), (root / (name + ".png")).string().c_str()), "Writing synthetic texture"); }
+    {
+        UNSCOPED_INFO("Writing synthetic texture");
+        REQUIRE(IMG_SavePNG(src.get(), (root / (name + ".png")).string().c_str()));
+    }
 
     void write(const std::string& body) { std::ofstream(root / "biome.json") << body; }
 
@@ -82,7 +73,6 @@ struct Kit
 
     Kit()
     {
-        require(fs::create_directory(root), "Creating temporary biome fixture");
         options.directory = root.string();
         // Weather and terrain comparisons need a fixed shadow direction as time advances.
         options.light = Sunlight::Golden;
@@ -135,12 +125,6 @@ struct Kit
             + codes + R"(],"world":)" + world + R"(,"scene":)" + scene + "}";
         write(manifest);
     }
-
-    ~Kit()
-    {
-        std::error_code ec;
-        fs::remove_all(root, ec);
-    }
 };
 
 struct Picture
@@ -176,7 +160,7 @@ std::vector<uint32_t> paint(Environment& env, const SDL_Rect* clip = nullptr)
     return pixels(out.get());
 }
 
-void parser()
+TEST_CASE("Biome arguments validate time and lighting options", "[environment]")
 {
     EnvironmentOptions options;
     std::string args[] = { "--biomes", "folder", "--light", "cycle", "--weather", "rain", "--no-details",
@@ -186,80 +170,73 @@ void parser()
     EnvironmentOptions standalone;
     standalone.validate();
     int at = 2;
-    require(standalone.parse(at, int(argv.size()), argv.data()), "Parse an explicit day/night cycle");
-    rejects(
-        [&]
-        {
-            standalone.validate();
-        });
+    UNSCOPED_INFO("Parse an explicit day/night cycle");
+    REQUIRE(standalone.parse(at, int(argv.size()), argv.data()));
+    REQUIRE_THROWS_AS(standalone.validate(), std::runtime_error);
     for (int i = 0; i < int(argv.size()); ++i)
-        require(options.parse(i, int(argv.size()), argv.data()), "Recognize environment arguments");
+    {
+        UNSCOPED_INFO("Recognize environment arguments");
+        REQUIRE(options.parse(i, int(argv.size()), argv.data()));
+    }
     options.validate();
-    require(options.fixedTime == 0 && !options.details && !options.reflections && options.light == Sunlight::Cycle
-            && options.weather == Weather::Rain,
-        "Parse all options");
+    UNSCOPED_INFO("Parse all options");
+    REQUIRE((options.fixedTime == 0 && !options.details && !options.reflections && options.light == Sunlight::Cycle
+        && options.weather == Weather::Rain));
     std::string storm = "storm";
     std::array<char*, 2> flags{ args[4].data(), storm.data() };
     int index = 0;
-    require(options.parse(index, 2, flags.data()) && options.weather == Weather::Storm
-            && weatherName(options.weather) == "storm",
-        "Storm must round-trip through CLI and capture metadata");
+    UNSCOPED_INFO("Storm must round-trip through CLI and capture metadata");
+    REQUIRE((options.parse(index, 2, flags.data()) && options.weather == Weather::Storm
+        && weatherName(options.weather) == "storm"));
     options.directory.clear();
-    rejects(
-        [&]
-        {
-            options.validate();
-        });
+    REQUIRE_THROWS_AS(options.validate(), std::runtime_error);
     for (std::string input : { "-1", "4.2", "86400001", "" })
     {
         int i = 0;
         std::array<char*, 2> bad{ args[8].data(), input.data() };
-        rejects(
-            [&]
-            {
-                options.parse(i, 2, bad.data());
-            });
+        REQUIRE_THROWS_AS(options.parse(i, 2, bad.data()), std::runtime_error);
     }
     int i = 0;
-    rejects(
-        [&]
-        {
-            options.parse(i, 1, argv.data());
-        });
+    REQUIRE_THROWS_AS(options.parse(i, 1, argv.data()), std::runtime_error);
 }
 
-void discovery(const Kit& kit)
+TEST_CASE("Biome discovery respects installed and explicit paths", "[environment]")
 {
+    Kit kit;
     EnvironmentOptions options;
-    require(options.light == Sunlight::Cycle, "Start with the day/night cycle");
+    UNSCOPED_INFO("Start with the day/night cycle");
+    REQUIRE(options.light == Sunlight::Cycle);
     const auto game = kit.root.string();
     options.discover(game, true);
-    require(options.directory.empty() && !options.battles(), "A game without a kit must still load");
+    UNSCOPED_INFO("A game without a kit must still load");
+    REQUIRE((options.directory.empty() && !options.battles()));
     const auto installed = kit.root / "biomes";
     fs::create_directory(installed);
     std::ofstream(installed / "biome.json") << kit.manifest;
     options.discover(game, false);
-    require(options.directory.empty(), "Classic and missing base packs must bypass a staged kit");
+    UNSCOPED_INFO("Classic and missing base packs must bypass a staged kit");
+    REQUIRE(options.directory.empty());
     options.discover(game, true);
-    require(options.battles() && fs::path(options.directory) == installed, "Installed kit covers battles");
+    UNSCOPED_INFO("Installed kit covers battles");
+    REQUIRE((options.battles() && fs::path(options.directory) == installed));
     options.battleLighting = false;
-    require(!options.battles(), "Battle opt-out");
+    UNSCOPED_INFO("Battle opt-out");
+    REQUIRE(!options.battles());
     options = kit.options;
     options.discover(game, true);
-    require(options.directory == game && options.battles(), "Explicit kit takes priority");
-    rejects(
-        [&]
-        {
-            options.discover(game, false);
-        });
+    UNSCOPED_INFO("Explicit kit takes priority");
+    REQUIRE((options.directory == game && options.battles()));
+    REQUIRE_THROWS_AS(options.discover(game, false), std::runtime_error);
     options = { };
     options.enabled = false;
     options.discover(game, true);
-    require(options.directory.empty(), "Plain HD must bypass a staged kit");
+    UNSCOPED_INFO("Plain HD must bypass a staged kit");
+    REQUIRE(options.directory.empty());
 }
 
-void invalidKits(Kit& kit)
+TEST_CASE("Malformed biome kits are rejected", "[environment]")
 {
+    Kit kit;
     Environment env;
     for (auto [before, after] :
         std::array<std::pair<std::string, std::string>, 18>{ { { "36,18", "32,16" }, { "0,1,2", "0,1,1" },
@@ -274,24 +251,17 @@ void invalidKits(Kit& kit)
         auto changed = kit.manifest;
         changed.replace(changed.find(before), before.size(), after);
         kit.write(changed);
-        rejects(
-            [&]
-            {
-                env.open(kit.options);
-            });
+        REQUIRE_THROWS_AS(env.open(kit.options), std::runtime_error);
     }
     kit.write(kit.manifest);
     kit.mask(false);
-    rejects(
-        [&]
-        {
-            env.open(kit.options);
-        });
+    REQUIRE_THROWS_AS(env.open(kit.options), std::runtime_error);
     kit.mask();
 }
 
-void reflectionsAndTime(Kit& kit)
+TEST_CASE("Water reflections follow the presentation clock", "[environment]")
 {
+    Kit kit;
     Environment env;
     auto options = kit.options;
     options.details = false;
@@ -301,7 +271,8 @@ void reflectionsAndTime(Kit& kit)
     for (auto* pic : { &lake, &actor, &grass }) env.place(pic->draw);
     env.beginView(0, 0);
     auto wet = paint(env);
-    require(wet == paint(env), "A fixed clock must reproduce every pixel");
+    UNSCOPED_INFO("A fixed clock must reproduce every pixel");
+    REQUIRE(wet == paint(env));
     options.reflections = false;
     env.setOptions(options);
     auto dry = paint(env);
@@ -315,30 +286,36 @@ void reflectionsAndTime(Kit& kit)
         // water. Test the exact occupied rectangles at the final draw order.
         const bool onActor = x >= 50 && x < 100 && y >= 16 && y < 46;
         const bool onGrass = x >= 68 && x < 82 && y >= 44 && y < 88;
-        require(!onActor && !onGrass && y >= 45, "Mirror escaped the water or overwrote grass");
+        UNSCOPED_INFO("Mirror escaped the water or overwrote grass");
+        REQUIRE((!onActor && !onGrass && y >= 45));
     }
-    require(changes > 200, "Actor must appear in the water");
+    UNSCOPED_INFO("Actor must appear in the water");
+    REQUIRE(changes > 200);
     SDL_Rect clip{ 12, 7, 52, 40 };
     const auto clipped = paint(env, &clip);
     for (int i = 0; i < int(dry.size()); ++i)
     {
         const int x = i % 160, y = i / 160;
         const bool inside = x >= 12 && x < 64 && y >= 7 && y < 47;
-        require(clipped[i] == (inside ? dry[i] : base), "Effect escaped the presenter clip");
+        UNSCOPED_INFO("Effect escaped the presenter clip");
+        REQUIRE((clipped[i] == (inside ? dry[i] : base)));
     }
     options.weather = Weather::Rain;
     env.setOptions(options);
     const auto rain = paint(env);
     options.fixedTime = 1510;
     env.setOptions(options);
-    require(paint(env) != rain, "Rain must move");
+    UNSCOPED_INFO("Rain must move");
+    REQUIRE(paint(env) != rain);
     options.enabled = false;
     env.setOptions(options);
-    require(paint(env) == std::vector<uint32_t>(160 * 90, base), "Switching the layer off changes no pixels");
+    UNSCOPED_INFO("Switching the layer off changes no pixels");
+    REQUIRE(paint(env) == std::vector<uint32_t>(160 * 90, base));
 }
 
-void forecasts(Kit& kit)
+TEST_CASE("Weather forecasts blend across time boundaries", "[environment]")
 {
+    Kit kit;
     auto options = kit.options;
     Environment env;
     env.open(options);
@@ -356,10 +333,12 @@ void forecasts(Kit& kit)
         env.place(tile.draw);
         env.finishMap();
         options.fixedTime = 0;
-        require(env.shadeMap(out.get(), 2, area, area, options) == classic, "Initial biome forecast");
+        UNSCOPED_INFO("Initial biome forecast");
+        REQUIRE(env.shadeMap(out.get(), 2, area, area, options) == classic);
         options.fixedTime = 239999;
         env.setOptions(options);
-        require(env.weather() == classic, "Classic weather lasts four minutes");
+        UNSCOPED_INFO("Classic weather lasts four minutes");
+        REQUIRE(env.weather() == classic);
         unsigned seen = 0, expected = 0;
         for (auto w : allowed) expected |= 1u << int(w);
         for (int i = 1; i < 180; ++i)
@@ -370,9 +349,11 @@ void forecasts(Kit& kit)
             seen |= 1u << int(w);
             options.fixedTime = i * 240000 + 239999;
             env.setOptions(options);
-            require(env.weather() == w && env.reusableMap(options), "Stable weather on resident terrain");
+            UNSCOPED_INFO("Stable weather on resident terrain");
+            REQUIRE((env.weather() == w && env.reusableMap(options)));
         }
-        require(seen == expected, "Biome forecast must visit exactly its allowed weather set");
+        UNSCOPED_INFO("Biome forecast must visit exactly its allowed weather set");
+        REQUIRE(seen == expected);
     };
     verify(7, Weather::Snow, { Weather::Snow, Weather::Clear });
     verify(22, Weather::Dust, { Weather::Dust, Weather::Clear });
@@ -392,8 +373,8 @@ void forecasts(Kit& kit)
     };
     options.weather = Weather::Auto;
     const auto clear = lawn(239999);
-    require(lawn(240000) == clear && env.weather() == Weather::Rain,
-        "Boundary reports the target but starts at the previous lighting");
+    UNSCOPED_INFO("Boundary reports the target but starts at the previous lighting");
+    REQUIRE((lawn(240000) == clear && env.weather() == Weather::Rain));
     int lastRed = 256, lastDrops = -1;
     for (int ms : { 239999, 243000, 246000, 252000 })
     {
@@ -404,27 +385,31 @@ void forecasts(Kit& kit)
             red = std::min(red, int(c >> 16 & 255));
             drops += (c & 255) > 160;
         }
-        require(red < lastRed && drops > lastDrops, "Sunlight and drizzle must progress monotonically");
+        UNSCOPED_INFO("Sunlight and drizzle must progress monotonically");
+        REQUIRE((red < lastRed && drops > lastDrops));
         lastRed = red;
         lastDrops = drops;
     }
     const auto settled = lawn(252000);
     options.weather = Weather::Rain;
-    require(lawn(2300) == settled, "Cross-fade must end at explicit rain");
+    UNSCOPED_INFO("Cross-fade must end at explicit rain");
+    REQUIRE(lawn(2300) == settled);
     // A real strike falls 5711 ms into the thirteenth plains forecast.
     options.weather = Weather::Auto;
     options.fixedTime = 3125711;
     LightningPath gated;
-    require(
-        env.shadeMap(out.get(), 2, area, area, options, nullptr, nullptr, &gated) == Weather::Storm && gated.start == 0,
-        "Storm must not flash in a half-clear sky");
+    UNSCOPED_INFO("Storm must not flash in a half-clear sky");
+    REQUIRE((env.shadeMap(out.get(), 2, area, area, options, nullptr, nullptr, &gated) == Weather::Storm
+        && gated.start == 0));
     options.weather = Weather::Storm;
     env.shadeMap(out.get(), 2, area, area, options, nullptr, nullptr, &gated);
-    require(gated.start > 0, "Gating fixture must coincide with an active strike");
+    UNSCOPED_INFO("Gating fixture must coincide with an active strike");
+    REQUIRE(gated.start > 0);
     const auto idle = lawn(2300), peak = lawn(4500);
     int core = 0;
     for (size_t i = 0; i < peak.size(); ++i) core += int(peak[i] >> 16 & 255) - int(idle[i] >> 16 & 255) > 100;
-    require(core > 30 && core < 600, "A narrow bright bolt must stand out from the gentle ambient pulse");
+    UNSCOPED_INFO("A narrow bright bolt must stand out from the gentle ambient pulse");
+    REQUIRE((core > 30 && core < 600));
 
     // The fifth slot has a single fork, followed by a softer four-fork
     // strike. Replay both on a crop with no knowledge of the skyline.
@@ -439,7 +424,8 @@ void forecasts(Kit& kit)
         env.shadeMap(page.get(), 2, area, area, settings, nullptr, nullptr, &path);
         int branches = 0;
         for (int i = 1; i <= 4; ++i) branches += path.stop[i] > 0;
-        require(branches == forks, "Unexpected fork count or lightning during a fade");
+        UNSCOPED_INFO("Unexpected fork count or lightning during a fade");
+        REQUIRE(branches == forks);
         Environment crop;
         crop.shareKit(env);
         crop.copyMapArea(env, { 8, 3, 64, 38 });
@@ -448,12 +434,15 @@ void forecasts(Kit& kit)
         crop.shadePatch(frame.get(), 2, area, area, settings, nullptr, actor.draw, path);
         for (int y = 4; y < 72; ++y)
             for (int x = 4; x < 124; ++x)
-                require(pixel(frame.get(), x, y) == pixel(page.get(), x + 16, y + 6),
-                    "Cropped weather diverged from the published forecast");
+            {
+                UNSCOPED_INFO("Cropped weather diverged from the published forecast");
+                REQUIRE(pixel(frame.get(), x, y) == pixel(page.get(), x + 16, y + 6));
+            }
         return path.start;
     };
     const float firstStrike = replay(72092, 1);
-    require(replay(75574, 4) != firstStrike, "Secondary bolt must use a different strike seed");
+    UNSCOPED_INFO("Secondary bolt must use a different strike seed");
+    REQUIRE(replay(75574, 4) != firstStrike);
     options.weather = Weather::Auto;
     replay(245000, 0);
     options.weather = Weather::Storm;
@@ -474,16 +463,16 @@ void forecasts(Kit& kit)
         auto frame = image(160, 90, base);
         SDL_SetSurfaceClipRect(frame.get(), clip);
         env.shadeMap(frame.get(), 2, area, area, options, nullptr, nullptr, &bolt);
-        require(enclosed ? bolt.start < 0 : bolt.start > 0 && bolt.stop[0] == 16,
-            "Lightning must enter from open sky and stop at the first roof");
+        UNSCOPED_INFO("Lightning must enter from open sky and stop at the first roof");
+        REQUIRE((enclosed ? bolt.start < 0 : bolt.start > 0 && bolt.stop[0] == 16));
         return pixels(frame.get());
     };
     const SDL_Rect below{ 0, 24, 160, 66 };
     const auto closed = courtyard(true), clipped = courtyard(false, &below), full = courtyard(false);
     const auto first = below.y * 160;
-    require(std::equal(full.begin() + first, full.end(), closed.begin() + first)
-            && std::equal(full.begin() + first, full.end(), clipped.begin() + first),
-        "A clipped strike reappeared below a sheltered band");
+    UNSCOPED_INFO("A clipped strike reappeared below a sheltered band");
+    REQUIRE((std::equal(full.begin() + first, full.end(), closed.begin() + first)
+        && std::equal(full.begin() + first, full.end(), clipped.begin() + first)));
 
     Environment patch;
     patch.shareKit(env);
@@ -492,12 +481,13 @@ void forecasts(Kit& kit)
     auto crop = image(160, 66, base);
     patch.shadePatch(crop.get(), 2, area, area, options, nullptr, grass.draw, bolt);
     const auto part = pixels(crop.get());
-    require(std::equal(part.begin() + 4 * 160, part.end(), full.begin() + first + 4 * 160),
-        "Traveller crop lost the roof above its material grid");
+    UNSCOPED_INFO("Traveller crop lost the roof above its material grid");
+    REQUIRE(std::equal(part.begin() + 4 * 160, part.end(), full.begin() + first + 4 * 160));
 }
 
-void worldWeather(Kit& kit)
+TEST_CASE("World weather follows map regions", "[environment]")
 {
+    Kit kit;
     Environment env;
     env.open(kit.options);
     const SDL_Rect view{ 0, 0, 80, 45 };
@@ -514,35 +504,40 @@ void worldWeather(Kit& kit)
         return *options.pageForecast;
     };
     WorldWeather travel;
-    require(sample(grass, 0, &travel).next == Weather::Clear, "Initial world weather");
+    UNSCOPED_INFO("Initial world weather");
+    REQUIRE((sample(grass, 0, &travel).next == Weather::Clear));
     for (int i = 1; i <= 8; ++i)
-        require(sample(i % 2 ? snow : grass, i * 400, &travel).weight(Weather::Clear) == 256,
-            "Crossing a weather boundary repeatedly must keep the original sky");
+    {
+        UNSCOPED_INFO("Crossing a weather boundary repeatedly must keep the original sky");
+        REQUIRE((sample(i % 2 ? snow : grass, i * 400, &travel).weight(Weather::Clear) == 256));
+    }
     sample(snow, 4000, &travel);
-    require(sample(snow, 5499, &travel).next == Weather::Clear && sample(snow, 5500, &travel).weight(Weather::Snow) == 0
-            && sample(grass, 7000, &travel).weight(Weather::Snow) == 40,
-        "A sustained biome change must fade in after a short delay");
-    require(sample(grass, 8500, &travel).weight(Weather::Snow) == 128
-            && sample(grass, 10000, &travel).weight(Weather::Snow) == 40
-            && sample(grass, 11500, &travel).weight(Weather::Clear) == 256,
-        "Returning during a fade must reverse it without a jump");
-    require(sample(snow, 12000).weight(Weather::Snow) == 256
-            && sample(snow, 12000, &travel, Weather::Rain).weight(Weather::Rain) == 256,
-        "Capture and explicit weather must bypass travel history");
-    require(sample(grass, 240000, &travel).next == Weather::Rain
-            && sample(grass, 246000, &travel).weight(Weather::Rain) == 128
-            && sample(trees, 252000, &travel).weight(Weather::Rain) == 256,
-        "Scheduled rain must keep its calendar fade across forest edges");
+    UNSCOPED_INFO("A sustained biome change must fade in after a short delay");
+    REQUIRE(
+        (sample(snow, 5499, &travel).next == Weather::Clear && sample(snow, 5500, &travel).weight(Weather::Snow) == 0
+            && sample(grass, 7000, &travel).weight(Weather::Snow) == 40));
+    UNSCOPED_INFO("Returning during a fade must reverse it without a jump");
+    REQUIRE((sample(grass, 8500, &travel).weight(Weather::Snow) == 128
+        && sample(grass, 10000, &travel).weight(Weather::Snow) == 40
+        && sample(grass, 11500, &travel).weight(Weather::Clear) == 256));
+    UNSCOPED_INFO("Capture and explicit weather must bypass travel history");
+    REQUIRE((sample(snow, 12000).weight(Weather::Snow) == 256
+        && sample(snow, 12000, &travel, Weather::Rain).weight(Weather::Rain) == 256));
+    UNSCOPED_INFO("Scheduled rain must keep its calendar fade across forest edges");
+    REQUIRE((sample(grass, 240000, &travel).next == Weather::Rain
+        && sample(grass, 246000, &travel).weight(Weather::Rain) == 128
+        && sample(trees, 252000, &travel).weight(Weather::Rain) == 256));
     for (int i = 1; i <= 24; ++i)
     {
         const auto field = sample(grass, i * 240000).next, forest = sample(trees, i * 240000).next;
-        require(field == forest || (field == Weather::Clear && forest == Weather::Mist),
-            "A few world trees must never start or stop a storm");
+        UNSCOPED_INFO("A few world trees must never start or stop a storm");
+        REQUIRE((field == forest || (field == Weather::Clear && forest == Weather::Mist)));
     }
 }
 
-void sceneWeather(Kit& kit)
+TEST_CASE("Scene weather stays consistent across a visit", "[environment]")
 {
+    Kit kit;
     auto live = kit.options;
     live.fixedTime.reset();
     Environment env;
@@ -562,7 +557,8 @@ void sceneWeather(Kit& kit)
         return env.weather();
     };
     env.leaveScene({ Weather::Rain, Weather::Clear, 20 });
-    require(enter(4) == Weather::Rain, "Entry must inherit the visible world sky during a fade");
+    UNSCOPED_INFO("Entry must inherit the visible world sky during a fade");
+    REQUIRE(enter(4) == Weather::Rain);
     Environment page;
     page.shareKit(env, MapKind::Scene);
     page.beginMapArea({ 0, 0, 270, 125 }, live, MapKind::Scene);
@@ -576,39 +572,48 @@ void sceneWeather(Kit& kit)
         auto settings = live;
         settings.fixedTime = i * 245000;
         page.resolveForecast(settings, { i % 2 ? 5 : 0, 0, 260, 120 });
-        require(settings.pageForecast->weight(Weather::Rain) == 256, "A camera or clock change replaced the entry sky");
+        UNSCOPED_INFO("A camera or clock change replaced the entry sky");
+        REQUIRE(settings.pageForecast->weight(Weather::Rain) == 256);
     }
-    require(enter(7) == Weather::Rain && enter(22, 1, true) == Weather::Rain && enter(4) == Weather::Rain,
-        "Layout rebuilds, battle and return must retain the visit");
+    UNSCOPED_INFO("Layout rebuilds, battle and return must retain the visit");
+    REQUIRE((enter(7) == Weather::Rain && enter(22, 1, true) == Weather::Rain && enter(4) == Weather::Rain));
     auto manual = live;
     manual.weather = Weather::Clear;
     env.setOptions(manual);
-    require(env.weather() == Weather::Clear, "Manual weather must override the visit");
+    UNSCOPED_INFO("Manual weather must override the visit");
+    REQUIRE(env.weather() == Weather::Clear);
     env.setOptions(live);
-    require(env.weather() == Weather::Rain, "Returning to automatic weather must restore the visit");
+    UNSCOPED_INFO("Returning to automatic weather must restore the visit");
+    REQUIRE(env.weather() == Weather::Rain);
     env.leaveScene({ Weather::Rain, Weather::Clear, 200 });
-    require(enter(4) == Weather::Clear, "Re-entering the same scene must use the new outdoor weather");
+    UNSCOPED_INFO("Re-entering the same scene must use the new outdoor weather");
+    REQUIRE(enter(4) == Weather::Clear);
     env.leaveScene(Weather::Storm);
-    require(enter(7) == Weather::Snow && enter(22, 2) == Weather::Dust && enter(4, 3) == Weather::Storm,
-        "Snow, desert and temperate scenes must adapt the same outdoor storm");
+    UNSCOPED_INFO("Snow, desert and temperate scenes must adapt the same outdoor storm");
+    REQUIRE((enter(7) == Weather::Snow && enter(22, 2) == Weather::Dust && enter(4, 3) == Weather::Storm));
     env.leaveScene(Weather::Rain);
-    require(enter(7) == Weather::Snow && enter(22, 2) == Weather::Clear, "Rain must adapt to snow and desert");
+    UNSCOPED_INFO("Rain must adapt to snow and desert");
+    REQUIRE((enter(7) == Weather::Snow && enter(22, 2) == Weather::Clear));
     env.leaveScene();
     for (int x = 0; x < 16; ++x) std::ranges::fill(tiles[1][x], int16_t(50));
     env.setOptions(kit.options);
-    require(enter(4) == Weather::Mist, "Fallback climate must include trees outside the viewport");
+    UNSCOPED_INFO("Fallback climate must include trees outside the viewport");
+    REQUIRE(enter(4) == Weather::Mist);
     auto later = kit.options;
     later.fixedTime = 480000;
     env.setOptions(later);
-    require(enter(4) == Weather::Mist, "A clock update cannot reroll the current visit");
+    UNSCOPED_INFO("A clock update cannot reroll the current visit");
+    REQUIRE(enter(4) == Weather::Mist);
     env.leaveScene();
     const auto rolled = enter(4);
     env.leaveScene();
-    require(enter(4) == rolled, "The same scene and forecast period must reproduce without world history");
+    UNSCOPED_INFO("The same scene and forecast period must reproduce without world history");
+    REQUIRE(enter(4) == rolled);
 }
 
-void scrollingWater(Kit& kit)
+TEST_CASE("Water remains aligned while the camera scrolls", "[environment]")
 {
+    Kit kit;
     auto waves = image(512, 512, base);
     for (int y = 0; y < 512; ++y)
         for (int x = 0; x < 512; ++x) pixel(waves.get(), x, y) = 0xff000000u + ((x * 13 + y * 19) % 144 + 65) * 256;
@@ -630,7 +635,8 @@ void scrollingWater(Kit& kit)
         env.finishMap();
         auto out = image(bounds.w * 2, bounds.h * 2, base);
         const auto expected = options.weather == Weather::Auto ? Weather::Rain : options.weather;
-        require(env.shadeMap(out.get(), 2, view, canvas, options) == expected, "Resolved world weather");
+        UNSCOPED_INFO("Resolved world weather");
+        REQUIRE(env.shadeMap(out.get(), 2, view, canvas, options) == expected);
         return pixels(out.get());
     };
     const auto original = paintArea(page, canvas);
@@ -639,28 +645,36 @@ void scrollingWater(Kit& kit)
         const auto full = paintArea(page, canvas), part = paintArea(patch, area);
         for (int y = 0; y < area.h * 2; ++y)
             for (int x = 0; x < area.w * 2; ++x)
-                require(part[y * area.w * 2 + x]
-                        == full[(y + 2 * (area.y - canvas.y)) * canvas.w * 2 + x + 2 * (area.x - canvas.x)],
-                    "A cropped water pass must have the same waves and moon path as its background");
+            {
+                UNSCOPED_INFO("A cropped water pass must have the same waves and moon path as its background");
+                REQUIRE(part[y * area.w * 2 + x]
+                    == full[(y + 2 * (area.y - canvas.y)) * canvas.w * 2 + x + 2 * (area.x - canvas.x)]);
+            }
         return full;
     };
-    require(comparePatch() == original, "Frozen clock reproduces the world scroll");
+    UNSCOPED_INFO("Frozen clock reproduces the world scroll");
+    REQUIRE(comparePatch() == original);
     const auto waveTime = options.fixedTime;
     options.fixedTime = 3100;
-    require(comparePatch() != original, "Water must move even with clear weather and a stationary camera");
+    UNSCOPED_INFO("Water must move even with clear weather and a stationary camera");
+    REQUIRE(comparePatch() != original);
     options.motionTime = waveTime;
-    require(comparePatch() == original, "A paused map must resume at its visible wave phase");
+    UNSCOPED_INFO("A paused map must resume at its visible wave phase");
+    REQUIRE(comparePatch() == original);
     options.motionTime.reset();
-    require(page.reusableMap(options), "The same terrain can be relit without loading more art");
+    UNSCOPED_INFO("The same terrain can be relit without loading more art");
+    REQUIRE(page.reusableMap(options));
     options.weather = Weather::Mist;
     const auto mist = comparePatch();
-    require(mist == comparePatch(), "Mist must be deterministic across page and cropped draws");
+    UNSCOPED_INFO("Mist must be deterministic across page and cropped draws");
+    REQUIRE(mist == comparePatch());
     options.weather = Weather::Storm;
     options.motionTime = 2300;
     auto strike = [&](int ms)
     {
         options.fixedTime = ms;
-        require(page.reusableMap(options), "Lightning invalidated the terrain");
+        UNSCOPED_INFO("Lightning invalidated the terrain");
+        REQUIRE(page.reusableMap(options));
         return comparePatch();
     };
     auto brightness = [](const auto& pixels)
@@ -670,31 +684,38 @@ void scrollingWater(Kit& kit)
         return sum;
     };
     const auto idle = strike(2300), peak = strike(4500);
-    require(peak == strike(4500) && idle == strike(4860), "Deterministic lightning and complete fade");
-    require(brightness(peak) > brightness(strike(4620)) && brightness(strike(4620)) > brightness(strike(4580))
-            && brightness(strike(4580)) > brightness(idle),
-        "Two distinct lightning pulses");
-    require(strike(30564) == idle && strike(33966) == idle, "Skipped slot must stay quiet");
+    UNSCOPED_INFO("Deterministic lightning and complete fade");
+    REQUIRE((peak == strike(4500) && idle == strike(4860)));
+    UNSCOPED_INFO("Two distinct lightning pulses");
+    REQUIRE((brightness(peak) > brightness(strike(4620)) && brightness(strike(4620)) > brightness(strike(4580))
+        && brightness(strike(4580)) > brightness(idle)));
+    UNSCOPED_INFO("Skipped slot must stay quiet");
+    REQUIRE((strike(30564) == idle && strike(33966) == idle));
     const auto nearby = strike(72092), distant = strike(75574);
-    require(brightness(nearby) > brightness(distant) && brightness(distant) > brightness(idle)
-            && nearby == strike(72092) && distant == strike(75574),
-        "Reproducible distant strike after a stronger bolt");
+    UNSCOPED_INFO("Reproducible distant strike after a stronger bolt");
+    REQUIRE((brightness(nearby) > brightness(distant) && brightness(distant) > brightness(idle)
+        && nearby == strike(72092) && distant == strike(75574)));
     options.weather = Weather::Auto;
     options.fixedTime = 245000;
     const auto fading = comparePatch();
-    require(fading == comparePatch() && fading != idle, "Mid-fade cropped weather must reproduce");
+    UNSCOPED_INFO("Mid-fade cropped weather must reproduce");
+    REQUIRE((fading == comparePatch() && fading != idle));
     options.weather = Weather::Rain;
-    require(brightness(comparePatch()) > brightness(idle), "Storm darkens the rainy sky");
+    UNSCOPED_INFO("Storm darkens the rainy sky");
+    REQUIRE(brightness(comparePatch()) > brightness(idle));
     options.weather = Weather::Storm;
     options.motionTime = 2600;
-    require(comparePatch() != idle, "Storm streaks move between flashes");
+    UNSCOPED_INFO("Storm streaks move between flashes");
+    REQUIRE(comparePatch() != idle);
     options.light = Sunlight::Day;
-    require(!page.reusableMap(options), "Changing the sun bearing invalidates the shadow layout");
+    UNSCOPED_INFO("Changing the sun bearing invalidates the shadow layout");
+    REQUIRE(!page.reusableMap(options));
     kit.save("waves", image(512, 512, 0xff758193));
 }
 
-void atmosphere(Kit& kit)
+TEST_CASE("Atmospheric effects respect weather and sunlight", "[environment]")
 {
+    Kit kit;
     auto options = kit.options;
     options.light = Sunlight::Night;
     options.weather = Weather::Clear;
@@ -716,13 +737,16 @@ void atmosphere(Kit& kit)
     };
     const auto night = render(false);
     const auto full = render(true);
-    require(full[28 * 320 + 126] != night[28 * 320 + 126], "A settlement must bloom at night with details enabled");
+    UNSCOPED_INFO("A settlement must bloom at night with details enabled");
+    REQUIRE(full[28 * 320 + 126] != night[28 * 320 + 126]);
     NightLights lights;
     auto deferred = image(320, 180, base);
     page.shadeMap(deferred.get(), 2, view, canvas, options, nullptr, nullptr, nullptr, nullptr, &lights);
-    require(!lights.strips.empty() && pixels(deferred.get()) != full, "Night bloom must leave the terrain raster");
+    UNSCOPED_INFO("Night bloom must leave the terrain raster");
+    REQUIRE((!lights.strips.empty() && pixels(deferred.get()) != full));
     lights.paint(deferred.get(), canvas);
-    require(pixels(deferred.get()) == full, "Deferred settlement lights must match the software night pass");
+    UNSCOPED_INFO("Deferred settlement lights must match the software night pass");
+    REQUIRE(pixels(deferred.get()) == full);
     for (int scale : { 3, 4 })
     {
         const SDL_Rect odd{ 60 * scale + 1, 11 * scale + 1, 6 * scale - 2, 6 * scale - 2 };
@@ -734,7 +758,8 @@ void atmosphere(Kit& kit)
         page.shadeMap(actual.get(), scale, view, canvas, options, nullptr, nullptr, nullptr, nullptr, &clipped);
         SDL_SetSurfaceClipRect(actual.get(), nullptr);
         clipped.paint(actual.get(), canvas);
-        require(pixels(actual.get()) == pixels(expected.get()), "Night lights must respect partial material samples");
+        UNSCOPED_INFO("Night lights must respect partial material samples");
+        REQUIRE(pixels(actual.get()) == pixels(expected.get()));
     }
     // The emitter center is just outside the crop. Its halo crosses the clip.
     // Leave the shadow filter's three material samples around the clip.
@@ -749,19 +774,21 @@ void atmosphere(Kit& kit)
         {
             const SDL_Point point{ x, y };
             const auto expected = full[(y + 2 * (crop.y - canvas.y)) * 320 + x + 2 * (crop.x - canvas.x)];
-            require(pixel(part.get(), x, y) == (SDL_PointInRect(&point, &clip) ? expected : base),
-                "Cropped bloom must match the page inside the clip only");
+            UNSCOPED_INFO("Cropped bloom must match the page inside the clip only");
+            REQUIRE((pixel(part.get(), x, y) == (SDL_PointInRect(&point, &clip) ? expected : base)));
         }
     auto out = image(320, 180, base), strips = image(320, 180, base);
     const auto sky = Environment::horizon(options);
     Environment::paintHorizon(out.get(), sky);
-    require(pixel(out.get(), 0, 0) != base && pixel(out.get(), 0, 60) == base, "Horizon must fade before mid-screen");
+    UNSCOPED_INFO("Horizon must fade before mid-screen");
+    REQUIRE((pixel(out.get(), 0, 0) != base && pixel(out.get(), 0, 60) == base));
     for (SDL_Rect band : { SDL_Rect{ 0, 0, 320, 21 }, { 0, 21, 320, 159 } })
     {
         SDL_SetSurfaceClipRect(strips.get(), &band);
         Environment::paintHorizon(strips.get(), sky);
     }
-    require(pixels(out.get()) == pixels(strips.get()), "Horizon must be independent of clipping");
+    UNSCOPED_INFO("Horizon must be independent of clipping");
+    REQUIRE(pixels(out.get()) == pixels(strips.get()));
 
     // Exercise the presenter's resident page path, including a repeated
     // frame with no new terrain uploads and a traveller crossing the veil.
@@ -773,13 +800,14 @@ void atmosphere(Kit& kit)
     Presenter presenter;
     presenter.bindTarget(screen);
     presenter.mapPage(terrain.get(), { 12, 4, 320, 180 }, actor.get(), { 0, 0, 32, 32 }, { 100, 0, 32, 32 }, 1, sky);
-    require(renderer && presenter.present(renderer) && SDL_RenderPresent(renderer), "Render the world horizon");
+    UNSCOPED_INFO("Render the world horizon");
+    REQUIRE((renderer && presenter.present(renderer) && SDL_RenderPresent(renderer)));
     const auto shown = pixels(display.get());
-    require(shown[110] != base && shown[110] == shown[90] && shown[320 * 90] == base,
-        "Horizon must cover the page and traveller once without a seam");
+    UNSCOPED_INFO("Horizon must cover the page and traveller once without a seam");
+    REQUIRE((shown[110] != base && shown[110] == shown[90] && shown[320 * 90] == base));
     SDL_FillSurfaceRect(display.get(), nullptr, 0);
-    require(presenter.repeatFrame(renderer) && SDL_RenderPresent(renderer) && pixels(display.get()) == shown,
-        "Repeating a resident world frame must preserve the horizon");
+    UNSCOPED_INFO("Repeating a resident world frame must preserve the horizon");
+    REQUIRE((presenter.repeatFrame(renderer) && SDL_RenderPresent(renderer) && pixels(display.get()) == shown));
 
     // Present successive drops over the same texture revision. Shelter the
     // left half and override a strip on the right with the actor's mask.
@@ -790,28 +818,36 @@ void atmosphere(Kit& kit)
     {
         RainLayer rain{ &mask, &cover, mask.bounds, false, Weather::Rain, tick };
         presenter.mapPage(terrain.get(), { 12, 4, 320, 180 }, nullptr, { }, { }, 2, { }, 0, &rain);
-        require(presenter.present(renderer) && SDL_RenderPresent(renderer), "Present rain over cached terrain");
+        UNSCOPED_INFO("Present rain over cached terrain");
+        REQUIRE((presenter.present(renderer) && SDL_RenderPresent(renderer)));
         const auto result = pixels(display.get());
         for (int i = 0; i < 320 * 180; ++i)
             if (i % 320 < 160 || (i % 320 >= 240 && i % 320 < 272))
-                require(result[i] == base, "Live rain crossed a sheltered pixel");
+            {
+                UNSCOPED_INFO("Live rain crossed a sheltered pixel");
+                REQUIRE(result[i] == base);
+            }
         return result;
     };
     const auto rainy = shower(2300);
-    require(rainy != shower(2316) && rainy == shower(2300), "Rain must advance independently of terrain uploads");
+    UNSCOPED_INFO("Rain must advance independently of terrain uploads");
+    REQUIRE((rainy != shower(2316) && rainy == shower(2300)));
     SDL_FillSurfaceRect(display.get(), nullptr, 0);
-    require(presenter.repeatFrame(renderer) && SDL_RenderPresent(renderer) && pixels(display.get()) == rainy,
-        "A repeated page must replay the same rain batch");
-    require(presenter.holdFrame(), "Hold a rainy page for travel");
+    UNSCOPED_INFO("A repeated page must replay the same rain batch");
+    REQUIRE((presenter.repeatFrame(renderer) && SDL_RenderPresent(renderer) && pixels(display.get()) == rainy));
+    UNSCOPED_INFO("Hold a rainy page for travel");
+    REQUIRE(presenter.holdFrame());
     shower(2350);
     presenter.blendHeldFrame(renderer, 255);
-    require(SDL_RenderPresent(renderer) && pixels(display.get()) == rainy, "Dissolve must preserve the outgoing rain");
+    UNSCOPED_INFO("Dissolve must preserve the outgoing rain");
+    REQUIRE((SDL_RenderPresent(renderer) && pixels(display.get()) == rainy));
     presenter.releaseFrame();
     presenter.shutdown();
 }
 
-void ambientLife(Kit& kit)
+TEST_CASE("Ambient life responds to the local environment", "[environment]")
 {
+    Kit kit;
     auto options = kit.options;
     options.light = Sunlight::Day;
     options.weather = Weather::Clear;
@@ -826,7 +862,8 @@ void ambientLife(Kit& kit)
         return paint(env);
     };
     const auto plain = forest(green);
-    require(forest(red) == plain, "A red canopy alone must not produce petals");
+    UNSCOPED_INFO("A red canopy alone must not produce petals");
+    REQUIRE(forest(red) == plain);
     auto labelled = [&](std::string_view tags, const Picture& tree)
     {
         kit.surfaces(std::string(R"({"id":25,"source":25,)") + std::string(tags) + "}");
@@ -835,29 +872,34 @@ void ambientLife(Kit& kit)
     };
     const auto autumn = labelled(R"("family":"autumn")", green);
     const auto petals = labelled(R"("family":"blossoms","petals":true)", green);
-    require(petals == forest(red) && petals != plain, "Petals must depend on the tag alone");
-    require(autumn != plain && autumn != petals, "Autumn leaves must differ from blossom petals");
+    UNSCOPED_INFO("Petals must depend on the tag alone");
+    REQUIRE((petals == forest(red) && petals != plain));
+    UNSCOPED_INFO("Autumn leaves must differ from blossom petals");
+    REQUIRE((autumn != plain && autumn != petals));
     fs::remove(kit.root / "surfaces.json");
     options.weather = Weather::Mist;
     env.setOptions(options);
     const auto mist = forest(red);
-    require(mist == paint(env), "A fixed clock must reproduce wisps and petals");
+    UNSCOPED_INFO("A fixed clock must reproduce wisps and petals");
+    REQUIRE(mist == paint(env));
     const SDL_Rect clip{ 23, 11, 79, 63 };
     const auto cropped = paint(env, &clip);
     for (int y = 0; y < 90; ++y)
         for (int x = 0; x < 160; ++x)
         {
             const SDL_Point point{ x, y };
-            require(cropped[y * 160 + x] == (SDL_PointInRect(&point, &clip) ? mist[y * 160 + x] : base),
-                "Clipping must preserve partial wisps and petal strokes");
+            UNSCOPED_INFO("Clipping must preserve partial wisps and petal strokes");
+            REQUIRE((cropped[y * 160 + x] == (SDL_PointInRect(&point, &clip) ? mist[y * 160 + x] : base)));
         }
     options.fixedTime = 4400;
     env.setOptions(options);
-    require(mist != paint(env), "Mist and petals must drift with the clock");
+    UNSCOPED_INFO("Mist and petals must drift with the clock");
+    REQUIRE(mist != paint(env));
 }
 
-void groupedLighting(Kit& kit)
+TEST_CASE("Grouped lighting preserves layer order", "[environment]")
 {
+    Kit kit;
     // Every 2x2 block at 4x intentionally has four different colors.
     // Splitting at an odd column forces two independent scalar passes.
     auto options = kit.options;
@@ -889,7 +931,8 @@ void groupedLighting(Kit& kit)
                 SDL_SetSurfaceClipRect(scalar.get(), &clip);
                 env.shadeMap(scalar.get(), 4, view, view, options, input.get());
             }
-            require(pixels(result.get()) == pixels(scalar.get()), "Grouped light changed a full-resolution texel");
+            UNSCOPED_INFO("Grouped light changed a full-resolution texel");
+            REQUIRE(pixels(result.get()) == pixels(scalar.get()));
             // Exercise actual slice boundaries without depending on the
             // host's speed or a worker finishing before the next frame.
             SDL_FillSurfaceRect(sliced.get(), nullptr, 0);
@@ -898,7 +941,8 @@ void groupedLighting(Kit& kit)
                 const SDL_Rect strip{ 0, y, sliced->w, std::min(32, sliced->h - y) };
                 env.shadeMap(sliced.get(), 4, view, view, options, input.get(), &strip);
             }
-            require(pixels(sliced.get()) == pixels(result.get()), "Light or particles differ across row slices");
+            UNSCOPED_INFO("Light or particles differ across row slices");
+            REQUIRE(pixels(sliced.get()) == pixels(result.get()));
             // Light a partial camera first and then grow it in four
             // directions. Particle strokes can cross every one of the joins.
             SDL_FillSurfaceRect(sliced.get(), nullptr, 0);
@@ -913,14 +957,17 @@ void groupedLighting(Kit& kit)
                 }
             }
             SDL_SetSurfaceClipRect(sliced.get(), nullptr);
-            require(pixels(sliced.get()) == pixels(result.get()), "A newly lit margin missed or repeated weather");
+            UNSCOPED_INFO("A newly lit margin missed or repeated weather");
+            REQUIRE(pixels(sliced.get()) == pixels(result.get()));
         }
     }
-    require(pixels(input.get()) == unlit, "Relighting must leave the original art unchanged");
+    UNSCOPED_INFO("Relighting must leave the original art unchanged");
+    REQUIRE(pixels(input.get()) == unlit);
 }
 
-void scrollingMaterials(Kit& kit)
+TEST_CASE("Material shading follows scrolling map coordinates", "[environment]")
 {
+    Kit kit;
     auto options = kit.options;
     Environment rolling, reference;
     kit.surfaces({ }, R"({"id":6,"source":6,"family":"brick","size":[10,54],"sole":53,
@@ -967,14 +1014,15 @@ void scrollingMaterials(Kit& kit)
         {
             const SDL_Rect area{ p.x, p.y, 106, 73 };
             const auto a = render(reference, area, false), b = render(rolling, area, true);
-            require(a == b, "Moving a material grid changed the coast, a light or a projected shadow");
+            UNSCOPED_INFO("Moving a material grid changed the coast, a light or a projected shadow");
+            REQUIRE(a == b);
         }
         // Same positions and source images, different foreground order.
         const SDL_Rect area{ -88, -11, 106, 73 };
         render(rolling, area, true);
         std::swap(layer[2], layer[3]);
-        require(render(reference, area, false) == render(rolling, area, true),
-            "Changed depth order must invalidate overlap");
+        UNSCOPED_INFO("Changed depth order must invalidate overlap");
+        REQUIRE(render(reference, area, false) == render(rolling, area, true));
         // Discard predicted moves before the first stamp, during material
         // rows, and while filtering. Include a second cancellation before
         // sliding again and a changed stamp in the unpainted lower rows.
@@ -988,8 +1036,8 @@ void scrollingMaterials(Kit& kit)
             begin(rolling, { -83, 16, 106, 73 }, true);
             rolling.rasterMapRows(61);
             const SDL_Rect turn{ -95, -6, 106, 73 };
-            require(render(reference, turn, false) == render(rolling, turn, true),
-                "Cancelling a slide retained an incomplete light or shadow");
+            UNSCOPED_INFO("Cancelling a slide retained an incomplete light or shadow");
+            REQUIRE(render(reference, turn, false) == render(rolling, turn, true));
         }
     }
     // The rounded end can reach behind the caster on the sunward side.
@@ -1001,12 +1049,13 @@ void scrollingMaterials(Kit& kit)
     const SDL_Rect page{ 0, 0, 106, 73 };
     render(rolling, page, true);
     layer.pop_back();
-    require(render(rolling, page, true) == render(reference, page, false),
-        "Removing a character left the back of its oval on the cached map");
+    UNSCOPED_INFO("Removing a character left the back of its oval on the cached map");
+    REQUIRE(render(rolling, page, true) == render(reference, page, false));
 }
 
-void shorelinePatch(Kit& kit)
+TEST_CASE("Shoreline patches follow the coast", "[environment]")
 {
+    Kit kit;
     auto options = kit.options;
     options.light = Sunlight::Night;
     options.weather = Weather::Rain;
@@ -1033,10 +1082,12 @@ void shorelinePatch(Kit& kit)
     start(page, canvas, false);
     page.finishMap();
     const auto coast = page.worldCoast();
-    require(coast && patch.canReuseCoast(*coast, actor.draw, area), "A boat over water can reuse the static coast");
+    UNSCOPED_INFO("A boat over water can reuse the static coast");
+    REQUIRE((coast && patch.canReuseCoast(*coast, actor.draw, area)));
     auto beyond = area;
     beyond.x = canvas.x - 1;
-    require(!patch.canReuseCoast(*coast, actor.draw, beyond), "A cropped grid cannot read outside the visible coast");
+    UNSCOPED_INFO("A cropped grid cannot read outside the visible coast");
+    REQUIRE(!patch.canReuseCoast(*coast, actor.draw, beyond));
     Environment underlay;
     underlay.shareKit(page);
     bool rejected = false;
@@ -1044,7 +1095,8 @@ void shorelinePatch(Kit& kit)
     {
         underlay.copyMapArea(page, beyond);
     } catch (const std::out_of_range&) { rejected = true; }
-    require(rejected, "An invalid actor crop must fail before copying any samples");
+    UNSCOPED_INFO("An invalid actor crop must fail before copying any samples");
+    REQUIRE(rejected);
     const SDL_Rect crop{ area.x - 4, area.y - 4, area.w + 8, area.h + 8 };
     underlay.copyMapArea(page, crop);
     auto out = image(canvas.w * 4, canvas.h * 4, base);
@@ -1060,13 +1112,14 @@ void shorelinePatch(Kit& kit)
             underlay.copyMapArea(page, crop);
         }
         const auto field = dry ? page.worldCoast() : coast;
-        require(field && patch.canReuseCoast(*field, actor.draw, area),
-            "Dry and wet terrain must both support a cropped actor pass");
+        UNSCOPED_INFO("Dry and wet terrain must both support a cropped actor pass");
+        REQUIRE((field && patch.canReuseCoast(*field, actor.draw, area)));
         // The next page is allowed to reuse its material buffers. The
         // distance plane held by the visible frame must remain immutable.
         start(page, canvas, true);
         page.finishMap();
-        require(coast != page.worldCoast(), "Never overwrite the displayed coast");
+        UNSCOPED_INFO("Never overwrite the displayed coast");
+        REQUIRE(coast != page.worldCoast());
         SDL_FillSurfaceRect(out.get(), nullptr, base);
         page.shadeMap(out.get(), 4, canvas, canvas, options);
         // Compare both the ordered replay and the published underlay to
@@ -1089,15 +1142,18 @@ void shorelinePatch(Kit& kit)
             patch.shadeMap(part.get(), 4, canvas, canvas, options);
             for (int y = clip.y; y < clip.y + clip.h; ++y)
                 for (int u = clip.x; u < clip.x + clip.w; ++u)
-                    require(pixel(part.get(), u, y)
-                            == pixel(out.get(), u + 4 * (area.x - canvas.x), y + 4 * (area.y - canvas.y)),
-                        "An actor crop must preserve coastal reflections, bridge shadows and rainfall");
+                {
+                    UNSCOPED_INFO("An actor crop must preserve coastal reflections, bridge shadows and rainfall");
+                    REQUIRE(pixel(part.get(), u, y)
+                        == pixel(out.get(), u + 4 * (area.x - canvas.x), y + 4 * (area.y - canvas.y)));
+                }
         }
     }
 }
 
-void worldFoundations(Kit& kit)
+TEST_CASE("World buildings respect ground foundations", "[environment]")
 {
+    Kit kit;
     Environment env;
     env.open(kit.options);
     auto content = std::make_unique<GameContent>();
@@ -1122,25 +1178,33 @@ void worldFoundations(Kit& kit)
     {
         return env.worldGround(*content, sprites, 100, 100);
     };
-    require(ground() == 0, "Exposed water must remain water beside grass");
+    UNSCOPED_INFO("Exposed water must remain water beside grass");
+    REQUIRE(ground() == 0);
     bx = by = 100;
-    require(ground() == 4 && content->earth[100][100] == 0, "Only the rendered foundation should inherit grass");
+    UNSCOPED_INFO("Only the rendered foundation should inherit grass");
+    REQUIRE((ground() == 4 && content->earth[100][100] == 0));
     content->earth[100][101] = 2;
-    require(ground() == 0, "Keep a shoreline even when dry land is the first neighbor");
+    UNSCOPED_INFO("Keep a shoreline even when dry land is the first neighbor");
+    REQUIRE(ground() == 0);
     content->earth[100][101] = 0;
     mask[9 * 36 + 18] = 0;
-    require(ground() == 0, "An opening in the original landmark must stay open");
+    UNSCOPED_INFO("An opening in the original landmark must stay open");
+    REQUIRE(ground() == 0);
     mask[9 * 36 + 18] = 1;
     content->earth[100][100] = 2;
-    require(ground() == 1, "Ordinary water must survive under a landmark");
+    UNSCOPED_INFO("Ordinary water must survive under a landmark");
+    REQUIRE(ground() == 1);
     content->earth[100][100] = 0;
     content->earth[101][100] = 2;
-    require(ground() == 0, "A water neighbor cannot provide dry ground");
+    UNSCOPED_INFO("A water neighbor cannot provide dry ground");
+    REQUIRE(ground() == 0);
     bx = by = 0;
     const auto classic = worldPlacements(*content, sprites, 100, 100, 640, 360, 2, false);
     const auto lit = worldPlacements(*content, sprites, 100, 100, 640, 360, 2, false, 0, 0, &env);
-    require(classic.size() == 1 && classic.front().b == 2, "Preserve classic anchor replacement");
-    require(lit.size() == 2 && lit.front().b == 9 && lit.back().b == 2, "Keep the landmark at a walkable anchor");
+    UNSCOPED_INFO("Preserve classic anchor replacement");
+    REQUIRE((classic.size() == 1 && classic.front().b == 2));
+    UNSCOPED_INFO("Keep the landmark at a walkable anchor");
+    REQUIRE((lit.size() == 2 && lit.front().b == 9 && lit.back().b == 2));
 
     // A compact KHD1 archive binds the HD records without allocating classic surfaces.
     for (int id : { 2, 9 })
@@ -1155,20 +1219,23 @@ void worldFoundations(Kit& kit)
         records[id].y = 16;
     }
     const auto packed = worldPlacements(*content, sprites, 100, 100, 640, 360, 2, false, 0, 0, &env);
-    require(packed.size() == 2 && packed[0].b == 9 && packed[0].c == lit[0].c && packed[1].b == 2,
-        "HD-only maps retain both the landmark and traveller at the same anchor");
+    UNSCOPED_INFO("HD-only maps retain both the landmark and traveller at the same anchor");
+    REQUIRE((packed.size() == 2 && packed[0].b == 9 && packed[0].c == lit[0].c && packed[1].b == 2));
     records[9].y = 25;
     const auto raised = worldPlacements(*content, sprites, 100, 100, 640, 360, -1, false);
-    require(raised.size() == 1 && raised[0].c == lit[0].c - 1024, "Convert HD pivots to one-based depth keys");
+    UNSCOPED_INFO("Convert HD pivots to one-based depth keys");
+    REQUIRE((raised.size() == 1 && raised[0].c == lit[0].c - 1024));
     bx = by = 100;
     content->earth[101][100] = 8;
     records[9].world = std::make_shared<WorldTileInfo>();
-    require(ground() == 0, "A compact landmark opening leaves the water exposed");
+    UNSCOPED_INFO("A compact landmark opening leaves the water exposed");
+    REQUIRE(ground() == 0);
     records[9].world->coveredCells.push_back({ 0, 0 });
-    require(ground() == 4, "Compact landmarks retain ground coverage without an RLE buffer");
+    UNSCOPED_INFO("Compact landmarks retain ground coverage without an RLE buffer");
+    REQUIRE(ground() == 4);
 }
 
-void worldDepthTies()
+TEST_CASE("Depth ties preserve world rendering order", "[environment]")
 {
     auto content = std::make_unique<GameContent>();
     SpriteGroup sprites(5);
@@ -1186,13 +1253,15 @@ void worldDepthTies()
     {
         const auto draws = worldPlacements(*content, sprites, 100, 100, width, width * 9 / 16, 4, false);
         const size_t start = width == 800 ? 1 : 0;
-        require(draws.size() == start + 3 && draws[start].b == 2 && draws[start + 1].b == 3 && draws[start + 2].b == 4,
-            "Culling must preserve the original depth tie order");
+        UNSCOPED_INFO("Culling must preserve the original depth tie order");
+        REQUIRE(
+            (draws.size() == start + 3 && draws[start].b == 2 && draws[start + 1].b == 3 && draws[start + 2].b == 4));
     }
 }
 
-void sceneTravel(Kit& kit)
+TEST_CASE("Scrolling through a scene preserves rendered terrain", "[environment]")
 {
+    Kit kit;
     std::ofstream(kit.root / "pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"scene":26}})";
     fs::create_directories(kit.root / "art" / "travel");
     HdPack art;
@@ -1243,9 +1312,9 @@ void sceneTravel(Kit& kit)
     const auto walk = [&](MapScroll& cache, int k, TPosition shift, int rise, int x, int y)
     {
         auto result = image(w * k, h * k, 0);
-        require(cache.drawScene(terrain, sprites, art, lighting, options, presenter, origin, palette.data(), x, y, 2, 9,
-                    rise, shift, w, h, k),
-            "HD scene travel unavailable");
+        UNSCOPED_INFO("HD scene travel unavailable");
+        REQUIRE(cache.drawScene(terrain, sprites, art, lighting, options, presenter, origin, palette.data(), x, y, 2, 9,
+            rise, shift, w, h, k));
         presenter.execute(result.get());
         return pixels(result.get());
     };
@@ -1280,7 +1349,8 @@ void sceneTravel(Kit& kit)
         actor.blockScale = k;
         actor.depth = 9;
         actor.alpha = sceneActorAlpha(actor.x, actor.y, 9, blocks.data(), area.w, area.h, k);
-        require(actor.alpha == (shift.x || offset.x ? 100 : 42), "Scene wall must reveal only the covered torso");
+        UNSCOPED_INFO("Scene wall must reveal only the covered torso");
+        REQUIRE((actor.alpha == (shift.x || offset.x ? 100 : 42)));
         if (!noPlayer)
         {
             executeSprite(actor, full.get(), float(k), float(k));
@@ -1290,30 +1360,35 @@ void sceneTravel(Kit& kit)
         auto view = image(w * k, h * k, 0);
         const SDL_Rect crop{ (px - shift.x) * k, (py - shift.y) * k, w * k, h * k };
         SDL_SetSurfaceBlendMode(full.get(), SDL_BLENDMODE_NONE);
-        require(SDL_BlitSurface(full.get(), &crop, view.get(), nullptr), "Crop scene reference");
+        UNSCOPED_INFO("Crop scene reference");
+        REQUIRE((SDL_BlitSurface(full.get(), &crop, view.get(), nullptr)));
         return pixels(view.get());
     };
     for (int k : { 2, 4 })
     {
         const auto first = draw(k, { }, 0);
-        require(first == reference(k, { }, 0), "Scene player, wall and wet reflections differ from a full redraw");
-        require(draw(k, { 9, 5 }, 7) == reference(k, { 9, 5 }, 7), "Raised scene actor or cropped weather differs");
-        require(first == draw(k, { }, 0), "A moving player must restore the scene depth and material grid");
+        UNSCOPED_INFO("Scene player, wall and wet reflections differ from a full redraw");
+        REQUIRE(first == reference(k, { }, 0));
+        UNSCOPED_INFO("Raised scene actor or cropped weather differs");
+        REQUIRE(draw(k, { 9, 5 }, 7) == reference(k, { 9, 5 }, 7));
+        UNSCOPED_INFO("A moving player must restore the scene depth and material grid");
+        REQUIRE(first == draw(k, { }, 0));
         const auto scripted = [&](int picture, TPosition position)
         {
             auto result = image(w * k, h * k, 0);
-            require(scroll.drawScene(terrain, sprites, art, lighting, options, presenter, origin, palette.data(), 32,
-                        32, picture, 9, 0, { }, w, h, k, position),
-                "Scripted camera must retain the map");
+            UNSCOPED_INFO("Scripted camera must retain the map");
+            REQUIRE(scroll.drawScene(terrain, sprites, art, lighting, options, presenter, origin, palette.data(), 32,
+                32, picture, 9, 0, { }, w, h, k, position));
             presenter.execute(result.get());
             return pixels(result.get());
         };
-        require(scripted(2, { 32, 34 }) == reference(k, { }, 0, false, { 36, 18 }),
-            "A scripted camera must preserve the off-centre player and shadows");
+        UNSCOPED_INFO("A scripted camera must preserve the off-centre player and shadows");
+        REQUIRE(scripted(2, { 32, 34 }) == reference(k, { }, 0, false, { 36, 18 }));
         const auto hidden = reference(k, { }, 0, true);
-        require(scripted(-1, { 32, 32 }) == hidden && scripted(2, { 32, 55 }) == hidden,
-            "A replaced or offscreen player leaves the scene intact");
-        require(draw(k, { }, 0) == first, "Returning from a scripted camera restores the traveller");
+        UNSCOPED_INFO("A replaced or offscreen player leaves the scene intact");
+        REQUIRE((scripted(-1, { 32, 32 }) == hidden && scripted(2, { 32, 55 }) == hidden));
+        UNSCOPED_INFO("Returning from a scripted camera restores the traveller");
+        REQUIRE(draw(k, { }, 0) == first);
     }
     // Change an event frame without moving the camera. Do not show a mix
     // of old and new masks during a cooperative repaint.
@@ -1326,11 +1401,14 @@ void sceneTravel(Kit& kit)
     auto current = revised;
     while (current != fresh && ++passes < 100)
     {
-        require(current == previous, "An incomplete animated scene cannot be published");
+        UNSCOPED_INFO("An incomplete animated scene cannot be published");
+        REQUIRE(current == previous);
         current = draw(2, { 9, 5 }, 7);
     }
-    require(current == fresh, "Scene animation must reach the static and depth layers together");
-    require(old != draw(2, { }, 0), "Animated scene object must leave no stale mask");
+    UNSCOPED_INFO("Scene animation must reach the static and depth layers together");
+    REQUIRE(current == fresh);
+    UNSCOPED_INFO("Animated scene object must leave no stale mask");
+    REQUIRE(old != draw(2, { }, 0));
     // Force both raster buffers to slide in all directions. Shift the
     // foreground object between draws, including across the crop edge.
     int offset = -8;
@@ -1339,12 +1417,13 @@ void sceneTravel(Kit& kit)
     {
         update(true, offset);
         MapScroll freshPage(false);
-        require(walk(scroll, 2, { }, 3, x, y) == walk(freshPage, 2, { }, 3, x, y),
-            "Scrolled scene, mask or character differs from a freshly rendered page");
+        UNSCOPED_INFO("Scrolled scene, mask or character differs from a freshly rendered page");
+        REQUIRE(walk(scroll, 2, { }, 3, x, y) == walk(freshPage, 2, { }, 3, x, y));
         offset += 17;
     }
     update(false, 0);
-    require(draw(2, { }, 0) == old, "Full invalidation must replace the scene immediately");
+    UNSCOPED_INFO("Full invalidation must replace the scene immediately");
+    REQUIRE(draw(2, { }, 0) == old);
 
     // Force a page change into dense trees, rebuild the same scene, then
     // leave and come back through the same entrance under a different sky.
@@ -1362,20 +1441,24 @@ void sceneTravel(Kit& kit)
     grove();
     draw(2, { }, 0);
     walk(scroll, 2, { }, 0, 32, 48);
-    require(scroll.weather() == Weather::Clear, "Crossing a scene page must preserve the displayed sky");
+    UNSCOPED_INFO("Crossing a scene page must preserve the displayed sky");
+    REQUIRE(scroll.weather() == Weather::Clear);
     lighting.layout(tiles, sprites, MapKind::Scene, GroundMode::Open, 1);
     grove();
     walk(scroll, 2, { }, 0, 32, 48);
-    require(scroll.weather() == Weather::Clear, "Rebuilding the same scene must preserve the displayed sky");
+    UNSCOPED_INFO("Rebuilding the same scene must preserve the displayed sky");
+    REQUIRE(scroll.weather() == Weather::Clear);
     lighting.leaveScene(Weather::Mist);
     lighting.layout(tiles, sprites, MapKind::Scene, GroundMode::Open, 1);
     grove();
     walk(scroll, 2, { }, 0, 32, 48);
-    require(scroll.weather() == Weather::Mist, "Re-entry must inherit the new outdoor sky");
+    UNSCOPED_INFO("Re-entry must inherit the new outdoor sky");
+    REQUIRE(scroll.weather() == Weather::Mist);
 }
 
-void battleTravel(Kit& kit)
+TEST_CASE("Battle camera travel preserves terrain and lighting", "[environment]")
 {
+    Kit kit;
     std::ofstream(kit.root / "pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"battle":7}})";
     fs::create_directories(kit.root / "art" / "travel");
     HdPack art;
@@ -1422,11 +1505,12 @@ void battleTravel(Kit& kit)
                             const EffectAccent* accent = nullptr)
     {
         presenter.clear(screen);
-        require(scroll.drawBattle(
-                    terrain, sprites, art, lighting, options, presenter, origin, palette.data(), camX, camY, w, h, k),
-            "HD battle travel unavailable");
+        UNSCOPED_INFO("HD battle travel unavailable");
+        REQUIRE(scroll.drawBattle(
+            terrain, sprites, art, lighting, options, presenter, origin, palette.data(), camX, camY, w, h, k));
         const auto depthInfo = scroll.battleDepth();
-        require(depthInfo.blocks && depthInfo.scale == k, "Battle scroll must expose full-page depth mask");
+        UNSCOPED_INFO("Battle scroll must expose full-page depth mask");
+        REQUIRE((depthInfo.blocks && depthInfo.scale == k));
         SpriteDraw actor;
         actor.sprite = &sprites[2];
         actor.hd = art.sample(*actor.sprite);
@@ -1465,7 +1549,8 @@ void battleTravel(Kit& kit)
         plan.queue(batch, { ground.get(), page, k, { &area, 1 }, blocks.data(), buildings.get(), -1 }, &lighting);
         batch.flush(float(k), float(k));
         SDL_SetSurfaceBlendMode(buildings.get(), SDL_BLENDMODE_BLEND);
-        require(SDL_BlitSurface(buildings.get(), nullptr, ground.get(), nullptr), "Composite battle buildings");
+        UNSCOPED_INFO("Composite battle buildings");
+        REQUIRE(SDL_BlitSurface(buildings.get(), nullptr, ground.get(), nullptr));
         lighting.beginView(0, 0);
         SpriteDraw actor;
         actor.sprite = &sprites[2];
@@ -1488,7 +1573,8 @@ void battleTravel(Kit& kit)
         auto view = image(w * k, h * k, 0);
         const SDL_Rect crop{ px * k, py * k, w * k, h * k };
         SDL_SetSurfaceBlendMode(ground.get(), SDL_BLENDMODE_NONE);
-        require(SDL_BlitSurface(ground.get(), &crop, view.get(), nullptr), "Crop battle reference");
+        UNSCOPED_INFO("Crop battle reference");
+        REQUIRE((SDL_BlitSurface(ground.get(), &crop, view.get(), nullptr)));
         return pixels(view.get());
     };
 
@@ -1507,18 +1593,19 @@ void battleTravel(Kit& kit)
     {
         const auto noContacts = renderScroll(k, 32, 32, w / 2, h / 2, 200, false);
         const auto withContacts = renderScroll(k, 32, 32, w / 2, h / 2, 200, true);
-        require(withContacts != noContacts, "Battle presenter execute() must apply fighter contact shadows");
-        require(withContacts == renderReference(k, 32, 32, w / 2, h / 2, 200, true),
-            "Battle scroll terrain + contacts + fighter must match full-page reference");
-        require(renderScroll(k, 32, 32, w / 2, h / 2, 200, true, &glow)
-                == renderReference(k, 32, 32, w / 2, h / 2, 200, true, &glow),
-            "Battle scroll software fallback with VFX accent must preserve fighter contacts");
-        require(renderScroll(k, 32, 32, w / 2 + 4, h / 2 + 2, 64, true)
-                == renderReference(k, 32, 32, w / 2 + 4, h / 2 + 2, 64, true),
-            "Battle scroll building occlusion must match full-page reference");
-        require(renderScroll(k, 34, 31, w / 2 - 18, h / 2 - 9, 200, true)
-                == renderReference(k, 34, 31, w / 2 - 18, h / 2 - 9, 200, true),
-            "Panned battle scroll camera must match full-page reference");
+        UNSCOPED_INFO("Battle presenter execute() must apply fighter contact shadows");
+        REQUIRE(withContacts != noContacts);
+        UNSCOPED_INFO("Battle scroll terrain + contacts + fighter must match full-page reference");
+        REQUIRE(withContacts == renderReference(k, 32, 32, w / 2, h / 2, 200, true));
+        UNSCOPED_INFO("Battle scroll software fallback with VFX accent must preserve fighter contacts");
+        REQUIRE((renderScroll(k, 32, 32, w / 2, h / 2, 200, true, &glow)
+            == renderReference(k, 32, 32, w / 2, h / 2, 200, true, &glow)));
+        UNSCOPED_INFO("Battle scroll building occlusion must match full-page reference");
+        REQUIRE(renderScroll(k, 32, 32, w / 2 + 4, h / 2 + 2, 64, true)
+            == renderReference(k, 32, 32, w / 2 + 4, h / 2 + 2, 64, true));
+        UNSCOPED_INFO("Panned battle scroll camera must match full-page reference");
+        REQUIRE(renderScroll(k, 34, 31, w / 2 - 18, h / 2 - 9, 200, true)
+            == renderReference(k, 34, 31, w / 2 - 18, h / 2 - 9, 200, true));
     }
 
     options.weather = Weather::Storm;
@@ -1527,8 +1614,9 @@ void battleTravel(Kit& kit)
     for (int k : { 2, 4 })
     {
         scroll.reset();
-        require(renderScroll(k, 32, 32, w / 2, h / 2, 200, true) == renderReference(k, 32, 32, w / 2, h / 2, 200, true),
-            "Lightning must match across direct and resident battle terrain");
+        UNSCOPED_INFO("Lightning must match across direct and resident battle terrain");
+        REQUIRE(
+            renderScroll(k, 32, 32, w / 2, h / 2, 200, true) == renderReference(k, 32, 32, w / 2, h / 2, 200, true));
     }
     options = kit.options;
     options.weather = Weather::Clear;
@@ -1581,9 +1669,9 @@ void battleTravel(Kit& kit)
         b3.flush(2.f, 2.f);
         planGround.queue(b4, { justGround.get(), area, 2, { &clip, 1 }, nullptr, nullptr, -1 }, nullptr);
         b4.flush(2.f, 2.f);
-        require(pixels(flat.get()) == pixels(ref.get()) && flatBlocks == ordBlocks && flatBlocks == twoBlocks
-                && pixels(flat.get()) != pixels(justGround.get()),
-            "Flattened battle plan must preserve ground-before-buildings order with EXPAND_GROUND=0");
+        UNSCOPED_INFO("Flattened battle plan must preserve ground-before-buildings order with EXPAND_GROUND=0");
+        REQUIRE((pixels(flat.get()) == pixels(ref.get()) && flatBlocks == ordBlocks && flatBlocks == twoBlocks
+            && pixels(flat.get()) != pixels(justGround.get())));
     }
 
     Picture lawn(4, 0, 0, 160, 90);
@@ -1591,11 +1679,14 @@ void battleTravel(Kit& kit)
     lighting.place(lawn.draw);
     lighting.beginView(0, 0);
     lighting.battleEffect(40, 22, glow);
-    require(lighting.hasFighters(), "An effect alone must schedule the contact pass");
+    UNSCOPED_INFO("An effect alone must schedule the contact pass");
+    REQUIRE(lighting.hasFighters());
     auto pool = image(160, 90, base);
     lighting.paintContacts(pool.get(), 2, 2, options, { 0, 0, 160, 90 });
-    require((pixel(pool.get(), 80, 44) & 255) > (base & 255), "A cyan effect must light its ground receiver");
-    require(pixel(pool.get(), 0, 0) == base, "An effect must stay local");
+    UNSCOPED_INFO("A cyan effect must light its ground receiver");
+    REQUIRE(((pixel(pool.get(), 80, 44) & 255) > (base & 255)));
+    UNSCOPED_INFO("An effect must stay local");
+    REQUIRE(pixel(pool.get(), 0, 0) == base);
     // SDL's software renderer has no custom MAX or screen blend. It must
     // still reuse the terrain and submit only the affected effect layers.
     {
@@ -1608,7 +1699,8 @@ void battleTravel(Kit& kit)
         layers.bindTarget(frame);
         const SDL_Rect viewport{ 0, 0, 160, 90 };
         layers.mapPage(page.get(), viewport, nullptr, { }, { }, 1);
-        require(driver && layers.present(driver) && SDL_RenderPresent(driver), "Prime the contact page");
+        UNSCOPED_INFO("Prime the contact page");
+        REQUIRE((driver && layers.present(driver) && SDL_RenderPresent(driver)));
         Picture fighter(2, 20, 22, 10, 16);
         fighter.draw.hd.x = 5;
         fighter.draw.hd.y = 16;
@@ -1617,24 +1709,26 @@ void battleTravel(Kit& kit)
         layers.stats.begin(driver);
         layers.mapPage(page.get(), viewport, nullptr, { }, { }, 1);
         layers.setBattleContacts(&lighting, options);
-        require(layers.present(driver) && SDL_RenderPresent(driver) && layers.canStagePage()
-                && layers.stats.localFallback == "contacts" && !layers.stats.readbackBytes
-                && layers.stats.uploadBytes < 160 * 90 * 4,
-            "Local contacts must not transfer the whole frame");
+        UNSCOPED_INFO("Local contacts must not transfer the whole frame");
+        REQUIRE((layers.present(driver) && SDL_RenderPresent(driver) && layers.canStagePage()
+            && layers.stats.localFallback == "contacts" && !layers.stats.readbackBytes
+            && layers.stats.uploadBytes < 160 * 90 * 4));
         for (int y = 0; y < 90; ++y)
             for (int x = 0; x < 160; ++x)
                 for (int shift : { 0, 8, 16 })
                 {
                     const auto a = pixel(result.get(), x, y), b = pixel(reference.get(), x, y);
-                    require(std::abs(int(a >> shift & 255) - int(b >> shift & 255)) <= 3,
-                        "Clipped shadow or light differs from direct rendering");
+                    UNSCOPED_INFO("Clipped shadow or light differs from direct rendering");
+                    REQUIRE((std::abs(int(a >> shift & 255) - int(b >> shift & 255)) <= 3));
                 }
     }
     lighting.clearFighters();
-    require(!lighting.hasFighters(), "Effect lights must expire with the contact queue");
+    UNSCOPED_INFO("Effect lights must expire with the contact queue");
+    REQUIRE(!lighting.hasFighters());
     glow.strength = 0;
     lighting.battleEffect(40, 22, glow);
-    require(!lighting.hasFighters(), "A disabled accent must leave the ground unlit");
+    UNSCOPED_INFO("A disabled accent must leave the ground unlit");
+    REQUIRE(!lighting.hasFighters());
 }
 
 void worldTravel(Kit& kit, bool backgroundJobs)
@@ -1676,14 +1770,15 @@ void worldTravel(Kit& kit, bool backgroundJobs)
     auto draw = [&](int x, int y, TPosition shift)
     {
         auto surface = image(1024, 640, 0);
-        require(scroll.drawWorld(*content, sprites, art, env, settings, presenter, x, y, 1, shift, 512, 320, 2)
-                == WorldDraw::Ready,
-            "Padded map render");
+        UNSCOPED_INFO("Padded map render");
+        REQUIRE(scroll.drawWorld(*content, sprites, art, env, settings, presenter, x, y, 1, shift, 512, 320, 2)
+            == WorldDraw::Ready);
         presenter.execute(surface.get());
         return surface;
     };
     auto first = draw(100, 100, { });
-    require(scroll.weather() == Weather::Clear, "Weather is available from the displayed frame");
+    UNSCOPED_INFO("Weather is available from the displayed frame");
+    REQUIRE(scroll.weather() == Weather::Clear);
     // Blue foreground covers the middle of the red traveller, whose
     // shoulder is still visible. Replay the entire map for a pixel oracle.
     auto full = image(1024, 640, 0);
@@ -1701,37 +1796,38 @@ void worldTravel(Kit& kit, bool backgroundJobs)
     }
     env.finishMap();
     env.paint(full.get(), 2, 2);
-    require(
-        pixels(first.get()) == pixels(full.get()), "Cached actor, wall, shadow, and shore must match a full redraw");
+    UNSCOPED_INFO("Cached actor, wall, shadow, and shore must match a full redraw");
+    REQUIRE(pixels(first.get()) == pixels(full.get()));
     auto red = [](uint32_t c)
     {
         return (c >> 16 & 255) > (c & 255);
     };
-    require(
-        red(pixel(first.get(), 500, 300)) && !red(pixel(first.get(), 512, 300)), "Foreground depth at the traveller");
+    UNSCOPED_INFO("Foreground depth at the traveller");
+    REQUIRE((red(pixel(first.get(), 500, 300)) && !red(pixel(first.get(), 512, 300))));
     auto hovered = image(1024, 640, 0);
-    require(scroll.drawWorld(*content, sprites, art, env, settings, presenter, 100, 100, 1, { }, 512, 320, 2)
-            == WorldDraw::Ready,
-        "Reuse the world page under a floor cursor");
+    UNSCOPED_INFO("Reuse the world page under a floor cursor");
+    REQUIRE(scroll.drawWorld(*content, sprites, art, env, settings, presenter, 100, 100, 1, { }, 512, 320, 2)
+        == WorldDraw::Ready);
     presenter.mapCursor({ 256, 153 });
     presenter.execute(hovered.get());
-    require(pixel(hovered.get(), 500, 294) != pixel(first.get(), 500, 294)
-            && pixel(hovered.get(), 512, 322) != pixel(first.get(), 512, 322)
-            && pixel(hovered.get(), 478, 306) != pixel(first.get(), 478, 306),
-        "The cursor remains visible over the traveller, the wall and open water");
+    UNSCOPED_INFO("The cursor remains visible over the traveller, the wall and open water");
+    REQUIRE((pixel(hovered.get(), 500, 294) != pixel(first.get(), 500, 294)
+        && pixel(hovered.get(), 512, 322) != pixel(first.get(), 512, 322)
+        && pixel(hovered.get(), 478, 306) != pixel(first.get(), 478, 306)));
     auto mid = draw(100, 101, { 9, 5 });
-    require(red(pixel(mid.get(), 512, 300)), "The wall must move away from the centered traveller");
+    UNSCOPED_INFO("The wall must move away from the centered traveller");
+    REQUIRE(red(pixel(mid.get(), 512, 300)));
     draw(100, 104, { });    // Schedule another page while the old one still covers the viewport.
     auto reverse = draw(100, 96, { });
     auto returned = draw(100, 100, { });
-    require(
-        pixels(returned.get()) == pixels(first.get()), "Returning across a pending page must restore the full scene");
+    UNSCOPED_INFO("Returning across a pending page must restore the full scene");
+    REQUIRE(pixels(returned.get()) == pixels(first.get()));
     auto changeView = [&](int w, int h)
     {
         auto frame = image(2 * w, 2 * h, 0);
-        require(scroll.drawWorld(*content, sprites, art, env, settings, presenter, 100, 100, 1, { }, w, h, 2)
-                == WorldDraw::Ready,
-            "Keep the fast renderer at every world zoom");
+        UNSCOPED_INFO("Keep the fast renderer at every world zoom");
+        REQUIRE(scroll.drawWorld(*content, sprites, art, env, settings, presenter, 100, 100, 1, { }, w, h, 2)
+            == WorldDraw::Ready);
         presenter.execute(frame.get());
         return frame;
     };
@@ -1742,13 +1838,17 @@ void worldTravel(Kit& kit, bool backgroundJobs)
     auto close = changeView(512, 288);
     for (int y = 0; y < close->h; ++y)
         for (int x = 0; x < close->w; ++x)
-            require(pixel(close.get(), x, y) == pixel(wide.get(), x + 288, y + 162),
-                "Zoom must preserve map-space texture, occlusion and pivot");
+        {
+            UNSCOPED_INFO("Zoom must preserve map-space texture, occlusion and pivot");
+            REQUIRE(pixel(close.get(), x, y) == pixel(wide.get(), x + 288, y + 162));
+        }
     settings.light = kit.options.light;
-    require(pixels(draw(100, 100, { }).get()) == pixels(first.get()), "Restore the old camera after zooming");
+    UNSCOPED_INFO("Restore the old camera after zooming");
+    REQUIRE(pixels(draw(100, 100, { }).get()) == pixels(first.get()));
     scroll.reset();
     auto reference = draw(100, 96, { });
-    require(pixels(reference.get()) == pixels(reverse.get()), "A direction reversal cannot reveal a clipped page");
+    UNSCOPED_INFO("A direction reversal cannot reveal a clipped page");
+    REQUIRE(pixels(reference.get()) == pixels(reverse.get()));
     draw(100, 100, { });
     draw(80, 90, { });    // A jump must never display the pending page.
     scroll.reset();
@@ -1763,9 +1863,9 @@ void worldTravel(Kit& kit, bool backgroundJobs)
     std::array<uint8_t, 768> palette{ };
     auto enterScene = [&]
     {
-        require(scroll.drawScene(scene, sprites, art, env, settings, presenter, { }, palette.data(), 32, 32, 1, 9, 0,
-                    { }, 512, 320, 2),
-            "Enter a subscene from the world");
+        UNSCOPED_INFO("Enter a subscene from the world");
+        REQUIRE(scroll.drawScene(
+            scene, sprites, art, env, settings, presenter, { }, palette.data(), 32, 32, 1, 9, 0, { }, 512, 320, 2));
         presenter.execute(full.get());
     };
     auto stepReturn = [&](int x, int y)
@@ -1775,16 +1875,18 @@ void worldTravel(Kit& kit, bool backgroundJobs)
     auto returnWorld = [&](int x, int y)
     {
         auto result = stepReturn(x, y);
-        require(result == WorldDraw::Pending, "Return must defer the first world bake");
+        UNSCOPED_INFO("Return must defer the first world bake");
+        REQUIRE(result == WorldDraw::Pending);
         const auto start = SDL_GetTicks();
         while (result == WorldDraw::Pending && SDL_GetTicks() - start < 5000)
         {
-            require(!presenter.commandCount() && scroll.weather() == Weather::Auto,
-                "No partial weather or terrain may replace the held scene");
+            UNSCOPED_INFO("No partial weather or terrain may replace the held scene");
+            REQUIRE((!presenter.commandCount() && scroll.weather() == Weather::Auto));
             if (backgroundJobs) SDL_Delay(1);
             result = stepReturn(x, y);
         }
-        require(result == WorldDraw::Ready, "Deferred world did not finish");
+        UNSCOPED_INFO("Deferred world did not finish");
+        REQUIRE(result == WorldDraw::Ready);
         auto surface = image(1024, 640, 0);
         presenter.execute(surface.get());
         return pixels(surface.get());
@@ -1794,51 +1896,63 @@ void worldTravel(Kit& kit, bool backgroundJobs)
     settings.motionTime = kit.options.fixedTime;
     settings.weather = Weather::Rain;
     const auto arrival = returnWorld(100, 100);
-    require(scroll.weather() == Weather::Rain, "First frame back from a subscene must use current weather");
-    require(scroll.active(), "Stationary rain must keep requesting frames between relights");
+    UNSCOPED_INFO("First frame back from a subscene must use current weather");
+    REQUIRE(scroll.weather() == Weather::Rain);
+    UNSCOPED_INFO("Stationary rain must keep requesting frames between relights");
+    REQUIRE(scroll.active());
     settings.motionTime = *kit.options.fixedTime + 16;
-    require(arrival != pixels(draw(100, 100, { }).get()), "Rain stalled on a resident terrain page");
+    UNSCOPED_INFO("Rain stalled on a resident terrain page");
+    REQUIRE(arrival != pixels(draw(100, 100, { }).get()));
     settings.motionTime = kit.options.fixedTime;
     scroll.reset();
-    require(arrival == pixels(draw(100, 100, { }).get()),
-        "First world frame after a subscene must match a fresh rainy draw");
+    UNSCOPED_INFO("First world frame after a subscene must match a fresh rainy draw");
+    REQUIRE(arrival == pixels(draw(100, 100, { }).get()));
 
     // Seed the last visible motion time, then let the live clock resume it.
     // Neither time in battle nor time spent advancing the job should leak in.
-    require(scroll.drawBattle(scene, sprites, art, env, settings, presenter, { }, palette.data(), 32, 32, 512, 320, 2),
-        "Enter battle from the world");
+    UNSCOPED_INFO("Enter battle from the world");
+    REQUIRE(scroll.drawBattle(scene, sprites, art, env, settings, presenter, { }, palette.data(), 32, 32, 512, 320, 2));
     presenter.clear(screen);
     settings.motionTime.reset();
     const auto resumed = returnWorld(100, 100);
     scroll.reset();
     settings.motionTime = *kit.options.fixedTime + 33;
-    require(resumed == pixels(draw(100, 100, { }).get()), "World particle phase jumped after battle");
+    UNSCOPED_INFO("World particle phase jumped after battle");
+    REQUIRE(resumed == pixels(draw(100, 100, { }).get()));
 
     enterScene();
     const auto jumped = returnWorld(80, 90);
     scroll.reset();
-    require(jumped == pixels(draw(80, 90, { }).get()), "A distant exit reused the previous world layout");
+    UNSCOPED_INFO("A distant exit reused the previous world layout");
+    REQUIRE(jumped == pixels(draw(80, 90, { }).get()));
     enterScene();
-    require(stepReturn(80, 90) == WorldDraw::Pending, "Start a return before resizing");
+    UNSCOPED_INFO("Start a return before resizing");
+    REQUIRE(stepReturn(80, 90) == WorldDraw::Pending);
     const auto resized = changeView(512, 288);
     scroll.reset();
-    require(pixels(resized.get()) == pixels(changeView(512, 288).get()), "Resize must discard a pending return");
+    UNSCOPED_INFO("Resize must discard a pending return");
+    REQUIRE(pixels(resized.get()) == pixels(changeView(512, 288).get()));
 
     scroll.reset();
     settings = kit.options;
     settings.weather = Weather::Auto;
     settings.fixedTime = 239999;
     draw(100, 100, { });
-    require(scroll.weather() == Weather::Clear, "Expected clear skies before entering the scene");
+    UNSCOPED_INFO("Expected clear skies before entering the scene");
+    REQUIRE(scroll.weather() == Weather::Clear);
     enterScene();
     settings.fixedTime = 245000;
     const auto forecast = returnWorld(100, 100);
-    require(scroll.weather() == Weather::Rain, "Automatic forecast did not advance during the scene visit");
+    UNSCOPED_INFO("Automatic forecast did not advance during the scene visit");
+    REQUIRE(scroll.weather() == Weather::Rain);
     scroll.reset();
-    require(forecast == pixels(draw(100, 100, { }).get()), "First frame must include the current forecast blend");
+    UNSCOPED_INFO("First frame must include the current forecast blend");
+    REQUIRE(forecast == pixels(draw(100, 100, { }).get()));
     enterScene();
-    require(stepReturn(100, 100) == WorldDraw::Pending, "Start a return before interrupting the dissolve");
-    require(forecast == pixels(draw(100, 100, { }).get()), "Interrupted dissolve must finish the same world job");
+    UNSCOPED_INFO("Start a return before interrupting the dissolve");
+    REQUIRE(stepReturn(100, 100) == WorldDraw::Pending);
+    UNSCOPED_INFO("Interrupted dissolve must finish the same world job");
+    REQUIRE(forecast == pixels(draw(100, 100, { }).get()));
     scroll.reset();
     settings = kit.options;
     settings.weather = Weather::Clear;
@@ -1850,7 +1964,8 @@ void worldTravel(Kit& kit, bool backgroundJobs)
         draw(100, 100, { });
         settings.weather = Weather::Rain;
         auto old = draw(100, 103, { });    // predict (100,104)
-        require(scroll.weather() == Weather::Clear, "A submitted page cannot replace the frame being drawn");
+        UNSCOPED_INFO("A submitted page cannot replace the frame being drawn");
+        REQUIRE(scroll.weather() == Weather::Clear);
         // A fast machine can finish within the submission budget and
         // publish at the first follow-up. Test coherence, not CPU speed.
         int passes = 0;
@@ -1858,15 +1973,17 @@ void worldTravel(Kit& kit, bool backgroundJobs)
         {
             auto partial = draw(100, 103, { });
             if (scroll.weather() == Weather::Rain) break;
-            require(scroll.weather() == Weather::Clear && pixels(partial.get()) == pixels(old.get()),
-                "Only complete relights can be displayed");
+            UNSCOPED_INFO("Only complete relights can be displayed");
+            REQUIRE((scroll.weather() == Weather::Clear && pixels(partial.get()) == pixels(old.get())));
         }
-        require(passes < 64, "A sliced relight did not finish in 64 frames");
+        UNSCOPED_INFO("A sliced relight did not finish in 64 frames");
+        REQUIRE(passes < 64);
         auto rainy = draw(100, 104, { });
-        require(scroll.weather() == Weather::Rain, "Publish the finished weather with its page");
+        UNSCOPED_INFO("Publish the finished weather with its page");
+        REQUIRE(scroll.weather() == Weather::Rain);
         scroll.reset();
-        require(pixels(rainy.get()) == pixels(draw(100, 104, { }).get()),
-            "Sliced lighting and rain must match a single complete pass");
+        UNSCOPED_INFO("Sliced lighting and rain must match a single complete pass");
+        REQUIRE(pixels(rainy.get()) == pixels(draw(100, 104, { }).get()));
         scroll.reset();
         // Shift far enough to require an immediate full page. Different
         // land and water stripes make copying from the wrong row visible.
@@ -1881,7 +1998,8 @@ void worldTravel(Kit& kit, bool backgroundJobs)
             auto moved = draw(100 + delta.x, 100 + delta.y, { });
             scroll.reset();
             auto clean = draw(100 + delta.x, 100 + delta.y, { });
-            require(pixels(moved.get()) == pixels(clean.get()), "Scrolled strips differ from a fresh terrain page");
+            UNSCOPED_INFO("Scrolled strips differ from a fresh terrain page");
+            REQUIRE(pixels(moved.get()) == pixels(clean.get()));
             scroll.reset();
         }
     }
@@ -1889,17 +2007,21 @@ void worldTravel(Kit& kit, bool backgroundJobs)
     settings.weather = Weather::Auto;
     settings.fixedTime = 239999;
     draw(100, 100, { });
-    require(scroll.weather() == Weather::Clear, "Classic weather before the boundary");
+    UNSCOPED_INFO("Classic weather before the boundary");
+    REQUIRE(scroll.weather() == Weather::Clear);
     settings.fixedTime = 245000;
     const auto transition = draw(100, 100, { });
-    require(scroll.weather() == Weather::Rain, "Stationary map must advance its forecast");
+    UNSCOPED_INFO("Stationary map must advance its forecast");
+    REQUIRE(scroll.weather() == Weather::Rain);
     scroll.reset();
-    require(pixels(transition.get()) == pixels(draw(100, 100, { }).get()), "Relit forecast differs from fresh page");
+    UNSCOPED_INFO("Relit forecast differs from fresh page");
+    REQUIRE(pixels(transition.get()) == pixels(draw(100, 100, { }).get()));
     settings.weather = Weather::Storm;
     settings.fixedTime = 4500;
     const auto flash = draw(100, 100, { });
     scroll.reset();
-    require(pixels(flash.get()) == pixels(draw(100, 100, { }).get()), "Resident lightning differs from fresh page");
+    UNSCOPED_INFO("Resident lightning differs from fresh page");
+    REQUIRE(pixels(flash.get()) == pixels(draw(100, 100, { }).get()));
     // Keep particle motion deterministic without disabling predictive
     // walking. Compare the first turn beyond each edge of a cold crop
     // to a complete page at the same clock and sun bearing.
@@ -1915,18 +2037,19 @@ void worldTravel(Kit& kit, bool backgroundJobs)
         scroll.reset();
         settings.fixedTime.reset();
         draw(100, 100, { });
-        require(pixels(draw(100 + dx, 100 + dy, { }).get()) == pixels(expected.get()),
-            "Crossing a partial page exposed an unlit pixel");
+        UNSCOPED_INFO("Crossing a partial page exposed an unlit pixel");
+        REQUIRE(pixels(draw(100 + dx, 100 + dy, { }).get()) == pixels(expected.get()));
     }
     scroll.reset();
     sprites[0].hd = nullptr;
-    require(scroll.drawWorld(*content, sprites, art, env, settings, presenter, 100, 100, 1, { }, 512, 320, 2)
-            == WorldDraw::Fallback,
-        "A missing replacement must use the ordinary fallback renderer");
+    UNSCOPED_INFO("A missing replacement must use the ordinary fallback renderer");
+    REQUIRE(scroll.drawWorld(*content, sprites, art, env, settings, presenter, 100, 100, 1, { }, 512, 320, 2)
+        == WorldDraw::Fallback);
 }
 
-void ownership(Kit& kit)
+TEST_CASE("Environmental layers retain the correct tile owners", "[environment]")
 {
+    Kit kit;
     Environment env;
     auto options = kit.options;
     env.open(options);
@@ -1945,8 +2068,10 @@ void ownership(Kit& kit)
     env.place(wall.draw);
     env.beginView(0, 0);
     auto terrain = paint(env);
-    require(terrain[16 * 160 + 10] == base, "Stale source must shield underlying water");
-    require(terrain[4 * 160 + 4] == base && terrain[4 * 160 + 6] != base, "Preserve original indexed coverage");
+    UNSCOPED_INFO("Stale source must shield underlying water");
+    REQUIRE(terrain[16 * 160 + 10] == base);
+    UNSCOPED_INFO("Preserve original indexed coverage");
+    REQUIRE((terrain[4 * 160 + 4] == base && terrain[4 * 160 + 6] != base));
     std::vector<int16_t> blocks(160 * 90, 0);
     for (int y = 0; y < 90; ++y) std::fill_n(blocks.data() + 160 * y + 52, 24, 120);
     const auto original = blocks;
@@ -1959,20 +2084,26 @@ void ownership(Kit& kit)
     draw.alpha = 100;
     env.player(draw);
     auto standing = paint(env);
-    require(standing[34 * 160 + 60] == terrain[34 * 160 + 60], "An occluded player displaced the wall");
-    require(standing[34 * 160 + 88] != terrain[34 * 160 + 88], "Wall tint leaked onto a visible player");
-    require(blocks == original, "Environment mutated the scene block map");
-    require(terrain == paint(env), "Moving actor left a persistent mark");
+    UNSCOPED_INFO("An occluded player displaced the wall");
+    REQUIRE(standing[34 * 160 + 60] == terrain[34 * 160 + 60]);
+    UNSCOPED_INFO("Wall tint leaked onto a visible player");
+    REQUIRE(standing[34 * 160 + 88] != terrain[34 * 160 + 88]);
+    UNSCOPED_INFO("Environment mutated the scene block map");
+    REQUIRE(blocks == original);
+    UNSCOPED_INFO("Moving actor left a persistent mark");
+    REQUIRE(terrain == paint(env));
     // A changed day angle invalidates cached shadows. A new weather clock
     // alone must not change the original placements.
     options.light = Sunlight::Cycle;
     options.fixedTime = 120000;
     env.setOptions(options);
-    require(!env.hasScene(), "Shadow projection must follow the daylight cycle");
+    UNSCOPED_INFO("Shadow projection must follow the daylight cycle");
+    REQUIRE(!env.hasScene());
 }
 
-void detailsAndWorld(Kit& kit)
+TEST_CASE("World details respect rendering options", "[environment]")
 {
+    Kit kit;
     auto options = kit.options;
     Environment env;
     env.open(options);
@@ -1985,34 +2116,44 @@ void detailsAndWorld(Kit& kit)
     env.beginScene(80, 45, 0, 0);
     env.place(lake.draw);
     auto replacement = env.place(plant.draw, 4, 8, DrawLayer::Building);
-    require(replacement.image && replacement.source.x == 640 && replacement.source.y == 112, "Wrong lotus arrangement");
-    require(!env.place(plant.draw, 4, 9, DrawLayer::Building).image, "A dry tile unexpectedly grew a lotus");
-    require(!env.place(plant.draw, 4, 8, DrawLayer::Event).image, "An elevated event was replaced");
+    UNSCOPED_INFO("Wrong lotus arrangement");
+    REQUIRE((replacement.image && replacement.source.x == 640 && replacement.source.y == 112));
+    UNSCOPED_INFO("A dry tile unexpectedly grew a lotus");
+    REQUIRE(!env.place(plant.draw, 4, 9, DrawLayer::Building).image);
+    UNSCOPED_INFO("An elevated event was replaced");
+    REQUIRE(!env.place(plant.draw, 4, 8, DrawLayer::Event).image);
     options.details = false;
     env.setOptions(options);
     env.beginScene(80, 45, 0, 0);
-    require(
-        !env.place(plant.draw, 4, 8, DrawLayer::Building).image, "Disabling details must restore the original plant");
+    UNSCOPED_INFO("Disabling details must restore the original plant");
+    REQUIRE(!env.place(plant.draw, 4, 8, DrawLayer::Building).image);
     env.beginView(0, 0);
     env.beginWorld(80, 45, 13, 14, 2501);
-    require(env.collectingWorld(), "World must replace the scene");
+    UNSCOPED_INFO("World must replace the scene");
+    REQUIRE(env.collectingWorld());
     env.place(snow.draw);
     env.finishMap();
-    require(env.weather() == Weather::Snow, "Snow cover must drive automatic weather");
+    UNSCOPED_INFO("Snow cover must drive automatic weather");
+    REQUIRE(env.weather() == Weather::Snow);
     paint(env);
     env.beginWorld(80, 45, 13, 14, 2501);
-    require(!env.collectingWorld() && env.worldBackdrop(160, 90), "Warm viewport cache miss");
-    require(!env.worldBackdrop(320, 180), "Cached frame must have the correct output dimensions");
+    UNSCOPED_INFO("Warm viewport cache miss");
+    REQUIRE((!env.collectingWorld() && env.worldBackdrop(160, 90)));
+    UNSCOPED_INFO("Cached frame must have the correct output dimensions");
+    REQUIRE(!env.worldBackdrop(320, 180));
     env.beginWorld(80, 45, 13, 14, 2502);
-    require(env.collectingWorld() && !env.worldBackdrop(160, 90), "Actor change must invalidate the backdrop");
+    UNSCOPED_INFO("Actor change must invalidate the backdrop");
+    REQUIRE((env.collectingWorld() && !env.worldBackdrop(160, 90)));
     env.place(snow.draw);
     env.finishMap();
     env.beginWorld(80, 45, 13, 15, 2502);
-    require(env.collectingWorld(), "Camera movement must invalidate the backdrop");
+    UNSCOPED_INFO("Camera movement must invalidate the backdrop");
+    REQUIRE(env.collectingWorld());
 }
 
-void toggleCachedLotus(Kit& kit)
+TEST_CASE("Toggling details refreshes cached lotus plants", "[environment]")
 {
+    Kit kit;
     // No replanning of placements or camera move between the three draws.
     std::ofstream(kit.root / "pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"scene":2}})";
     fs::create_directories(kit.root / "art" / "fixture");
@@ -2046,20 +2187,25 @@ void toggleCachedLotus(Kit& kit)
     {
         return std::equal(depth.begin(), depth.end(), cache.depth());
     };
-    require(std::count(depth.begin(), depth.end(), 42) == 16 * 14, "Original footprint for test plant");
-    require(render(&env) != original && unchanged(), "Lotus must change color but preserve original depth");
+    UNSCOPED_INFO("Original footprint for test plant");
+    REQUIRE(std::count(depth.begin(), depth.end(), 42) == 16 * 14);
+    UNSCOPED_INFO("Lotus must change color but preserve original depth");
+    REQUIRE((render(&env) != original && unchanged()));
     auto options = kit.options;
     options.enabled = false;
     env.setOptions(options);
-    require(render(nullptr) == original && unchanged(), "Disabling the kit must restore every cached pixel");
+    UNSCOPED_INFO("Disabling the kit must restore every cached pixel");
+    REQUIRE((render(nullptr) == original && unchanged()));
     options.enabled = true;
     options.details = false;
     env.setOptions(options);
-    require(render(&env) == original && unchanged(), "Disabling artwork must restore the original plant");
+    UNSCOPED_INFO("Disabling artwork must restore the original plant");
+    REQUIRE((render(&env) == original && unchanged()));
 }
 
-void worldRelief(Kit& kit)
+TEST_CASE("World terrain relief respects material coverage", "[environment]")
 {
+    Kit kit;
     Environment env;
     auto options = kit.options;
     options.light = Sunlight::Night;
@@ -2077,19 +2223,24 @@ void worldRelief(Kit& kit)
         return paint(env);
     };
     const auto first = render(feature);
-    require(first == render(feature), "Relief must be repeatable on a cold draw");
-    require(first[32 * 160 + 65] != first[32 * 160 + 50], "Raised edge and ground must respond differently");
-    require(first[32 * 160 + 85] != first[32 * 160 + 65], "Water in a landmark has its own light response");
+    UNSCOPED_INFO("Relief must be repeatable on a cold draw");
+    REQUIRE(first == render(feature));
+    UNSCOPED_INFO("Raised edge and ground must respond differently");
+    REQUIRE(first[32 * 160 + 65] != first[32 * 160 + 50]);
+    UNSCOPED_INFO("Water in a landmark has its own light response");
+    REQUIRE(first[32 * 160 + 85] != first[32 * 160 + 65]);
     const auto lit = render(village);
     const auto center = lit[31 * 160 + 61];
-    require(
-        ((center >> 16) & 255) > 200 && ((center >> 8) & 255) > 100, "Pivot-relative windows must emit amber light");
+    UNSCOPED_INFO("Pivot-relative windows must emit amber light");
+    REQUIRE((((center >> 16) & 255) > 200 && ((center >> 8) & 255) > 100));
     feature.record.width += 2;
-    require(render(feature)[32 * 160 + 65] == base, "Mismatched relief must protect the visible replacement");
+    UNSCOPED_INFO("Mismatched relief must protect the visible replacement");
+    REQUIRE(render(feature)[32 * 160 + 65] == base);
 }
 
-void bridgeShadow(Kit& kit)
+TEST_CASE("Bridge shadows follow their supporting geometry", "[environment]")
 {
+    Kit kit;
     Environment env;
     auto options = kit.options;
     options.details = false;
@@ -2110,14 +2261,17 @@ void bridgeShadow(Kit& kit)
     {
         if (crossing[i] == plain[i]) continue;
         const int x = i % 160, y = i / 160;
-        require(x < 90 && y >= 40 && y < 52, "Bridge shadow reached its deck, the bank or distant water");
+        UNSCOPED_INFO("Bridge shadow reached its deck, the bank or distant water");
+        REQUIRE((x < 90 && y >= 40 && y < 52));
         ++changes;
     }
-    require(changes > 100, "The bridge must shade water below its planks");
+    UNSCOPED_INFO("The bridge must shade water below its planks");
+    REQUIRE(changes > 100);
 }
 
-void scenePlayerShadow(Kit& kit)
+TEST_CASE("Scene player shadows follow the character", "[environment]")
 {
+    Kit kit;
     auto options = kit.options;
     options.weather = Weather::Clear;
     options.reflections = false;
@@ -2146,15 +2300,18 @@ void scenePlayerShadow(Kit& kit)
         {
             return int(pixel(im.get(), x, 133) >> 16 & 255);
         };
-        require(std::abs(red(moving) - red(stationary)) <= 3, "Scene player skipped the terrain shadow filter");
+        UNSCOPED_INFO("Scene player skipped the terrain shadow filter");
+        REQUIRE(std::abs(red(moving) - red(stationary)) <= 3);
         const int shade = red(clear) - red(moving);
         if (shade > 2 && shade < 20) ++partial;
     }
-    require(partial >= 4, "Scene player shadow needs a gradual edge");
+    UNSCOPED_INFO("Scene player shadow needs a gradual edge");
+    REQUIRE(partial >= 4);
 }
 
-void stanceContacts(Kit& kit)
+TEST_CASE("Standing actors keep contact with the ground", "[environment]")
 {
+    Kit kit;
     Environment env;
     auto options = kit.options;
     options.weather = Weather::Clear;
@@ -2170,7 +2327,8 @@ void stanceContacts(Kit& kit)
     auto ink = [&](int u, int v, int width, int height)
     {
         SDL_Rect rect{ (u + im.x) * 2, (v + im.y) * 2, width * 2, height * 2 };
-        require(SDL_FillSurfaceRect(im.image.get(), &rect, 0xffffffff), "Paint test silhouette");
+        UNSCOPED_INFO("Paint test silhouette");
+        REQUIRE((SDL_FillSurfaceRect(im.image.get(), &rect, 0xffffffff)));
     };
     using Foot = std::array<float, 2>;
     for (auto light : { Sunlight::Golden, Sunlight::Day, Sunlight::Night, Sunlight::Cycle })
@@ -2202,28 +2360,32 @@ void stanceContacts(Kit& kit)
             const auto data = env.gpuBattleContacts(options);
             std::vector<SDL_Vertex> vertices;
             std::vector<int> indices;
-            require(data.fighters.size() == 1, "Missing fighter pose");
+            UNSCOPED_INFO("Missing fighter pose");
+            REQUIRE(data.fighters.size() == 1);
             data.fighters.front().appendShadow(data.bearing, vertices, indices);
-            require(!indices.empty(), "Missing GPU stance geometry");
+            UNSCOPED_INFO("Missing GPU stance geometry");
+            REQUIRE(!indices.empty());
             for (const auto& foot : feet)
             {
                 const float edge = foot[0] + (foot[0] < 0 ? 3.f : -3.f);
-                require(std::ranges::any_of(vertices,
-                            [&](const SDL_Vertex& v)
-                            {
-                                return v.position.x == x + edge && v.position.y == y + foot[1]
-                                    && v.tex_coord.y == (im.y + foot[1]) / 48.f;
-                            }),
-                    "GPU shadow must project each shoe from its own sole");
+                UNSCOPED_INFO("GPU shadow must project each shoe from its own sole");
+                REQUIRE((std::ranges::any_of(vertices,
+                    [&](const SDL_Vertex& v)
+                    {
+                        return v.position.x == x + edge && v.position.y == y + foot[1]
+                            && v.tex_coord.y == (im.y + foot[1]) / 48.f;
+                    })));
             }
             float root = 0, tip = 0;
             for (const auto& v : vertices)
             {
-                require(v.tex_coord.y <= 42.f / 48, "GPU cast projected below the feet");
+                UNSCOPED_INFO("GPU cast projected below the feet");
+                REQUIRE(v.tex_coord.y <= 42.f / 48);
                 if (v.tex_coord.y == 0) tip = v.color.a;
                 if (v.tex_coord.y == 42.f / 48) root = v.color.a;
             }
-            require(tip > 0 && tip < root, "GPU shadow must fade towards the head");
+            UNSCOPED_INFO("GPU shadow must fade towards the head");
+            REQUIRE((tip > 0 && tip < root));
             // The lower strip collapses at the rear shoe. The surviving
             // triangle must use the sole UV on either side of the stance.
             for (size_t i = 0; i < indices.size(); i += 3)
@@ -2236,7 +2398,10 @@ void stanceContacts(Kit& kit)
                 {
                     const auto& v = vertices.at(indices[i + j]);
                     if (v.position.y == y + back[1])
-                        require(v.tex_coord.y <= (im.y + back[1]) / 48.f, "GPU triangle sampled below the rear boot");
+                    {
+                        UNSCOPED_INFO("GPU triangle sampled below the rear boot");
+                        REQUIRE(v.tex_coord.y <= (im.y + back[1]) / 48.f);
+                    }
                 }
             }
             if (sunny)
@@ -2244,24 +2409,32 @@ void stanceContacts(Kit& kit)
                     for (int edge : { -2, 0, 2 })
                     {
                         const int u = (x + int(foot[0]) + edge) * k, v = (y + int(foot[1])) * k;
-                        require(pixel(cast.get(), u, v) < pixel(blank.get(), u, v), "Detached boot or pinched heel");
-                        require(pixel(cast.get(), u, v - 1) == pixel(blank.get(), u, v - 1), "Boot cast toward sun");
+                        UNSCOPED_INFO("Detached boot or pinched heel");
+                        REQUIRE(pixel(cast.get(), u, v) < pixel(blank.get(), u, v));
+                        UNSCOPED_INFO("Boot cast toward sun");
+                        REQUIRE(pixel(cast.get(), u, v - 1) == pixel(blank.get(), u, v - 1));
                     }
             SDL_FillSurfaceRect(im.image.get(), nullptr, 0);
             const std::array<Foot, 1> single{ front };
             blank = render(single);
             ink(-20, 7, 40, 5);
-            require(pixels(render(single).get()) == pixels(blank.get()), "Low blade projected above sole");
+            UNSCOPED_INFO("Low blade projected above sole");
+            REQUIRE(pixels(render(single).get()) == pixels(blank.get()));
             ink(int(front[0]) - 3, 1, 6, 5);
             cast = render(single);
             // Sample just inside the shoe edge where cast and contact meet.
             const int u = (x + int(front[0]) + 2) * k, v = (y + 6) * k;
-            if (sunny) require(pixel(cast.get(), u, v) < pixel(blank.get(), u, v), "Detached single support");
+            if (sunny)
+            {
+                UNSCOPED_INFO("Detached single support");
+                REQUIRE(pixel(cast.get(), u, v) < pixel(blank.get(), u, v));
+            }
         }
         im.y = 123;
         SDL_FillSurfaceRect(im.image.get(), nullptr, 0);
         auto air = render({ });
-        require(pixel(air.get(), x * k, y * k) != 0xffffffff, "Leap lost diffuse ground shade");
+        UNSCOPED_INFO("Leap lost diffuse ground shade");
+        REQUIRE(pixel(air.get(), x * k, y * k) != 0xffffffff);
         ink(-6, -123, 12, 48);
         auto leap = render({ });
         if (sunny)
@@ -2271,15 +2444,16 @@ void stanceContacts(Kit& kit)
             for (int height : { 0, 60, 80, 118 })
             {
                 const int u = int((x + bx * height) * k), v = int((y + by * height) * k);
-                require((pixel(leap.get(), u, v) < pixel(air.get(), u, v)) == (height >= 75),
-                    "Airborne cast must preserve painted clearance and the high tip");
+                UNSCOPED_INFO("Airborne cast must preserve painted clearance and the high tip");
+                REQUIRE((pixel(leap.get(), u, v) < pixel(air.get(), u, v)) == (height >= 75));
             }
         }
     }
 }
 
-void battleShadowCoverage(Kit& kit)
+TEST_CASE("Battle shadows respect actor coverage", "[environment]")
 {
+    Kit kit;
     Environment env;
     auto options = kit.options;
     options.weather = Weather::Clear;
@@ -2316,18 +2490,22 @@ void battleShadowCoverage(Kit& kit)
     other.x += 5;
     const auto single = render({ body.draw }), shifted = render({ other });
     const auto both = render({ body.draw, other });
-    require(single == render({ body.draw, body.draw }), "Duplicate fighter darkened its shadow or contact");
-    require(both == render({ other, body.draw }), "Fighter shade changed with draw order");
+    UNSCOPED_INFO("Duplicate fighter darkened its shadow or contact");
+    REQUIRE(single == render({ body.draw, body.draw }));
+    UNSCOPED_INFO("Fighter shade changed with draw order");
+    REQUIRE(both == render({ other, body.draw }));
     const int overlap = 54 * w + 76;
-    require(single[overlap] != 0xffffffff && shifted[overlap] != 0xffffffff
-            && both[overlap] == std::min(single[overlap], shifted[overlap]),
-        "Casts must keep only the stronger shadow");
+    UNSCOPED_INFO("Casts must keep only the stronger shadow");
+    REQUIRE((single[overlap] != 0xffffffff && shifted[overlap] != 0xffffffff
+        && both[overlap] == std::min(single[overlap], shifted[overlap])));
     const auto thin = render({ narrow.draw });
-    require(thin[52 * w + 81] < thin[55 * w + 81] && thin[52 * w + 81] < thin[49 * w + 81],
-        "Thin cast must have a soft core along the sun direction");
-    require(thin == render({ narrow.draw, narrow.draw }), "Duplicate fallback oval stacked");
+    UNSCOPED_INFO("Thin cast must have a soft core along the sun direction");
+    REQUIRE((thin[52 * w + 81] < thin[55 * w + 81] && thin[52 * w + 81] < thin[49 * w + 81]));
+    UNSCOPED_INFO("Duplicate fallback oval stacked");
+    REQUIRE(thin == render({ narrow.draw, narrow.draw }));
     const auto open = env.gpuBattleContacts(options);
-    require(!open.fighters.empty(), "Missing narrow shadow caster");
+    UNSCOPED_INFO("Missing narrow shadow caster");
+    REQUIRE(!open.fighters.empty());
     auto fighter = open.fighters.front();
     fighter.image = body.draw.hd;
     auto weights = [&](int width, int bearing)
@@ -2341,41 +2519,48 @@ void battleShadowCoverage(Kit& kit)
             fighter.appendShadow(bearing, vertices, indices, i == 1);
             for (const auto& v : vertices) alpha[i] = std::max(alpha[i], v.color.a);
             if (i && !vertices.empty())
-                require((vertices[1].position.x - vertices[0].position.x) * bearing > 0,
-                    "Fallback oval did not rotate with the sun");
+            {
+                UNSCOPED_INFO("Fallback oval did not rotate with the sun");
+                REQUIRE((vertices[1].position.x - vertices[0].position.x) * bearing > 0);
+            }
         }
         return alpha;
     };
     for (int bearing : { -8, 8 })
     {
         const auto thinWeights = weights(8, bearing), partial = weights(12, bearing), wide = weights(32, bearing);
-        require(thinWeights[0] == 0 && thinWeights[1] == 1 && partial[0] > 0 && partial[0] < 1 && partial[1] == 1
-                && wide[0] == 1 && wide[1] == 0,
-            "GPU silhouette-to-oval transition");
+        UNSCOPED_INFO("GPU silhouette-to-oval transition");
+        REQUIRE((thinWeights[0] == 0 && thinWeights[1] == 1 && partial[0] > 0 && partial[0] < 1 && partial[1] == 1
+            && wide[0] == 1 && wide[1] == 0));
     }
     setup(true);
     const auto shaded = render({ body.draw });
-    require(shaded[overlap] == 0xffffffff, "Fighter darkened a stronger tree shadow");
-    require(shaded[45 * w + 100] != 0xffffffff, "Canopy shade erased the boot contact");
-    require(env.gpuBattleContacts(options).terrainId != open.terrainId,
-        "Changing terrain at the same camera must invalidate the GPU shadow mask");
+    UNSCOPED_INFO("Fighter darkened a stronger tree shadow");
+    REQUIRE(shaded[overlap] == 0xffffffff);
+    UNSCOPED_INFO("Canopy shade erased the boot contact");
+    REQUIRE(shaded[45 * w + 100] != 0xffffffff);
+    UNSCOPED_INFO("Changing terrain at the same camera must invalidate the GPU shadow mask");
+    REQUIRE(env.gpuBattleContacts(options).terrainId != open.terrainId);
     std::vector<uint32_t> ground, existing;
     env.buildContactMask(Environment::ContactMask::Ground, { 0, 0, w, h }, ground);
     env.buildContactMask(Environment::ContactMask::Sun, { 0, 0, w, h }, existing);
-    require((existing[overlap] >> 24) > 200 && (ground[45 * w + 100] >> 24) == 255,
-        "GPU mask must preserve canopy coverage and allow ground contacts");
+    UNSCOPED_INFO("GPU mask must preserve canopy coverage and allow ground contacts");
+    REQUIRE(((existing[overlap] >> 24) > 200 && (ground[45 * w + 100] >> 24) == 255));
     const auto expectedMask = existing;
     env.beginMapArea({ 0, 0, w, h }, options, MapKind::Battle, true);
     env.place(lawn.draw);
     env.place(tree.draw);
     env.beginView(0, 0);
-    require(render({ body.draw }) == shaded, "Scrolling battle used unfiltered terrain shade");
+    UNSCOPED_INFO("Scrolling battle used unfiltered terrain shade");
+    REQUIRE(render({ body.draw }) == shaded);
     env.buildContactMask(Environment::ContactMask::Sun, { 0, 0, w, h }, existing);
-    require(existing == expectedMask, "GPU contact mask differs on a scrolling battle page");
+    UNSCOPED_INFO("GPU contact mask differs on a scrolling battle page");
+    REQUIRE(existing == expectedMask);
 }
 
-void overcastContacts(Kit& kit)
+TEST_CASE("Contact shadows remain grounded under overcast skies", "[environment]")
 {
+    Kit kit;
     Environment env;
     auto options = kit.options;
     env.open(options);
@@ -2395,27 +2580,36 @@ void overcastContacts(Kit& kit)
         auto actor = body.draw;
         env.fighter(actor, feet);
         if (weather == Weather::Clear)
-            require(actor.mixAlpha > 0 && actor.mixAlpha <= 10 && (actor.mixColor & 255) < (actor.mixColor >> 16 & 255),
-                "Golden sunlight should only slightly warm the fighter");
+        {
+            UNSCOPED_INFO("Golden sunlight should only slightly warm the fighter");
+            REQUIRE(
+                (actor.mixAlpha > 0 && actor.mixAlpha <= 10 && (actor.mixColor & 255) < (actor.mixColor >> 16 & 255)));
+        }
         else
-            require(actor.mixAlpha > 0 && actor.mixAlpha <= 12 && (actor.mixColor & 255) > (actor.mixColor >> 16 & 255),
-                "Overcast fighters need a subtle cool tint");
+        {
+            UNSCOPED_INFO("Overcast fighters need a subtle cool tint");
+            REQUIRE(
+                (actor.mixAlpha > 0 && actor.mixAlpha <= 12 && (actor.mixColor & 255) > (actor.mixColor >> 16 & 255)));
+        }
         auto out = image(160, 90, 0xffffffff);
         env.paintContacts(out.get(), 2, 2, options, { 0, 0, 160, 90 });
         actor.mixAlpha = 51;
         actor.mixColor = 0xffcc0000;
         env.fighter(actor, feet);
-        require(actor.mixAlpha == 51 && actor.mixColor == 0xffcc0000, "Weather replaced a hit flash");
+        UNSCOPED_INFO("Weather replaced a hit flash");
+        REQUIRE((actor.mixAlpha == 51 && actor.mixColor == 0xffcc0000));
         return out;
     };
     auto clear = render(Weather::Clear), mist = render(Weather::Mist), rain = render(Weather::Rain);
-    require(
-        pixel(mist.get(), 90, 28) < pixel(clear.get(), 90, 28) && pixel(rain.get(), 90, 28) < pixel(mist.get(), 90, 28),
-        "Diffuse footprint must strengthen as sun fades");
+    UNSCOPED_INFO("Diffuse footprint must strengthen as sun fades");
+    REQUIRE((pixel(mist.get(), 90, 28) < pixel(clear.get(), 90, 28)
+        && pixel(rain.get(), 90, 28) < pixel(mist.get(), 90, 28)));
     auto storm = render(Weather::Storm);
-    require(pixel(storm.get(), 90, 28) <= pixel(rain.get(), 90, 28), "Storm lost diffuse contact shading");
+    UNSCOPED_INFO("Storm lost diffuse contact shading");
+    REQUIRE(pixel(storm.get(), 90, 28) <= pixel(rain.get(), 90, 28));
     const auto cast = pixel(mist.get(), 42, 54) & 255;
-    require(cast < 220 && cast > (pixel(clear.get(), 42, 54) & 255), "Mist lost the softened directional shadow");
+    UNSCOPED_INFO("Mist lost the softened directional shadow");
+    REQUIRE((cast < 220 && cast > (pixel(clear.get(), 42, 54) & 255)));
 
     options.weather = Weather::Clear;
     options.light = Sunlight::Day;
@@ -2427,23 +2621,28 @@ void overcastContacts(Kit& kit)
     env.beginView(10, 0);
     auto actor = body.draw;
     env.fighter(actor, feet);
-    require(!actor.mixAlpha, "Clear daylight must retain native colors outdoors");
+    UNSCOPED_INFO("Clear daylight must retain native colors outdoors");
+    REQUIRE(!actor.mixAlpha);
     const std::array<std::array<float, 2>, 2> shifted{ { { 2, 0 }, { 10, 0 } } };
     env.fighter(actor, shifted);
-    require(actor.mixAlpha > 0, "Room lookup must include the view offset and both feet");
+    UNSCOPED_INFO("Room lookup must include the view offset and both feet");
+    REQUIRE(actor.mixAlpha > 0);
     actor = body.draw;
     actor.x = -30;
     env.fighter(actor, feet);
-    require(!actor.mixAlpha, "Off-map feet must not sample a neighboring row");
+    UNSCOPED_INFO("Off-map feet must not sample a neighboring row");
+    REQUIRE(!actor.mixAlpha);
     options.light = Sunlight::Night;
     env.setOptions(options);
     actor = body.draw;
     env.fighter(actor, shifted);
-    require(actor.mixAlpha == 23 && actor.mixColor == 0xff122559, "Room tint replaced night lighting");
+    UNSCOPED_INFO("Room tint replaced night lighting");
+    REQUIRE((actor.mixAlpha == 23 && actor.mixColor == 0xff122559));
 }
 
-void wallProjection(Kit& kit)
+TEST_CASE("Walls project at their map elevations", "[environment]")
 {
+    Kit kit;
     Environment env;
     auto options = kit.options;
     options.weather = Weather::Clear;
@@ -2481,16 +2680,19 @@ void wallProjection(Kit& kit)
     const auto unprofiled = render(false, false);
     wallProfile(biome::wallSpan, 0);
     auto straight = render(false, false), capped = render(true, false), gap = render(true, true);
-    require(straight != unprofiled, "Wall geometry must come from the registered profile");
+    UNSCOPED_INFO("Wall geometry must come from the registered profile");
+    REQUIRE(straight != unprofiled);
     int changed = 0;
     for (int y = 0; y < 90; ++y)
         for (int x = 0; x < 76; ++x)
         {
             const int i = y * 160 + x;
-            require(straight[i] == capped[i], "A cap corner broke the straight wall shadow");
+            UNSCOPED_INFO("A cap corner broke the straight wall shadow");
+            REQUIRE(straight[i] == capped[i]);
             changed += gap[i] != capped[i];
         }
-    require(changed > 100, "A missing wall bay must open a gap in the shadow");
+    UNSCOPED_INFO("A missing wall bay must open a gap in the shadow");
+    REQUIRE(changed > 100);
 
     // Wide roofed walls (like GARDEN 874) carry overhanging eaves and a rear
     // side return outside their 18x9 straight face. Neither may create darker
@@ -2516,14 +2718,17 @@ void wallProjection(Kit& kit)
     auto roofedOut = paint(env);
     for (int y = 0; y < 90; ++y)
         for (int x = 0; x < 68; ++x)
-            require(roofedOut[y * 160 + x] == straight[y * 160 + x],
-                "Overhanging eaves or return faces polluted the straight wall shadow");
+        {
+            UNSCOPED_INFO("Overhanging eaves or return faces polluted the straight wall shadow");
+            REQUIRE(roofedOut[y * 160 + x] == straight[y * 160 + x]);
+        }
 
     fs::remove(kit.root / "surfaces.json");
     env.open(options);
     Picture frame(5, 46, 5, 10, 22);
     frame.record.y = 28;
-    require(!env.wallHanging(&wall.record, &frame.record), "A high anchor alone must not mount a prop");
+    UNSCOPED_INFO("A high anchor alone must not mount a prop");
+    REQUIRE((!env.wallHanging(&wall.record, &frame.record)));
     auto mounted = [&](bool show)
     {
         env.beginScene(80, 45, 0, 0);
@@ -2534,11 +2739,13 @@ void wallProjection(Kit& kit)
         env.beginView(0, 0);
         return paint(env);
     };
-    require(mounted(false) == mounted(true), "Mounted art should inherit wall light and cast no floor shadow");
+    UNSCOPED_INFO("Mounted art should inherit wall light and cast no floor shadow");
+    REQUIRE(mounted(false) == mounted(true));
 }
 
-void wallLighting(Kit& kit)
+TEST_CASE("Wall lighting follows the visible surface", "[environment]")
 {
+    Kit kit;
     Environment env;
     auto options = kit.options;
     options.light = Sunlight::Night;
@@ -2555,9 +2762,12 @@ void wallLighting(Kit& kit)
     };
     const auto dark = render(nullptr), candles = render(&rack), mounted = render(&torch);
     const int behind = 44 * 160 + 72, front = 44 * 160 + 88;
-    require(candles[behind] != dark[behind], "Candle rack must cast on the wall behind it");
-    require(candles[front] == dark[front], "An opaque foreground wall must block an interior flame");
-    require(mounted[front] != dark[front], "Mounted torch must illuminate adjoining wall pieces");
+    UNSCOPED_INFO("Candle rack must cast on the wall behind it");
+    REQUIRE(candles[behind] != dark[behind]);
+    UNSCOPED_INFO("An opaque foreground wall must block an interior flame");
+    REQUIRE(candles[front] == dark[front]);
+    UNSCOPED_INFO("Mounted torch must illuminate adjoining wall pieces");
+    REQUIRE(mounted[front] != dark[front]);
 
     // Adjacent animation frames can share an emitter. Moving it or
     // changing its power or mounting must still repaint the old halo.
@@ -2584,16 +2794,19 @@ void wallLighting(Kit& kit)
     auto compare = [&](Picture& lamp, int x)
     {
         auto fresh = page(env, lamp, x, false);
-        require(page(rolling, lamp, x, true) == fresh, "An animated light left stale illumination on a rolling page");
+        UNSCOPED_INFO("An animated light left stale illumination on a rolling page");
+        REQUIRE(page(rolling, lamp, x, true) == fresh);
         return fresh;
     };
     compare(rack, 0);
     compare(flicker, 0);
     const auto shifted = compare(rack, 3);
     const int nearOld = 44 * 160 + 60, beyondWall = 44 * 160 + 82;
-    require(compare(moved, 3)[nearOld] != shifted[nearOld], "Moving the light must move the halo");
+    UNSCOPED_INFO("Moving the light must move the halo");
+    REQUIRE(compare(moved, 3)[nearOld] != shifted[nearOld]);
     compare(flicker, 3);
-    require(compare(torch, 3)[beyondWall] != shifted[beyondWall], "Changing the light mounting must update its halo");
+    UNSCOPED_INFO("Changing the light mounting must update its halo");
+    REQUIRE(compare(torch, 3)[beyondWall] != shifted[beyondWall]);
     // The traveller crosses the edge of the wall that blocks the rack.
     // Compare a separate terrain light batch with a single shaded patch.
     const SDL_Rect area{ 0, 0, 80, 45 };
@@ -2623,16 +2836,19 @@ void wallLighting(Kit& kit)
             {
                 const auto before = pixel(out.get(), 72, 44);
                 lamps.paint(out.get(), area);
-                require(pixel(out.get(), 72, 44) != before, "The flame must reach the traveller beside the wall");
+                UNSCOPED_INFO("The flame must reach the traveller beside the wall");
+                REQUIRE(pixel(out.get(), 72, 44) != before);
             }
             return pixels(out.get());
         };
-        require(withActor(true) == withActor(false), "Flame light across a traveller must match the shaded patch");
+        UNSCOPED_INFO("Flame light across a traveller must match the shaded patch");
+        REQUIRE(withActor(true) == withActor(false));
     }
 }
 
-void turfJoints(Kit& kit)
+TEST_CASE("Turf joints blend across neighboring tiles", "[environment]")
 {
+    Kit kit;
     auto options = kit.options;
     options.weather = Weather::Clear;
     options.light = Sunlight::Day;
@@ -2688,32 +2904,38 @@ void turfJoints(Kit& kit)
         const int i = 90 * 320 + 160;
         if (id == 3 || id == 6)
         {
-            require(mixed[i] == plain[i], "Raised surfaces must stay free of turf");
-            require((mixed[i - 1] & 255) < (grass[i - 1] & 255), "Missing grass-side footing shadow");
+            UNSCOPED_INFO("Raised surfaces must stay free of turf");
+            REQUIRE(mixed[i] == plain[i]);
+            UNSCOPED_INFO("Missing grass-side footing shadow");
+            REQUIRE(((mixed[i - 1] & 255) < (grass[i - 1] & 255)));
         }
         else
         {
-            require(mixed[i] != plain[i] && mixed[i + 6] != plain[i + 6] && mixed[i + 14] == plain[i + 14],
-                "Ground transition must taper into the original surface");
+            UNSCOPED_INFO("Ground transition must taper into the original surface");
+            REQUIRE((mixed[i] != plain[i] && mixed[i + 6] != plain[i + 6] && mixed[i + 14] == plain[i + 14]));
             if (id == 26)
-                require(mixed[i - 1] == grass[i - 1] && (mixed[i] >> 16 & 255) < (plain[i] >> 16 & 255),
-                    "Paving must recess on the curb side only");
+            {
+                UNSCOPED_INFO("Paving must recess on the curb side only");
+                REQUIRE((mixed[i - 1] == grass[i - 1] && (mixed[i] >> 16 & 255) < (plain[i] >> 16 & 255)));
+            }
             else
-                require(mixed[i - 1] != grass[i - 1] && mixed[i - 14] == grass[i - 14],
-                    "Clearing must blend on both sides");
+            {
+                UNSCOPED_INFO("Clearing must blend on both sides");
+                REQUIRE((mixed[i - 1] != grass[i - 1] && mixed[i - 14] == grass[i - 14]));
+            }
         }
         // Move both joins through the retained rectangle, including a
         // newly exposed tile just beyond the old right edge.
         for (SDL_Point pos : { SDL_Point{ -41, 0 }, { -36, 3 }, { 0, 0 }, { 3, -34 }, { -2, -30 }, { 0, 0 } })
         {
             const auto expected = page(fresh, tile, pos.x, pos.y, false, true);
-            require(expected == page(rolling, tile, pos.x, pos.y, true, true),
-                "Sliding or splitting a 4x terrain page changed a turf joint");
+            UNSCOPED_INFO("Sliding or splitting a 4x terrain page changed a turf joint");
+            REQUIRE(expected == page(rolling, tile, pos.x, pos.y, true, true));
         }
     }
 }
 
-void marshSurface()
+TEST_CASE("Marsh surfaces preserve their material boundaries", "[environment]")
 {
     Kit kit;
     auto manifest = kit.manifest;
@@ -2745,21 +2967,25 @@ void marshSurface()
         env.beginView(0, 0);
         return paint(env);
     };
-    require(render(662, true) == render(662, false), "A matching picture ID and CRC alone must not create a marsh");
+    UNSCOPED_INFO("A matching picture ID and CRC alone must not create a marsh");
+    REQUIRE(render(662, true) == render(662, false));
     kit.surfaces(R"({"id":495,"source":605789923,"family":"marshGround"},
                     {"id":497,"source":50889301,"family":"marshGround"},
                     {"id":662,"source":50889301,"family":"marshGround"})");
     env.open(options);
     const auto wet = render(662, true);
-    require(wet == render(497, true), "Marsh highlights must not reveal the submerged path");
-    require(wet != render(662, false), "Marsh reflections respond to the reflection switch");
+    UNSCOPED_INFO("Marsh highlights must not reveal the submerged path");
+    REQUIRE(wet == render(497, true));
+    UNSCOPED_INFO("Marsh reflections respond to the reflection switch");
+    REQUIRE(wet != render(662, false));
     const auto raised = render(495, true);
-    require(raised[0] == wet[0] && raised[45 * 160 + 80] != wet[45 * 160 + 80],
-        "Raising a stone must expose rock without replacing the marsh around it");
-    require(render(27, true) == render(27, false), "Dry soil must stay dry outside the marsh");
+    UNSCOPED_INFO("Raising a stone must expose rock without replacing the marsh around it");
+    REQUIRE((raised[0] == wet[0] && raised[45 * 160 + 80] != wet[45 * 160 + 80]));
+    UNSCOPED_INFO("Dry soil must stay dry outside the marsh");
+    REQUIRE(render(27, true) == render(27, false));
 }
 
-void courtyardMaterials()
+TEST_CASE("Courtyard materials follow the painted ground", "[environment]")
 {
     Kit kit;
     auto options = kit.options;
@@ -2802,18 +3028,20 @@ void courtyardMaterials()
         for (auto* tile : { &water, &pool })
         {
             const auto c = render(*tile, false, deepTile)[deep];
-            require((c & 255) > (ocean & 255) + 25 && (c >> 8 & 255) > (ocean >> 8 & 255) + 20
-                    && (c & 255) > (c >> 8 & 255) && (c & 255) < 250,
-                "Inland water should be brighter blue than ocean");
+            UNSCOPED_INFO("Inland water should be brighter blue than ocean");
+            REQUIRE(((c & 255) > (ocean & 255) + 25 && (c >> 8 & 255) > (ocean >> 8 & 255) + 20
+                && (c & 255) > (c >> 8 & 255) && (c & 255) < 250));
         }
     }
     const int yard = green(false), desert = green(true);
     kit.save("ridges", image(512, 512, 0xff75ed93));
     const int soft = green(false) - yard, dunes = green(true) - desert;
-    require(soft > 0 && dunes > 3 * soft, "Courtyard grain should be much softer than desert ridges");
+    UNSCOPED_INFO("Courtyard grain should be much softer than desert ridges");
+    REQUIRE((soft > 0 && dunes > 3 * soft));
     const auto ripples = render(sand, true);
     options.details = false;
-    require(ripples == render(sand, true), "World sand must stay free of scattered gravel specks");
+    UNSCOPED_INFO("World sand must stay free of scattered gravel specks");
+    REQUIRE(ripples == render(sand, true));
     options.details = true;
 
     // At t=0 change only the low frequency cloud at (54,40), leaving
@@ -2834,18 +3062,22 @@ void courtyardMaterials()
         lake.place(water.draw);
         lake.beginView(0, 0);
         const auto frame = paint(lake);
-        require(int(frame[edge] >> 16 & 255) < coast - 12, "Building received beach surf");
+        UNSCOPED_INFO("Building received beach surf");
+        REQUIRE((int(frame[edge] >> 16 & 255) < coast - 12));
         auto blue = [&](int x)
         {
             return int(frame[40 * 160 + x] & 255);
         };
-        require(blue(41) < blue(55) && blue(55) <= blue(70), "Lake contact shadow must taper away from pier");
+        UNSCOPED_INFO("Lake contact shadow must taper away from pier");
+        REQUIRE((blue(41) < blue(55) && blue(55) <= blue(70)));
     }
     auto cloud = image(512, 512, 0xff758193);
     pixel(cloud.get(), 27, 40) = 0xffffffff;
     kit.save("cloud", cloud);
-    require(red(water) < coast - 12, "Cloud displacement should bend the foam front");
-    require(std::abs(red(pool) - stone) < 6, "Stone pond received open-water displacement");
+    UNSCOPED_INFO("Cloud displacement should bend the foam front");
+    REQUIRE(red(water) < coast - 12);
+    UNSCOPED_INFO("Stone pond received open-water displacement");
+    REQUIRE(std::abs(red(pool) - stone) < 6);
 
     // A grass binding with a strip of water on its right edge. The strip
     // and two adjacent full pond tiles must render like one unbroken lake.
@@ -2871,9 +3103,11 @@ void courtyardMaterials()
     full.draw.x = 55;
     env.place(full.draw, 4, 6, DrawLayer::Ground);
     env.beginView(0, 0);
-    require(paint(env) == render(water), "Masked bank left a pond seam in connected lake tiles");
+    UNSCOPED_INFO("Masked bank left a pond seam in connected lake tiles");
+    REQUIRE(paint(env) == render(water));
     env.beginScene(80, 45, 0, 0);
-    require(bool(env.place(lotus.draw, 4, 6, DrawLayer::Building).image), "Natural water lost its lotus");
+    UNSCOPED_INFO("Natural water lost its lotus");
+    REQUIRE(bool(env.place(lotus.draw, 4, 6, DrawLayer::Building).image));
 
     tiles[0][0][4] = 48;
     tiles[0][0][5] = 2;
@@ -2882,7 +3116,8 @@ void courtyardMaterials()
     env.place(bank.draw);
     env.place(pool.draw, -1, 5, DrawLayer::Ground);
     env.beginView(0, 0);
-    require(paint(env) == render(water), "Expanded lake edge reverted to formal pond shading");
+    UNSCOPED_INFO("Expanded lake edge reverted to formal pond shading");
+    REQUIRE(paint(env) == render(water));
 
     // Reuse the layout with a diagonal bank only. A grass neighbor adds
     // a stone rim, while the water away from the rim stays calm.
@@ -2895,22 +3130,25 @@ void courtyardMaterials()
     env.place(pool.draw, 4, 5, DrawLayer::Ground);
     env.beginView(0, 0);
     const auto garden = paint(env), calm = render(pool);
-    require(garden[center] == calm[center] && garden != calm, "Garden pond lost calm water or its stone rim");
+    UNSCOPED_INFO("Garden pond lost calm water or its stone rim");
+    REQUIRE((garden[center] == calm[center] && garden != calm));
     env.beginScene(80, 45, 0, 0);
     env.place(pool.draw, 4, 5, DrawLayer::Ground);
     env.beginView(0, 0);
     const auto bare = paint(env);
-    require(garden[6] == bare[6] && garden[6] != calm[6], "Grass must not tint the exposed stone rim");
+    UNSCOPED_INFO("Grass must not tint the exposed stone rim");
+    REQUIRE((garden[6] == bare[6] && garden[6] != calm[6]));
 }
 
-void mapGeometry()
+TEST_CASE("Map geometry projects logical tiles consistently", "[environment]")
 {
     // Include the extended ground outside the map and the last world tile.
     for (int i : { -1, 0, 1, 63, 479 })
         for (int j : { -2, 0, 4, 63, 479 })
         {
             const auto cell = iso::cell(iso::x(i, j), iso::y(i, j));
-            require(cell == std::pair{ i, j }, "Map projection lost a cell");
+            UNSCOPED_INFO("Map projection lost a cell");
+            REQUIRE(cell == std::pair{ i, j });
         }
     std::vector<int> visited;
     scene::neighbors(scene::index(0, 63),
@@ -2918,18 +3156,19 @@ void mapGeometry()
         {
             visited.push_back(n);
         });
-    require(visited == std::vector{ scene::index(1, 63), scene::index(0, 62) },
-        "A corner flood wrapped across rows or changed its tie order");
+    UNSCOPED_INFO("A corner flood wrapped across rows or changed its tie order");
+    REQUIRE(visited == std::vector{ scene::index(1, 63), scene::index(0, 62) });
     visited.clear();
     scene::neighbors(scene::index(63, 0),
         [&](int n)
         {
             visited.push_back(n);
         });
-    require(visited == std::vector{ scene::index(62, 0), scene::index(63, 1) }, "A corner flood crossed the last row");
+    UNSCOPED_INFO("A corner flood crossed the last row");
+    REQUIRE(visited == std::vector{ scene::index(62, 0), scene::index(63, 1) });
 }
 
-void groundExpansion()
+TEST_CASE("Ground materials expand in deterministic flood order", "[environment]")
 {
     int16_t tiles[2][64][64]{ }, out[64][64]{ };
     auto& ground = tiles[0];
@@ -2937,10 +3176,16 @@ void groundExpansion()
     ground[30][31] = 6;
     ground[60][31] = 8;
     for (int y = 0; y < 64; ++y) walls[31][y] = 2;
-    require(expandGroundTiles(tiles, out, true) == GroundMode::Open, "Sparse exposed ground is outdoors");
-    require(out[32][31] == 8 && out[31][31] == 6 && !ground[31][31], "Wall crossing or mutated source");
+    UNSCOPED_INFO("Sparse exposed ground is outdoors");
+    REQUIRE(expandGroundTiles(tiles, out, true) == GroundMode::Open);
+    UNSCOPED_INFO("Wall crossing or mutated source");
+    REQUIRE((out[32][31] == 8 && out[31][31] == 6 && !ground[31][31]));
     for (auto& row : out)
-        for (auto value : row) require(value > 0, "Unfilled open ground");
+        for (auto value : row)
+        {
+            UNSCOPED_INFO("Unfilled open ground");
+            REQUIRE(value > 0);
+        }
 
     for (auto& row : walls) std::ranges::fill(row, 2);
     for (int x = 29; x <= 33; ++x)
@@ -2952,19 +3197,23 @@ void groundExpansion()
     ground[31][31] = ground[32][31] = 0;
     walls[32][31] = 2;
     walls[28][31] = 0;
-    require(expandGroundTiles(tiles, out, true) == GroundMode::Ceiling, "Missed ceiling");
-    require(out[31][31] == 10 && !out[32][31] && !out[28][31], "Cave hole, ceiling or exterior");
+    UNSCOPED_INFO("Missed ceiling");
+    REQUIRE(expandGroundTiles(tiles, out, true) == GroundMode::Ceiling);
+    UNSCOPED_INFO("Cave hole, ceiling or exterior");
+    REQUIRE((out[31][31] == 10 && !out[32][31] && !out[28][31]));
 
     ground[60][31] = 0;
     for (int x = 0; x < 64; ++x)
         for (int y = 0; y < 64; ++y)
             walls[x][y]
                 = (x >= 28 && x <= 34 && y >= 28 && y <= 34 && (x == 28 || x == 34 || y == 28 || y == 34)) ? 2 : 0;
-    require(expandGroundTiles(tiles, out, true) == GroundMode::Cellar, "Missed enclosed sparse floor");
-    require(out[31][31] == 10 && !out[28][31] && !out[27][31], "Cellar floor crossed wall");
+    UNSCOPED_INFO("Missed enclosed sparse floor");
+    REQUIRE(expandGroundTiles(tiles, out, true) == GroundMode::Cellar);
+    UNSCOPED_INFO("Cellar floor crossed wall");
+    REQUIRE((out[31][31] == 10 && !out[28][31] && !out[27][31]));
 }
 
-void windowSides()
+TEST_CASE("Window sides respect the wall direction", "[environment]")
 {
     using biome::Finish;
     using biome::Interiors;
@@ -2989,48 +3238,59 @@ void windowSides()
         };
         cell(0).scenery = &panel;
         cell(0).blocked = true;
-        require(test().source == WindowSource::Blocked, "Outdoor walls must not illuminate either side");
+        UNSCOPED_INFO("Outdoor walls must not illuminate either side");
+        REQUIRE(test().source == WindowSource::Blocked);
         for (int n = 1; n <= 7; ++n) cell(n).floor = Finish::Stone;
-        require(test().source == WindowSource::Blocked, "An unregistered opening must not admit daylight");
+        UNSCOPED_INFO("An unregistered opening must not admit daylight");
+        REQUIRE(test().source == WindowSource::Blocked);
         panel.surface.opening = 71;
         const auto sky = test();
-        require(sky.reach == 6 * 18 && sky.source == WindowSource::Daylight && sky.power == panel.surface.opening,
-            "Daylight must enter only the front room at the registered strength");
+        UNSCOPED_INFO("Daylight must enter only the front room at the registered strength");
+        REQUIRE((sky.reach == 6 * 18 && sky.source == WindowSource::Daylight && sky.power == panel.surface.opening));
         cell(3).blocked = true;
-        require(test().reach == 2 * 18, "A second wall must stop the daylight");
+        UNSCOPED_INFO("A second wall must stop the daylight");
+        REQUIRE(test().reach == 2 * 18);
         cell(3).blocked = false;
         cell(-1).floor = Finish::Carpet;
         const auto interior = test();
-        require(interior.source == WindowSource::Room && interior.power == cell(-1).roomLight / 3,
-            "A partition must have muted transmission");
-        require(cell(1).roomLight < cell(-1).roomLight, "Room flood crossed an opaque partition");
+        UNSCOPED_INFO("A partition must have muted transmission");
+        REQUIRE((interior.source == WindowSource::Room && interior.power == cell(-1).roomLight / 3));
+        UNSCOPED_INFO("Room flood crossed an opaque partition");
+        REQUIRE(cell(1).roomLight < cell(-1).roomLight);
         cell(3).floor = Finish::Plain;
         cell(2).blocked = true;
         cell(2).scenery = &column;
-        require(test().power > interior.power, "Veranda columns must not turn an exterior window into a partition");
+        UNSCOPED_INFO("Veranda columns must not turn an exterior window into a partition");
+        REQUIRE(test().power > interior.power);
         cell(1).floor = Finish::Plain;
         cell(2).scenery = nullptr;
-        require(test().reach == 18, "A wall across a path must clip warm spill");
+        UNSCOPED_INFO("A wall across a path must clip warm spill");
+        REQUIRE(test().reach == 18);
         const auto carpet = test().power;
         cell(-1).scenery = &lamp;
-        require(test().power > carpet, "A real fixture must brighten its room");
+        UNSCOPED_INFO("A real fixture must brighten its room");
+        REQUIRE(test().power > carpet);
         cell(-1).blocked = true;
-        require(!test().power && !test().reach, "A solid wall behind the pane leaked light");
+        UNSCOPED_INFO("A solid wall behind the pane leaked light");
+        REQUIRE((!test().power && !test().reach));
         cell(-1).blocked = false;
         cell(-1).floor = Finish::Void;
-        require(!test().power && !test().reach, "Map void must not be a light source");
+        UNSCOPED_INFO("Map void must not be a light source");
+        REQUIRE((!test().power && !test().reach));
         cell(-1).floor = Finish::Wood;
         cell(1).blocked = true;
-        require(!test().power, "A solid foreground wall leaked light");
+        UNSCOPED_INFO("A solid foreground wall leaked light");
+        REQUIRE(!test().power);
         cell(1).blocked = false;
         panel.finish = Finish::Grille;
-        require(!test().power, "A carved grille became a point light");
-        require(!layout.window(-1, 10, &panel).power && !layout.window(10, 10, &column).power,
-            "An apron or substituted image became a window");
+        UNSCOPED_INFO("A carved grille became a point light");
+        REQUIRE(!test().power);
+        UNSCOPED_INFO("An apron or substituted image became a window");
+        REQUIRE((!layout.window(-1, 10, &panel).power && !layout.window(10, 10, &column).power));
     }
 }
 
-void roomLighting()
+TEST_CASE("Indoor lighting respects room boundaries", "[environment]")
 {
     using biome::Finish;
     using biome::WindowSource;
@@ -3051,27 +3311,33 @@ void roomLighting()
         layout.connect(settings);
         return layout.window(3, 3, &pane);
     };
-    require(window({ }).power == 164, "Missing room settings must keep the original wood brightness");
+    UNSCOPED_INFO("Missing room settings must keep the original wood brightness");
+    REQUIRE(window({ }).power == 164);
     biome::RoomLighting settings{ .stone = 205, .wood = 0, .carpet = 99, .partition = 51 };
-    require(window(settings).source == WindowSource::Blocked && !cell(1).roomLight && !cell(2).roomLight,
-        "An unlit connected room admitted daylight or retained a previous fill");
+    UNSCOPED_INFO("An unlit connected room admitted daylight or retained a previous fill");
+    REQUIRE((window(settings).source == WindowSource::Blocked && !cell(1).roomLight && !cell(2).roomLight));
     cell(1).floor = Finish::Carpet;
-    require(window(settings).power == 99 && cell(2).roomLight == 99,
-        "Only finishes present in a room should contribute light");
+    UNSCOPED_INFO("Only finishes present in a room should contribute light");
+    REQUIRE((window(settings).power == 99 && cell(2).roomLight == 99));
     cell(2).floor = Finish::Stone;
-    require(window(settings).power == 205 && cell(1).roomLight == 205, "The strongest finish must fill the room");
+    UNSCOPED_INFO("The strongest finish must fill the room");
+    REQUIRE((window(settings).power == 205 && cell(1).roomLight == 205));
     cell(4).floor = cell(5).floor = cell(6).floor = Finish::Wood;
-    require(window(settings).power == 41, "Partition transmission was ignored");
+    UNSCOPED_INFO("Partition transmission was ignored");
+    REQUIRE(window(settings).power == 41);
     settings.partition = 0;
-    require(window(settings).source == WindowSource::Blocked, "A closed partition became a daylight source");
+    UNSCOPED_INFO("A closed partition became a daylight source");
+    REQUIRE(window(settings).source == WindowSource::Blocked);
     settings.partition = 255;
     cell(1).floor = cell(2).floor = Finish::Wood;
     lamp.power = 240;
     lamp.radius = 30;
     cell(1).scenery = &lamp;
-    require(window(settings).power == 210, "A dark floor suppressed its registered fixture");
+    UNSCOPED_INFO("A dark floor suppressed its registered fixture");
+    REQUIRE(window(settings).power == 210);
     cell(2).floor = Finish::Plain;
-    require(window(settings).source == WindowSource::Daylight, "A dark front room must still admit outdoor daylight");
+    UNSCOPED_INFO("A dark front room must still admit outdoor daylight");
+    REQUIRE(window(settings).source == WindowSource::Daylight);
 }
 
 void raisedSceneArt(Kit& kit, Environment& env, Picture& panel, Picture& prop)
@@ -3100,7 +3366,8 @@ void raisedSceneArt(Kit& kit, Environment& env, Picture& panel, Picture& prop)
         cache.finish();
         MapPlan plan;
         cache.resolve(plan, art, page, 0, 0, palette.data(), true);
-        require(plan.draws.size() == 1, "Lost elevated scenery");
+        UNSCOPED_INFO("Lost elevated scenery");
+        REQUIRE(plan.draws.size() == 1);
         auto out = image(160, 90, base);
         TileBatch batch;
         env.beginScene(page.w, page.h, page.x, page.y);
@@ -3112,13 +3379,14 @@ void raisedSceneArt(Kit& kit, Environment& env, Picture& panel, Picture& prop)
     };
     const auto raised = render(panel, DrawLayer::Building, scene::index(3, 3));
     const auto revision = cache.revision();
-    require(render(panel, DrawLayer::Building, -1) != raised && cache.revision() != revision,
-        "Raising a window must preserve its room and changing its cell must invalidate cached lighting");
+    UNSCOPED_INFO("Raising a window must preserve its room and changing its cell must invalidate cached lighting");
+    REQUIRE((render(panel, DrawLayer::Building, -1) != raised && cache.revision() != revision));
     const int inside = scene::index(2, 3), outside = scene::index(4, 3);
     const auto table = render(prop, DrawLayer::Building, inside);
-    require(table != render(prop, DrawLayer::Building, outside), "Fixture must distinguish indoor and outdoor light");
-    require(render(prop, DrawLayer::Upper, inside) == table,
-        "A tabletop prop must receive the same room light as the table");
+    UNSCOPED_INFO("Fixture must distinguish indoor and outdoor light");
+    REQUIRE(table != render(prop, DrawLayer::Building, outside));
+    UNSCOPED_INFO("A tabletop prop must receive the same room light as the table");
+    REQUIRE(render(prop, DrawLayer::Upper, inside) == table);
 }
 
 void paneSurfaces(Kit& kit)
@@ -3143,11 +3411,7 @@ void paneSurfaces(Kit& kit)
             R"({"id":3,"source":3,"family":"stone"},{"id":3,"source":3,"family":"wood"})" })
     {
         kit.surfaces(invalid);
-        rejects(
-            [&]
-            {
-                env.open(options);
-            });
+        REQUIRE_THROWS_AS(env.open(options), std::runtime_error);
     }
     const std::string paper
         = R"({"id":20,"source":20,"family":"chalk","size":[24,36],"sole":35,"opening":83,"pane":[0,0,24,36],
@@ -3160,9 +3424,9 @@ void paneSurfaces(Kit& kit)
     panel.draw.hd.x = cover.draw.hd.x = 6;
     panel.draw.hd.y = cover.draw.hd.y = 18;
     Picture frame(5, 10, 10, 4, 8);
-    require(env.wallHanging(&cover.record, &frame.record) && env.wallHanging(&panel.record, &frame.record)
-            && !env.wallHanging(&tile.record, &frame.record),
-        "A wall decoration needs a supporting wall");
+    UNSCOPED_INFO("A wall decoration needs a supporting wall");
+    REQUIRE((env.wallHanging(&cover.record, &frame.record) && env.wallHanging(&panel.record, &frame.record)
+        && !env.wallHanging(&tile.record, &frame.record)));
     SpriteGroup sprites(27);
     for (auto* picture : { &panel, &tile, &room, &cover }) sprites[picture->record.id].hd = &picture->record;
     int16_t tiles[6][64][64]{ };
@@ -3183,10 +3447,12 @@ void paneSurfaces(Kit& kit)
     };
     const auto lit = render(true, false, true), dark = render(false, false, true), matte = render(true, false, false);
     const int pane = 20 * 160 + 80, sill = 39 * 160 + 80, reflection = 74 * 160 + 80;
-    require(lit[pane] != dark[pane] && lit[pane] == matte[pane], "Visible paper must transmit room light");
-    require(lit[sill] == dark[sill], "The opaque sill became luminous");
-    require(lit[reflection] != matte[reflection] && lit[reflection - 11] == matte[reflection - 11],
-        "Reflected paper must follow the registered mask");
+    UNSCOPED_INFO("Visible paper must transmit room light");
+    REQUIRE((lit[pane] != dark[pane] && lit[pane] == matte[pane]));
+    UNSCOPED_INFO("The opaque sill became luminous");
+    REQUIRE(lit[sill] == dark[sill]);
+    UNSCOPED_INFO("Reflected paper must follow the registered mask");
+    REQUIRE((lit[reflection] != matte[reflection] && lit[reflection - 11] == matte[reflection - 11]));
 
     // The actor's mirror covers the reflected pane beyond the feet and shadow.
     // Reusing the surrounding lit page must give the same image as a full draw.
@@ -3205,28 +3471,32 @@ void paneSurfaces(Kit& kit)
     executeSprite(draw, full.get(), 2, 2);
     env.player(draw);
     env.shadeMap(full.get(), 2, area, area, options);
-    require(pixel(full.get(), 80, 74) != pixel(terrain.get(), 80, 74), "The actor must cover the window reflection");
+    UNSCOPED_INFO("The actor must cover the window reflection");
+    REQUIRE(pixel(full.get(), 80, 74) != pixel(terrain.get(), 80, 74));
     Environment patch;
     patch.shareKit(env, MapKind::Scene);
     patch.beginScenePatch(env, area, draw);
     executeSprite(draw, part.get(), 2, 2);
     const auto active = patch.shadePatch(part.get(), 2, area, area, options, terrain.get(), draw, { });
     SDL_SetSurfaceBlendMode(part.get(), SDL_BLENDMODE_NONE);
-    require(SDL_BlitSurface(part.get(), &active, terrain.get(), &active) && pixels(terrain.get()) == pixels(full.get()),
-        "Cached paving restored window light under the actor's reflection");
-    require(env.hasReflections({ 40, 37, 1, 1 }) && !env.hasReflections({ 32, 37, 1, 1 }),
-        "Only paving under reflected paper should extend the actor patch");
+    UNSCOPED_INFO("Cached paving restored window light under the actor's reflection");
+    REQUIRE(
+        (SDL_BlitSurface(part.get(), &active, terrain.get(), &active) && pixels(terrain.get()) == pixels(full.get())));
+    UNSCOPED_INFO("Only paving under reflected paper should extend the actor patch");
+    REQUIRE((env.hasReflections({ 40, 37, 1, 1 }) && !env.hasReflections({ 32, 37, 1, 1 })));
 
     raisedSceneArt(kit, env, panel, frame);
-    require(render(true, true, true)[pane] == render(false, true, true)[pane], "A glow survived foreground cover");
+    UNSCOPED_INFO("A glow survived foreground cover");
+    REQUIRE(render(true, true, true)[pane] == render(false, true, true)[pane]);
     tiles[0][4][3] = 6;
     tiles[0][6][4] = 6;
     const auto indoor = render(false, false, false);
-    require(indoor[sill] == render(false, true, false)[sill] && indoor[sill] != dark[sill],
-        "Adjacent window sills and solid wall faces need the same indoor fill");
+    UNSCOPED_INFO("Adjacent window sills and solid wall faces need the same indoor fill");
+    REQUIRE((indoor[sill] == render(false, true, false)[sill] && indoor[sill] != dark[sill]));
     tiles[0][4][3] = 52;
     panel.record.width += 2;
-    require(render(true, false, true) == render(false, false, true), "A stale canvas still used its old window mask");
+    UNSCOPED_INFO("A stale canvas still used its old window mask");
+    REQUIRE(render(true, false, true) == render(false, false, true));
     panel.record.width -= 2;
 
     auto tune = [&](std::string_view settings)
@@ -3238,21 +3508,18 @@ void paneSurfaces(Kit& kit)
     };
     for (std::string_view invalid :
         { R"({"stone":-1})", R"({"wood":256})", R"({"carpet":1.5})", R"({"partition":9999999999})" })
-        rejects(
-            [&]
-            {
-                tune(invalid);
-            });
+        REQUIRE_THROWS_AS(tune(invalid), std::runtime_error);
     tune(R"({"wood":0})");
-    require(render(true, false, true) == lit, "A partial override changed an unrelated room");
+    UNSCOPED_INFO("A partial override changed an unrelated room");
+    REQUIRE(render(true, false, true) == lit);
     tune(R"({"stone":0})");
     const auto unlit = render(true, false, true);
-    require(unlit[pane] == dark[pane] && unlit[reflection] == dark[reflection],
-        "A zero fill left a lit window or a reflected glow");
+    UNSCOPED_INFO("A zero fill left a lit window or a reflected glow");
+    REQUIRE((unlit[pane] == dark[pane] && unlit[reflection] == dark[reflection]));
     tune(R"({"stone":255})");
     const auto bright = render(true, false, true);
-    require(bright[pane] != lit[pane] && bright[reflection] != lit[reflection],
-        "A configured room must affect both the paper and its reflection");
+    UNSCOPED_INFO("A configured room must affect both the paper and its reflection");
+    REQUIRE((bright[pane] != lit[pane] && bright[reflection] != lit[reflection]));
 
     // The same painted stone can be matte, worn or polished in a mod.
     auto reflectionAt = [&](std::optional<int> value)
@@ -3270,8 +3537,8 @@ void paneSurfaces(Kit& kit)
         battle.beginView(0, 0);
         std::vector<uint32_t> mirror;
         battle.buildContactMask(Environment::ContactMask::Reflection, { 0, 0, 80, 45 }, mirror);
-        require(gloss ? !mirror.empty() && int(mirror[32 * 80 + 40] >> 24) == 49 * gloss / 255 : mirror.empty(),
-            "GPU contact mask ignored floor gloss");
+        UNSCOPED_INFO("GPU contact mask ignored floor gloss");
+        REQUIRE((gloss ? !mirror.empty() && int(mirror[32 * 80 + 40] >> 24) == 49 * gloss / 255 : mirror.empty()));
         const std::array<std::array<float, 2>, 1> feet{ { { 0, 0 } } };
         battle.fighter(body.draw, feet);
         auto out = image(80, 45, 0xff000000);
@@ -3279,8 +3546,8 @@ void paneSurfaces(Kit& kit)
         return pixel(out.get(), 40, 32) & 255;
     };
     const auto matteFloor = reflectionAt(0), worn = reflectionAt(94), polished = reflectionAt(218);
-    require(matteFloor == 0 && reflectionAt({ }) == matteFloor && worn > 0 && polished > worn,
-        "Missing gloss must be matte and authored gloss must control the software mirror");
+    UNSCOPED_INFO("Missing gloss must be matte and authored gloss must control the software mirror");
+    REQUIRE((matteFloor == 0 && reflectionAt({ }) == matteFloor && worn > 0 && polished > worn));
 
     // A WMP-only export must load its own pane atlas without borrowing SMP.
     kit.write(kit.manifest.substr(0, kit.manifest.find(R"(,"scene":)"))
@@ -3290,12 +3557,13 @@ void paneSurfaces(Kit& kit)
     std::ofstream(kit.root / "surfaces.json") << R"({"version":1,"density":2,"battle":[)" << paper << "]}";
     biome::Kit battle(kit.root.string());
     const auto* binding = battle.get(&panel.record, MapKind::Battle);
-    require(binding && binding->surface.pane[2] == 24 && battle.panes && !battle.get(&panel.record, MapKind::Scene),
-        "Battle-only paper mask was lost or attached to the scene bank");
+    UNSCOPED_INFO("Battle-only paper mask was lost or attached to the scene bank");
+    REQUIRE((binding && binding->surface.pane[2] == 24 && battle.panes && !battle.get(&panel.record, MapKind::Scene)));
 }
 
-void interiors(Kit& kit)
+TEST_CASE("Interior masks and light sources respect scene geometry", "[environment]")
 {
+    Kit kit;
     Environment env;
     auto options = kit.options;
     const auto path = kit.root / "interiors.json";
@@ -3304,11 +3572,7 @@ void interiors(Kit& kit)
         std::ofstream(path) << R"({"version":1,"scene":[)" << list << "]}";
     };
     manifest(R"({"id":3,"source":3,"finish":"stone"})");
-    rejects(
-        [&]
-        {
-            env.open(options);
-        });
+    REQUIRE_THROWS_AS(env.open(options), std::runtime_error);
     kit.save("embers", image(512, 512, 0xff962023));
     for (const auto* name : { "slate", "ochre", "crag" }) kit.save(name, image(512, 512, 0xff454d56));
     for (std::string_view bad :
@@ -3318,11 +3582,7 @@ void interiors(Kit& kit)
             R"({"id":3,"source":3,"finish":"wood"},{"id":3,"source":3,"finish":"carpet"})" })
     {
         manifest(bad);
-        rejects(
-            [&]
-            {
-                env.open(options);
-            });
+        REQUIRE_THROWS_AS(env.open(options), std::runtime_error);
     }
     manifest(R"({"id":3,"source":3,"finish":"stone"},
                 {"id":16,"source":16,"finish":"slate"},
@@ -3355,14 +3615,16 @@ void interiors(Kit& kit)
         };
         shade(GroundMode::Open, MapKind::Scene);
         const auto rock = pixel(result.get(), 0, 0);
-        require(rock > 0xff080808 && rock < 0xff252525 && pixel(result.get(), 1, 1) == rock,
-            "Grouped cave void must shade both near-black texels");
-        require(pixel(result.get(), 1, 0) == 0xff000005 && pixel(result.get(), 0, 1) == base,
-            "Cutaway shading changed legacy sprite colors");
+        UNSCOPED_INFO("Grouped cave void must shade both near-black texels");
+        REQUIRE((rock > 0xff080808 && rock < 0xff252525 && pixel(result.get(), 1, 1) == rock));
+        UNSCOPED_INFO("Cutaway shading changed legacy sprite colors");
+        REQUIRE((pixel(result.get(), 1, 0) == 0xff000005 && pixel(result.get(), 0, 1) == base));
         shade(GroundMode::Disabled, MapKind::Scene);
-        require(pixels(input.get()) == pixels(result.get()), "Disabled expansion shaded the void");
+        UNSCOPED_INFO("Disabled expansion shaded the void");
+        REQUIRE(pixels(input.get()) == pixels(result.get()));
         shade(GroundMode::Cellar, MapKind::World);
-        require(pixels(input.get()) == pixels(result.get()), "World received cutaway shading");
+        UNSCOPED_INFO("World received cutaway shading");
+        REQUIRE(pixels(input.get()) == pixels(result.get()));
     }
     tiles[0][2][1] = tiles[0][2][2] = 36;
     tiles[1][0][1] = 34;
@@ -3389,26 +3651,32 @@ void interiors(Kit& kit)
         env.beginView(0, 0);
         auto actor = person.draw;
         env.fighter(actor, { });
-        require(actor.mixAlpha > 0 && actor.mixAlpha <= 36, "Local tint must preserve fighter readability");
+        UNSCOPED_INFO("Local tint must preserve fighter readability");
+        REQUIRE((actor.mixAlpha > 0 && actor.mixAlpha <= 36));
         return actor;
     };
     const auto lava = tint(rug), cool = tint(slate), warm = tint(amber), hall = tint(room);
-    require((lava.mixColor >> 16 & 255) > 220 && (lava.mixColor & 255) < 80, "Missing hot rock bounce");
-    require((cool.mixColor & 255) > (cool.mixColor >> 16 & 255) && (warm.mixColor & 255) < (warm.mixColor >> 16 & 255),
-        "Cave minerals lost their color temperature");
-    require(tint(slate, true).mixAlpha < cool.mixAlpha && tint(room, true).mixAlpha < hall.mixAlpha,
-        "A sconce must lift room and cave dimness");
+    UNSCOPED_INFO("Missing hot rock bounce");
+    REQUIRE(((lava.mixColor >> 16 & 255) > 220 && (lava.mixColor & 255) < 80));
+    UNSCOPED_INFO("Cave minerals lost their color temperature");
+    REQUIRE(
+        ((cool.mixColor & 255) > (cool.mixColor >> 16 & 255) && (warm.mixColor & 255) < (warm.mixColor >> 16 & 255)));
+    UNSCOPED_INFO("A sconce must lift room and cave dimness");
+    REQUIRE((tint(slate, true).mixAlpha < cool.mixAlpha && tint(room, true).mixAlpha < hall.mixAlpha));
     for (auto weather : { Weather::Mist, Weather::Rain, Weather::Clear })
     {
         options.weather = weather;
         options.light = weather == Weather::Clear ? Sunlight::Night : Sunlight::Golden;
         env.setOptions(options);
         const auto pit = tint(rug), cave = tint(slate);
-        require(pit.mixColor == lava.mixColor && pit.mixAlpha == lava.mixAlpha && cave.mixColor == cool.mixColor
-                && cave.mixAlpha == cool.mixAlpha,
-            "Outdoor lighting replaced underground fire or slate tint");
+        UNSCOPED_INFO("Outdoor lighting replaced underground fire or slate tint");
+        REQUIRE((pit.mixColor == lava.mixColor && pit.mixAlpha == lava.mixAlpha && cave.mixColor == cool.mixColor
+            && cave.mixAlpha == cool.mixAlpha));
         if (options.light != Sunlight::Night)
-            require(tint(room).mixColor == hall.mixColor, "Outdoor weather entered a sheltered room");
+        {
+            UNSCOPED_INFO("Outdoor weather entered a sheltered room");
+            REQUIRE(tint(room).mixColor == hall.mixColor);
+        }
     }
     options = kit.options;
     env.setOptions(options);
@@ -3426,34 +3694,45 @@ void interiors(Kit& kit)
     for (auto* floor : { &room, &slate })
     {
         const auto occupied = npc(*floor, true), empty = npc(*floor, false);
-        require(occupied[35 * 160 + 40] < sunny[35 * 160 + 40], "Sheltered NPC still receives outdoor sunlight");
-        require(occupied[61 * 160 + 40] < empty[61 * 160 + 40], "Missing ground contact below NPC");
+        UNSCOPED_INFO("Sheltered NPC still receives outdoor sunlight");
+        REQUIRE(occupied[35 * 160 + 40] < sunny[35 * 160 + 40]);
+        UNSCOPED_INFO("Missing ground contact below NPC");
+        REQUIRE(occupied[61 * 160 + 40] < empty[61 * 160 + 40]);
     }
     render();
     const int center = 160 * 45 + 40, rim = 160 * 45 + 85;
-    require(hot == paint(env), "Static clock and occlusion must be deterministic");
-    require(hot == render(DrawLayer::Ground, true), "A matching WMP record must reuse the SMP treatment");
-    require(hot[center] != render(DrawLayer::Event)[center], "An event cannot become a thermal patch");
-    require(hot[160 * 45 + 94] == base, "A black ceiling must not catch thermal light");
+    UNSCOPED_INFO("Static clock and occlusion must be deterministic");
+    REQUIRE(hot == paint(env));
+    UNSCOPED_INFO("A matching WMP record must reuse the SMP treatment");
+    REQUIRE(hot == render(DrawLayer::Ground, true));
+    UNSCOPED_INFO("An event cannot become a thermal patch");
+    REQUIRE(hot[center] != render(DrawLayer::Event)[center]);
+    UNSCOPED_INFO("A black ceiling must not catch thermal light");
+    REQUIRE(hot[160 * 45 + 94] == base);
     tiles[0][2][3] = 6;
     const auto carpet = render();
-    require(
-        hot[center] != carpet[center] && hot[rim] != carpet[rim], "Mixed edge must disable heat on the entire patch");
+    UNSCOPED_INFO("Mixed edge must disable heat on the entire patch");
+    REQUIRE((hot[center] != carpet[center] && hot[rim] != carpet[rim]));
     tiles[0][2][3] = 0;
     tiles[4][2][1] = 4;
-    require(render()[center] == carpet[center], "An elevated floor cannot become hot rock");
-    require(render(DrawLayer::Ground, true) == hot, "WMP must never read the SMP height layer");
+    UNSCOPED_INFO("An elevated floor cannot become hot rock");
+    REQUIRE(render()[center] == carpet[center]);
+    UNSCOPED_INFO("WMP must never read the SMP height layer");
+    REQUIRE(render(DrawLayer::Ground, true) == hot);
     tiles[4][2][1] = 0;
     slate.record.source = 25;
-    require(render()[center] == carpet[center], "A stale slate record must not start a fire");
+    UNSCOPED_INFO("A stale slate record must not start a fire");
+    REQUIRE(render()[center] == carpet[center]);
     slate.record.source = 16;
     options.fixedTime = 700;
     env.setOptions(options);
-    require(render() != hot, "The crust and its spill must respond to presentation time");
+    UNSCOPED_INFO("The crust and its spill must respond to presentation time");
+    REQUIRE(render() != hot);
     options.details = false;
     options.fixedTime = kit.options.fixedTime;
     env.setOptions(options);
-    require(render()[center] == carpet[center], "Details off must restore the original floor");
+    UNSCOPED_INFO("Details off must restore the original floor");
+    REQUIRE(render()[center] == carpet[center]);
 
     // A square of open cave centered at (32,32) projects to (0,569).
     // The original map stays fixed as the cached viewport is translated.
@@ -3469,8 +3748,8 @@ void interiors(Kit& kit)
         // The uniform floor fills both cache sizes. Exposing an empty
         // strip on the left would introduce an unrelated contact shadow.
         black.draw.x = dx + 45;
-        require(
-            !env.place(slate.draw, 32, 32, DrawLayer::Ground).image, "A real cave floor must survive void clipping");
+        UNSCOPED_INFO("A real cave floor must survive void clipping");
+        REQUIRE(!env.place(slate.draw, 32, 32, DrawLayer::Ground).image);
         env.place(black.draw, 32, 32, DrawLayer::Building);
         Picture ceiling(17, 0, 12, 88, 3, 0xff000000);
         if (divider) env.place(ceiling.draw, 32, 32, DrawLayer::Building);
@@ -3478,18 +3757,25 @@ void interiors(Kit& kit)
         return paint(env);
     };
     const auto closed = chamber(false, 0), open = chamber(true, 0);
-    require(open != closed, "A natural cave opening must light the chamber");
-    require(open == chamber(true, 8), "A cache translation must not move a cave opening");
+    UNSCOPED_INFO("A natural cave opening must light the chamber");
+    REQUIRE(open != closed);
+    UNSCOPED_INFO("A cache translation must not move a cave opening");
+    REQUIRE(open == chamber(true, 8));
     for (int y = 0; y < 90; ++y)
         for (int x = 90; x < 102; ++x)
-            require(open[y * 160 + x] == base, "A shaft must not touch the black part of a cliff");
+        {
+            UNSCOPED_INFO("A shaft must not touch the black part of a cliff");
+            REQUIRE(open[y * 160 + x] == base);
+        }
     const auto divided = chamber(true, 0, true), dark = chamber(false, 0, true);
-    require(std::equal(divided.begin(), divided.begin() + 160 * 24, dark.begin()),
-        "A hidden shaft must not reappear in a passage beyond the ceiling");
-    require(divided != dark, "A ceiling beyond the opening must leave the local light intact");
+    UNSCOPED_INFO("A hidden shaft must not reappear in a passage beyond the ceiling");
+    REQUIRE(std::equal(divided.begin(), divided.begin() + 160 * 24, dark.begin()));
+    UNSCOPED_INFO("A ceiling beyond the opening must leave the local light intact");
+    REQUIRE(divided != dark);
     options.details = true;
     env.setOptions(options);
-    require(chamber(true, 0) == chamber(true, 8), "Texture and motes must stay anchored to the chamber");
+    UNSCOPED_INFO("Texture and motes must stay anchored to the chamber");
+    REQUIRE(chamber(true, 0) == chamber(true, 8));
 
     // Scene 5 has two beasts with overlapping sprite rectangles. The
     // transparent shoulder of the lit one must not brighten its neighbour.
@@ -3513,11 +3799,14 @@ void interiors(Kit& kit)
     for (int order : { -1, 1 })
     {
         const auto pair = beasts(order);
-        require(pair[24 * 160 + 76] != pair[24 * 160 + 104], "Fixture must put the two actors in different light");
+        UNSCOPED_INFO("Fixture must put the two actors in different light");
+        REQUIRE(pair[24 * 160 + 76] != pair[24 * 160 + 104]);
         for (int y = 2; y < 62; ++y)
-            require(
-                std::equal(alone.begin() + 160 * y + 96, alone.begin() + 160 * y + 124, pair.begin() + 160 * y + 96),
-                "A neighbour's transparent rectangle relit the other actor");
+        {
+            UNSCOPED_INFO("A neighbour's transparent rectangle relit the other actor");
+            REQUIRE(
+                std::equal(alone.begin() + 160 * y + 96, alone.begin() + 160 * y + 124, pair.begin() + 160 * y + 96));
+        }
     }
 
     options.motionTime = 2300;
@@ -3527,13 +3816,15 @@ void interiors(Kit& kit)
     auto before = chamber(true, 0);
     options.fixedTime = 4500;
     env.setOptions(options);
-    require(before == chamber(true, 0), "Lightning reached a cavern");
+    UNSCOPED_INFO("Lightning reached a cavern");
+    REQUIRE(before == chamber(true, 0));
     options.weather = Weather::Auto;
     for (int i = 0; i < 60; ++i)
     {
         options.fixedTime = i * 240000;
         env.setOptions(options);
-        require(env.weather() == Weather::Clear, "Underground weather must stay clear");
+        UNSCOPED_INFO("Underground weather must stay clear");
+        REQUIRE(env.weather() == Weather::Clear);
     }
     options = kit.options;
     env.setOptions(options);
@@ -3558,21 +3849,24 @@ void interiors(Kit& kit)
     {
         std::vector<uint32_t> sun;
         env.buildContactMask(Environment::ContactMask::Sun, { 0, 0, view.w, view.h }, sun);
-        require(!sun.empty(), "Missing underground contact mask");
+        UNSCOPED_INFO("Missing underground contact mask");
+        REQUIRE(!sun.empty());
         return sun;
     };
-    require(!shaft(Sunlight::Golden, false).field, "A sealed chamber emitted a shaft");
-    require(std::ranges::all_of(castMask(),
-                [](auto c)
-                {
-                    return c == 0xff000000u;
-                }),
-        "A sealed chamber received a directional cast");
+    UNSCOPED_INFO("A sealed chamber emitted a shaft");
+    REQUIRE(!shaft(Sunlight::Golden, false).field);
+    UNSCOPED_INFO("A sealed chamber received a directional cast");
+    REQUIRE(std::ranges::all_of(castMask(),
+        [](auto c)
+        {
+            return c == 0xff000000u;
+        }));
     const auto golden = shaft(Sunlight::Golden);
     const auto sun = castMask();
-    require(golden.field && sun[147 * view.w + 120] < 0x80000000u && sun.front() == 0xff000000u,
-        "Directional shadows must be confined to the sunlit floor");
-    require(!shaft(Sunlight::Night).field, "An ochre shaft persisted after dark");
+    UNSCOPED_INFO("Directional shadows must be confined to the sunlit floor");
+    REQUIRE((golden.field && sun[147 * view.w + 120] < 0x80000000u && sun.front() == 0xff000000u));
+    UNSCOPED_INFO("An ochre shaft persisted after dark");
+    REQUIRE(!shaft(Sunlight::Night).field);
     const auto noon = shaft(Sunlight::Day);
     auto direction = [&](const CaveLayer& layer)
     {
@@ -3583,7 +3877,8 @@ void interiors(Kit& kit)
             for (int x = 0; x < view.w; ++x) balance += (x - 120) * int(pixel(out.get(), x, y) >> 16 & 255);
         return balance;
     };
-    require(direction(golden) > 0 && direction(noon) < 0, "The upper shaft did not follow the solar bearing");
+    UNSCOPED_INFO("The upper shaft did not follow the solar bearing");
+    REQUIRE((direction(golden) > 0 && direction(noon) < 0));
     auto page = image(view.w, view.h, base), display = image(view.w, view.h, 0);
     SurfaceHandle screen;
     screen = SDL_CreateSurface(view.w, view.h, SDL_PIXELFORMAT_ARGB8888);
@@ -3597,21 +3892,29 @@ void interiors(Kit& kit)
         presenter.mapPage(
             page.get(), { 0, 0, view.w, view.h }, nullptr, { }, { }, 1, { }, 0, nullptr, nullptr, view, &layer);
         if (gpu)
-            require(renderer && presenter.present(renderer) && SDL_RenderPresent(renderer), "Render live skylight");
+        {
+            UNSCOPED_INFO("Render live skylight");
+            REQUIRE((renderer && presenter.present(renderer) && SDL_RenderPresent(renderer)));
+        }
         else
             presenter.execute(display.get());
         const auto result = pixels(display.get());
-        require(result.front() == base && result[147 * view.w + 120] > base, "Light moved outside the chamber pool");
+        UNSCOPED_INFO("Light moved outside the chamber pool");
+        REQUIRE((result.front() == base && result[147 * view.w + 120] > base));
         return result;
     };
     const auto lit = show(noon, 2300);
-    require(lit != show(noon, 3100) && lit == show(noon, 2300), "Drifting light must preserve fixed-time playback");
-    require(presenter.holdFrame(), "Hold the illuminated cave");
+    UNSCOPED_INFO("Drifting light must preserve fixed-time playback");
+    REQUIRE((lit != show(noon, 3100) && lit == show(noon, 2300)));
+    UNSCOPED_INFO("Hold the illuminated cave");
+    REQUIRE(presenter.holdFrame());
     show(noon, 4400);
     presenter.blendHeldFrame(renderer, 255);
-    require(SDL_RenderPresent(renderer) && pixels(display.get()) == lit, "Dissolve lost the outgoing shaft");
+    UNSCOPED_INFO("Dissolve lost the outgoing shaft");
+    REQUIRE((SDL_RenderPresent(renderer) && pixels(display.get()) == lit));
     presenter.releaseFrame();
-    require(show(noon, 2300, false) != show(noon, 3100, false), "The software fallback froze the live shaft");
+    UNSCOPED_INFO("The software fallback froze the live shaft");
+    REQUIRE(show(noon, 2300, false) != show(noon, 3100, false));
     // The lamp and the shaft overlap in map space. Draw each once, in
     // the same order as a direct capture, even with a nonzero page origin.
     NightLights lamps;
@@ -3621,7 +3924,8 @@ void interiors(Kit& kit)
     noon.paint(combined.get());
     presenter.mapPage(page.get(), { 0, 0, view.w, view.h }, nullptr, { }, { }, 1, { }, 0, nullptr, &lamps, view, &noon);
     presenter.execute(display.get());
-    require(pixels(display.get()) == pixels(combined.get()), "Deferred lamps and cave light must compose once");
+    UNSCOPED_INFO("Deferred lamps and cave light must compose once");
+    REQUIRE(pixels(display.get()) == pixels(combined.get()));
     presenter.shutdown();
     options = kit.options;
     kit.save("panes", image(2048, 2, 0xffffffff));
@@ -3649,7 +3953,8 @@ void interiors(Kit& kit)
     const auto indoor = project(left, false);
     options.fixedTime = 4500;
     env.setOptions(options);
-    require(indoor == project(left, false), "Lightning reached sheltered floors");
+    UNSCOPED_INFO("Lightning reached sheltered floors");
+    REQUIRE(indoor == project(left, false));
     options = kit.options;
     env.setOptions(options);
     for (auto* panel : { &left, &right })
@@ -3659,62 +3964,25 @@ void interiors(Kit& kit)
         for (int n = 0; n < int(open.size()); ++n)
             if (open[n] != closed[n])
             {
-                require(panel == &left ? n % 160 < 94 : n % 160 >= 66, "Window cast through the wrong wall plane");
+                UNSCOPED_INFO("Window cast through the wrong wall plane");
+                REQUIRE((panel == &left ? n % 160 < 94 : n % 160 >= 66));
                 ++changes;
             }
-        require(changes > 100, "A partition must block the beam from a registered window");
+        UNSCOPED_INFO("A partition must block the beam from a registered window");
+        REQUIRE(changes > 100);
     }
     paneSurfaces(kit);
 }
 }
 
-int main()
+TEST_CASE("World travel retains terrain during synchronous rendering", "[environment]")
 {
-    try
-    {
-        parser();
-        mapGeometry();
-        groundExpansion();
-        Kit kit;
-        discovery(kit);
-        invalidKits(kit);
-        reflectionsAndTime(kit);
-        forecasts(kit);
-        worldWeather(kit);
-        sceneWeather(kit);
-        scrollingWater(kit);
-        atmosphere(kit);
-        ambientLife(kit);
-        groupedLighting(kit);
-        scrollingMaterials(kit);
-        shorelinePatch(kit);
-        worldFoundations(kit);
-        worldDepthTies();
-        worldTravel(kit, false);
-        worldTravel(kit, true);
-        sceneTravel(kit);
-        battleTravel(kit);
-        ownership(kit);
-        detailsAndWorld(kit);
-        toggleCachedLotus(kit);
-        worldRelief(kit);
-        bridgeShadow(kit);
-        overcastContacts(kit);
-        scenePlayerShadow(kit);
-        stanceContacts(kit);
-        battleShadowCoverage(kit);
-        wallProjection(kit);
-        wallLighting(kit);
-        turfJoints(kit);
-        marshSurface();
-        courtyardMaterials();
-        windowSides();
-        roomLighting();
-        interiors(kit);
-        return 0;
-    } catch (const std::exception& e)
-    {
-        std::cerr << e.what() << '\n';
-        return 1;
-    }
+    Kit kit;
+    worldTravel(kit, false);
+}
+
+TEST_CASE("World travel retains terrain with background rendering jobs", "[environment]")
+{
+    Kit kit;
+    worldTravel(kit, true);
 }

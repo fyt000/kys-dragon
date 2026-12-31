@@ -12,9 +12,9 @@ namespace kysppc
 
 WorldMapOverview::WorldMapOverview(int width, int height)
 {
-    scale = std::max(0.01f, std::min((width - 106.0f) / 958.0f, (height - 92.0f) / 479.0f));
+    scale = std::max(0.01f, std::min((width - 106.0f) / (2 * world::last), (height - 92.0f) / world::last));
     originX = width / 2.0f;
-    originY = (height - 479 * scale) / 2.0f;
+    originY = (height - world::last * scale) / 2.0f;
 }
 
 TPosition WorldMapOverview::screenPosition(int x, int y) const
@@ -31,7 +31,7 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
 {
     // Only the markers change as the player moves. Keep the static terrain
     // in one reusable texture, with transparent margins over the glass.
-    auto& image = renderer.gui->surfaces().overview;
+    auto& image = renderer.gui->surfaces.overview;
     const SDL_Rect bounds{ 50, 44, renderer.screenWidth() - 100, renderer.screenHeight() - 88 };
     auto draw = [&]
     {
@@ -79,7 +79,7 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
         for (int x = 0; x < image->w; x++)
         {
             auto tile = mapPosition(float(x + bounds.x), float(y + bounds.y));
-            if (tile.x >= 0 && tile.x < world::side && tile.y >= 0 && tile.y < world::side)
+            if (world::valid(tile.x, tile.y))
             {
                 row[x] = terrainColor(renderer.view.content.earth[tile.x][tile.y] / 2);
             }

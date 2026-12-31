@@ -1,16 +1,23 @@
 #pragma once
+#include "kys_map_geometry.h"
 #include "kys_ui.h"
 #include "kys_ui_actions.h"
-#include "kys_gui_renderer.h"
-#include "kys_gui_preferences.h"
 #include "kys_dialogue_input.h"
 #include "kys_mouse_steering.h"
 #include "kys_touch.h"
-#include <functional>
+#include <chrono>
 #include <deque>
+#include <functional>
+#include <optional>
+#include <string>
+#include <utility>
 
 namespace kysppc
 {
+class GuiRenderer;
+class AudioPlayer;
+struct GuiPreferences;
+
 class GuiInput
 {
 public:
@@ -61,7 +68,6 @@ public:
 
     void resetDialogue() { dialogueAdvance.reset(); }
 
-    uint32_t checkBasicEvent();
     void getMouseState(int& x, int& y);
     void cleanKeyValue();
     TouchInput touch;
@@ -72,6 +78,7 @@ public:
     bool mouseInRegion(int x, int y, int w, int h, int& x1, int& y1);
 
 private:
+    void checkBasicEvent();
     bool handleLifecycleEvent(uint32_t type);
     GuiRenderer& render;
     GuiPreferences& preferences;
@@ -92,11 +99,13 @@ private:
     DialogueAdvanceState dialogueAdvance;
     SDL_Event event_ = { };
     bool battleAutoEscapePressed = false;    // 自动战斗中ESC被按下的标志（防止事件被后续事件覆盖）
-    uint32 joyReturn = 0, joyEscape = 0;
-    uint32 joyLeft = 0, joyRight = 0, joyUp = 0, joyDown = 0;
-    uint32 joyMouseLeft = 0, joyAxisDelay = 0;
+    uint32_t joyReturn = 0, joyEscape = 0;
+    uint32_t joyLeft = 0, joyRight = 0, joyUp = 0, joyDown = 0;
+    uint32_t joyMouseLeft = 0, joyAxisDelay = 0;
     UiLoop ui{ [this](SDL_Event event)
         {
+            // The callback borrows text until dispatch returns. nextEvent owns it afterwards.
+            if (event.type == SDL_EVENT_TEXT_INPUT) return event;
             event_ = event;
             checkBasicEvent();
             return event_;

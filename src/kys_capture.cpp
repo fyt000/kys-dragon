@@ -3,7 +3,9 @@
 #include "kys_commands.h"
 #include "kys_content.h"
 #include "kys_gui_context.h"
+#include "kys_frontend.h"
 #include "kys_presentation.h"
+#include "kys_render_stats.h"
 #include "kys_failure_reporting.h"
 #include "mods/dragon_portraits.h"
 
@@ -173,7 +175,7 @@ public:
         }
         const auto view = game.view();
         const auto& state = view.state;
-        if (!playback && !state.control.campaignStarted && state.control.location != 3 && state.control.location != 4)
+        if (!playback && !state.control.campaignStarted && isMapLocation(state.control.location))
         {
             if (!steps.empty()) throw std::runtime_error(std::format("No playable map at step {}", step));
             return;
@@ -193,21 +195,34 @@ public:
             gui->setWorldZoom(zoom);
             gui->preferences.resolutionX = width;
             gui->preferences.resolutionY = height;
-            gui->menus.readFiles();
-            gui->menus.setModVersion();
+            initializePresentation(gui->view, gui->preferences, gui->render, gui->audio);
             gui->render.initializeCapture(captureRenderer);
         }
         auto& renderer = gui->render;
-        // readFiles mounts the same game-local kit as the desktop. Freeze
+        // Presentation initialization mounts the same game-local kit as the desktop. Freeze
         // its clock before the first draw, including after a route step.
         const auto& sky = gui->preferences.environment;
         const auto firstTime = environment.fixedTime.value_or(0);
         renderer.setCaptureTime(firstTime);
         if (sky.directory.empty() && ambientFrames > 1) throw std::runtime_error("Ambient frames require a biome kit");
         std::srand(step);    // Presentation-only flashes use visualRandom().
-        std::string timing;
-        auto capture =
-            [&](const std::string& suffix, const SceneImage* scene = nullptr, const BattleSceneImage* battle = nullptr)
+        // Lighting and world metadata follow the rendered content, even
+        // when the command has already moved the simulation to another map.
+        enum class FrameSource
+        {
+            Gameplay,
+            ScenePreview,
+            Battle,
+            Sheet
+        };
+
+        struct Preview
+        {
+            int id, x, y;
+        };
+
+        auto capture = [&](const std::string& suffix, FrameSource source, std::string_view fields = { },
+                           std::optional<Preview> preview = { })
         {
             const auto name = std::format("{:04}{}.{}", step, suffix, bmp ? "bmp" : "png");
             const auto start = std::chrono::steady_clock::now();
@@ -220,30 +235,29 @@ public:
             report << std::format(
                 "{{\"file\":\"{}\",\"step\":{},\"tool\":\"{}\",\"location\":{},\"rng\":{},"
                 "\"width\":{},\"height\":{},\"renderer\":\"{}\"",
-                name, step, tool, state.control.location, state.random, width, height, backend)
-                   << timing;
+                name, step, tool, int(state.control.location), state.random, width, height, backend)
+                   << fields;
             if (route)
                 report << std::format(",\"drawMs\":{:.3f}", std::chrono::duration<double, std::milli>(elapsed).count());
             if (route || benchmarkFrames) report << ",\"render\":" << renderer.renderStats().json();
-            if (scene)
-                report << std::format(",\"sceneView\":{{\"id\":{},\"x\":{},\"y\":{},\"depthCrc\":{}}}", scene->scene,
-                    scene->cameraX, scene->cameraY, renderer.sceneDepthCrc());
-            else if (battle)
-                report << std::format(",\"battleView\":{{\"id\":{},\"x\":{},\"y\":{},\"depthCrc\":{}}}", battle->map,
-                    battle->cameraX, battle->cameraY, renderer.sceneDepthCrc());
-            else if (state.control.location == 0 && (suffix.empty() || suffix.starts_with("-ambient")))
+            // Deferred renderers finalize the depth map during captureFrame.
+            if (preview)
+                report << std::format(",\"{}View\":{{\"id\":{},\"x\":{},\"y\":{},\"depthCrc\":{}}}",
+                    source == FrameSource::ScenePreview ? "scene" : "battle", preview->id, preview->x, preview->y,
+                    renderer.sceneDepthCrc());
+            const bool gameplay = source == FrameSource::Gameplay;
+            if (gameplay && state.control.location == GameLocation::World)
             {
                 const auto viewport = renderer.worldView();
                 report << std::format(",\"world\":{{\"x\":{},\"y\":{},\"player\":{}}}", state.exploration.worldX,
                     state.exploration.worldY, renderer.worldActorPicture());
                 report << std::format(",\"worldView\":[{},{}]", viewport.width, viewport.height);
             }
-            const bool gameplay = suffix.empty() || suffix.starts_with("-ambient");
-            const bool combat = playback || battle || (gameplay && state.control.location == 2)
-                || suffix.contains("-fight-") || suffix.contains("-eft");
+            const bool combat
+                = source == FrameSource::Battle || (gameplay && state.control.location == GameLocation::Battle);
             if (!sky.directory.empty()
-                && (scene || (combat && sky.battles())
-                    || (gameplay && (state.control.location == 0 || state.control.location == 1))))
+                && (source == FrameSource::ScenePreview || (combat && sky.battles())
+                    || (gameplay && isExplorationMap(state.control.location))))
                 report << std::format(
                     ",\"environment\":{{\"timeMs\":{},\"weather\":\"{}\",\"light\":\"{}\",\"reflections\":{},\"details\":{}}}",
                     *sky.fixedTime, weatherName(renderer.currentWeather()), sunlightName(sky.light), sky.reflections,
@@ -267,7 +281,7 @@ public:
                 {
                     if (delay <= 0) delay = static_cast<int>(UiLoop::frameInterval.count());
                     if (sky.battles()) renderer.setCaptureTime((firstTime + elapsedMs) % 86400000);
-                    timing = std::format(
+                    auto timing = std::format(
                         ",\"timeMs\":{},\"durationMs\":{},\"kind\":\"{}\",\"event\":{},\"frame\":{},\"map\":{}",
                         elapsedMs, delay, info.kind, sequence, frame, info.scene->map);
                     if (info.actor >= 0)
@@ -287,7 +301,7 @@ public:
                     }
                     if (const auto* effect = std::get_if<BattleEffectEvent>(&event))
                         timing += std::format(",\"effect\":{}", effect->effect);
-                    capture(std::format("-{:03}-{}-{:03}", sequence, info.kind, frame));
+                    capture(std::format("-{:03}-{}-{:03}", sequence, info.kind, frame), FrameSource::Battle, timing);
                     elapsedMs += delay;
                     ++frame;
                 };
@@ -308,7 +322,8 @@ public:
                             renderer.drawBattleSnapshot(
                                 action->scene, { .actionActor = action->actor, .actionFrame = f });
                         });
-                    capture(std::format("-{:03}-fight-{:03}", sequence, f));
+                    capture(std::format("-{:03}-fight-{:03}", sequence, f), FrameSource::Battle,
+                        std::format(",\"kind\":\"fight\",\"picture\":{}", f));
                 }
             }
             if (const auto* effect = std::get_if<BattleEffectEvent>(&event))
@@ -323,7 +338,8 @@ public:
                             renderer.drawBattleSnapshot(
                                 effect->scene, { .effect = effect, .timeline = timeline, .effectTick = t });
                         });
-                    capture(std::format("-{:03}-eft{:02}-{:03}", sequence, effect->effect, t));
+                    capture(std::format("-{:03}-eft{:02}-{:03}", sequence, effect->effect, t), FrameSource::Battle,
+                        std::format(",\"kind\":\"eft\",\"effect\":{}", effect->effect));
                 }
             }
             renderer.endBattlePresentation();
@@ -333,7 +349,7 @@ public:
             last = step;
             return;
         }
-        if (state.control.location == 2)
+        if (state.control.location == GameLocation::Battle)
         {
             BattleSceneImage battle;
             battle.progress = state.campaign.semiRealTime == 1;
@@ -342,19 +358,19 @@ public:
         }
         // The CLI has no GUI event loop to deliver invalidations on script
         // edits. Only reuse immutable world data, or identical scene layers.
-        bool reuse = route && lastLocation == state.control.location && state.control.location == 0;
-        if (route && state.control.location == 1)
+        bool reuse = route && lastLocation == state.control.location && state.control.location == GameLocation::World;
+        if (route && state.control.location == GameLocation::Scene)
         {
             const auto scene = renderer.sceneImage();
-            reuse = lastLocation == 1 && lastScene.scene == scene.scene
+            reuse = lastLocation == GameLocation::Scene && lastScene.scene == scene.scene
                 && !std::memcmp(lastScene.tiles, scene.tiles, sizeof(scene.tiles))
                 && !std::memcmp(lastScene.objects, scene.objects, sizeof(scene.objects));
             lastScene = scene;
         }
         if (!reuse) renderer.invalidateMap();
         lastLocation = state.control.location;
-        capture("");
-        if (state.control.location >= 0 && state.control.location <= 2)
+        capture("", FrameSource::Gameplay);
+        if (isMapLocation(state.control.location))
         {
             if (benchmarkFrames)
             {
@@ -386,10 +402,10 @@ public:
                 }
                 if (!timings) throw std::runtime_error("Cannot write capture timings");
             }
-            for (int n = 1; (state.control.location != 2 || sky.battles()) && n < ambientFrames; ++n)
+            for (int n = 1; (state.control.location != GameLocation::Battle || sky.battles()) && n < ambientFrames; ++n)
             {
                 renderer.setCaptureTime((*sky.fixedTime + interval) % 86400000);
-                capture(std::format("-ambient-{:04}", n));
+                capture(std::format("-ambient-{:04}", n), FrameSource::Gameplay);
             }
         }
         if (sceneViews && state.control.campaignStarted)
@@ -412,7 +428,8 @@ public:
                     {
                         renderer.drawScene(image, GuiRenderer::MapView::Preview);
                     });
-                capture(std::format("-scene-{:03}", id), &image);
+                capture(std::format("-scene-{:03}", id), FrameSource::ScenePreview, { },
+                    Preview{ id, image.cameraX, image.cameraY });
             }
             sceneViews = false;
         }
@@ -435,7 +452,8 @@ public:
                         renderer.prepareBattleMap(image);
                         renderer.loadBfieldPart(image.cameraX, image.cameraY, GuiRenderer::MapView::Preview);
                     });
-                capture(std::format("-battle-{:03}", id), nullptr, &image);
+                capture(std::format("-battle-{:03}", id), FrameSource::Battle, { },
+                    Preview{ id, image.cameraX, image.cameraY });
             }
             battleViews = false;
         }
@@ -457,7 +475,7 @@ public:
                                 renderer.drawEngText(label, x + 5, y + 2, 0xffdddddd);
                             }
                         });
-                    capture(std::format("-{}-{:03}", bank, first));
+                    capture(std::format("-{}-{:03}", bank, first), FrameSource::Sheet);
                 }
             };
             sheets("heads", renderer.ensurePortraits(),
@@ -495,7 +513,7 @@ public:
                         for (int i = 0; i < page && first + i < state.campaign.itemCount; ++i)
                             renderer.drawIPic(first + i, 21 + (i % columns) * pitch, 14 + (i / columns) * pitch);
                     });
-                capture(std::format("-items-{:03}", first));
+                capture(std::format("-items-{:03}", first), FrameSource::Sheet);
             }
         }
         last = step;
@@ -540,7 +558,7 @@ private:
     std::unique_ptr<GuiSession> gui;
     SurfaceHandle surface;
     SceneImage lastScene{ };
-    int lastLocation = -1;
+    std::optional<GameLocation> lastLocation;
     std::ofstream report;
     int last = 0;
 };

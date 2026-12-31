@@ -1,14 +1,23 @@
 #pragma once
 #include "kys_backend.h"
-#include "kys_gui_input.h"
-#include "kys_content.h"
+#include "kys_ui.h"
+#include "kys_view.h"
 #include "kys_battle_gui.h"
 #include "mods/dragon_guide.h"
 #include <functional>
 #include <optional>
+#include <span>
+#include <string>
+#include <vector>
 
 namespace kysppc
 {
+class AudioPlayer;
+class GuiInput;
+class GuiRenderer;
+struct GuiPreferences;
+struct SettingsRow;
+
 struct GuiSessionCallbacks
 {
     std::function<void()> resetPresentation;
@@ -45,7 +54,6 @@ public:
     UiTask<int> commonMenu2(int x, int y, int w, std::span<const std::string, 2> menuString);
     UiTask<int> commonGridMenu(int x, int y, int cols, int cellW, int maxShowRows,
         std::span<const std::string> menuString, std::span<const bool> disabled = { });
-    UiTask<int> selectOneTeamMember(int x, int y, const std::string& str, int list1, int list2, int list3 = -1);
     UiTask<void> menuEsc();
 
     void enableGuide(const std::string& file) { guide.emplace(view, file); }
@@ -60,9 +68,13 @@ public:
     void showSimpleStatus(int rnum, const TRole& role, int x, int y);
     UiTask<int> menuSystem();
     UiTask<void> showSaveFailure(const ActionResult& outcome);
-    UiTask<void> menuLoad();
-    UiTask<int> menuLoadAtBeginning();
-    UiTask<void> menuSave();
+    enum class SlotMenu
+    {
+        Save,
+        Load,
+        TitleLoad
+    };
+    UiTask<int> menuSlots(SlotMenu mode);
     UiTask<void> menuQuit();
     UiTask<int> teleport();
     UiTask<int> teleportByList();
@@ -72,24 +84,19 @@ public:
     UiTask<GuiBattleAimResult> selectGuiBattleAim(const GuiBattleAim& request);
     UiTask<int> waitAnyKey();
     UiTask<int> key();
-    void setModVersion();
-    void readFiles();
     UiTask<void> quitConfirm();
 
 private:
+    void adjustSetting(const SettingsRow& row, int delta);
     UiTask<void> menuGuide();
     std::optional<mods::DragonGuide> guide;
     void drawItemDetails(int id, int x, int y, int width);
     UiTask<void> menuLeave();
-    std::string settingsIniPath();
-    void saveToggleOptionToIni(const char* section, const char* key, int value);
-    void saveOptionToIni(const char* section, const char* key, const std::string& value);
-    void saveSystemToggleSettings();
     void drawVitals(const TRole& role, SDL_Rect line);
-    UiTask<int> battleMenu(int bnum);
+    UiTask<BattleAction> battleMenu(int bnum);
     TPosition battleTouch(float px, float py, int originX, int originY, bool preferActor);
     UiTask<void> inspectBattleTile(TPosition tile);
-    UiTask<int> selectMagic(int rnum);
+    UiTask<int> selectMagicSlot(int rnum);
     UiTask<bool> teamModeMenu(std::vector<BattleAutoMode>& choices);
     GameView view;
     Game& owner;

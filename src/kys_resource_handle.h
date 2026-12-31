@@ -43,6 +43,5 @@ using FontHandle = ResourceHandle<TTF_Font, TTF_CloseFont>;
 using TextureHandle = ResourceHandle<SDL_Texture, SDL_DestroyTexture>;
 using WindowHandle = ResourceHandle<SDL_Window, SDL_DestroyWindow>;
 using RendererHandle = ResourceHandle<SDL_Renderer, SDL_DestroyRenderer>;
-using MutexHandle = ResourceHandle<SDL_Mutex, SDL_DestroyMutex>;
 
 }    // namespace kysppc

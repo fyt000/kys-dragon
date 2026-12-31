@@ -2,16 +2,15 @@
 #include "kys_content.h"
 #include "kys_save_slots.h"
 #include "kys_packed_save.h"
-#include "kys_character.h"
+#include "kys_view.h"
 
 namespace kysppc
 {
 ActionResult evaluateGameSave(const GameStateView& state)
 {
     if (!state.control.campaignStarted) return rejectAction("Start a campaign before saving");
-    if (state.control.location != 0 && state.control.location != 1)
-        return rejectAction("Saving requires an idle world or scene");
-    if (state.control.location == 1
+    if (!isExplorationMap(state.control.location)) return rejectAction("Saving requires an idle world or scene");
+    if (state.control.location == GameLocation::Scene
         && (state.exploration.currentScene < 0 || state.exploration.currentScene >= state.campaign.sceneAmount))
         return rejectAction("Invalid current scene");
     if (state.control.currentEvent >= 0 || hasAutomaticWork(state) || needsGameInput(state))

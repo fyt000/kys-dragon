@@ -53,7 +53,8 @@ struct BattleEffectCell
 struct BattleEffectEvent
 {
     BattleSceneImage scene;
-    int actor, effect, forTeam;
+    int actor, effect;
+    bool affectsAllies;
     // One entry per affected cell in the same X, Y order used for actors.
     std::vector<BattleEffectCell> cells;
 };
@@ -61,7 +62,7 @@ struct BattleEffectEvent
 struct BattleNumbersEvent
 {
     BattleSceneImage scene;
-    int mode;
+    BattleNumberKind kind;
 };
 
 struct BattleActorReadyEvent
@@ -101,7 +102,8 @@ struct BattleStartedEvent
 
 struct BattleFinishedEvent
 {
-    int result, music;
+    BattleResult result;
+    int music;
 };
 enum class RoleProgressKind
 {

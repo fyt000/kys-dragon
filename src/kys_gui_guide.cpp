@@ -1,5 +1,7 @@
 #include "kys_gui_menus.h"
 #include "kys_gui_renderer.h"
+#include "kys_gui_input.h"
+#include "kys_gui_preferences.h"
 #include "kys_gui_utils.h"
 #include "kys_text.h"
 
@@ -116,7 +118,7 @@ public:
                         color = it->second;
                     }
             }
-            const int width = drawLength(std::string(token));
+            const int width = drawLength(token);
             const bool closing = std::string_view("。，、？！）》」").contains(token);
             if (lines.back().cells + width > limit + (closing ? 2 : 0)) lines.emplace_back();
             lines.back().append(token, color, width);

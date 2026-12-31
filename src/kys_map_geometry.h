@@ -5,6 +5,40 @@
 
 namespace kysppc
 {
+struct TPosition
+{
+    int x = 0, y = 0;
+};
+
+struct TBuildInfo
+{
+    int c = 0;
+    int b = 0, x = 0, y = 0;
+};
+
+// Packed facing numbers, also used by StepAction. Battle BFS has its own
+// traversal order and must not use this table for tie-breaking.
+namespace facing
+{
+constexpr TPosition offsets[]{ { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 0 } };
+constexpr int count = int(std::size(offsets));
+
+constexpr bool valid(int value) { return unsigned(value) < count; }
+
+constexpr int opposite(int value) { return count - 1 - value; }
+
+constexpr int toward(int dx, int dy) { return dx < 0 ? 0 : dy > 0 ? 1 : dy < 0 ? 2 : 3; }
+}
+
+namespace walk
+{
+constexpr int firstPicture = 2501, framesPerFacing = 7;
+constexpr int firstStepTicks = 4;
+
+constexpr int picture(int direction, int frame = 0, int first = firstPicture)
+{ return first + direction * framesPerFacing + frame; }
+}
+
 enum class MapKind
 {
     World,
@@ -46,8 +80,17 @@ constexpr std::pair<int, int> cell(int x, int y)
 
 namespace world
 {
-constexpr int side = 480;
+constexpr int side = 480, last = side - 1, cells = side * side;
 using Grid = int16_t[side][side];
+
+constexpr bool valid(int x, int y) { return unsigned(x) < side && unsigned(y) < side; }
+
+constexpr bool interior(int x, int y) { return x > 0 && x < last && y > 0 && y < last; }
+
+// Entrance records reserve zero for absent coordinates but can name the last row.
+constexpr bool validEntrance(int x, int y) { return x > 0 && y > 0 && valid(x, y); }
+
+constexpr int index(int x, int y) { return x * side + y; }
 }
 
 namespace scene

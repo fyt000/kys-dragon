@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
-#include <memory>
 #include <string>
 #include <variant>
 #include <vector>
@@ -29,12 +28,18 @@ struct TournamentContinuation
     int round = 0, rewardLine = 0;
 };
 
+struct ScriptInvocation
+{
+    int script = -1;
+    std::optional<int> returnEvent;
+    bool checkSceneTransition = false;
+};
+
 struct ScriptFrame
 {
     int script = -1;
     int pc = 0;
-    // Includes the historical synthetic terminator. Opcode 50 modifies this
-    // frame's copy, so continuation/save must retain the words themselves.
+    // Extended instructions can patch this frame's private copy.
     std::vector<int16_t> words;
     std::optional<TournamentContinuation> tournament;
     std::optional<int> returnEvent;
@@ -55,7 +60,6 @@ struct ScriptChoiceDecision
     std::string title;
     std::vector<std::string> options;
     bool cancelAllowed = true;
-    int yesJump = 0, noJump = 0, width = 0;
     ScriptChoiceEffect effect = ScriptChoiceEffect::Branch;
     int destination = 0;
     std::vector<int> values;
@@ -68,11 +72,23 @@ struct ScriptNumberDecision
     bool clearResultFlag = false;
 };
 
+// Record numbers used by the extended script VM. The name-input opcode
+// uses a different wire order, translated when the prompt is created.
+enum class ScriptRecord : int16_t
+{
+    Role = 0,
+    Item = 1,
+    Scene = 2,
+    Magic = 3,
+    Shop = 4
+};
+
 struct ScriptTextDecision
 {
     uint64_t id = 0;
     std::string title, initial;
-    int recordKind = 0, record = 0, maximumBytes = 9;
+    ScriptRecord recordKind = ScriptRecord::Role;
+    int record = 0, maximumBytes = 9;
 };
 
 struct ScriptAimDecision
@@ -175,16 +191,10 @@ struct BattleOperationContinuation
     int winJump = 0, lossJump = 0;
 };
 
-struct BattleRosterEntry
-{
-    int slot, role;
-    std::string name;
-};
-
 struct BattleRosterDecision
 {
     uint64_t id;
-    std::vector<BattleRosterEntry> entries;
+    std::vector<PartyMemberChoice> entries;
 };
 
 struct CharacterNameDecision

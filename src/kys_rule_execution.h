@@ -1,5 +1,6 @@
 #pragma once
-#include "kys_view.h"
+#include "kys_rule_view.h"
+#include "kys_campaign_data.h"
 #include "kys_content.h"
 #include "kys_random.h"
 

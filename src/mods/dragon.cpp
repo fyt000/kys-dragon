@@ -40,6 +40,12 @@ public:
     PresentationDefaults presentationDefaults() const override
     { return { "蒼龍逐日 · KYS Dragon", 170, 278, { }, 200 }; }
 
+    bool requiresTransformation(int item) const override
+    {
+        constexpr int bixieSwordManual = 78, sunflowerManual = 93;
+        return item == bixieSwordManual || item == sunflowerManual;
+    }
+
     int hiddenWeaponAnimation(int roleId, const TRole& role, int itemId) const override
     {
         // The island ninjas throw 黑血神針. Their only strip shows the
@@ -67,7 +73,7 @@ public:
         const bool alternate = name == "見賢思齊";
         role.CurrentHP = role.MaxHP = 50;
         role.CurrentMP = role.MaxMP = 50;
-        role.MPType = 2;
+        role.MPType = mpType::balanced;
         role.IncLife = 10;
         role.Attack = role.Defence = alternate ? 60 : 30;
         role.Speed = 30;

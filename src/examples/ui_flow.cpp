@@ -1,4 +1,5 @@
 #include "kys_gui_context.h"
+#include "kys_main.h"
 #include <iostream>
 
 #define SDL_MAIN_USE_CALLBACKS 1

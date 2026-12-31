@@ -1,5 +1,6 @@
 #include "kys_packed_save.h"
 #include "kys_content.h"
+#include "kys_save_slots.h"
 #include "kys_view.h"
 
 #include <algorithm>
@@ -28,45 +29,64 @@ void writeBytes(std::ostream& output, const void* source, size_t bytes)
     if (!output) throw std::runtime_error("Cannot write packed save");
 }
 
-std::array<fs::path, 3> recordPaths(const fs::path& directory, int slot)
+// The index stores consecutive byte ends, not record counts.
+struct RecordEnds
 {
-    if (slot == 0) return { directory / "ranger.grp", directory / "allsin.grp", directory / "alldef.grp" };
-    return packedSlotPaths(directory, slot);
+    int32_t inventory, roles, items, scenes, magics, shops;
+};
+
+static_assert(sizeof(RecordEnds) == 24);
+
+template <class Record, size_t Capacity>
+int sectionCount(int32_t start, int32_t end, Record (CampaignData::*)[Capacity])
+{
+    const int64_t length = int64_t(end) - start;
+    if (length < 0 || length % sizeof(Record) || length / sizeof(Record) > Capacity)
+        throw std::runtime_error("Invalid ranger.idx section sizes");
+    return int(length / sizeof(Record));
+}
+
+void visitRecords(auto& s, const PackedRecordLayout& layout, auto visit)
+{
+    visit(s.teamList, sizeof(s.teamList));
+    visit(s.inventory.data(), s.inventory.size() * sizeof(TItemList));
+    visit(s.roles, layout.roles * sizeof(TRole));
+    visit(s.items, layout.items * sizeof(TItem));
+    visit(s.scenes, layout.scenes * sizeof(TScene));
+    visit(s.magics, layout.magics * sizeof(TMagic));
+    visit(s.shops, layout.shops * sizeof(TShop));
 }
 }
 
 std::array<fs::path, 3> packedSlotPaths(const fs::path& directory, int slot)
 {
-    if (slot < 1 || slot > 11) throw std::runtime_error("Save slot must be 1..11");
+    if (!validSaveSlot(slot)) throw std::runtime_error("Save slot must be 1..11");
     const auto suffix = std::to_string(slot) + ".grp";
     return { directory / ("r" + suffix), directory / ("s" + suffix), directory / ("d" + suffix) };
 }
 
-std::array<int, 6> readPackedRecordLayout(const GameContent& content)
+PackedRecordLayout readPackedRecordLayout(const GameContent& content)
 {
-    std::array<int, 6> offsets{ };
+    RecordEnds end;
     std::ifstream input(fs::path(content.appPath) / "save/ranger.idx", std::ios::binary);
-    readBytes(input, offsets.data(), sizeof(offsets));
-    if (input.peek() != std::char_traits<char>::eof() || content.maxItemAmount < 0
-        || offsets[0] != 36 + content.maxItemAmount * sizeof(TItemList))
+    readBytes(input, &end, sizeof(end));
+    constexpr auto header = sizeof(PackedPosition) + sizeof(CampaignData::teamList);
+    if (input.peek() != std::char_traits<char>::eof() || content.maxItemAmount < 0 || end.inventory < 0
+        || uintmax_t(end.inventory) != header + uintmax_t(content.maxItemAmount) * sizeof(TItemList))
         throw std::runtime_error("Invalid ranger.idx inventory header");
-    for (int i = 0; i < 5; ++i)
-    {
-        const int64_t length = int64_t(offsets[i + 1]) - offsets[i];
-        if (length < 0 || length % RecordStrides[i] || length / RecordStrides[i] > RecordCapacities[i])
-            throw std::runtime_error("Invalid ranger.idx section sizes");
-    }
-    return offsets;
+    return { sectionCount(end.inventory, end.roles, &CampaignData::roles),
+        sectionCount(end.roles, end.items, &CampaignData::items),
+        sectionCount(end.items, end.scenes, &CampaignData::scenes),
+        sectionCount(end.scenes, end.magics, &CampaignData::magics),
+        sectionCount(end.magics, end.shops, &CampaignData::shops), uintmax_t(end.shops) };
 }
 
-PackedCampaign readPackedCampaign(
-    const GameContent& content, const CampaignData& settings, const fs::path& directory, int slot)
+static PackedCampaign readCampaignFiles(
+    const GameContent& content, const CampaignData& settings, const std::array<fs::path, 3>& paths)
 {
-    const auto offsets = readPackedRecordLayout(content);
-    const int scenes = (offsets[3] - offsets[2]) / sizeof(TScene);
-    const auto paths = recordPaths(directory, slot);
-    const std::array<uintmax_t, 3> sizes{ static_cast<uintmax_t>(offsets[5]), uintmax_t(scenes) * sizeof(scene::Tiles),
-        uintmax_t(scenes) * sizeof(scene::EventTable) };
+    const auto layout = readPackedRecordLayout(content);
+    const std::array<uintmax_t, 3> sizes{ layout.bytes, layout.scenes * sizeof(scene::Tiles),
+        layout.scenes * sizeof(scene::EventTable) };
     // Check all files before decoding. Checked reads also catch later truncation.
     std::array<std::ifstream, 3> inputs;
     for (size_t i = 0; i < paths.size(); ++i)
@@ -82,39 +102,50 @@ PackedCampaign readPackedCampaign(
     s.semiRealTime = settings.semiRealTime;
     s.expRate = settings.expRate;
     s.maxAddPro = settings.maxAddPro;
-    s.roleCount = (offsets[1] - offsets[0]) / sizeof(TRole);
-    s.itemCount = (offsets[2] - offsets[1]) / sizeof(TItem);
-    s.sceneAmount = scenes;
-    s.magicCount = (offsets[4] - offsets[3]) / sizeof(TMagic);
+    s.roleCount = layout.roles;
+    s.itemCount = layout.items;
+    s.sceneAmount = layout.scenes;
+    s.magicCount = layout.magics;
     s.inventory.resize(content.maxItemAmount);
     readBytes(inputs[0], &loaded.position, sizeof(loaded.position));
-    readBytes(inputs[0], s.teamList, sizeof(s.teamList));
-    readBytes(inputs[0], s.inventory.data(), s.inventory.size() * sizeof(TItemList));
-    const std::array<void*, 5> sections{ s.roles, s.items, s.scenes, s.magics, s.shops };
-    for (size_t i = 0; i < sections.size(); ++i) readBytes(inputs[0], sections[i], offsets[i + 1] - offsets[i]);
+    visitRecords(s, layout,
+        [&](void* records, size_t bytes)
+        {
+            readBytes(inputs[0], records, bytes);
+        });
     readBytes(inputs[1], s.sceneTiles, sizes[1]);
     readBytes(inputs[2], s.sceneEvents, sizes[2]);
     // Packed record contents are trusted player data.
     return loaded;
 }
 
+PackedCampaign readInitialCampaign(const GameContent& content, const CampaignData& settings)
+{
+    const auto directory = fs::path(content.appPath) / "save";
+    return readCampaignFiles(
+        content, settings, { directory / "ranger.grp", directory / "allsin.grp", directory / "alldef.grp" });
+}
+
+PackedCampaign readPackedCampaign(
+    const GameContent& content, const CampaignData& settings, const fs::path& directory, int slot)
+{ return readCampaignFiles(content, settings, packedSlotPaths(directory, slot)); }
+
 void writePackedCampaign(const GameView& game, const fs::path& directory, int slot)
 {
-    const auto offsets = readPackedRecordLayout(game.content);
-    const auto paths = recordPaths(directory, slot);
+    const auto paths = packedSlotPaths(directory, slot);
+    const auto layout = readPackedRecordLayout(game.content);
     const auto& s = game.state;
-    if (s.campaign.inventory.size() != game.content.maxItemAmount
-        || s.campaign.roleCount != (offsets[1] - offsets[0]) / sizeof(TRole)
-        || s.campaign.itemCount != (offsets[2] - offsets[1]) / sizeof(TItem)
-        || s.campaign.sceneAmount != (offsets[3] - offsets[2]) / sizeof(TScene)
-        || s.campaign.magicCount != (offsets[4] - offsets[3]) / sizeof(TMagic))
+    if (s.campaign.inventory.size() != game.content.maxItemAmount || s.campaign.roleCount != layout.roles
+        || s.campaign.itemCount != layout.items || s.campaign.sceneAmount != layout.scenes
+        || s.campaign.magicCount != layout.magics)
         throw std::runtime_error("Packed record counts differ from ranger.idx");
     const PackedPosition position{ s.exploration.inShip,
-        int16_t(s.control.location == 1 ? s.exploration.currentScene + 1 : 0), s.exploration.worldY,
+        int16_t(s.control.location == GameLocation::Scene ? s.exploration.currentScene + 1 : 0), s.exploration.worldY,
         s.exploration.worldX, s.exploration.sceneY, s.exploration.sceneX,
         PackedPosition::direction(s.exploration.worldFacing), s.exploration.shipX, s.exploration.shipY,
         s.exploration.shipX1, s.exploration.shipY1,
-        PackedPosition::direction(s.control.location == 1 ? s.exploration.sceneFacing : s.exploration.shipFace) };
+        PackedPosition::direction(
+            s.control.location == GameLocation::Scene ? s.exploration.sceneFacing : s.exploration.shipFace) };
     fs::create_directories(directory);
     std::array<fs::path, 3> temporary, previous;
     std::array<bool, 3> backedUp{ }, installed{ };
@@ -134,11 +165,11 @@ void writePackedCampaign(const GameView& game, const fs::path& directory, int sl
             if (!outputs[i]) throw std::runtime_error("Cannot stage packed save");
         }
         writeBytes(outputs[0], &position, sizeof(position));
-        writeBytes(outputs[0], s.campaign.teamList, sizeof(s.campaign.teamList));
-        writeBytes(outputs[0], s.campaign.inventory.data(), s.campaign.inventory.size() * sizeof(TItemList));
-        const std::array<const void*, 5> sections{ s.campaign.roles, s.campaign.items, s.campaign.scenes,
-            s.campaign.magics, s.campaign.shops };
-        for (size_t i = 0; i < sections.size(); ++i) writeBytes(outputs[0], sections[i], offsets[i + 1] - offsets[i]);
+        visitRecords(s.campaign, layout,
+            [&](const void* records, size_t bytes)
+            {
+                writeBytes(outputs[0], records, bytes);
+            });
         writeBytes(outputs[1], s.campaign.sceneTiles, size_t(s.campaign.sceneAmount) * sizeof(scene::Tiles));
         writeBytes(outputs[2], s.campaign.sceneEvents, size_t(s.campaign.sceneAmount) * sizeof(scene::EventTable));
         for (auto& output : outputs)

@@ -1,50 +1,41 @@
 #pragma once
-#include "kys_backend.h"
-#include "kys_walk_path.h"
-#include "kys_gui_menus.h"
+#include "kys_game.h"
+#include "kys_ui.h"
+#include "kys_view.h"
+#include <memory>
 
 namespace kysppc
 {
+class AudioPlayer;
+class Game;
+class GuiInput;
+class WalkInput;
+class WalkPath;
+class GuiMenus;
+class GuiRenderer;
+struct GuiAnimationState;
+struct GuiPreferences;
+struct GuiSessionCallbacks;
+struct UiAction;
+
 class GuiExplorationInput
 {
 public:
     GuiExplorationInput(Game& game, GuiRenderer& renderer, GuiInput& events, GuiMenus& menu, GuiPreferences& settings,
-        GuiAnimationState& clock, AudioPlayer& player, const GuiSessionCallbacks& callbacks) :
-        view(game.view()),
-        owner(game),
-        render(renderer),
-        input(events),
-        menus(menu),
-        preferences(settings),
-        animation(clock),
-        audio(player),
-        session(callbacks)
-    {
-    }
+        GuiAnimationState& clock, AudioPlayer& player, const GuiSessionCallbacks& callbacks);
+    ~GuiExplorationInput();
 
-    void reset()
-    {
-        input.steering.cancel();
-        animation.ambientFrame = 0;
-        animation.sceneIdle = false;
-        animation.camera.reset();
-    }
+    void reset();
 
     UiTask<void> walk();
     UiTask<int> walkInScene();
     UiTask<void> showSceneName(int snum);
 
 private:
-    enum class Walking
-    {
-        Idle,
-        Keyboard,
-        Path,
-        Steering
-    };
-    bool stepDue(int& tick) const;
-    bool handleSteering(const UiAction& action);
-    int updateSteering(Walking& walking, int& tick);
+    bool handleMovement(WalkInput& walk, const UiAction& action);
+    int updateSteering(WalkInput& walk);
+    UiTask<void> advanceWalk(WalkInput& walk);
+    UiTask<void> waitForMovement(const WalkInput& walk);
     void drawCursor();
     void drawStick();
     TPosition sceneTouch(float x, float y) const;
@@ -60,6 +51,6 @@ private:
     GuiAnimationState& animation;
     AudioPlayer& audio;
     const GuiSessionCallbacks& session;
-    std::unique_ptr<WalkPath> path = std::make_unique<WalkPath>();
+    std::unique_ptr<WalkPath> path;
 };
 }

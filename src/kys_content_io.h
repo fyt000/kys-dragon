@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <span>
 #include <string>
@@ -17,7 +18,8 @@ struct GameContent;
 void readFileInto(std::span<std::byte> buffer, const std::string& path);
 int loadIdxGrp(
     const std::string& indexPath, const std::string& dataPath, std::vector<int>& indices, std::vector<uint8_t>& data);
-void readGameplayContent(GameContent& content);
+std::unique_ptr<const GameContent> loadGameContent(const std::filesystem::path& contentDirectory,
+    const std::filesystem::path& commonDirectory, const std::filesystem::path& saveDirectory);
 
 template <class T> std::vector<T> readBinaryVector(const std::string& path)
 {

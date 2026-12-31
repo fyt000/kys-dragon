@@ -2,7 +2,7 @@
 
 #include "kys_map_geometry.h"
 #include "kys_records.h"
-#include "rules/rules_internal.h"
+#include "kys_rule_config.h"
 #include <map>
 #include <span>
 #include <string>
@@ -58,13 +58,16 @@ struct GameContent
     rules::Configuration initialRuleConfig;
     int maxHp = 999;
     int maxMp = 999;
-    int maxProList[16] = { };
+    int maxProList[int(RoleProperty::Count)] = { };
+
+    int propertyLimit(RoleProperty property) const { return maxProList[int(property)]; }
+
     int lifeHurt = 10;
     int poisonHurt = 10;
     int medLife = 4;
     int novelBook = 144;
     int maxHeadNum = 189;
-    int beginWalkPic = 2501;
+    int beginWalkPic = walk::firstPicture;
     world::Grid earth{ };
     world::Grid surface{ };
     world::Grid building{ };
@@ -79,6 +82,11 @@ struct GameContent
     std::vector<TWarData> battles;
     std::vector<int> battleFieldOffsets;
     std::vector<int16_t> battleFields;
+
+    int walkPicture(int direction, int frame = 0) const { return walk::picture(direction, frame, beginWalkPic); }
+
+    std::span<const uint8_t> dialogueRecord(int id) const;
+    std::vector<int16_t> scriptWords(int id) const;
     std::span<const int16_t> battleLayout(int id) const;
 };
 

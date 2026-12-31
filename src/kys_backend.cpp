@@ -3,9 +3,13 @@
 #include "kys_campaign.h"
 #include "kys_character.h"
 #include "kys_content_io.h"
-#include "kys_control.h"
+#include "kys_battle.h"
+#include "kys_exploration.h"
+#include "kys_observation.h"
+#include "kys_script.h"
 #include "kys_packed_save.h"
-#include "kys_rule_execution.h"
+#include "kys_content.h"
+#include "kys_random.h"
 #include "kys_save_slots.h"
 #include "kys_script_campaign.h"
 #include "kys_text.h"
@@ -26,70 +30,58 @@ namespace kysppc
 struct Game::Impl
 {
 private:
-    GameContent contentStorage_;
-    friend class Game;
+    // These large records live in the heap-allocated runtime. Only their
+    // respective systems get a mutable reference, and the addresses stay
+    // stable across a load so existing views keep observing the same game.
+    const std::unique_ptr<const GameContent> contentStorage_;
+    ScriptData scriptData_;
+    ExplorationData explorationData_;
+    BattleData battleData_;
 
 public:
-    const GameContent& content = contentStorage_;
-    Campaign campaign{ contentStorage_ };
-    ScriptMachine scripts{ contentStorage_ };
-    Exploration exploration{ contentStorage_, campaign };
+    const GameContent& content = *contentStorage_;
     GameplayInputs defaults;
     GameplayInputs& inputs;
     GameplayRandom random;
     std::vector<PresentationEvent> presentationEvents;
-    BattleSystem battle{ campaign, random, presentationEvents };
     GameControlData control;
-    GameStateView state{ control, campaign.view(), scripts.view(), exploration.view(), battle.view(), random.state() };
+    Campaign campaign{ content, random, presentationEvents };
+    GameStateView state{ control, campaign.view(), scriptData_, explorationData_, battleData_, random.state() };
+    Exploration exploration{ explorationData_, view(), campaign, presentationEvents };
+    BattleSystem battle{ battleData_, view(), scriptData_.scriptContinuation, campaign, random, presentationEvents };
+    ScriptMachine scripts{ scriptData_, view(), campaign, random, presentationEvents, exploration, battle, inputs };
     ChineseConversion conversion;
 
-    explicit Impl(GameplayInputs* source = nullptr) : inputs(source ? *source : defaults), random(inputs.seed())
+    Impl(std::unique_ptr<const GameContent> records, GameplayInputs* source) :
+        contentStorage_(std::move(records)), inputs(source ? *source : defaults), random(inputs.seed())
     {
-        campaign.bind(random, presentationEvents);
-        scripts.bind(view(), campaign, random, presentationEvents, exploration, battle, inputs);
-        battle.bind(view(), scripts);
-        exploration.bind(view(), presentationEvents);
     }
 
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
-    CampaignDerivedData derived{ exploration.entrances() };
 
-    operator RuleExecution() { return { view(), random }; }
-
-    operator RuleView() const { return { campaign.view(), content }; }
-
-    operator ScriptView() const { return { state, content }; }
-
-    operator BattleView() const { return { state, campaign, content }; }
-
-    operator ExplorationView() const { return { state, campaign, content, derived }; }
-
-    operator GameView() const { return view(); }
-
-    GameView view() const { return { state, campaign, content, derived }; }
+    GameView view() const { return { state, content }; }
 };
 
-Game::Game() : runtime_(std::make_unique<Impl>()) { }
+Game::Game() : Game(std::make_unique<GameContent>()) { }
+
+Game::Game(std::unique_ptr<const GameContent> content, GameplayInputs* inputs)
+{
+    if (!content) throw std::invalid_argument("Game content is required");
+    runtime_ = std::make_unique<Impl>(std::move(content), inputs);
+}
 
 Game::Game(const std::filesystem::path& contentDirectory, const std::filesystem::path& commonDirectory,
     GameplayInputs* inputs, const std::filesystem::path& saveDirectory) :
-    runtime_(std::make_unique<Impl>(inputs))
+    Game(loadGameContent(contentDirectory, commonDirectory, saveDirectory), inputs)
 {
-    auto& content = runtime_->contentStorage_;
-    content.appPath = std::filesystem::absolute(contentDirectory).generic_string() + "/";
-    if (!saveDirectory.empty()) content.saveDirectory = std::filesystem::absolute(saveDirectory).generic_string();
-    content.appPathCommon
-        = commonDirectory.empty() ? content.appPath : std::filesystem::absolute(commonDirectory).generic_string() + "/";
-    readGameplayContent(content);
-    runtime_->campaign.initialize();
 }
 
 Game::~Game() = default;
 
 const GameStateView& Game::state() const { return runtime_->state; }
 
-GameView Game::view() const { return *runtime_; }
+GameView Game::view() const { return runtime_->view(); }
 
 void Game::applyExploration(const ExplorationTransfer& transfer)
 {
@@ -175,14 +167,11 @@ InteractionReport Game::interact(int slot, int item)
 }
 
 StateObservation Game::observe() const
-{
-    return observeGame(
-        *runtime_, state().control.campaignStarted || state().control.characterCreation.has_value(), false);
-}
+{ return observeGame(view(), state().control.campaignStarted || state().control.characterCreation.has_value(), false); }
 
 ActionResult Game::saveAvailability() const { return evaluateGameSave(state()); }
 
-std::optional<BattleRosterDecision> Game::battleRoster() const { return queryBattleRoster(*runtime_); }
+std::optional<BattleRosterDecision> Game::battleRoster() const { return queryBattleRoster(view()); }
 
 PendingDecision Game::pendingDecision() const
 {
@@ -207,15 +196,15 @@ PendingDecision Game::pendingDecision() const
     return std::monostate{ };
 }
 
-ItemUseChoices Game::itemChoices(int item) const { return queryItemUse(*runtime_, item); }
+ItemUseChoices Game::itemChoices(int item) const { return queryItemUse(view(), item); }
 
-PartySkillChoices Game::partySkillChoices(PartySkill skill) const { return queryPartySkill(*runtime_, skill); }
+PartySkillChoices Game::partySkillChoices(PartySkill skill) const { return queryPartySkill(view(), skill); }
 
 LegalActions Game::legalActions() const
 {
     const auto& s = state();
     const bool idle = !hasAutomaticWork(s) && !needsGameInput(s);
-    const bool exploration = evaluateExplorationAction(*runtime_).accepted;
+    const bool exploration = evaluateExplorationAction(view()).accepted;
     return {
         .invokeScript = idle,
         .answerChoice = std::holds_alternative<ScriptChoiceDecision>(s.scripts.scriptContinuation.decision),
@@ -234,7 +223,7 @@ LegalActions Game::legalActions() const
         .partySkill = exploration,
         .step = exploration,
         .face = exploration,
-        .interact = exploration && s.control.location == 1,
+        .interact = exploration && s.control.location == GameLocation::Scene,
     };
 }
 
@@ -249,33 +238,33 @@ ActionResult Game::validateAction(const GameAction& action) const
                 || std::is_same_v<T, AnswerScriptAim>)
                 return runtime_->scripts.validate(value);
             else if constexpr (std::is_same_v<T, TeleportAction>)
-                return evaluateTeleport(*runtime_, value);
+                return evaluateTeleport(view(), value);
             else if constexpr (std::is_same_v<T, ChangeGameSettingAction>)
-                return evaluateGameSetting(*runtime_, value);
+                return evaluateGameSetting(view(), value);
             else if constexpr (std::is_same_v<T, ReturnToTitleAction>)
                 return state().control.currentEvent >= 0 || hasAutomaticWork(state()) || needsGameInput(state()) ?
                     rejectAction("Finish the active operation before returning to the title") :
                     ActionResult{ };
             else if constexpr (std::is_same_v<T, UseItemAction>)
-                return evaluateItemUse(*runtime_, value);
+                return evaluateItemUse(view(), value);
             else if constexpr (std::is_same_v<T, UsePartySkillAction>)
-                return evaluatePartySkill(*runtime_, value);
+                return evaluatePartySkill(view(), value);
             else if constexpr (std::is_same_v<T, StepAction>)
-                return evaluateStep(*runtime_, value.direction, value.mode);
+                return evaluateStep(view(), value.direction, value.mode);
             else if constexpr (std::is_same_v<T, FaceAction>)
-                return evaluateFacing(*runtime_, value.direction);
+                return evaluateFacing(view(), value.direction);
             else if constexpr (std::is_same_v<T, InteractAction>)
-                return evaluateInteraction(*runtime_, value.item);
+                return evaluateInteraction(view(), value.item);
             else if constexpr (std::is_same_v<T, AnswerCharacterName>)
-                return validateCharacterName(*runtime_, value);
+                return validateCharacterName(view(), value);
             else if constexpr (std::is_same_v<T, AnswerStartingStats>)
-                return validateStartingStats(*runtime_, value);
+                return validateStartingStats(view(), value);
             else if constexpr (std::is_same_v<T, SubmitBattleAction>)
-                return validateBattleCommand(*runtime_, value);
+                return validateBattleCommand(view(), value);
             else if constexpr (std::is_same_v<T, AnswerBattleRoster>)
-                return validateBattleRoster(*runtime_, value);
+                return validateBattleRoster(view(), value);
             else if constexpr (std::is_same_v<T, BeginBattleAction>)
-                return legalActions().beginBattle ? validateBattleEntry(*runtime_, value.battle) :
+                return legalActions().beginBattle ? validateBattleEntry(view(), value.battle) :
                                                     rejectAction("Complete the pending game operation first");
             else if constexpr (std::is_same_v<T, InterruptBattleAutoAction>)
                 return state().battle.battleControl ? ActionResult{ } : rejectAction("No active battle controller");
@@ -315,7 +304,7 @@ ActionResult Game::beginAction(const GameAction& action)
                 return runtime_->campaign.changeSetting(value);
             else if constexpr (std::is_same_v<T, ReturnToTitleAction>)
             {
-                runtime_->control.location = 3;
+                runtime_->control.location = GameLocation::Title;
                 runtime_->control.campaignStarted = false;
                 return { };
             }
@@ -407,7 +396,7 @@ bool Game::advanceOperation()
 {
     auto& runtime = *runtime_;
     if (needsGameInput(runtime.state)) return false;
-    const auto depth = runtime.scripts.view().scriptContinuation.frames.size();
+    const auto depth = runtime.state.scripts.scriptContinuation.frames.size();
     const bool scriptWaiting = runtime.battle.blocksScript(depth);
     if (!scriptWaiting)
     {
@@ -439,7 +428,7 @@ bool Game::advanceOperation()
         applyBattle(runtime.battle.takeTransfer());
         return true;
     }
-    if (runtime.exploration.advanceEntry(!runtime.scripts.view().scriptContinuation.frames.empty()))
+    if (runtime.exploration.advanceEntry(!runtime.state.scripts.scriptContinuation.frames.empty()))
     {
         applyExploration(runtime_->exploration.takeTransfer());
         return true;
@@ -476,18 +465,18 @@ void Game::beginCreation(std::optional<uint32_t> seed)
     auto& runtime = *runtime_;
     loadInitialCampaign();
     runtime.random.seed(seed ? *seed : runtime.inputs.seed());
-    runtime.control.location = 3;
+    runtime.control.location = GameLocation::Title;
     runtime.control.campaignStarted = false;
     runtime.exploration.resetEntry();
     runtime.control.characterCreation = CharacterCreationContinuation{ };
-    runtime.control.characterCreation->name = mods::active(runtime).defaultPlayerName(
+    runtime.control.characterCreation->name = mods::active(view()).defaultPlayerName(
         cp950toutf8(runtime.state.campaign.roles[0].Name, sizeof(runtime.state.campaign.roles[0].Name)));
 }
 
 ActionResult Game::answerCreation(const AnswerCharacterName& answer)
 {
     auto& runtime = *runtime_;
-    auto validation = validateCharacterName(runtime, answer);
+    auto validation = validateCharacterName(view(), answer);
     if (!validation.accepted) return validation;
     if (answer.cancel)
     {
@@ -496,11 +485,11 @@ ActionResult Game::answerCreation(const AnswerCharacterName& answer)
     }
     auto& creation = *runtime.control.characterCreation;
     if (!answer.text.empty()) creation.name = answer.text;
-    creation.name = runtime.conversion.toTraditional(runtime, creation.name);
+    creation.name = runtime.conversion.toTraditional(view(), creation.name);
     const auto name = utf8tocp950(creation.name);
     const auto home
         = utf8tocp950(name.size() >= 1 && name.size() <= 7 && creation.name != " " ? creation.name + "居" : "主角的家");
-    runtime.campaign.nameCharacter(name, home, mods::active(runtime).renameHomeScene());
+    runtime.campaign.nameCharacter(name, home, mods::active(view()).renameHomeScene());
     creation.stage = CharacterCreationStage::Roll;
     return { };
 }
@@ -508,7 +497,7 @@ ActionResult Game::answerCreation(const AnswerCharacterName& answer)
 ActionResult Game::answerCreation(const AnswerStartingStats& answer)
 {
     auto& runtime = *runtime_;
-    auto validation = validateStartingStats(runtime, answer);
+    auto validation = validateStartingStats(view(), answer);
     if (!validation.accepted) return validation;
     runtime.control.characterCreation->stage
         = answer.accept ? CharacterCreationStage::Finish : CharacterCreationStage::Roll;
@@ -542,7 +531,7 @@ bool Game::advanceCreation()
         if (runtime.state.exploration.currentScene >= 0)
             beginSceneEntry(true);
         else
-            runtime.control.location = 0;
+            runtime.control.location = GameLocation::World;
         return true;
     case CharacterCreationStage::Opening:
         if (!runtime.state.exploration.sceneEntry && runtime.state.scripts.scriptContinuation.frames.empty())
@@ -560,10 +549,9 @@ DismissResult Game::dismiss(int role)
 {
     auto& runtime = *runtime_;
     DismissResult result{ role };
-    result.outcome = evaluateExplorationAction(runtime);
+    result.outcome = evaluateExplorationAction(view());
     if (!result.outcome.accepted) return result;
-    if ((runtime.control.location != 0 && runtime.control.location != 1) || role <= 0
-        || role >= runtime.state.campaign.roleCount || !runtime.campaign.isPartyMember(role))
+    if (role <= 0 || role >= runtime.state.campaign.roleCount || !runtime.state.campaign.isPartyMember(role))
     {
         result.outcome = rejectAction("Choose a non-protagonist party member outside battle");
         return result;
@@ -583,7 +571,7 @@ DismissResult Game::dismiss(int role)
 DebugResult Game::debug(const DebugCommand& command)
 {
     auto& runtime = *runtime_;
-    const auto availability = evaluateExplorationAction(runtime);
+    const auto availability = evaluateExplorationAction(view());
     if (!availability.accepted)
         return { "DEBUG state mutation / script invocation; excludes normal progression evidence", availability };
     int scene = command.scene == -1 ? runtime.state.exploration.currentScene : command.scene;
@@ -592,7 +580,7 @@ DebugResult Game::debug(const DebugCommand& command)
             rejectAction("Invalid scene") };
     int x = command.x == -1 ? runtime.state.campaign.scenes[scene].EntranceX : command.x;
     int y = command.y == -1 ? runtime.state.campaign.scenes[scene].EntranceY : command.y;
-    if (!(x >= 0 && x < 64 && y >= 0 && y < 64))
+    if (!scene::valid(x, y))
         return { "DEBUG state mutation / script invocation; excludes normal progression evidence",
             rejectAction("Invalid coordinates") };
     if (!(command.role >= 0 && command.role < runtime.state.campaign.roleCount))
@@ -606,7 +594,7 @@ DebugResult Game::debug(const DebugCommand& command)
         return { "DEBUG state mutation / script invocation; excludes normal progression evidence",
             rejectAction("Invalid script") };
     runtime.exploration.setScene(scene);
-    runtime.control.location = 1;
+    runtime.control.location = GameLocation::Scene;
     runtime.exploration.setScenePosition(x, y);
     runtime.exploration.setCamera(x, y);
     runtime.exploration.resetJumpGuard();
@@ -619,12 +607,10 @@ DebugResult Game::debug(const DebugCommand& command)
 ActionResult Game::useItem(const UseItemAction& action)
 {
     auto& runtime = *runtime_;
-    auto evaluation = evaluateItemUse(runtime, action);
-    if (!evaluation.accepted) return evaluation;
-    const auto choices = queryItemUse(runtime, action.item);
-    auto& item = runtime.state.campaign.items[action.item];
+    const auto choices = queryItemUse(view(), action.item);
+    if (auto result = choices.validate(action); !result.accepted) return result;
     runtime.control.currentItem = action.item;
-    if (choices.type == 0)
+    if (choices.type == ItemCategory::Story)
     {
         if (choices.script >= 0)
         {
@@ -637,68 +623,39 @@ ActionResult Game::useItem(const UseItemAction& action)
         }
         return { };
     }
-    if (choices.type == 4) return { true, ActionStatus::NoEffect, "Hidden weapons require battle" };
-    auto& recipient = runtime.state.campaign.roles[action.recipient];
-    if (choices.type == 3)
+    if (choices.type == ItemCategory::HiddenWeapon)
+        return { true, ActionStatus::NoEffect, "Hidden weapons require battle" };
+    if (choices.type == ItemCategory::Consumable)
     {
-        const auto before = recipient;
-        runtime.campaign.applyItem(action.recipient, action.item);
-        runtime.campaign.changeItemQuantity(action.item, -1);
-        runtime.presentationEvents.emplace_back(RoleProgressEvent{ RoleProgressKind::Consumed, action.recipient,
-            recipient, 1, cp950toutf8(item.Name, sizeof(item.Name)), before });
+        runtime.campaign.consumeItem(action.recipient, action.item);
         return { };
     }
-    return runtime.campaign.equip(action);
+    runtime.campaign.assignEquipment(action.item, *choices.recipient(action.recipient));
+    return { };
 }
 
 void Game::restorePackedCampaign(PackedCampaign loaded, bool started)
 {
     auto& runtime = *runtime_;
     // Prepare allocations and entropy before committing any live state.
-    auto empty = std::make_unique<ExplorationData>();
     std::vector<PresentationEvent> events;
     events.emplace_back(SceneRefreshEvent{ });
     const auto seed = runtime.inputs.seed();
-    // Assign in place so borrowed field references keep their bindings.
-    *runtime.campaign.state_ = std::move(*loaded.records);
-    auto& e = *runtime.exploration.data_;
-    e = std::move(*empty);
-    runtime.exploration.transfer_ = { };
-    const auto& p = loaded.position;
-    e.inShip = p.inShip;
-    e.worldX = p.worldX;
-    e.worldY = p.worldY;
-    e.sceneX = p.sceneX;
-    e.sceneY = p.sceneY;
-    e.worldFacing = PackedPosition::direction(p.worldFacing);
-    e.shipX = p.shipX;
-    e.shipY = p.shipY;
-    e.shipX1 = p.shipX1;
-    e.shipY1 = p.shipY1;
-    if (p.savedSceneIndex)
-        e.sceneFacing = PackedPosition::direction(p.shipFace);
-    else
-        e.shipFace = PackedPosition::direction(p.shipFace);
-    runtime.exploration.setScene(p.savedSceneIndex - 1);
-    e.cameraX = p.sceneX;
-    e.cameraY = p.sceneY;
-    e.sceneRolePic = runtime.content.beginWalkPic + 7 * e.sceneFacing;
-    *runtime.scripts.data_ = { };
-    runtime.scripts.transfer_ = { };
+    runtime.campaign.restore(std::move(*loaded.records));
+    runtime.exploration.restore(loaded.position);
+    runtime.scripts.reset();
     runtime.battle.reset();
     runtime.control = { };
-    runtime.control.location = p.savedSceneIndex ? 1 : 0;
+    runtime.control.location = loaded.position.savedSceneIndex ? GameLocation::Scene : GameLocation::World;
     runtime.control.campaignStarted = started;
     runtime.random.seed(seed);
-    runtime.exploration.rebuildEntrances();
     runtime.presentationEvents = std::move(events);
 }
 
 void Game::loadInitialCampaign()
 {
     auto& runtime = *runtime_;
-    auto loaded = readPackedCampaign(
-        runtime.content, runtime.campaign.view(), std::filesystem::path(runtime.content.appPath) / "save", 0);
+    auto loaded = readInitialCampaign(runtime.content, runtime.campaign.view());
     restorePackedCampaign(std::move(loaded), false);
 }
 
@@ -708,7 +665,6 @@ ActionResult Game::saveSlot(const std::filesystem::path& directory, int slot) co
     if (!availability.accepted) return availability;
     try
     {
-        packedSlotPaths(directory, slot);
         writePackedCampaign(view(), directory, slot);
         return { };
     } catch (const std::exception& error) { return rejectAction(error.what()); }
@@ -718,7 +674,6 @@ ActionResult Game::loadSlot(const std::filesystem::path& directory, int slot)
 {
     try
     {
-        packedSlotPaths(directory, slot);
         auto loaded = readPackedCampaign(runtime_->content, runtime_->campaign.view(), directory, slot);
         restorePackedCampaign(std::move(loaded), true);
         return { };

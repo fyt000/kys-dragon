@@ -9,13 +9,6 @@ struct RuleExecution;
 
 namespace rules
 {
-struct Configuration
-{
-    std::vector<uint16_t> xpThresholds;
-    LevelGrowth growth;
-    GrowthMode growthMode = GrowthMode::Original;
-};
-
 struct ProgressionDefaults
 {
     int maxLevel, maxHp, maxMp;

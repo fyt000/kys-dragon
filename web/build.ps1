@@ -129,7 +129,7 @@ function Initialize-WebBuild([bool]$Threads, $suffix, $build) {
         "-DCMAKE_TOOLCHAIN_FILE=$toolchain" "-DWASM_DEPS_DIR=$depsInstall/$triplet" `
         "-DMLCC_DIR=$MlccDir" "-DWASM_ICONV_DIR=$depsInstall/$triplet" `
         "-DKYS_WEB_THREADS=$Threads" "-DKYS_WEB_DEVELOPMENT=$Development" "-DKYS_WEB_OUTPUT=$engine" `
-        -DKYS_BUILD_MCP=OFF -DCMAKE_BUILD_TYPE=Release
+        -DKYS_BUILD_MCP=OFF -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
     if ($LASTEXITCODE -ne 0) { throw 'WebAssembly configure failed' }
 }
 

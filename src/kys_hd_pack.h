@@ -1,4 +1,5 @@
 #pragma once
+#include "kys_artwork_options.h"
 #include "kys_assets.h"
 #include "kys_map_geometry.h"
 #include "kys_sprite.h"
@@ -13,25 +14,6 @@
 namespace kysppc
 {
 class Environment;
-struct TBuildInfo;
-
-struct CombatArtwork
-{
-    enum class VfxExtras
-    {
-        Auto,
-        Required,
-        Disabled
-    };
-    std::string fighters, vfx;
-    VfxExtras extras = VfxExtras::Auto;
-    bool noFighters = false, noVfx = false;
-    std::string portraits;
-    bool parse(int& index, int argc, char** argv);
-    void validate(const std::optional<std::string>& base) const;
-    static constexpr const char* usage
-        = "[--fighters DIRECTORY | --no-fighters] [--vfx DIRECTORY | --no-vfx] [--vfx-extras | --no-vfx-extras] [--portraits DIRECTORY]";
-};
 
 // Only world records need these samples after removing the indexed artwork.
 struct WorldTileInfo

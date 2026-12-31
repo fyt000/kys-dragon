@@ -1,4 +1,7 @@
 #include "kys_gui_input.h"
+#include "kys_gui_renderer.h"
+#include "kys_gui_preferences.h"
+#include "kys_audio.h"
 #include "kys_gui_utils.h"
 #include "kys_main.h"
 
@@ -233,7 +236,7 @@ bool GuiInput::handleLifecycleEvent(uint32_t type)
     }
 }
 
-uint32_t GuiInput::checkBasicEvent()
+void GuiInput::checkBasicEvent()
 {
     if ((event_.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event_.type == SDL_EVENT_MOUSE_BUTTON_UP)
         && !event_.button.timestamp)
@@ -276,7 +279,7 @@ uint32_t GuiInput::checkBasicEvent()
             render.updateEnvironment(std::move(notice));
         }
         event_ = { };
-        return 0;
+        return;
     }
 
     if (event_.type >= SDL_EVENT_FINGER_DOWN && event_.type <= SDL_EVENT_FINGER_CANCELED)
@@ -297,7 +300,6 @@ uint32_t GuiInput::checkBasicEvent()
     // 检测ESC键抬起，设置全局标志（防止自动战斗动画消耗事件后被后续事件覆盖）
     if (event_.type == SDL_EVENT_KEY_UP && event_.key.key == SDLK_ESCAPE) { battleAutoEscapePressed = true; }
 
-    uint32_t result = event_.type;
     switch (event_.type)
     {
     case SDL_EVENT_JOYSTICK_BUTTON_UP:
@@ -329,7 +331,6 @@ uint32_t GuiInput::checkBasicEvent()
         if (event_.key.key == SDLK_KP_ENTER) { event_.key.key = SDLK_RETURN; }
         break;
     }
-    return result;
 }
 
 }    // namespace kysppc

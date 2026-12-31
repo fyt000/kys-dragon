@@ -1,15 +1,16 @@
 #pragma once
 #include "kys_backend.h"
+#include "kys_audio.h"
 #include "kys_gui_exploration.h"
+#include "kys_gui_input.h"
+#include "kys_gui_menus.h"
+#include "kys_gui_preferences.h"
+#include "kys_gui_renderer.h"
 #include <functional>
 #include <span>
 
 namespace kysppc
 {
-struct GuiExit
-{
-};
-
 class GuiSession
 {
 public:
@@ -61,6 +62,7 @@ private:
     GuiSessionCallbacks callbacks;
     GuiMenus menus{ owner, render, input, preferences, audio, callbacks };
     GuiExplorationInput exploration{ owner, render, input, menus, preferences, animation, audio, callbacks };
+    bool skipTalk = false;
     int previousBattleMusic = -1;
     uint64_t nextPalette = 0, nextWeather = 0;
     void frame();

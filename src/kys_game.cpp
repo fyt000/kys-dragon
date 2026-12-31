@@ -1,5 +1,5 @@
 #include "kys_game.h"
-#include "kys_campaign.h"
+#include "kys_content.h"
 #include "kys_queries.h"
 #include "kys_rules.h"
 #include "kys_view.h"
@@ -44,8 +44,9 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
     for (const auto& choice : c.autoModes)
     {
         if (choice.actor < 0 || choice.actor >= game.state.battle.battleRoleCount
-            || game.state.battle.battleRoles[choice.actor].Dead || game.state.battle.battleRoles[choice.actor].Team != 0
-            || choice.mode < 0 || choice.mode > 3
+            || game.state.battle.battleRoles[choice.actor].Dead
+            || game.state.battle.battleRoles[choice.actor].Team != BattleTeam::Party
+            || choice.mode < BattleStrategy::Manual || choice.mode > BattleStrategy::Rest
             || std::find(modeActors.begin(), modeActors.end(), choice.actor) != modeActors.end())
             return reject("Choose one valid auto mode per living party actor");
         modeActors.push_back(choice.actor);
@@ -61,40 +62,40 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
         break;
     case BattleAction::Attack:
     {
-        info.minimumStamina = 10;
+        info.minimumStamina = battle::attackStamina;
         int slot = c.magicSlot;
         if (!validateTarget && slot < 0)
-            for (int i = 0; i < 10; ++i)
+            for (int i = 0; i < magicSlots; ++i)
                 if (r.Magic[i] > 0)
                 {
                     slot = i;
                     break;
                 }
-        if (slot < 0 || slot >= 10 || r.Magic[slot] <= 0 || r.Magic[slot] >= game.state.campaign.magicCount)
+        if (slot < 0 || slot >= magicSlots || r.Magic[slot] <= 0 || r.Magic[slot] >= game.state.campaign.magicCount)
             return reject("Magic slot is unavailable");
-        int level = std::clamp<int>(r.MagLevel[slot] / 100, 0, 9);
+        int level = magicLevelIndex(r.MagLevel[slot]);
         const auto& m = game.state.campaign.magics[r.Magic[slot]];
         info.range = m.MoveDistance[level];
         info.area = m.AttAreaType;
         info.radius = m.AttDistance[level];
         info.mpCost = battleRules(game).inspectMagic(&r, m, level + 1).mpCost;
-        if (info.area < 0 || info.area > 3) return reject("Unknown native attack area");
-        info.needsTarget = info.area != 2;
+        if (!isAttackArea(info.area)) return reject("Unknown native attack area");
+        info.needsTarget = info.area != AttackArea::Cross;
         break;
     }
     case BattleAction::Poison:
-        info.minimumStamina = 30;
+        info.minimumStamina = battle::poisonStamina;
         if (r.UsePoi <= 0) return reject("Poison needs skill > 0");
-        info.range = std::min(r.UsePoi / 15 + 1, 15);
+        info.range = battle::skillRange(r.UsePoi);
         info.needsTarget = true;
         break;
     case BattleAction::Medicine:
     case BattleAction::Detox:
     {
-        info.minimumStamina = 50;
+        info.minimumStamina = battle::treatmentStamina;
         int skill = c.action == BattleAction::Medicine ? r.Medicine : r.MedPoi;
         if (skill <= 0) return reject("Medicine/detox needs skill > 0");
-        info.range = std::min(skill / 15 + 1, 15);
+        info.range = battle::skillRange(skill);
         info.needsTarget = true;
         break;
     }
@@ -102,14 +103,12 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
     {
         if (!validateTarget && c.item < 0) break;
         if (c.item < 0 || c.item >= game.state.campaign.itemCount) return reject("Invalid item");
-        bool owned = game.campaign.itemQuantity(c.item) > 0;
-        if (!owned) return reject("Item is not owned");
-        auto type = static_cast<BattleItemCategory>(game.state.campaign.items[c.item].ItemType);
-        if (type != BattleItemCategory::MedicineOrFood && type != BattleItemCategory::HiddenWeapon)
-            return reject("Battle items must be medicine/food or hidden weapons");
-        if (type == BattleItemCategory::HiddenWeapon)
+        if (game.state.campaign.itemQuantity(c.item) <= 0) return reject("Item is not owned");
+        const auto type = game.state.campaign.items[c.item].ItemType;
+        if (!isBattleItem(type)) return reject("Battle items must be medicine/food or hidden weapons");
+        if (type == ItemCategory::HiddenWeapon)
         {
-            info.range = r.HidWeapon / 15 + 1;
+            info.range = battle::hiddenWeaponRange(r.HidWeapon);
             // The native scripted-item hook runs before target selection.
             info.needsTarget = game.state.campaign.items[c.item].Unknown7 <= 0;
         }
@@ -139,7 +138,8 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
     }
     else if (c.action == BattleAction::Attack)
     {
-        if (info.area == 1 ? distance != 1 : distance > info.range) return reject("Target outside native magic range");
+        if (info.area == AttackArea::Line ? distance != 1 : distance > info.range)
+            return reject("Target outside native magic range");
     }
     else
     {

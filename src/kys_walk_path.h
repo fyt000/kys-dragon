@@ -1,5 +1,5 @@
 #pragma once
-#include "kys_records.h"
+#include "kys_map_geometry.h"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -12,8 +12,6 @@ namespace kysppc
 class WalkPath
 {
 public:
-    static constexpr int dx[]{ -1, 0, 0, 1 }, dy[]{ 0, 1, -1, 0 };
-
     template <class Passable> void plan(TPosition start, TPosition target, int size, bool approach, Passable passable)
     {
         steps.clear();
@@ -22,8 +20,8 @@ public:
         // Clear only the previous search footprint, even on the world map.
         for (const auto& node : queue) index[node.x][node.y] = 0;
         queue.clear();
-        if (size <= 0 || size > 480 || start.x < 0 || start.y < 0 || start.x >= size || start.y >= size || target.x < 0
-            || target.y < 0 || target.x >= size || target.y >= size)
+        if (size <= 0 || size > world::side || start.x < 0 || start.y < 0 || start.x >= size || start.y >= size
+            || target.x < 0 || target.y < 0 || target.x >= size || target.y >= size)
             return;
         queue.push_back({ start.x, start.y, 0 });
         index[start.x][start.y] = 1;
@@ -47,14 +45,14 @@ public:
                     else
                         steps.push_back(heading);
                     const int previous = node.arrival[heading].previous;
-                    node = queue[index[node.x - dx[heading]][node.y - dy[heading]] - 1];
+                    node = queue[index[node.x - facing::offsets[heading].x][node.y - facing::offsets[heading].y] - 1];
                     heading = previous;
                 }
                 return;
             }
             for (int d : { 2, 3, 0, 1 })
             {
-                const int x = here.x + dx[d], y = here.y + dy[d];
+                const int x = here.x + facing::offsets[d].x, y = here.y + facing::offsets[d].y;
                 if (x < 0 || x >= size || y < 0 || y >= size) continue;
                 auto& id = index[x][y];
                 if (id && queue[id - 1].distance != here.distance + 1) continue;
@@ -86,8 +84,8 @@ public:
         if (empty() || x != expected.x || y != expected.y) return -1;
         const int d = steps.back();
         steps.pop_back();
-        expected.x += dx[d];
-        expected.y += dy[d];
+        expected.x += facing::offsets[d].x;
+        expected.y += facing::offsets[d].y;
         return d;
     }
 
@@ -102,10 +100,10 @@ private:
     struct Node
     {
         int x, y, distance;
-        std::array<Arrival, 4> arrival{ };
+        std::array<Arrival, facing::count> arrival{ };
     };
 
-    uint16_t index[480][480]{ };
+    uint16_t index[world::side][world::side]{ };
     std::vector<Node> queue;
     std::vector<int> steps;
     TPosition expected;

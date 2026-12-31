@@ -1,6 +1,7 @@
 #include "kys_queries.h"
-#include "kys_campaign.h"
-#include "kys_rule_execution.h"
+#include "kys_content.h"
+#include "kys_item_fields.h"
+#include "kys_view.h"
 #include "kys_text.h"
 #include "mods/mod.h"
 
@@ -23,7 +24,7 @@ namespace
 {
 int signof(int value) { return (value > 0) - (value < 0); }
 
-void seekMovement(BattleStateView state, BattleSelection& result, int x, int y, int step, int myteam)
+void seekMovement(BattleStateView state, BattleSelection& result, int x, int y, int step, BattleTeam myteam)
 {
     // Pascal movement rules: water and living actors block movement; entering
     // enemy adjacency ends a route. Subsequent moves retain the first range.
@@ -105,14 +106,14 @@ BattleSelection buildBattleSelection(BattleStateView state, int actor, BattleSel
     return result;
 }
 
-std::vector<int> inventorySlots(const GameStateView& state, int itemType)
+std::vector<int> inventorySlots(const CampaignData& campaign, std::optional<ItemCategory> category)
 {
     std::vector<int> result;
-    for (int slot = 0; slot < static_cast<int>(state.campaign.inventory.size()); ++slot)
+    for (int slot = 0; slot < static_cast<int>(campaign.inventory.size()); ++slot)
     {
-        const auto& entry = state.campaign.inventory[slot];
-        if (entry.Number >= 0 && entry.Number < state.campaign.itemCount && entry.Amount > 0
-            && (itemType == 100 || state.campaign.items[entry.Number].ItemType == itemType))
+        const auto& entry = campaign.inventory[slot];
+        if (entry.Number >= 0 && entry.Number < campaign.itemCount && entry.Amount > 0
+            && (!category || campaign.items[entry.Number].ItemType == *category))
             result.push_back(slot);
     }
     return result;
@@ -122,7 +123,7 @@ std::vector<BattleAutoMode> battleAutoModeChoices(BattleStateView state)
 {
     std::vector<BattleAutoMode> result;
     for (int actor = 0; actor < state.battle.battleRoleCount; ++actor)
-        if (state.battle.battleRoles[actor].Team == 0 && !state.battle.battleRoles[actor].Dead)
+        if (state.battle.battleRoles[actor].Team == BattleTeam::Party && !state.battle.battleRoles[actor].Dead)
             result.push_back({ actor, state.battle.battleRoles[actor].AutoMode });
     return result;
 }
@@ -131,66 +132,43 @@ std::vector<int> learnedMagicSlots(const GameStateView& state, int role)
 {
     std::vector<int> result;
     if (role < 0 || role >= state.campaign.roleCount) return result;
-    for (int slot = 0; slot < 10; ++slot)
+    for (int slot = 0; slot < magicSlots; ++slot)
         if (state.campaign.roles[role].Magic[slot] > 0
             && state.campaign.roles[role].Magic[slot] < state.campaign.magicCount)
             result.push_back(slot);
     return result;
 }
 
+namespace
+{
+bool blockedWorldGround(int tile) { return tile == 838 || (tile >= 612 && tile <= 670); }
+
+bool worldWater(int tile)
+{ return (tile >= 358 && tile <= 362) || (tile >= 506 && tile <= 670) || (tile >= 1016 && tile <= 1022); }
+}
+
 WorldStepEvaluation evaluateWorldStep(const ExplorationView& game, int x, int y)
 {
-    if (x <= 0 || x >= 479 || y <= 0 || y >= 479) { return { false, game.state.exploration.inShip }; }
-    int16_t inShip = game.state.exploration.inShip;
-    bool result = (game.content.buildX[x][y] == 0);
-    if (game.content.earth[x][y] == 838 || (game.content.earth[x][y] >= 612 && game.content.earth[x][y] <= 670))
-    {
-        result = false;
-    }
-    if ((game.content.earth[x][y] >= 358 && game.content.earth[x][y] <= 362)
-        || (game.content.earth[x][y] >= 506 && game.content.earth[x][y] <= 670)
-        || (game.content.earth[x][y] >= 1016 && game.content.earth[x][y] <= 1022))
-    {
-        inShip = 1;
-    }
-    else
-    {
-        inShip = 0;
-    }
-    return { mods::active(game).worldStepPassable(result, inShip), inShip };
+    if (!world::interior(x, y)) return { false, game.state.exploration.inShip };
+    const int ground = game.content.earth[x][y];
+    return { game.content.buildX[x][y] == 0 && !blockedWorldGround(ground), int16_t(worldWater(ground)) };
 }
+
+bool worldTilePassable(const ExplorationView& game, int x, int y) { return evaluateWorldStep(game, x, y).passable; }
 
 bool worldPathTilePassable(const ExplorationView& game, int x, int y)
 {
-    if (x <= 0 || x >= 479 || y <= 0 || y >= 479) return false;
-    const auto& c = game.content;
-    if (game.derived.entrance[x][y] >= 0) return false;
-    int terrain = 0;
-    if (c.buildX[x][y] > 0 || (c.surface[x][y] >= 1692 && c.surface[x][y] <= 1700) || c.earth[x][y] == 838
-        || (c.earth[x][y] >= 612 && c.earth[x][y] <= 670))
-        terrain = 1;
-    else if ((c.earth[x][y] >= 358 && c.earth[x][y] <= 362) || (c.earth[x][y] >= 506 && c.earth[x][y] <= 670)
-        || (c.earth[x][y] >= 1016 && c.earth[x][y] <= 1022))
-    {
-        // Preserve native path planning's ship-coordinate convention.
-        if (x == game.state.exploration.shipY && y == game.state.exploration.shipX)
-            terrain = 4;
-        else
-        {
-            const int surface = c.surface[x][y] / 2;
-            terrain = (surface >= 863 && surface <= 872) || (surface >= 852 && surface <= 854)
-                    || (surface >= 858 && surface <= 860) ?
-                0 :
-                5;
-        }
-    }
-    return mods::active(game).worldPathTilePassable(terrain, game.state.exploration.inShip == 1);
+    if (!world::interior(x, y) || game.state.exploration.entrance[x][y] >= 0) return false;
+    // Click paths also avoid these surface tiles. Both land and water can be routed over.
+    const int surface = game.content.surface[x][y];
+    return game.content.buildX[x][y] <= 0 && !blockedWorldGround(game.content.earth[x][y])
+        && !(surface >= 1692 && surface <= 1700);
 }
 
 bool canSteerOnWorld(const ExplorationView& game, int x, int y)
 {
-    if (x <= 0 || x >= 479 || y <= 0 || y >= 479) return false;
-    const int entrance = game.derived.entrance[x][y];
+    if (!world::interior(x, y)) return false;
+    const int entrance = game.state.exploration.entrance[x][y];
     if (entrance < 0) return worldPathTilePassable(game, x, y);
     // A locked doorway on ordinary walkable ground is still a legal step.
     return checkCanEnter(game, entrance) || evaluateWorldStep(game, x, y).passable;
@@ -199,15 +177,16 @@ bool canSteerOnWorld(const ExplorationView& game, int x, int y)
 bool checkCanEnter(const ExplorationView& game, int snum)
 {
     if (snum < 0 || snum >= game.state.campaign.sceneAmount) { return false; }
-    if (game.state.campaign.scenes[snum].EnCondition == 0) { return true; }
-    if (game.state.campaign.scenes[snum].EnCondition == 2)
-    {
-        for (int role : game.state.campaign.teamList)
+    const auto& campaign = game.state.campaign;
+    const auto access = campaign.scenes[snum].EnCondition;
+    if (access != SceneAccess::SpeedGate) return access == SceneAccess::Open;
+
+    constexpr int minimumSpeed = 71;
+    return std::ranges::any_of(campaign.teamList,
+        [&](int role)
         {
-            if (role >= 0 && game.state.campaign.roles[role].Speed > 70) { return true; }
-        }
-    }
-    return false;
+            return role >= 0 && role < campaign.roleCount && campaign.roles[role].Speed >= minimumSpeed;
+        });
 }
 
 bool sceneTilePassable(const ExplorationView& game, int id, int x, int y)
@@ -216,15 +195,10 @@ bool sceneTilePassable(const ExplorationView& game, int id, int x, int y)
     const auto& tiles = game.state.campaign.sceneTiles[id];
     const auto& objects = game.state.campaign.sceneEvents[id];
     const int building = tiles[scene::Building][x][y], event = tiles[scene::Event][x][y];
-    bool result = !building && (size_t(event) >= std::size(objects) || objects[event][scene::EventBlocking] != 1);
-    // 地面类型检查
+    if (building || (size_t(event) < std::size(objects) && objects[event][scene::EventBlocking] == 1)) return false;
     const int ground = tiles[scene::Ground][x][y];
-    if ((ground >= 358 && ground <= 362) || ground == 522 || ground == 1022 || (ground >= 1324 && ground <= 1330)
-        || ground == 1348)
-    {
-        result = false;
-    }
-    return mods::active(game).sceneTilePassable(building, result);
+    return !((ground >= 358 && ground <= 362) || ground == 522 || ground == 1022 || (ground >= 1324 && ground <= 1330)
+        || ground == 1348);
 }
 
 bool canWalkInScene(const ExplorationView& game, int x, int y)
@@ -238,137 +212,109 @@ bool canWalkInScene(const ExplorationView& game, int x1, int y1, int x, int y)
 }
 
 BattleEffectMask buildBattleEffectMask(
-    BattleStateView state, int bx1, int by1, int ax1, int ay1, int mode, int step, int range)
+    uint32_t seed, BattlePosition origin, BattlePosition aim, AttackArea area, int range, int radius)
 {
     BattleEffectMask result;
-    if (!scene::valid(bx1, by1) || !scene::valid(ax1, ay1)) return result;
-    switch (mode)
+    if (!scene::valid(origin.x, origin.y) || !scene::valid(aim.x, aim.y)) return result;
+    // Lines and crosses have the same delay per tile and exclude the caster.
+    auto trace = [&](int dx, int dy)
     {
-    case 0:    // 单点
-        result.cells[ax1][ay1] = 1;
-        break;
-    case 3:    // 范围 (以Ax,Ay为中心, range为半径)
-        // The delay words are script-visible. Derive their visual variation
-        // without depending on frontend playback or advancing gameplay RNG.
-        for (int i1 = std::max(ax1 - range, 0); i1 <= std::min(ax1 + range, scene::last); i1++)
+        if (!dx && !dy) return;
+        for (int step = 1; step <= range; ++step)
         {
-            for (int i2 = std::max(ay1 - range, 0); i2 <= std::min(ay1 + range, scene::last); i2++)
+            const int x = origin.x + dx * step, y = origin.y + dy * step;
+            if (!scene::valid(x, y)) break;
+            result.cells[x][y] = step * 2;
+        }
+    };
+    switch (area)
+    {
+    case AttackArea::Point: result.cells[aim.x][aim.y] = 1; break;
+    case AttackArea::Line: trace(std::clamp(aim.x - origin.x, -1, 1), std::clamp(aim.y - origin.y, -1, 1)); break;
+    case AttackArea::Cross:
+        for (const auto direction : facing::offsets) trace(direction.x, direction.y);
+        break;
+    case AttackArea::Square:
+        // These delay words are visible to scripts. Keep the coordinate hash
+        // deterministic without consuming any of the campaign's random stream.
+        for (int x = std::max(aim.x - radius, 0); x <= std::min(aim.x + radius, scene::last); ++x)
+            for (int y = std::max(aim.y - radius, 0); y <= std::min(aim.y + radius, scene::last); ++y)
             {
-                result.cells[i1][i2] = (abs(i1 - bx1) + abs(i2 - by1))
-                    + static_cast<int>((static_cast<uint32_t>(i1 * 73856093u) ^ static_cast<uint32_t>(i2 * 19349663u)
-                                           ^ static_cast<uint32_t>(bx1 * 83492791u)
-                                           ^ static_cast<uint32_t>(by1 * 2654435761u) ^ state.random)
-                        % 24)
-                    + 1;
+                const uint32_t hash
+                    = x * 73856093u ^ y * 19349663u ^ origin.x * 83492791u ^ origin.y * 2654435761u ^ seed;
+                result.cells[x][y] = std::abs(x - origin.x) + std::abs(y - origin.y) + int(hash % 24) + 1;
             }
-        }
-        break;
-    case 1:
-    {    // 线
-        int i = 1;
-        int i1 = (ax1 > bx1) ? 1 : (ax1 < bx1) ? -1 : 0;
-        int i2 = (ay1 > by1) ? 1 : (ay1 < by1) ? -1 : 0;
-        if (i1 > 0) { step = std::min(scene::last - bx1, step); }
-        if (i2 > 0) { step = std::min(scene::last - by1, step); }
-        if (i1 < 0) { step = std::min(bx1, step); }
-        if (i2 < 0) { step = std::min(by1, step); }
-        if (i1 == 0 && i2 == 0) { step = 0; }
-        while (i <= step)
-        {
-            result.cells[bx1 + i1 * i][by1 + i2 * i] = i * 2;
-            i++;
-        }
-    }
-    break;
-    case 2:    // 十字 (以Bx,By为中心)
-        for (int i1 = std::max(bx1 - step, 0); i1 <= std::min(bx1 + step, scene::last); i1++)
-        {
-            result.cells[i1][by1] = abs(i1 - bx1) * 2;
-        }
-        for (int i2 = std::max(by1 - step, 0); i2 <= std::min(by1 + step, scene::last); i2++)
-        {
-            result.cells[bx1][i2] = abs(i2 - by1) * 2;
-        }
         break;
     }
     return result;
 }
 
-namespace
-{
-std::vector<PartyMemberChoice> partyMembers(const ExplorationView& game)
+std::vector<PartyMemberChoice> partyMembers(RuleView game)
 {
     std::vector<PartyMemberChoice> result;
-    for (int slot = 0; slot < 6; ++slot)
+    for (int slot = 0; slot < std::ssize(game.campaign.teamList); ++slot)
     {
-        const int role = game.state.campaign.teamList[slot];
-        if (role >= 0 && role < game.state.campaign.roleCount)
-            result.push_back({ slot, role, roleDisplayName(game, role) });
+        const int role = game.campaign.teamList[slot];
+        if (role >= 0 && role < game.campaign.roleCount) result.push_back({ slot, role, roleDisplayName(game, role) });
     }
     return result;
-}
-}
-
-ActionResult evaluateItemUse(const ExplorationView& game, int item)
-{
-    auto availability = evaluateExplorationAction(game);
-    if (!availability.accepted) return availability;
-    if (item < 0 || item >= game.state.campaign.itemCount || game.campaign.itemQuantity(item) <= 0)
-        return rejectAction("Item is not owned");
-    return { };
 }
 
 ItemUseChoices queryItemUse(const ExplorationView& game, int item)
 {
     ItemUseChoices result;
     result.item = item;
-    result.availability = evaluateItemUse(game, item);
+    result.availability = evaluateExplorationAction(game);
     if (!result.availability.accepted) return result;
-    const auto& s = game.state;
-    const auto& record = game.state.campaign.items[item];
+    const auto& campaign = game.state.campaign;
+    if (item < 0 || item >= campaign.itemCount || campaign.itemQuantity(item) <= 0)
+    {
+        result.availability = rejectAction("Item is not owned");
+        return result;
+    }
+    const auto& record = campaign.items[item];
     result.type = record.ItemType;
-    if (result.type < 0 || result.type > 4)
+    if (!isItemCategory(result.type))
     {
         result.availability = rejectAction("Unknown item type");
         return result;
     }
-    result.needsRecipient = result.type >= 1 && result.type <= 3;
-    result.requiresReplacement = (result.type == 1 || result.type == 2) && record.User >= 0;
-    if (result.requiresReplacement && record.User >= game.state.campaign.roleCount)
+    const bool assign = isAssignable(result.type);
+    result.needsRecipient = assign || result.type == ItemCategory::Consumable;
+    result.requiresReplacement = assign && record.User >= 0;
+    if (result.requiresReplacement && record.User >= campaign.roleCount)
     {
         result.availability = rejectAction("Item has an invalid current user");
         return result;
     }
-    for (const auto& member : partyMembers(game))
-        if (result.needsRecipient)
+    if (result.needsRecipient)
+    {
+        for (auto& member : partyMembers(game))
         {
-            auto eligibility = result.type == 3 || game.campaign.canEquip(member.role, item) ?
-                ActionResult{ } :
-                rejectAction("Role does not meet item requirements");
-            const int slot = record.EquipType == 1 ? 1 : 0;
-            if ((result.type == 1
-                    && game.state.campaign.roles[member.role].Equip[slot] >= game.state.campaign.itemCount)
-                || (result.type == 2
-                    && game.state.campaign.roles[member.role].PracticeBook >= game.state.campaign.itemCount))
+            const auto& role = campaign.roles[member.role];
+            ActionResult eligibility;
+            if (assign && !campaign.canEquip(member.role, item))
+                eligibility = rejectAction("Role does not meet item requirements");
+            if (assign && assignedItem(role, record) >= campaign.itemCount)
                 eligibility = rejectAction("Role has an invalid assigned item");
-            const bool transformation = eligibility.accepted && result.type != 3 && (item == 78 || item == 93)
-                && game.state.campaign.roles[member.role].Sexual != 2;
-            result.recipients.push_back({ member, std::move(eligibility), transformation });
+            const bool transformation = assign && eligibility.accepted
+                && mods::active(game).requiresTransformation(item) && role.Sexual != transformedSex;
+            result.recipients.push_back({ std::move(member), std::move(eligibility), transformation });
         }
-    if (result.type == 0)
+    }
+    if (result.type == ItemCategory::Story)
     {
         if (record.Unknown7 > 0)
             result.script = record.Unknown7;
-        else if (game.state.control.location == 1)
+        else if (game.state.control.location == GameLocation::Scene)
         {
-            constexpr int dx[]{ -1, 0, 0, 1 }, dy[]{ 0, 1, -1, 0 };
-            if (game.state.exploration.sceneFacing < 0 || game.state.exploration.sceneFacing > 3)
+            if (!facing::valid(game.state.exploration.sceneFacing))
             {
                 result.availability = rejectAction("Invalid facing");
                 return result;
             }
-            const int x = game.state.exploration.sceneX + dx[game.state.exploration.sceneFacing],
-                      y = game.state.exploration.sceneY + dy[game.state.exploration.sceneFacing];
+            const int x = game.state.exploration.sceneX + facing::offsets[game.state.exploration.sceneFacing].x,
+                      y = game.state.exploration.sceneY + facing::offsets[game.state.exploration.sceneFacing].y;
             if (scene::valid(x, y))
             {
                 const int id = game.state.exploration.currentScene;
@@ -387,24 +333,30 @@ ItemUseChoices queryItemUse(const ExplorationView& game, int item)
     return result;
 }
 
-ActionResult evaluateItemUse(const ExplorationView& game, const UseItemAction& action)
+const ItemRecipientChoice* ItemUseChoices::recipient(int role) const
 {
-    const auto choices = queryItemUse(game, action.item);
-    if (!choices.availability.accepted) return choices.availability;
-    if (!choices.needsRecipient) return { };
-    const auto recipient = std::find_if(choices.recipients.begin(), choices.recipients.end(),
-        [&](const auto& entry)
-        {
-            return entry.member.role == action.recipient;
-        });
-    if (recipient == choices.recipients.end()) return rejectAction("Choose a party member as recipient");
-    if (!recipient->eligibility.accepted) return recipient->eligibility;
-    if (choices.requiresReplacement && !action.replaceExisting)
+    for (const auto& choice : recipients)
+        if (choice.member.role == role) return &choice;
+    return nullptr;
+}
+
+ActionResult ItemUseChoices::validate(const UseItemAction& action) const
+{
+    if (item != action.item) return rejectAction("Item does not match selection");
+    if (!availability.accepted) return availability;
+    if (!needsRecipient) return { };
+    const auto* choice = recipient(action.recipient);
+    if (!choice) return rejectAction("Choose a party member as recipient");
+    if (!choice->eligibility.accepted) return choice->eligibility;
+    if (requiresReplacement && !action.replaceExisting)
         return rejectAction("Confirm replacing the item's current user");
-    if (recipient->requiresTransformation && !action.acceptTransformation)
+    if (choice->requiresTransformation && !action.acceptTransformation)
         return rejectAction("Confirm the required character transformation");
     return { };
 }
+
+ActionResult evaluateItemUse(const ExplorationView& game, const UseItemAction& action)
+{ return queryItemUse(game, action.item).validate(action); }
 
 PartySkillChoices queryPartySkill(const ExplorationView& game, PartySkill skill)
 {

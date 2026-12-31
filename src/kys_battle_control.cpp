@@ -1,7 +1,6 @@
 #include "kys_battle_control.h"
 #include "kys_content.h"
 #include "kys_queries.h"
-#include "kys_text.h"
 #include "kys_view.h"
 
 #include <algorithm>
@@ -23,7 +22,7 @@ ActionResult validateBattleEntry(const BattleView& game, int battle)
         return role >= 0 && role < game.state.campaign.roleCount && scene::valid(x, y);
     };
     bool fixedTeam = false;
-    for (int slot = 0; slot < 6; ++slot)
+    for (int slot = 0; slot < partyCapacity; ++slot)
     {
         if (war.AutoTeamMate[slot] >= 0)
         {
@@ -37,7 +36,7 @@ ActionResult validateBattleEntry(const BattleView& game, int battle)
     if (!fixedTeam)
     {
         bool selectable = false;
-        for (int slot = 0; slot < 6; ++slot)
+        for (int slot = 0; slot < partyCapacity; ++slot)
             if (game.state.campaign.teamList[slot] >= 0)
             {
                 selectable = true;
@@ -46,7 +45,7 @@ ActionResult validateBattleEntry(const BattleView& game, int battle)
             }
         if (!selectable) return rejectAction("No party members can enter this battle");
     }
-    for (int slot = 0; slot < 20; ++slot)
+    for (int slot = 0; slot < enemyCapacity; ++slot)
         if (war.Enemy[slot] >= 0 && !valid(war.Enemy[slot], war.EnemyX[slot], war.EnemyY[slot]))
             return rejectAction("Invalid enemy battle participant");
     return { };
@@ -56,14 +55,7 @@ std::optional<BattleRosterDecision> queryBattleRoster(const BattleView& game)
 {
     const auto& operation = game.state.battle.battleOperation;
     if (!operation || operation->stage != BattleOperationStage::Roster) return std::nullopt;
-    BattleRosterDecision result{ operation->decision };
-    for (int slot = 0; slot < 6; ++slot)
-    {
-        const int role = game.state.campaign.teamList[slot];
-        if (role >= 0 && role < game.state.campaign.roleCount)
-            result.entries.push_back({ slot, role, roleDisplayName(game, role) });
-    }
-    return result;
+    return BattleRosterDecision{ operation->decision, partyMembers(game) };
 }
 
 ActionResult validateBattleRoster(const BattleView& game, const AnswerBattleRoster& answer)

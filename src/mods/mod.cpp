@@ -16,9 +16,6 @@ const Definition& find(int version)
     return dragon();
 }
 
-bool Definition::worldPathTilePassable(int terrain, bool) const
-{ return terrain == 0 || terrain == 4 || terrain == 5 || terrain == 7; }
-
 bool Definition::attackRequirementMet(int attack, int minimum, int maximum) const
 { return attack >= minimum && attack <= maximum; }
 

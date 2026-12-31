@@ -1,8 +1,14 @@
 #pragma once
 #include "kys_game.h"
+#include <filesystem>
 
 namespace kysppc
 {
+inline constexpr int manualSaveSlots = 10;
+inline constexpr int autoSaveSlot = manualSaveSlots + 1;
+
+constexpr bool validSaveSlot(int slot) { return slot >= 1 && slot <= autoSaveSlot; }
+
 struct GameView;
 struct GameStateView;
 class Game;

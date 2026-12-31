@@ -1,6 +1,5 @@
 #pragma once
 #include "kys_map_geometry.h"
-#include "kys_records.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -97,8 +96,6 @@ struct WorldView
 class TravelCamera
 {
 public:
-    static constexpr int firstStepTicks = 4;
-
     void step(int dx, int dy, int rise, int speed, bool first, bool steering = false)
     {
         if (std::abs(dx) + std::abs(dy) != 1)
@@ -113,7 +110,7 @@ public:
         const int frames = std::clamp(int(std::ceil(speed * .06)), 1, 12);
         // At the fastest settings, retain part of a steering stride so a
         // change of direction blends from the last displayed position.
-        duration = first ? std::min(frames * firstStepTicks, 8) : std::max(frames, steering ? 2 : 1);
+        duration = first ? std::min(frames * walk::firstStepTicks, 8) : std::max(frames, steering ? 2 : 1);
         newStep = true;
         panning = true;
     }

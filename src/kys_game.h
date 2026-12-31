@@ -1,8 +1,8 @@
 #pragma once
 
 #include "kys_types.h"
+#include <algorithm>
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -33,6 +33,17 @@ struct ActionResult
 
 inline ActionResult rejectAction(std::string reason) { return { false, ActionStatus::Rejected, std::move(reason) }; }
 
+namespace battle
+{
+inline constexpr int speedPerStep = 15, turnSteps = 15, progressSteps = 7, speedSoftCap = 200;
+inline constexpr int turnProgress = 10'000, initialProgressRange = 7'000;
+inline constexpr int attackStamina = 10, poisonStamina = 30, treatmentStamina = 50;
+
+constexpr int hiddenWeaponRange(int skill) { return skill / 15 + 1; }
+
+constexpr int skillRange(int skill) { return std::min(skill / 15 + 1, 15); }
+}
+
 enum class BattleAction
 {
     Move,
@@ -54,7 +65,8 @@ enum class BattleAction
 
 struct BattleAutoMode
 {
-    int actor = 0, mode = 0;
+    int actor = 0;
+    BattleStrategy mode = BattleStrategy::Manual;
 };
 
 struct BattleCommand
@@ -69,7 +81,8 @@ struct BattleActionInfo
 {
     bool available = true;
     std::string reason;
-    int range = 0, area = 0, radius = 0, minimumStamina = 0, mpCost = 0;
+    int range = 0, radius = 0, minimumStamina = 0, mpCost = 0;
+    AttackArea area = AttackArea::Point;
     bool needsTarget = false;
 };
 
@@ -99,6 +112,9 @@ struct StepAction
     int direction;
     StepMode mode = StepMode::Keyboard;
 };
+
+inline constexpr int minimumExperienceRate = 1, maximumExperienceRate = 100;
+
 enum class GameSetting
 {
     ExperienceRate,
@@ -211,10 +227,15 @@ struct ItemRecipientChoice
 
 struct ItemUseChoices
 {
-    int item = -1, type = -1, script = -1, event = -1;
+    int item = -1;
+    ItemCategory type = ItemCategory::Unknown;
+    int script = -1, event = -1;
     ActionResult availability;
     bool needsRecipient = false, requiresReplacement = false;
     std::vector<ItemRecipientChoice> recipients;
+
+    const ItemRecipientChoice* recipient(int role) const;
+    ActionResult validate(const UseItemAction& action) const;
 };
 
 struct PartySkillChoices
@@ -250,8 +271,5 @@ struct DebugResult
     std::string shortcut = "DEBUG state mutation / script invocation; excludes normal progression evidence";
     ActionResult outcome;
 };
-
-// Complete commands share the same validation and owner operations.
-ActionResult evaluateItemUse(const ExplorationView& game, int item);
 
 }    // namespace kysppc

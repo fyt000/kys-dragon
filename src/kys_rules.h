@@ -1,4 +1,5 @@
 #pragma once
+#include "kys_rule_config.h"
 #include "kys_rule_view.h"
 
 #include "kys_records.h"
@@ -60,17 +61,6 @@ public:
 };
 
 const CombatRules& battleRules(RuleView inputs);
-
-struct LevelGrowth
-{
-    int hp = 3, mp = 4, attack = 1, speed = 1, defence = 1;
-};
-
-enum class GrowthMode
-{
-    Original,
-    Maximum
-};
 
 bool hasConfigurableGrowth(RuleView inputs);
 GrowthMode getGrowthMode(RuleView inputs);

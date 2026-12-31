@@ -1,37 +1,18 @@
 #pragma once
 
-#include <array>
-#include <chrono>
-#include <span>
-#include "kys_presentation_events.h"
-
-#include "kys_continuation.h"
 #include "kys_actions.h"
-#include "kys_game.h"
+#include "kys_presentation_events.h"
+#include "kys_view.h"
+#include <span>
+#include <utility>
 
 namespace kysppc
 {
-struct ScriptView;
-
 class Campaign;
 class GameplayRandom;
 class GameplayInputs;
 class Exploration;
 class BattleSystem;
-// Instruction lengths in int16 words, shared by execution and inspection.
-inline constexpr std::array eventWidths
-    = { 1, 4, 3, 14, 4, 3, 5, 1, 2, 3, 2, 3, 1, 1, 1, 1, 4, 6, 4, 3, 3, 2, 1, 3, 1, 5, 6, 4, 6, 6, 5, 4, 3, 4, 3, 5, 4,
-          2, 5, 2, 2, 4, 3, 4, 7, 3, 3, 3, 3, 3, 8, 1, 1, 1, 1, 5, 2, 1, 1, 1, 6, 3, 7, 3, 1, 1, 2, 2 };
-
-struct GameContent;
-class ScriptMemoryView;
-
-struct ScriptInvocation
-{
-    int script = -1;
-    std::optional<int> returnEvent;
-    bool checkSceneTransition = false;
-};
 
 struct ScriptBattleRequest
 {
@@ -54,85 +35,22 @@ struct ScriptAdvanceResult
     ScriptControl control;
 };
 
-struct ScriptData
-{
-    int16_t x50[0x8000]{ };
-    ScriptContinuation scriptContinuation;
-};
-
 struct ScriptTransfer
 {
-    std::optional<int> location;
+    std::optional<GameLocation> location;
     std::optional<ScriptInvocation> invocation;
 };
 
 class ScriptMachine
 {
 public:
-    explicit ScriptMachine(const GameContent& content);
-    ~ScriptMachine();
-
-    const ScriptData& view() const { return *data_; }
+    ScriptMachine(ScriptData& data, ExplorationView view, Campaign& campaign, GameplayRandom& random,
+        std::vector<PresentationEvent>& events, Exploration& exploration, BattleSystem& battle, GameplayInputs& inputs);
+    void reset();
 
     ScriptTransfer takeTransfer() { return std::exchange(transfer_, { }); }
 
     void invoke(ScriptInvocation request);
-    void instruct_0();
-    void instruct_1(int talknum, int headnum, int dismode);
-    void instruct_2(int inum, int amount);
-    void instruct_3(std::span<const int16_t> list);
-    void instruct_8(int musicnum);
-    void instruct_10(int rnum);
-    void instruct_12();
-    void instruct_13();
-    void instruct_14();
-    void instruct_15();
-    void instruct_17(std::vector<int> list);
-    int instruct_18(int inum, int jump1, int jump2);
-    void instruct_19(int x, int y);
-    void instruct_21(int rnum);
-    void instruct_22();
-    void instruct_23(int rnum, int poison);
-    void instruct_25(int x1, int y1, int x2, int y2);
-    void instruct_26(int snum, int en, int add1, int add2, int add3);
-    void instruct_27(int en, int beginpic, int endpic);
-    int instruct_29(int rnum, int r1, int r2, int jump1, int jump2);
-    void instruct_30(int x1, int y1, int x2, int y2);
-    int instruct_31(int moneynum, int jump1, int jump2);
-    void instruct_32(int inum, int amount);
-    void instruct_33(int rnum, int magicnum, int dismode);
-    void instruct_34(int rnum, int iq);
-    void instruct_35(int rnum, int magiclistnum, int magicnum, int exp);
-    void instruct_37(int ethics);
-    void instruct_38(int snum, int layernum, int oldpic, int newpic);
-    void instruct_39(int snum);
-    void instruct_40(int director);
-    void instruct_41(int rnum, int inum, int amount);
-    int instruct_43(int inum, int jump1, int jump2);
-    void instruct_44(int enum1, int beginpic1, int endpic1, int enum2, int beginpic2, int endpic2);
-    void instruct_45(int rnum, int speed);
-    void instruct_46(int rnum, int mp);
-    void instruct_47(int rnum, int attack);
-    void instruct_48(int rnum, int hp);
-    void instruct_49(int rnum, int mpProportion);
-    int instruct_50(std::vector<int> list);
-    void instruct_51();
-    void instruct_52();
-    void instruct_53();
-    void instruct_54();
-    void instruct_56(int repute);
-    void instruct_57();
-    void instruct_59();
-    void instruct_62(int enum1, int beginpic1, int endpic1, int enum2, int beginpic2, int endpic2);
-    void endAmi();
-    void instruct_63(int rnum, int sexual);
-    void instruct_66(int musicnum);
-    void instruct_67(int soundNumber);
-    int instruct_50e(int code, int e1, int e2, int e3, int e4, int e5, int e6);
-    void studyMagic(int rnum, int magicnum, int newmagicnum, int level, int dismode);
-    void newTalk(int headnum, int talknum, int namenum, int place, int showhead, int color, int frame,
-        const std::string& content = "", const std::string& disname = "");
-
     ScriptAdvanceResult advance();
     void resumeBattle(size_t depth, bool victory, int winJump, int lossJump);
     void setBattleActor(int actor);
@@ -148,30 +66,45 @@ public:
     ActionResult answer(const AnswerScriptAim& reply);
 
 private:
-    std::unique_ptr<ScriptView> view_;
-
-    const ScriptView& inputs() const { return *view_; }
-
-    void bind(ScriptView view, Campaign& campaign, GameplayRandom& random, std::vector<PresentationEvent>& events,
-        Exploration& exploration, BattleSystem& battle, GameplayInputs& inputs);
-    Campaign* campaign_ = nullptr;
-    GameplayRandom* random_ = nullptr;
-    std::vector<PresentationEvent>* events_ = nullptr;
-    Exploration* exploration_ = nullptr;
-    BattleSystem* battle_ = nullptr;
-    GameplayInputs* external_ = nullptr;
+    ScriptData& data_;
+    ExplorationView view_;
+    Campaign& campaign_;
+    GameplayRandom& random_;
+    std::vector<PresentationEvent>& events_;
+    Exploration& exploration_;
+    BattleSystem& battle_;
+    GameplayInputs& external_;
     ScriptTransfer transfer_;
-    const GameContent& content_;
-    std::unique_ptr<ScriptData> data_;
     ScriptAdvanceResult advanceTournament(ScriptFrame& frame);
     void animatePictures(int end, std::vector<SceneSpriteAnimation> sprites);
     void beginScriptShop();
     ScriptReturned finishScriptFrame();
-    bool yieldExtendedScriptInput(const std::vector<int>& args);
-    friend class Game;
-    friend class ScriptMemoryView;
+    void finishInput(int jump = 0);
+    void executeExtended(std::span<const int16_t> args, int& next);
+
+    void showDialogue(int talk, int head, int mode);
+    void showExtendedDialogue(int head, int talk, int name, int style);
+    void announceItem(int item, int amount);
+    void giveItem(int item, int amount);
+    void editEvent(std::span<const int16_t> args);
+    void joinParty(int role);
+    void restParty();
+    void gameOver();
+    void offsetScripts(int scene, int slot, int talk, int item, int step);
+    void walkPlayer(int y1, int x1, int y2, int x2);
+    bool canPay(int price) const;
+    void learnMagic(int role, int magic, int mode);
+    void addAptitude(int role, int amount);
+    void setMagic(int role, int slot, int magic, int experience);
+    void addEthics(int amount);
+    void replaceTile(int scene, int layer, int from, int to);
+    void animatePair(std::span<const int16_t> args);
+    void increaseStat(int role, int16_t TRole::* stat, int amount, const char* label);
+    void openScenes();
+    void addRepute(int amount);
+    void animateGate();
 };
 
-bool validScriptAimTarget(const ScriptView& game, const ScriptAimDecision& decision, int x, int y);
+bool validScriptAimTarget(const ExplorationView& game, const ScriptAimDecision& decision, int x, int y);
 
 }    // namespace kysppc

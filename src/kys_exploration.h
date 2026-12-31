@@ -1,64 +1,31 @@
 #pragma once
-#include "kys_records.h"
-#include "kys_continuation.h"
-#include "kys_game.h"
-#include "kys_script.h"
-
 #include "kys_presentation_events.h"
-#include <memory>
+#include "kys_view.h"
+#include <utility>
 
 namespace kysppc
 {
 class Campaign;
-struct GameContent;
+struct PackedPosition;
 
 // Applied by Game at the operation boundary; producing a transfer costs no work.
 struct ExplorationTransfer
 {
-    std::optional<int> location, event;
+    std::optional<GameLocation> location;
+    std::optional<int> event;
     std::optional<ScriptInvocation> script;
     std::optional<UseItemAction> item;
-};
-
-struct ExplorationData
-{
-    int16_t inShip = 0;
-    int16_t worldX = 0;
-    int16_t worldY = 0;
-    int16_t sceneX = 0;
-    int16_t sceneY = 0;
-    int16_t worldFacing = 0;
-    int16_t shipX = 0;
-    int16_t shipY = 0;
-    int16_t shipX1 = 0;
-    int16_t shipY1 = 0;
-    int16_t shipFace = 0;
-    int exitSceneMusicNum = 0;
-    int sceneRolePic = 0;
-    int cameraX = 0;
-    int cameraY = 0;
-    int sceneFacing = 0;
-    int sceneStep = 0;
-    int currentScene = 0;
-    int sceneJumpGuardX = -1;
-    int sceneJumpGuardY = -1;
-    std::optional<SceneEntryContinuation> sceneEntry;
-    short entrance[480][480]{ };
 };
 
 class Exploration
 {
 public:
-    explicit Exploration(const GameContent& content, Campaign& campaign);
-    ~Exploration();
-
-    const ExplorationData& view() const { return *data_; }
-
-    const auto& entrances() const { return data_->entrance; }
+    Exploration(
+        ExplorationData& data, ExplorationView view, Campaign& campaign, std::vector<PresentationEvent>& events);
+    void restore(const PackedPosition& position);
 
     ExplorationTransfer takeTransfer() { return std::exchange(transfer_, { }); }
 
-    void rebuildEntrances();
     bool resolveTransition();
     void beginEntry(bool opening = false);
     bool advanceEntry(bool scriptsActive);
@@ -83,20 +50,15 @@ public:
     void prepareScript();
 
 private:
-    std::unique_ptr<ExplorationView> view_;
-
-    const ExplorationView& inputs() const { return *view_; }
-
-    void bind(ExplorationView view, std::vector<PresentationEvent>& events);
-    std::vector<PresentationEvent>* events_ = nullptr;
-    ExplorationTransfer transfer_;
-    const GameContent& content_;
+    ExplorationData& data_;
+    ExplorationView view_;
     Campaign& campaign_;
-    std::unique_ptr<ExplorationData> data_;
+    std::vector<PresentationEvent>& events_;
+    ExplorationTransfer transfer_;
     bool beginEvent(int event, scene::EventField trigger);
+    void rebuildEntrances();
     bool checkEntrance();
     NavigationResult navigateScene(int x, int y);
     NavigationResult navigateWorld(int x, int y, int destinationScene = -1);
-    friend class Game;
 };
 }    // namespace kysppc

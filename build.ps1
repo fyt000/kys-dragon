@@ -2,6 +2,7 @@
 param(
     [ValidateSet('Debug','Release','RelWithDebInfo')][string]$Config = 'Release',
     [switch]$Headless,
+    [switch]$IntegrationTests,
     [string]$VcpkgRoot = $env:VCPKG_ROOT,
     [string]$MlccDir = $env:MLCC_DIR,
     [string]$BuildDir,
@@ -28,9 +29,10 @@ if ($IsWindows -and -not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
     & "$vs/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
 }
 $gui = if ($Headless) { 'OFF' } else { 'ON' }
+$integration = if ($IntegrationTests) { 'ON' } else { 'OFF' }
 $arguments = @('-S', "$PSScriptRoot/src", '-B', $BuildDir, '-G', 'Ninja',
     "-DCMAKE_BUILD_TYPE=$Config", "-DMLCC_DIR=$MlccDir", "-DKYS_BUILD_GUI=$gui",
-    '-DKYS_BUILD_MCP=ON', '-DBUILD_TESTING=ON')
+    '-DKYS_BUILD_MCP=ON', '-DBUILD_TESTING=ON', "-DKYS_INTEGRATION_TESTS=$integration")
 if ($VcpkgRoot) {
     $toolchain = (Resolve-Path -LiteralPath "$VcpkgRoot/scripts/buildsystems/vcpkg.cmake").Path
     $arguments += "-DCMAKE_TOOLCHAIN_FILE=$toolchain"

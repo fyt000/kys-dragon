@@ -2,6 +2,10 @@
 
 namespace kysppc
 {
+struct GuiExit
+{
+};
+
 class Game;
 class GameplayInputs;
 Game createGame(bool& phoneMode, const char* data, GameplayInputs* inputs, const char* saves);

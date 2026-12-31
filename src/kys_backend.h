@@ -1,17 +1,16 @@
 #pragma once
 
-#include "kys_records.h"
-#include "kys_continuation.h"
-#include "rules/rules_internal.h"
 #include "kys_actions.h"
-#include "kys_game.h"
-#include "kys_observation.h"
-#include "kys_view.h"
+#include "kys_continuation.h"
+#include <filesystem>
 #include <memory>
 
 namespace kysppc
 {
+struct GameContent;
 struct GameStateView;
+struct GameView;
+struct StateObservation;
 struct PackedCampaign;
 struct ExplorationTransfer;
 struct BattleTransfer;
@@ -24,6 +23,7 @@ class Game
 {
 public:
     Game();
+    explicit Game(std::unique_ptr<const GameContent> content, GameplayInputs* inputs = nullptr);
     explicit Game(const std::filesystem::path& contentDirectory, const std::filesystem::path& commonDirectory = { },
         GameplayInputs* inputs = nullptr, const std::filesystem::path& saveDirectory = { });
     ~Game();
@@ -46,6 +46,7 @@ public:
     ActionResult loadSlot(const std::filesystem::path& directory, int slot);
     NavigationResult navigate(int x, int y);
     NavigationResult travel(int scene);
+    StepResult stepOne(int direction, StepMode mode = StepMode::Keyboard);
     StepReport step(int direction, int count = 1);
     InteractionReport interact(int slot = -1, int item = -1);
     DismissResult dismiss(int role);
@@ -63,7 +64,6 @@ private:
     void applyExploration(const ExplorationTransfer& transfer);
     bool resolveTransition();
     void beginSceneEntry(bool opening = false);
-    StepResult stepOne(int direction, StepMode mode = StepMode::Keyboard);
     ActionResult teleport(const TeleportAction& action);
     InteractionReport finishInteraction(InteractionReport result, const ExplorationTransfer& transfer);
     InteractionReport interactOne(int item);

@@ -3,10 +3,13 @@
 #include "kys_types.h"
 #include "kys_game.h"
 #include "kys_map_geometry.h"
+#include <optional>
 #include <vector>
 
 namespace kysppc
 {
+struct CampaignData;
+struct RuleView;
 struct ExplorationView;
 struct BattleStateView;
 
@@ -22,7 +25,8 @@ struct BattleSelection
 
 BattleSelection buildBattleSelection(BattleStateView state, int actor, BattleSelectionMode mode, int step);
 bool battleTerrainPassable(BattleStateView state, int x, int y);
-std::vector<int> inventorySlots(const GameStateView& state, int itemType = 100);
+std::vector<int> inventorySlots(const CampaignData& campaign, std::optional<ItemCategory> category = std::nullopt);
+std::vector<PartyMemberChoice> partyMembers(RuleView game);
 std::vector<BattleAutoMode> battleAutoModeChoices(BattleStateView state);
 std::vector<int> learnedMagicSlots(const GameStateView& state, int role);
 
@@ -46,6 +50,6 @@ struct BattleEffectMask
 };
 
 BattleEffectMask buildBattleEffectMask(
-    BattleStateView state, int originX, int originY, int aimX, int aimY, int area, int step, int radius = 0);
+    uint32_t seed, BattlePosition origin, BattlePosition aim, AttackArea area, int range, int radius = 0);
 
 }    // namespace kysppc

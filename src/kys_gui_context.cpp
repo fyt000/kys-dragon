@@ -1,8 +1,9 @@
 #include "kys_gui_context.h"
+#include "kys_item_fields.h"
 #include "kys_assets.h"
 #include "kys_draw.h"
 #include "kys_frontend.h"
-#include "kys_gui_resources.h"
+#include "kys_content.h"
 #include "kys_gui_utils.h"
 #include "kys_main.h"
 #include "kys_presentation.h"
@@ -76,14 +77,15 @@ void GuiSession::frame()
 {
     input.touch.frame();
     const auto now = SDL_GetTicks();
-    const int location = view.state.control.location;
+    const auto location = view.state.control.location;
     // Decorative time keeps moving while gameplay waits in a modal. Scripted
     // backgrounds own their snapshots and must retain control of their frames.
-    if ((location == 0 || location == 1 || (location == 2 && preferences.environment.battles())) && !display.background)
+    if ((isExplorationMap(location) || (location == GameLocation::Battle && preferences.environment.battles()))
+        && !display.background)
     {
-        if (location != 2 && now >= nextPalette)
+        if (location != GameLocation::Battle && now >= nextPalette)
         {
-            if (location == 1 && preferences.sceneAnimationMode > 0)
+            if (location == GameLocation::Scene && preferences.sceneAnimationMode > 0)
                 render.advanceSceneAnimation();
             else
                 render.changeCol();
@@ -123,10 +125,9 @@ void GuiSession::initialize(bool phoneMode)
 #else
     SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "60");
 #endif
-    preferences.cellPhone = phoneMode ? 1 : 0;
+    preferences.phoneMode = phoneMode;
 
-    menus.readFiles();
-    menus.setModVersion();
+    initializePresentation(view, preferences, render, audio);
 
     // 初始化 TTF
     render.initializeWindow();
@@ -149,16 +150,14 @@ UiTask<void> GuiSession::start()
 
     render.requestFrame();
 
-    preferences.beginTime = visualRandom() % 1440;
-    preferences.nowTime = preferences.beginTime;
+    animation.minutes = visualRandom() % 1440;
     animation.mainMapStep = 0;
-    preferences.fullscreen = 0;
 
     const ui::List layout{ preferences.titlePosition.x - 24, preferences.titlePosition.y - 22, 132, 3, 32, 10 };
     int menu = 0;
     auto paintTitle = [&]
     {
-        if (view.state.control.location == 3) { render.drawTitleMenu(layout, menu); }
+        if (view.state.control.location == GameLocation::Title) { render.drawTitleMenu(layout, menu); }
     };
     auto titleLayer = render.layer(paintTitle);
 
@@ -205,9 +204,9 @@ UiTask<void> GuiSession::start()
             case 2: co_return;
             case 1:
                 titleLayer.hide();
-                if (co_await menus.menuLoadAtBeginning() >= 0)
+                if (co_await menus.menuSlots(GuiMenus::SlotMenu::TitleLoad) >= 0)
                 {
-                    if (view.state.control.location == 1)
+                    if (view.state.control.location == GameLocation::Scene)
                     {
                         // Restoring a save refreshes the map without running
                         // the scene entry script or emitting SceneEnteredEvent.
@@ -224,7 +223,7 @@ UiTask<void> GuiSession::start()
 #endif
                 if (co_await startNewGame())
                 {
-                    if (view.state.control.location == 1) co_await exploration.walkInScene();
+                    if (view.state.control.location == GameLocation::Scene) co_await exploration.walkInScene();
                     co_await exploration.walk();
                 }
                 break;
@@ -384,8 +383,7 @@ UiTask<void> GuiSession::fade(bool out)
     auto fadeLayer = render.layer(
         [&]
         {
-            render.drawRectangleWithoutFrame(
-                render.surfaces().screen, 0, 0, render.screenWidth(), render.screenHeight(), 0, opacity);
+            render.dimScreen(opacity);
         });
     for (int step = 0; step <= 5; ++step)
     {
@@ -454,15 +452,14 @@ UiTask<void> GuiSession::playRoleProgress(const RoleProgressEvent& progress)
             {
                 render.fill({ 58, 92, 396, 1 }, ui::rule, 48);
                 int row = 0;
-                for (size_t field = 0; field < std::size(ItemEffects); ++field)
+                for (const auto& effect : itemEffects)
                 {
-                    const int delta
-                        = progress.role.*ItemEffects[field].role - progress.before.value().*ItemEffects[field].role;
+                    const int delta = progress.role.*effect.role - progress.before.value().*effect.role;
                     if (!delta) { continue; }
                     const int x = 58 + (row / 12) * 200, y = 98 + (row % 12) * 21;
-                    render.label(ItemEffects[field].label, { x, y, 110, 21 }, ui::paper, 17);
-                    render.label(std::format("{:+d}", delta), { x + 110, y, 74, 21 },
-                        itemEffectColor(ItemEffects[field], delta), 17, ui::Align::Right);
+                    render.label(effect.label, { x, y, 110, 21 }, ui::paper, 17);
+                    render.label(std::format("{:+d}", delta), { x + 110, y, 74, 21 }, itemEffectColor(effect, delta),
+                        17, ui::Align::Right);
                     ++row;
                 }
                 if (!row) { render.label("未增加屬性", { 58, 99, 230, 22 }, ui::muted); }
@@ -527,8 +524,9 @@ UiTask<void> GuiSession::playBattleEffect(const BattleEffectEvent& effect)
 UiTask<void> GuiSession::playBattleNumbers(const BattleNumbersEvent& numbers)
 {
     constexpr Uint32 colors[]{ ui::wounded, ui::poison, ui::recovery, ui::light, ui::yin };
-    const auto color = unsigned(numbers.mode) < std::size(colors) ? colors[numbers.mode] : ui::wounded;
-    const bool gain = numbers.mode == 2 || numbers.mode == 3;
+    const auto index = static_cast<size_t>(numbers.kind);
+    const auto color = index < std::size(colors) ? colors[index] : ui::wounded;
+    const bool gain = numbers.kind == BattleNumberKind::Poison || numbers.kind == BattleNumberKind::Healing;
     int frame = 0;
     auto frameBackground = render.background(
         [&]
@@ -673,8 +671,8 @@ UiTask<void> GuiSession::present(std::vector<PresentationEvent> events) { co_awa
 
 UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events)
 {
-    auto presentationMode
-        = input.touch.enter(view.state.control.location == 2 ? TouchMode::Battle : TouchMode::Cutscene);
+    auto presentationMode = input.touch.enter(
+        view.state.control.location == GameLocation::Battle ? TouchMode::Battle : TouchMode::Cutscene);
     auto show = [this](const auto& cue) -> UiTask<void>
     {
         struct PresentationScope
@@ -924,8 +922,8 @@ UiTask<ActionResult> GuiSession::useGuiItem(int item)
     UseItemAction action{ item };
     if (choices.requiresReplacement)
     {
-        if (!co_await confirmGuiItem(
-                choices.type == 1 ? "此物品正有人裝備，是否繼續？" : "此秘笈正有人修煉，是否繼續？"))
+        if (!co_await confirmGuiItem(choices.type == ItemCategory::Equipment ? "此物品正有人裝備，是否繼續？" :
+                                                                               "此秘笈正有人修煉，是否繼續？"))
             co_return ActionResult{ true, ActionStatus::Canceled, { } };
         action.replaceExisting = true;
     }
@@ -936,15 +934,12 @@ UiTask<ActionResult> GuiSession::useGuiItem(int item)
             if (recipient.eligibility.accepted) members.push_back(recipient.member);
         const auto name
             = cp950toutf8(view.state.campaign.items[item].Name, sizeof(view.state.campaign.items[item].Name));
-        const auto prompt = choices.type == 1 ? "誰要裝備 " : choices.type == 2 ? "誰要修煉 " : "誰要服用 ";
+        const auto prompt = choices.type == ItemCategory::Equipment ? "誰要裝備 " :
+            choices.type == ItemCategory::PracticeBook              ? "誰要修煉 " :
+                                                                      "誰要服用 ";
         action.recipient = co_await chooseGuiPartyMember(members, prompt + name);
         if (action.recipient < 0) co_return ActionResult{ true, ActionStatus::Canceled, { } };
-        const auto recipient = std::find_if(choices.recipients.begin(), choices.recipients.end(),
-            [&](const auto& entry)
-            {
-                return entry.member.role == action.recipient;
-            });
-        if (recipient->requiresTransformation)
+        if (choices.recipient(action.recipient)->requiresTransformation)
         {
             if (!co_await confirmGuiItem("是否自宮？")) co_return ActionResult{ true, ActionStatus::Canceled, { } };
             action.acceptTransformation = true;
@@ -984,7 +979,7 @@ UiTask<ActionResult> GuiSession::useGuiPartySkill(PartySkill skill)
 UiTask<void> GuiSession::playSceneAnimation(const SceneAnimationEvent& animation)
 {
     auto touchMode = input.touch.enter(TouchMode::Cutscene);
-    if (!animation.scene || !render.surfaces().screen) co_return;
+    if (!animation.scene || !render.hasScreen()) co_return;
     auto image = *animation.scene;
     auto sceneBackground = render.background(
         [&]
@@ -1022,7 +1017,7 @@ UiTask<void> GuiSession::playSceneAnimation(const SceneAnimationEvent& animation
             image.x = nextX;
             image.y = nextY;
             image.step = image.step % 6 + 1;
-            image.picture = view.content.beginWalkPic + image.face * 7 + image.step;
+            image.picture = view.content.walkPicture(image.face, image.step);
         }
         image.cameraX = nextX;
         image.cameraY = nextY;
@@ -1035,7 +1030,7 @@ UiTask<void> GuiSession::playSceneAnimation(const SceneAnimationEvent& animation
     if (animation.kind == SceneAnimationKind::Walk)
     {
         image.step = 0;
-        image.picture = 2501 + image.face * 7;
+        image.picture = walk::picture(image.face);
         co_await draw(0);
     }
 }
@@ -1294,7 +1289,7 @@ UiTask<int> GuiSession::enterNumber(int minValue, int maxValue, int x, int y, in
         sure = 0;
     }
     numberLayer.hide();
-    int result = regionParameter(value, minValue, maxValue);
+    int result = std::clamp(value, minValue, maxValue);
     if (result != value)
     {
         render.requestFrame();
@@ -1440,20 +1435,19 @@ UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialo
         bool skipSync = false;
         while (true)
         {
-            const auto action
-                = co_await input.nextAction({ }, std::chrono::milliseconds(skipSync || preferences.skipTalk ? 0 : 5));
+            const auto action = co_await input.nextAction({ }, std::chrono::milliseconds(skipSync || skipTalk ? 0 : 5));
             // ESC / 右键 - 跳过
             if (action && action->kind == UiActionKind::Cancel)
             {
                 skipSync = true;
-                preferences.skipTalk = 1;
+                skipTalk = true;
                 break;
             }
             // Enter/Space/左键 - 加速
             if (action && action->kind == UiActionKind::Confirm)
             {
                 skipSync = true;
-                preferences.skipTalk = 0;
+                skipTalk = false;
             }
             if (!(ix < talkW && iy < talkH && i < len)) { break; }
 
@@ -1506,7 +1500,7 @@ UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialo
                 visibleText.push_back({ tempstr, xtemp, talkY + rowSpacing * iy, foreground, useShadow });
                 i += len_utf8;
             }
-            if (!skipSync && preferences.skipTalk == 0) { render.requestFrame(); }
+            if (!skipSync && !skipTalk) { render.requestFrame(); }
             ix++;
             if (ix >= talkW || iy >= talkH)
             {
@@ -1517,7 +1511,7 @@ UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialo
                     if (i < len)
                     {
                         render.requestFrame();
-                        if (preferences.skipTalk == 0)
+                        if (!skipTalk)
                         {
                             co_await waitDialogueAdvance();
                             if (skipSync) { co_await waitDialogueAdvance(); }
@@ -1532,7 +1526,7 @@ UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialo
         if (i >= len) { break; }
     }
     render.requestFrame();
-    if (preferences.skipTalk == 0) { co_await waitDialogueAdvance(); }
+    if (!skipTalk) { co_await waitDialogueAdvance(); }
 }
 
 // StartAmi: 显示开场文字(list/start.txt)

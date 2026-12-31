@@ -1,7 +1,6 @@
 #include "kys_world.h"
 #include "kys_bands.h"
 #include "kys_content.h"
-#include "kys_gui_utils.h"
 #include "kys_hd_pack.h"
 #include "kys_map_overlap.h"
 #include "kys_presenter.h"
@@ -11,6 +10,7 @@
 #include <bit>
 #include <cstring>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <thread>
 #ifdef _WIN32
@@ -46,6 +46,23 @@ namespace
 {
 constexpr int groundDepth = std::numeric_limits<int>::min();
 constexpr int depthStride = 1024;    // One diagonal, including the off-map apron.
+
+// Keep the original equal-depth swaps. They decide which overlapping
+// building is visible and are not guaranteed by std::sort.
+void sortBuildings(std::span<TBuildInfo> buildings)
+{
+    if (buildings.size() < 2) return;
+    int left = 0, right = int(buildings.size()) - 1;
+    const int pivot = buildings[right / 2].c;
+    while (left <= right)
+    {
+        while (buildings[left].c < pivot) ++left;
+        while (buildings[right].c > pivot) --right;
+        if (left <= right) std::swap(buildings[left++], buildings[right--]);
+    }
+    if (right > 0) sortBuildings(buildings.first(right + 1));
+    if (left < std::ssize(buildings) - 1) sortBuildings(buildings.subspan(left));
+}
 
 int actorDepth(int x, int y) { return (x + y) * depthStride + y; }
 
@@ -88,7 +105,7 @@ std::vector<TBuildInfo> worldPlacements(const GameContent& content, const Sprite
         {
             const bool visible = sum >= -rows && sum <= rows + 15 && std::abs(i) <= across;
             const int x = cx + i + sum / 2, y = cy - i + (sum - sum / 2);
-            if (unsigned(x) >= world::side || unsigned(y) >= world::side)
+            if (!world::valid(x, y))
             {
                 if (visible) result.push_back({ groundDepth, 0, x, y });
                 continue;
@@ -112,7 +129,7 @@ std::vector<TBuildInfo> worldPlacements(const GameContent& content, const Sprite
             if (const auto depth = buildingDepth(sprites[id], x, y))
                 buildings.push_back({ *depth, visible ? id : 0, x, y });
         }
-    quickSortB(buildings.data(), 0, int(buildings.size()) - 1);
+    sortBuildings(buildings);
     for (const auto& building : buildings)
         if (building.b) result.push_back(building);
     return result;
@@ -1285,7 +1302,7 @@ MapScroll::WorldDraw MapScroll::drawWorld(const GameContent& content, const Spri
     const Environment& environment, const EnvironmentOptions& settings, Presenter& presenter, int cx, int cy, int actor,
     TPosition shift, int width, int height, int scale, bool defer)
 {
-    if (unsigned(cx) >= world::side || unsigned(cy) >= world::side) return WorldDraw::Fallback;
+    if (!world::valid(cx, cy)) return WorldDraw::Fallback;
     if (!impl) impl = std::make_unique<Impl>();
     if (!impl->render({ art, sprites, &content }, environment, settings, presenter, cx, cy, actor, actorDepth(cx, cy),
             0, shift, width, height, scale, backgroundJobs, { }, defer))

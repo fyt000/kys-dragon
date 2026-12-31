@@ -1,7 +1,8 @@
 #include "dragon_fixture.h"
-#include "kys_campaign.h"
+#include "kys_observation.h"
 #include "kys_queries.h"
 #include "kys_random.h"
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cstdlib>
@@ -24,68 +25,34 @@ struct TestInputs : GameplayInputs
 void answer(Game& game, int index)
 {
     const auto decision = game.pendingDecision();
-    check(std::holds_alternative<ScriptChoiceDecision>(decision), "expected a dialogue choice");
+    UNSCOPED_INFO("expected a dialogue choice");
+    REQUIRE(std::holds_alternative<ScriptChoiceDecision>(decision));
     complete(game, game.beginAction(AnswerScriptChoice{ std::get<ScriptChoiceDecision>(decision).id, index }));
 }
 
 void enter(Game& game, int scene)
 {
     complete(game, game.beginAction(TeleportAction{ .scene = scene }));
-    check(game.state().exploration.currentScene == scene, "arrive in scene " + std::to_string(scene));
+    UNSCOPED_INFO("arrive in scene " + std::to_string(scene));
+    REQUIRE(game.state().exploration.currentScene == scene);
 }
 
 void exitScene(Game& game)
 {
     const auto& map = game.state().campaign.scenes[game.state().exploration.currentScene];
     complete(game, game.navigate(map.ExitX[0], map.ExitY[0]).outcome);
-    check(game.state().control.location == 0, "exit scene " + std::to_string(map.ListNum));
+    UNSCOPED_INFO("exit scene " + std::to_string(map.ListNum));
+    REQUIRE(game.state().control.location == GameLocation::World);
 }
 
 void walkIn(Game& game, int scene)
 {
     const auto trip = game.travel(scene);
-    check(trip.reached && trip.entered_scene == scene, "cannot walk to scene " + std::to_string(scene));
+    UNSCOPED_INFO("cannot walk to scene " + std::to_string(scene));
+    REQUIRE((trip.reached && trip.entered_scene == scene));
     complete(game, trip.outcome);
-    check(game.state().exploration.currentScene == scene, "wrong door entering scene " + std::to_string(scene));
-}
-
-void packedFacing(Game& game, const Scratch& temp)
-{
-    for (bool indoors : { false, true })
-    {
-        for (int16_t direction = 0; direction < 4; ++direction)
-        {
-            const auto view = game.view();
-            auto control = view.state.control;
-            control.location = indoors ? 1 : 0;
-            auto map = std::make_unique<ExplorationData>(view.state.exploration);
-            map->currentScene = 70;
-            map->worldFacing = 3 - direction;
-            map->sceneFacing = indoors ? direction : 3 - direction;
-            map->shipFace = indoors ? 3 - direction : direction;
-            writePackedCampaign(
-                { { control, view.state.campaign, view.state.scripts, *map, view.state.battle, view.state.random },
-                    view.campaign, view.content, view.derived },
-                temp.dir, 1);
-            complete(game, game.loadSlot(temp.dir, 1));
-            const auto& e = game.state().exploration;
-            check(e.worldFacing == 3 - direction && (indoors ? e.sceneFacing : e.shipFace) == direction,
-                "packed direction round trip");
-            if (indoors)
-                check(e.sceneRolePic == game.view().content.beginWalkPic + 7 * direction, "loaded standing sprite");
-        }
-        for (int16_t invalid : { -1, 4, 32767 })
-        {
-            std::fstream file(temp.dir / "r1.grp", std::ios::binary | std::ios::in | std::ios::out);
-            for (auto offset : { offsetof(PackedPosition, worldFacing), offsetof(PackedPosition, shipFace) })
-                file.seekp(offset).write(reinterpret_cast<const char*>(&invalid), sizeof(invalid));
-            file.close();
-            check(bool(file), "write invalid facing fixture");
-            complete(game, game.loadSlot(temp.dir, 1));
-            const auto& e = game.state().exploration;
-            check(!e.worldFacing && !e.sceneFacing && !e.shipFace, "invalid directions default to zero");
-        }
-    }
+    UNSCOPED_INFO("wrong door entering scene " + std::to_string(scene));
+    REQUIRE(game.state().exploration.currentScene == scene);
 }
 
 void checkPositions(const BattleData& battle)
@@ -94,7 +61,7 @@ void checkPositions(const BattleData& battle)
     {
         const auto& a = battle.battleRoles[i];
         if (a.Dead) continue;
-        const int occupant = battle.battleField[2][a.X][a.Y];
+        const int occupant = battle.actorAt(a.X, a.Y);
         if (occupant != i)
             throw std::runtime_error(
                 std::format("battle {} round {} role {} at ({},{}) covered by role {}", battle.currentBattle,
@@ -107,50 +74,50 @@ void formations(Game& game, const Scratch& temp, CampaignData& data)
     // K200 only starts battle 132 with Tian Boguang already in the party.
     constexpr int party[]{ 0, 29, 38, 82, 84, 90 };
     std::ranges::copy(party, data.teamList);
-    temp.loadWorld(game, data);
+    loadWorld(temp, game, data);
     const auto& battles = game.view().content.battles;
     std::map<int, int> corrected;
     for (int n = 0; n < int(battles.size()); ++n)
     {
         complete(game, game.loadSlot(temp.dir, 1));
         const auto start = game.beginAction(BeginBattleAction{ n });
-        check(start.accepted, std::format("battle {} failed to start: {}", n, start.reason));
+        UNSCOPED_INFO(std::format("battle {} failed to start: {}", n, start.reason));
+        REQUIRE(start.accepted);
         game.advanceAutomatic({ 1 });
         if (auto roster = game.battleRoster())
-            check(game.beginAction(AnswerBattleRoster{ roster->id, 63 }).accepted, "select full party");
+        {
+            UNSCOPED_INFO("select full party");
+            REQUIRE(game.beginAction(AnswerBattleRoster{ roster->id, 63 }).accepted);
+        }
         const auto& b = game.state().battle;
         std::vector<BattlePosition> requested;
         for (int i = 0; i < b.battleRoleCount; ++i) requested.push_back({ b.battleRoles[i].X, b.battleRoles[i].Y });
         game.advanceAutomatic({ 1 });    // Enter before any actor takes a turn.
-        check(b.battleControl && b.battleRoleCount == int(requested.size()), "all actors entered battle");
+        UNSCOPED_INFO("all actors entered battle");
+        REQUIRE((b.battleControl && b.battleRoleCount == int(requested.size())));
         checkPositions(b);
         for (int i = 0; i < b.battleRoleCount; ++i)
         {
             const auto& a = b.battleRoles[i];
-            check(battleTerrainPassable(game.state(), a.X, a.Y),
-                std::format("battle {} role {} stands on terrain {} at ({},{})", n, a.rnum, b.battleField[1][a.X][a.Y],
-                    a.X, a.Y));
+            UNSCOPED_INFO(std::format("battle {} role {} stands on terrain {} at ({},{})", n, a.rnum,
+                b.battleField[scene::Building][a.X][a.Y], a.X, a.Y));
+            REQUIRE(battleTerrainPassable(game.state(), a.X, a.Y));
             if (a.X == requested[i].x && a.Y == requested[i].y) continue;
             const auto [x, y] = requested[i];
-            check(std::abs(a.X - x) + std::abs(a.Y - y) == 1, "more than one step away from start");
-            check((n == 93 && a.rnum == 288 && a.X == 33 && a.Y == 13)
-                    || (n == 157 && a.rnum == 91 && a.X == 16 && a.Y == 17)
-                    || (n >= 128 && n <= 131 && b.battleField[1][x][y] == 2308),
-                "unexpected starting position change");
+            UNSCOPED_INFO("more than one step away from start");
+            REQUIRE(std::abs(a.X - x) + std::abs(a.Y - y) == 1);
+            UNSCOPED_INFO("unexpected starting position change");
+            REQUIRE(((n == 93 && a.rnum == 288 && a.X == 33 && a.Y == 13)
+                || (n == 157 && a.rnum == 91 && a.X == 16 && a.Y == 17)
+                || (n >= 128 && n <= 131 && b.battleField[scene::Building][x][y] == 2308)));
             ++corrected[n];
         }
     }
-    check(battles.size() == 227
-            && corrected == std::map<int, int>{ { 93, 1 }, { 128, 1 }, { 129, 2 }, { 130, 2 }, { 131, 3 }, { 157, 1 } },
-        "Dragon battle formation coverage");
+    UNSCOPED_INFO("Dragon battle formation coverage");
+    REQUIRE((battles.size() == 227
+        && corrected == std::map<int, int>{ { 93, 1 }, { 128, 1 }, { 129, 2 }, { 130, 2 }, { 131, 3 }, { 157, 1 } }));
     std::cout << battles.size() << " formations checked, two duplicate starts and eight blocked starts separated\n";
 }
-
-enum class BattleResult
-{
-    Win = 1,
-    Loss = 2
-};
 
 // Replay actual combat. Check occupancy after movement, reordering and deaths,
 // including enemy turns between decisions. A zero mask denotes a fixed roster.
@@ -158,12 +125,13 @@ void fight(Game& game, int number, int mask, BattleResult expected = BattleResul
 {
     const auto roster = game.battleRoster();
     const auto& b = game.state().battle;
-    check(b.battleOperation && b.currentBattle == number && roster.has_value() == (mask != 0),
-        "expected battle " + std::to_string(number));
+    UNSCOPED_INFO("expected battle " + std::to_string(number));
+    REQUIRE((b.battleOperation && b.currentBattle == number && roster.has_value() == (mask != 0)));
     if (roster)
     {
         const auto result = game.beginAction(AnswerBattleRoster{ roster->id, mask });
-        check(result.accepted, result.reason);
+        UNSCOPED_INFO(result.reason);
+        REQUIRE(result.accepted);
     }
     for (int n = 0; n < 100000; ++n)
     {
@@ -171,8 +139,9 @@ void fight(Game& game, int number, int mask, BattleResult expected = BattleResul
         if (b.battleControl && b.battleControl->stage != BattleControlStage::Cycle) checkPositions(b);
         if (!b.battleOperation)
         {
-            check(b.battleResult == int(expected),
-                std::format("battle {} returned {}, expected {}", number, b.battleResult, int(expected)));
+            UNSCOPED_INFO(
+                std::format("battle {} returned {}, expected {}", number, int(b.battleResult), int(expected)));
+            REQUIRE(b.battleResult == expected);
             complete(game, { });
             return;
         }
@@ -180,7 +149,8 @@ void fight(Game& game, int number, int mask, BattleResult expected = BattleResul
         {
             const auto choice = std::get<BattleCommandDecision>(game.pendingDecision());
             const auto result = game.beginAction(SubmitBattleAction{ choice.id, { BattleAction::AiTurn } });
-            check(result.accepted, result.reason);
+            UNSCOPED_INFO(result.reason);
+            REQUIRE(result.accepted);
         }
     }
     throw std::runtime_error("battle did not finish " + std::to_string(number));
@@ -207,10 +177,11 @@ void rescue(Game& game, const Scratch& temp, CampaignData& data)
     data.roles[35].Speed = 180;
     strengthen(data.roles[9]);
     data.roles[9].Speed = 160;
-    temp.loadWorld(game, data);
+    loadWorld(temp, game, data);
     complete(game, game.beginAction(BeginBattleAction{ 210 }));
     const auto roster = game.battleRoster();
-    check(roster.has_value(), "rescue battle roster");
+    UNSCOPED_INFO("rescue battle roster");
+    REQUIRE(roster.has_value());
     complete(game, game.beginAction(AnswerBattleRoster{ roster->id, 7 }));
     const auto& b = game.state().battle;
     auto command = [&](BattleCommand action)
@@ -218,18 +189,22 @@ void rescue(Game& game, const Scratch& temp, CampaignData& data)
         auto decision = std::get<BattleCommandDecision>(game.pendingDecision());
         return game.beginAction(SubmitBattleAction{ decision.id, action });
     };
-    check(b.battleField[2][29][22] >= 0 && b.battleField[2][34][25] >= 0, "missing cultists");
+    UNSCOPED_INFO("missing cultists");
+    REQUIRE((b.battleField[2][29][22] >= 0 && b.battleField[2][34][25] >= 0));
     complete(game, command({ BattleAction::Attack, 29, 22, 0 }));
-    check(b.battleField[2][29][22] == -1, "single-target strike missed");
-    check(b.battleField[2][34][25] >= 0, "a single-target strike also killed the distant cultist");
+    UNSCOPED_INFO("single-target strike missed");
+    REQUIRE(b.battleField[2][29][22] == -1);
+    UNSCOPED_INFO("a single-target strike also killed the distant cultist");
+    REQUIRE(b.battleField[2][34][25] >= 0);
     // Linghu Chong occupies the fallen actor's old tile. Reordering the
     // following actor on Wait must not clear that tile, even for one tick.
     complete(game, command({ BattleAction::Move, 29, 22 }));
     complete(game, command({ BattleAction::Rest }));
-    check(b.battleField[2][29][22] >= 0 && b.battleRoles[b.battleField[2][29][22]].rnum == 35,
-        "Linghu Chong did not reach the empty square");
+    UNSCOPED_INFO("Linghu Chong did not reach the empty square");
+    REQUIRE((b.battleField[2][29][22] >= 0 && b.battleRoles[b.battleField[2][29][22]].rnum == 35));
     const auto wait = command({ BattleAction::Wait });
-    check(wait.accepted, wait.reason);
+    UNSCOPED_INFO(wait.reason);
+    REQUIRE(wait.accepted);
     checkPositions(b);
     complete(game, wait);
     checkPositions(b);
@@ -237,7 +212,7 @@ void rescue(Game& game, const Scratch& temp, CampaignData& data)
 
 void ready(CampaignData& data)
 {
-    for (int scene : { 26, 33, 46, 60, 63, 94, 99, 104 }) data.scenes[scene].EnCondition = 0;
+    for (int scene : { 26, 33, 46, 60, 63, 94, 99, 104 }) data.scenes[scene].EnCondition = SceneAccess::Open;
     strengthen(data.roles[0]);
     data.roles[0].Ethics = 20;
     // Install the event bindings written by K255, K227, K591 and K385.
@@ -253,36 +228,38 @@ void village(Game& game, const Scratch& temp, CampaignData& data)
 {
     // The opening leaves the player in the village. Before any quests,
     // the future spot of Mei Chaofeng must be vacant.
-    check(game.state().exploration.currentScene == 70 && !checkCanEnter(game.view(), 0),
-        "start at the village before unlocking Hu Fei's house");
-    const auto& campaign = game.view().campaign;
+    UNSCOPED_INFO("start at the village before unlocking Hu Fei's house");
+    REQUIRE((game.state().exploration.currentScene == 70 && !checkCanEnter(game.view(), 0)));
+    const auto& campaign = game.state().campaign;
     interact(game, 59);
     if (std::holds_alternative<ScriptChoiceDecision>(game.pendingDecision())) answer(game, 1);
-    check(!campaign.isPartyMember(1) && campaign.itemQuantity(202) == 0,
-        "recruited Hu Fei from an invisible village event before unlocking his home");
+    UNSCOPED_INFO("recruited Hu Fei from an invisible village event before unlocking his home");
+    REQUIRE((!campaign.isPartyMember(1) && campaign.itemQuantity(202) == 0));
     const auto& spot = game.state().campaign.sceneEvents[70][59];
-    check(
-        spot[0] == 0 && spot[2] == 0 && game.navigate(53, 17).reached, "future companion tile is blocked at the start");
+    UNSCOPED_INFO("future companion tile is blocked at the start");
+    REQUIRE((spot[0] == 0 && spot[2] == 0 && game.navigate(53, 17).reached));
 
     // K465 sends Mei home if she enters Peach Blossom Island.
-    data.scenes[75].EnCondition = 0;
+    data.scenes[75].EnCondition = SceneAccess::Open;
     data.teamList[1] = 78;
-    temp.loadWorld(game, data);
+    loadWorld(temp, game, data);
     walkIn(game, 75);
-    check(!campaign.isPartyMember(78) && spot[2] == 171 && spot[5] == 7106, "Mei did not return home");
+    UNSCOPED_INFO("Mei did not return home");
+    REQUIRE((!campaign.isPartyMember(78) && spot[2] == 171 && spot[5] == 7106));
     exitScene(game);
     walkIn(game, 70);
     interact(game, 59);
     answer(game, 1);
-    check(campaign.isPartyMember(78) && !campaign.isPartyMember(1) && spot[2] == 0, "recruit Mei at her spot");
+    UNSCOPED_INFO("recruit Mei at her spot");
+    REQUIRE((campaign.isPartyMember(78) && !campaign.isPartyMember(1) && spot[2] == 0));
 }
 
 void standingEvents(Game& game, const Scratch& temp, CampaignData& data)
 {
     // Keep each map's original arrival event. Enter a second time to catch
     // stuck triggers, and verify that the exit still returns to the same road.
-    for (int scene : { 7, 15, 35, 45, 75, 86, 87 }) data.scenes[scene].EnCondition = 0;
-    temp.loadWorld(game, data);
+    for (int scene : { 7, 15, 35, 45, 75, 86, 87 }) data.scenes[scene].EnCondition = SceneAccess::Open;
+    loadWorld(temp, game, data);
     for (auto [scene, battle] :
         { std::pair{ 2, 7 }, { 7, 66 }, { 15, 91 }, { 35, -1 }, { 45, 52 }, { 75, -1 }, { 86, 91 }, { 87, 91 } })
     {
@@ -296,20 +273,22 @@ void standingEvents(Game& game, const Scratch& temp, CampaignData& data)
             // K846 moves two NPCs as we cross the tile before the exit.
             // A new key press after that event must still reach the world.
             complete(game, game.navigate(42, 25).outcome);
-            check(pos.sceneX == 42 && pos.sceneY == 25 && game.state().campaign.sceneEvents[45][2][4] == 0,
-                "the Cheng residence threshold did not clear");
+            UNSCOPED_INFO("the Cheng residence threshold did not clear");
+            REQUIRE((pos.sceneX == 42 && pos.sceneY == 25 && game.state().campaign.sceneEvents[45][2][4] == 0));
         }
         exitScene(game);
-        check(pos.worldX == x && pos.worldY == y, "arrival event changed world return");
+        UNSCOPED_INFO("arrival event changed world return");
+        REQUIRE((pos.worldX == x && pos.worldY == y));
         walkIn(game, scene);
-        check(game.state().control.location == 1 && !needsGameInput(game.state()), "arrival battle repeated");
+        UNSCOPED_INFO("arrival battle repeated");
+        REQUIRE((game.state().control.location == GameLocation::Scene && !needsGameInput(game.state())));
         exitScene(game);
     }
 }
 
 void treasure(Game& game, const Scratch& temp, CampaignData& data, int money, int cave, bool evil)
 {
-    for (int scene : { 3, 24, 50 }) data.scenes[scene].EnCondition = 0;
+    for (int scene : { 3, 24, 50 }) data.scenes[scene].EnCondition = SceneAccess::Open;
     auto add = [&](int id, int quantity)
     {
         auto spot = std::ranges::find_if(data.inventory,
@@ -323,7 +302,8 @@ void treasure(Game& game, const Scratch& temp, CampaignData& data, int money, in
                 {
                     return item.Number == -1;
                 });
-        check(spot != data.inventory.end(), "fixture inventory space");
+        UNSCOPED_INFO("fixture inventory space");
+        REQUIRE(spot != data.inventory.end());
         *spot = { int16_t(id), int16_t(quantity) };
     };
     add(game.view().content.moneyId, money);
@@ -332,7 +312,7 @@ void treasure(Game& game, const Scratch& temp, CampaignData& data, int money, in
         // Hu Fei came with the sabre. K3 replaces him with Tian Guinong.
         data.teamList[1] = 1;
         add(202, 1);
-        temp.loadWorld(game, data);
+        loadWorld(temp, game, data);
         walkIn(game, 3);
         interact(game, 17);
         answer(game, 1);
@@ -347,23 +327,30 @@ void treasure(Game& game, const Scratch& temp, CampaignData& data, int money, in
     {
         data.sceneEvents[24][12][0] = 1;
         data.sceneEvents[24][12][2] = 16;
-        temp.loadWorld(game, data);
+        loadWorld(temp, game, data);
         walkIn(game, 24);
         interact(game, 12);
     }
     exitScene(game);
-    for (int scene : { 5, 84, 85 }) check(checkCanEnter(game.view(), scene) == (scene == cave), "wrong treasure gate");
-    const auto& campaign = game.view().campaign;
-    check(campaign.itemQuantity(202) == 1, "missing sabre");
+    for (int scene : { 5, 84, 85 })
+    {
+        UNSCOPED_INFO("wrong treasure gate");
+        REQUIRE(checkCanEnter(game.view(), scene) == (scene == cave));
+    }
+    const auto& campaign = game.state().campaign;
+    UNSCOPED_INFO("missing sabre");
+    REQUIRE(campaign.itemQuantity(202) == 1);
     walkIn(game, cave);
     complete(game, game.navigate(37, 28).outcome);
     fight(game, 5, 1);
     complete(game, game.navigate(17, 33).outcome);
     fight(game, 6, 1);
     complete(game, game.interact(8, 202).outcome);
-    check(game.state().campaign.sceneTiles[cave][1][21][21] == 0, "sabre failed to open door");
+    UNSCOPED_INFO("sabre failed to open door");
+    REQUIRE(game.state().campaign.sceneTiles[cave][1][21][21] == 0);
     interact(game, 9);
-    check(campaign.itemQuantity(145) == 1, "cannot collect Snowy Mountain");
+    UNSCOPED_INFO("cannot collect Snowy Mountain");
+    REQUIRE(campaign.itemQuantity(145) == 1);
     exitScene(game);
 }
 
@@ -384,7 +371,8 @@ void huo(Game& game, bool retry)
     if (retry)
     {
         answer(game, 0);
-        check(game.state().campaign.sceneEvents[60][20][2] == 590, "K589 leaves the second chance");
+        UNSCOPED_INFO("K589 leaves the second chance");
+        REQUIRE(game.state().campaign.sceneEvents[60][20][2] == 590);
         interact(game, 20);
         answer(game, 0);
     }
@@ -395,20 +383,22 @@ void huo(Game& game, bool retry)
 void refuse(Game& game, const Scratch& temp, CampaignData& data)
 {
     data.roles[0].Ethics = 30;
-    temp.loadWorld(game, data);
+    loadWorld(temp, game, data);
     const auto& events = game.state().campaign.sceneEvents;
     walkIn(game, 60);
     interact(game, 20);
     answer(game, 0);
     answer(game, 1);
-    check(events[60][20][2] == 590 && events[104][86][2] == 0, "failed ethics test invited Huo");
+    UNSCOPED_INFO("failed ethics test invited Huo");
+    REQUIRE((events[60][20][2] == 590 && events[104][86][2] == 0));
     exitScene(game);
     walkIn(game, 94);
     interact(game, 16);
     answer(game, 0);
     interact(game, 16);
     answer(game, 0);
-    check(events[94][16][2] == 393 && events[104][43][2] == 0, "second refusal invited Shi");
+    UNSCOPED_INFO("second refusal invited Shi");
+    REQUIRE((events[94][16][2] == 393 && events[104][43][2] == 0));
     exitScene(game);
     walkIn(game, 99);
     complete(game, game.navigate(36, 49).outcome);
@@ -416,14 +406,15 @@ void refuse(Game& game, const Scratch& temp, CampaignData& data)
     answer(game, 0);
     interact(game, 0);
     answer(game, 0);
-    check(events[99][0][2] == 518 && events[104][67][2] == 0, "second refusal invited Zhong");
+    UNSCOPED_INFO("second refusal invited Zhong");
+    REQUIRE((events[99][0][2] == 518 && events[104][67][2] == 0));
 }
 
 void recruitment(Game& game, const Scratch& temp, CampaignData& data, bool retry, bool full, bool songFirst)
 {
     constexpr int party[] = { 0, 1, 2, 4, 9, 16 };
     for (int i = 1; i < 6; ++i) data.teamList[i] = full ? party[i] : -1;
-    temp.loadWorld(game, data);
+    loadWorld(temp, game, data);
     const auto& c = game.state().campaign;
     if (songFirst) song(game);
     huo(game, retry);
@@ -433,7 +424,8 @@ void recruitment(Game& game, const Scratch& temp, CampaignData& data, bool retry
     if (retry)
     {
         answer(game, 0);
-        check(c.sceneEvents[94][16][2] == 393 && c.sceneEvents[104][43][2] == 0, "Stone refusal");
+        UNSCOPED_INFO("Stone refusal");
+        REQUIRE((c.sceneEvents[94][16][2] == 393 && c.sceneEvents[104][43][2] == 0));
         interact(game, 16);
     }
     answer(game, 1);
@@ -444,7 +436,8 @@ void recruitment(Game& game, const Scratch& temp, CampaignData& data, bool retry
     if (retry)
     {
         answer(game, 0);
-        check(c.sceneEvents[99][0][2] == 518 && c.sceneEvents[104][67][2] == 0, "Zhong refusal");
+        UNSCOPED_INFO("Zhong refusal");
+        REQUIRE((c.sceneEvents[99][0][2] == 518 && c.sceneEvents[104][67][2] == 0));
         interact(game, 0);
     }
     answer(game, 1);
@@ -460,24 +453,27 @@ void recruitment(Game& game, const Scratch& temp, CampaignData& data, bool retry
     std::string missing;
     for (auto m : members)
     {
-        check(full ? c.sceneEvents[70][m.home][2] > 0 : game.view().campaign.isPartyMember(m.role),
-            std::format("role {} did not join or go home", m.role));
+        UNSCOPED_INFO(std::format("role {} did not join or go home", m.role));
+        REQUIRE((full ? c.sceneEvents[70][m.home][2] > 0 : game.state().campaign.isPartyMember(m.role)));
         const auto& event = c.sceneEvents[104][m.slot];
         if (event[2] != m.handler || event[5] != m.picture || c.sceneTiles[104][3][event[10]][event[9]] != m.slot)
             missing += std::format("role {} missing from island slot {}, found K{} ", m.role, m.slot, event[2]);
     }
-    check(missing.empty(), missing);
+    UNSCOPED_INFO(missing);
+    REQUIRE(missing.empty());
     enter(game, 104);    // K996 clears the old party.
     for (auto m : members)
     {
-        check(!game.view().campaign.isPartyMember(m.role), "old companion still on team");
+        UNSCOPED_INFO("old companion still on team");
+        REQUIRE(!game.state().campaign.isPartyMember(m.role));
         interact(game, m.slot);
         answer(game, 0);
-        check(c.sceneEvents[104][m.slot][2] == m.handler, "refusal consumed an invitation");
+        UNSCOPED_INFO("refusal consumed an invitation");
+        REQUIRE(c.sceneEvents[104][m.slot][2] == m.handler);
         interact(game, m.slot);
         answer(game, 1);
-        check(game.view().campaign.isPartyMember(m.role) && c.sceneEvents[104][m.slot][2] == 0,
-            std::format("island selection of {} must consume its own invitation", m.role));
+        UNSCOPED_INFO(std::format("island selection of {} must consume its own invitation", m.role));
+        REQUIRE((game.state().campaign.isPartyMember(m.role) && c.sceneEvents[104][m.slot][2] == 0));
     }
 }
 
@@ -490,16 +486,16 @@ void guard(Game& game, const Scratch& temp, CampaignData& data, int script)
     data.roles[27].CurrentHP = 1;    // The regression is in the post-victory scene.
     data.roles[27].Speed = 30;
     for (int slot = 83; slot <= 85; ++slot) data.sceneEvents[26][slot][4] = script;
-    temp.loadWorld(game, data);
+    loadWorld(temp, game, data);
     enter(game, 26);
     interact(game, 82);    // K897 opens the gate.
     complete(game, game.navigate(28, 28).outcome);
     fight(game, 54, 7);
     interact(game, 11);
     const auto& events = game.state().campaign.sceneEvents;
-    check(events[26][0][2] == 895 && events[26][1][2] == 895 && events[26][11][2] == 889,
-        std::format(
-            "K{} guard ran the sword event, leaders now K{} and K{}", script, events[26][0][2], events[26][1][2]));
+    UNSCOPED_INFO(std::format(
+        "K{} guard ran the sword event, leaders now K{} and K{}", script, events[26][0][2], events[26][1][2]));
+    REQUIRE((events[26][0][2] == 895 && events[26][1][2] == 895 && events[26][11][2] == 889));
     exitScene(game);
 }
 
@@ -518,7 +514,8 @@ void island(Game& game, const Scratch& temp, CampaignData& data)
                 const auto& a = op.args;
                 if (op.opcode != 3 || a[0] != 104 || a[1] < 40 || a[1] > 87 || a[4] <= 0) continue;
                 auto& e = events[a[1]];
-                check(e[2] == 0 || e[2] == a[4], std::format("island slot {} used by K{} and K{}", a[1], e[2], a[4]));
+                UNSCOPED_INFO(std::format("island slot {} used by K{} and K{}", a[1], e[2], a[4]));
+                REQUIRE((e[2] == 0 || e[2] == a[4]));
                 for (int field = 0; field < 11; ++field)
                     if (a[field + 2] != -2) e[field] = a[field + 2];
             }
@@ -532,19 +529,21 @@ void island(Game& game, const Scratch& temp, CampaignData& data)
     {
         if (slot == 88 || slot == 89) continue;    // services
         const auto& event = events[slot];
-        check(event[2] > 0 && data.sceneTiles[104][3][event[10]][event[9]] == slot,
-            std::format("missing or overlapping island event {}", slot));
+        UNSCOPED_INFO(std::format("missing or overlapping island event {}", slot));
+        REQUIRE((event[2] > 0 && data.sceneTiles[104][3][event[10]][event[9]] == slot));
         for (const auto& op : inspectScript(game.view(), event[2]).instructions)
             if (op.opcode == 10)
             {
                 const int role = op.args[0];
-                check(roles.insert(role).second, "duplicate island role " + std::to_string(role));
+                UNSCOPED_INFO("duplicate island role " + std::to_string(role));
+                REQUIRE(roles.insert(role).second);
                 invites[slot] = role;
                 strengthen(data.roles[role]);
             }
     }
-    check(invites.size() == 50, "all island invitations");
-    temp.loadWorld(game, data);
+    UNSCOPED_INFO("all island invitations");
+    REQUIRE(invites.size() == 50);
+    loadWorld(temp, game, data);
     walkIn(game, 104);
     for (auto [slot, role] : invites)
     {
@@ -553,7 +552,8 @@ void island(Game& game, const Scratch& temp, CampaignData& data)
     }
     // Start each group from the same post-K996 save. Even the invitations
     // beyond the twenty places available in the finale must be selectable.
-    check(game.saveSlot(temp.dir, 2).accepted, "save the island after declining every invitation");
+    UNSCOPED_INFO("save the island after declining every invitation");
+    REQUIRE(game.saveSlot(temp.dir, 2).accepted);
     for (auto pick = invites.begin(); pick != invites.end();)
     {
         complete(game, game.loadSlot(temp.dir, 2));
@@ -563,14 +563,14 @@ void island(Game& game, const Scratch& temp, CampaignData& data)
             const auto [slot, role] = *pick;
             interact(game, slot);
             answer(game, 1);
-            check(game.state().campaign.teamList[i] == role,
-                std::format("island slot {} did not recruit role {}", slot, role));
+            UNSCOPED_INFO(std::format("island slot {} did not recruit role {}", slot, role));
+            REQUIRE(game.state().campaign.teamList[i] == role);
             taken.insert(slot);
             for (const auto& [other, expected] : invites)
             {
                 const int handler = game.state().campaign.sceneEvents[104][other][2];
-                check(handler == (taken.contains(other) ? 0 : events[other][2]),
-                    std::format("selecting {} changed the invitation for {}", role, expected));
+                UNSCOPED_INFO(std::format("selecting {} changed the invitation for {}", role, expected));
+                REQUIRE((handler == (taken.contains(other) ? 0 : events[other][2])));
             }
         }
     }
@@ -582,28 +582,32 @@ void island(Game& game, const Scratch& temp, CampaignData& data)
         const auto& team = game.state().campaign.teamList;
         for (int i = 1; i <= 5; ++i)
         {
-            check(team[i] == -1, "previous party must rest");
+            UNSCOPED_INFO("previous party must rest");
+            REQUIRE(team[i] == -1);
             interact(game, next->first);
             answer(game, 1);
-            check(team[i] == next->second, "wrong island companion joined");
+            UNSCOPED_INFO("wrong island companion joined");
+            REQUIRE(team[i] == next->second);
             ++next;
         }
         interact(game, next->first);
         answer(game, 1);
-        check(game.state().campaign.sceneEvents[104][next->first][2] != 0, "full party consumed next invitation");
+        UNSCOPED_INFO("full party consumed next invitation");
+        REQUIRE(game.state().campaign.sceneEvents[104][next->first][2] != 0);
         interact(game, 3);
         answer(game, 1);
         fight(game, 128 + round, 63);
         std::cout << "battle " << 128 + round << " checked " << game.state().battle.battleRoleCount << " actors over "
                   << game.state().battle.battleRound - 1 << " rounds\n";
     }
-    check(game.state().control.location == 3, "island finale must reach the ending");
+    UNSCOPED_INFO("island finale must reach the ending");
+    REQUIRE(game.state().control.location == GameLocation::Title);
 }
 
 void temple(Game& game, const Scratch& temp, CampaignData& data)
 {
     data.sceneEvents[63][17][4] = 48;
-    temp.loadWorld(game, data);
+    loadWorld(temp, game, data);
     enter(game, 63);
     fight(game, 93, 1);
 }
@@ -612,13 +616,15 @@ void sword(Game& game, const Scratch& temp, CampaignData& data)
 {
     data.teamList[1] = 91;
     data.sceneEvents[46][1][2] = 318;
-    temp.loadWorld(game, data);
+    loadWorld(temp, game, data);
     enter(game, 46);
     interact(game, 1);    // learn about the sword
     interact(game, 0);    // K320 requires Wen, then unlocks K321
-    check(game.state().campaign.sceneEvents[46][7][2] == 321, "sword encounter not unlocked");
+    UNSCOPED_INFO("sword encounter not unlocked");
+    REQUIRE(game.state().campaign.sceneEvents[46][7][2] == 321);
     complete(game, game.dismiss(91).outcome);
-    check(!game.view().campaign.isPartyMember(91), "dismiss Wen before talking to He");
+    UNSCOPED_INFO("dismiss Wen before talking to He");
+    REQUIRE(!game.state().campaign.isPartyMember(91));
     interact(game, 7);
     fight(game, 157, 1);
 }
@@ -633,34 +639,35 @@ void tiantai(Game& game)
     enter(game, 100);
     interact(game, 3);
     interact(game, 3);
-    const auto& campaign = game.view().campaign;
-    check(campaign.itemQuantity(160) == 1, "Zhiguang gives Mercy Blade once");
+    const auto& campaign = game.state().campaign;
+    UNSCOPED_INFO("Zhiguang gives Mercy Blade once");
+    REQUIRE(campaign.itemQuantity(160) == 1);
     complete(game, game.interact(3, 219).outcome);
-    check(campaign.itemQuantity(219) == 1 && campaign.itemQuantity(155) == 0 && events[100][3][3] == 0
-            && events[28][12][3] == abbotItem && events[11][109][3] == xieItem,
-        std::format("Zhiguang interfered with the hand-in, head={}, book={}", campaign.itemQuantity(219),
-            campaign.itemQuantity(155)));
+    UNSCOPED_INFO(std::format("Zhiguang interfered with the hand-in, head={}, book={}", campaign.itemQuantity(219),
+        campaign.itemQuantity(155)));
+    REQUIRE((campaign.itemQuantity(219) == 1 && campaign.itemQuantity(155) == 0 && events[100][3][3] == 0
+        && events[28][12][3] == abbotItem && events[11][109][3] == xieItem));
     exitScene(game);
 }
 
 void offerSilver(Game& game, int slot, int handIn)
 {
-    const auto& campaign = game.view().campaign;
+    const auto& campaign = game.state().campaign;
     const int money = game.view().content.moneyId;
     const int silver = campaign.itemQuantity(money);
     const int heads = campaign.itemQuantity(219);
     const auto& event = game.state().campaign.sceneEvents[game.state().exploration.currentScene][slot];
     const auto offer = game.interact(slot, money);
     complete(game, offer.outcome);
-    check(offer.interacted && silver > 0 && campaign.itemQuantity(money) == silver
-            && campaign.itemQuantity(219) == heads && campaign.itemQuantity(155) == 0 && event[3] == handIn,
-        std::format("K{} changed the quest or inventory when offered silver", handIn));
+    UNSCOPED_INFO(std::format("K{} changed the quest or inventory when offered silver", handIn));
+    REQUIRE((offer.interacted && silver > 0 && campaign.itemQuantity(money) == silver
+        && campaign.itemQuantity(219) == heads && campaign.itemQuantity(155) == 0 && event[3] == handIn));
 }
 
 void xieXun(Game& game, const Scratch& temp, CampaignData& data)
 {
     // K257 opens the entrance. K281 brings Xie Xun to Bright Peak.
-    data.scenes[9].EnCondition = data.scenes[11].EnCondition = data.scenes[100].EnCondition = 0;
+    data.scenes[9].EnCondition = data.scenes[11].EnCondition = data.scenes[100].EnCondition = SceneAccess::Open;
     data.roles[0].Ethics = 75;
     data.sceneTiles[11][1][47][29] = 0;
     data.teamList[1] = 9;
@@ -671,28 +678,33 @@ void xieXun(Game& game, const Scratch& temp, CampaignData& data)
     xie[0] = 1;
     xie[2] = 282;
     xie[5] = xie[6] = xie[7] = 5294;
-    temp.loadWorld(game, data);
-    const auto& campaign = game.view().campaign;
+    loadWorld(temp, game, data);
+    const auto& campaign = game.state().campaign;
     const auto& trigger = game.state().campaign.sceneEvents[11][109];
     walkIn(game, 11);
     interact(game, 109);
-    check(trigger[3] == 285 && campaign.itemQuantity(219) == 0, "K282 must request the head");
-    check(!game.interact(109, 219).outcome.accepted, "Xie Xun accepted an unowned head");
+    UNSCOPED_INFO("K282 must request the head");
+    REQUIRE((trigger[3] == 285 && campaign.itemQuantity(219) == 0));
+    UNSCOPED_INFO("Xie Xun accepted an unowned head");
+    REQUIRE(!game.interact(109, 219).outcome.accepted);
     offerSilver(game, 109, 285);
     exitScene(game);
     walkIn(game, 9);
     complete(game, game.navigate(24, 28).outcome);
     fight(game, 13, 7);
-    check(campaign.itemQuantity(219) == 1, "K284 must give the head");
+    UNSCOPED_INFO("K284 must give the head");
+    REQUIRE(campaign.itemQuantity(219) == 1);
     exitScene(game);
     tiantai(game);
     walkIn(game, 11);
     offerSilver(game, 109, 285);
     complete(game, game.interact(109, 219).outcome);
-    check(trigger[2] == 287 && trigger[3] == 0 && campaign.itemQuantity(219) == 0 && campaign.itemQuantity(155) == 1,
-        "K285 must exchange exactly one head for the book");
+    UNSCOPED_INFO("K285 must exchange exactly one head for the book");
+    REQUIRE(
+        (trigger[2] == 287 && trigger[3] == 0 && campaign.itemQuantity(219) == 0 && campaign.itemQuantity(155) == 1));
     interact(game, 109);
-    check(!game.interact(109, 219).outcome.accepted && campaign.itemQuantity(155) == 1, "the hand-in must be one time");
+    UNSCOPED_INFO("the hand-in must be one time");
+    REQUIRE((!game.interact(109, 219).outcome.accepted && campaign.itemQuantity(155) == 1));
 }
 
 enum class HandIn
@@ -727,8 +739,8 @@ void shaolinHead(Game& game, const Scratch& temp, CampaignData& data, HandIn ord
         data.teamList[3] = 49;
         data.sceneEvents[28][38][5] = data.sceneEvents[28][37][5] = 2286;
     }
-    temp.loadWorld(game, data);
-    const auto& campaign = game.view().campaign;
+    loadWorld(temp, game, data);
+    const auto& campaign = game.state().campaign;
     const auto& events = game.state().campaign.sceneEvents;
     const auto& abbot = events[28][12];
     auto approach = [&]
@@ -746,18 +758,21 @@ void shaolinHead(Game& game, const Scratch& temp, CampaignData& data, HandIn ord
         const int pending = abbot[3];
         complete(game, game.debug({ .scene = 1 }).outcome);
         complete(game, game.navigate(26, 22).outcome);
-        check(abbot[2] == 885 && events[1][15][4] == 0, "K884 must enable the rescue");
-        check(abbot[3] == pending, "K884 changed the hand-in");
+        UNSCOPED_INFO("K884 must enable the rescue");
+        REQUIRE((abbot[2] == 885 && events[1][15][4] == 0));
+        UNSCOPED_INFO("K884 changed the hand-in");
+        REQUIRE(abbot[3] == pending);
     };
     approach();
     complete(game, game.interact(12, 234).outcome);
-    check(abbot[2] == 702 && abbot[3] == 0, "K701 must enable the blade lesson");
+    UNSCOPED_INFO("K701 must enable the blade lesson");
+    REQUIRE((abbot[2] == 702 && abbot[3] == 0));
     if (order == HandIn::DuringRescue)
     {
         inn();
         gate();
-        check(!campaign.isPartyMember(49) && events[28][36][5] == 2286 && abbot[3] == 0,
-            "Xuzhu should leave before the other two Shaolin stories");
+        UNSCOPED_INFO("Xuzhu should leave before the other two Shaolin stories");
+        REQUIRE((!campaign.isPartyMember(49) && events[28][36][5] == 2286 && abbot[3] == 0));
     }
     const int pendingTalk = abbot[2];
     gate();
@@ -765,19 +780,23 @@ void shaolinHead(Game& game, const Scratch& temp, CampaignData& data, HandIn ord
         fight(game, 80, 1, BattleResult::Loss);
     else
         fight(game, 80, 7);
-    check(events[9][0][4] == 302 && abbot[3] == 303 && events[28][36][5] == 0,
-        "K301 must activate both Cheng Kun and the abbot");
-    check(abbot[2] == pendingTalk, "K301 changed the abbot's dialogue");
+    UNSCOPED_INFO("K301 must activate both Cheng Kun and the abbot");
+    REQUIRE((events[9][0][4] == 302 && abbot[3] == 303 && events[28][36][5] == 0));
+    UNSCOPED_INFO("K301 changed the abbot's dialogue");
+    REQUIRE(abbot[2] == pendingTalk);
     approach();
-    check(!game.interact(12, 219).outcome.accepted, "abbot accepted an unowned head");
+    UNSCOPED_INFO("abbot accepted an unowned head");
+    REQUIRE(!game.interact(12, 219).outcome.accepted);
     offerSilver(game, 12, 303);
     auto deliver = [&]
     {
         complete(game, game.debug({ .scene = 9 }).outcome);
         complete(game, game.navigate(24, 28).outcome);
         fight(game, 13, campaign.isPartyMember(35) ? 7 : 3);
-        check(events[9][0][4] == 0 && campaign.itemQuantity(219) == 1, "K302 must grant one head");
-        check(game.saveSlot(temp.dir, 2).accepted, "save after defeating Cheng Kun");
+        UNSCOPED_INFO("K302 must grant one head");
+        REQUIRE((events[9][0][4] == 0 && campaign.itemQuantity(219) == 1));
+        UNSCOPED_INFO("save after defeating Cheng Kun");
+        REQUIRE(game.saveSlot(temp.dir, 2).accepted);
         complete(game, game.loadSlot(temp.dir, 2));
         exitScene(game);
         tiantai(game);
@@ -786,189 +805,156 @@ void shaolinHead(Game& game, const Scratch& temp, CampaignData& data, HandIn ord
             gate();
             for (int battle : { 197, 198, 199, 200 }) fight(game, battle, 0);    // Fixed rosters.
             fight(game, 81, 7);
-            check(campaign.itemQuantity(147) == 1 && abbot[2] == 885 && abbot[3] == 303,
-                "Tianlong finale displaced the rescue or the hand-in");
+            UNSCOPED_INFO("Tianlong finale displaced the rescue or the hand-in");
+            REQUIRE((campaign.itemQuantity(147) == 1 && abbot[2] == 885 && abbot[3] == 303));
         }
         approach();
         offerSilver(game, 12, 303);
         const int talk = abbot[2];
         complete(game, game.interact(12, 219).outcome);
-        check(abbot[2] == talk && abbot[3] == 0 && campaign.itemQuantity(219) == 0 && campaign.itemQuantity(155) == 1,
-            "K303 must exchange the head without changing dialogue");
+        UNSCOPED_INFO("K303 must exchange the head without changing dialogue");
+        REQUIRE(
+            (abbot[2] == talk && abbot[3] == 0 && campaign.itemQuantity(219) == 0 && campaign.itemQuantity(155) == 1));
     };
     if (order == HandIn::BeforeTalk) deliver();
     if (order != HandIn::DuringRescue)
     {
         interact(game, 12);
-        check(campaign.itemQuantity(137) == 1 && abbot[2] == 886 && abbot[3] == (order == HandIn::BeforeTalk ? 0 : 303),
-            "K702 changed the hand-in");
+        UNSCOPED_INFO("K702 changed the hand-in");
+        REQUIRE((
+            campaign.itemQuantity(137) == 1 && abbot[2] == 886 && abbot[3] == (order == HandIn::BeforeTalk ? 0 : 303)));
         inn();
     }
     if (order == HandIn::DuringRescue) deliver();
     approach();
     interact(game, 12);
     fight(game, 218, 7);
-    check(events[93][26][4] == 887 && abbot[2] == 886 && abbot[3] == (order == HandIn::AfterRescue ? 303 : 0),
-        "K885 changed the hand-in");
+    UNSCOPED_INFO("K885 changed the hand-in");
+    REQUIRE((events[93][26][4] == 887 && abbot[2] == 886 && abbot[3] == (order == HandIn::AfterRescue ? 303 : 0)));
     complete(game, game.debug({ .scene = 93, .x = 30, .y = 15 }).outcome);
     complete(game, game.navigate(30, 14).outcome);
-    check(campaign.itemQuantity(114) == 1, "K887 must finish the rescue");
+    UNSCOPED_INFO("K887 must finish the rescue");
+    REQUIRE(campaign.itemQuantity(114) == 1);
     if (order == HandIn::AfterRescue) deliver();
     gate();
     approach();
     interact(game, 12);
-    check(abbot[3] == 0 && events[9][0][4] == 0 && !game.interact(12, 219).outcome.accepted
-            && campaign.itemQuantity(219) == 0 && campaign.itemQuantity(155) == 1,
-        "Shaolin hand-in reopened");
+    UNSCOPED_INFO("Shaolin hand-in reopened");
+    REQUIRE((abbot[3] == 0 && events[9][0][4] == 0 && !game.interact(12, 219).outcome.accepted
+        && campaign.itemQuantity(219) == 0 && campaign.itemQuantity(155) == 1));
 }
 
 void spiders(Game& game, const Scratch& temp, CampaignData& data)
 {
-    data.scenes[10].EnCondition = data.scenes[97].EnCondition = 0;
-    temp.loadWorld(game, data);
+    data.scenes[10].EnCondition = data.scenes[97].EnCondition = SceneAccess::Open;
+    loadWorld(temp, game, data);
     enter(game, 10);
     complete(game, game.navigate(32, 43).outcome);
     fight(game, 61, 1);
     complete(game, game.navigate(27, 28).outcome);
     fight(game, 62, 1);
     complete(game, game.navigate(22, 23).outcome);
-    check(game.state().exploration.sceneX == 22 && game.state().exploration.sceneY == 23,
-        "approach the southern spider trigger");
+    UNSCOPED_INFO("approach the southern spider trigger");
+    REQUIRE((game.state().exploration.sceneX == 22 && game.state().exploration.sceneY == 23));
     complete(game, game.navigate(22, 19).outcome);
-    check(game.state().exploration.sceneX == 22 && game.state().exploration.sceneY == 19
-            && game.state().campaign.sceneTiles[10][3][22][19] == 28,
-        "approached the wrong spider");
-    check(game.view().campaign.itemQuantity(141) == 0,
-        "spider trigger granted Golden Crow Blade from Purple Mist Island");
+    UNSCOPED_INFO("approached the wrong spider");
+    REQUIRE((game.state().exploration.sceneX == 22 && game.state().exploration.sceneY == 19
+        && game.state().campaign.sceneTiles[10][3][22][19] == 28));
+    UNSCOPED_INFO("spider trigger granted Golden Crow Blade from Purple Mist Island");
+    REQUIRE(game.state().campaign.itemQuantity(141) == 0);
     for (int slot = 27; slot <= 31; ++slot)
-        check(game.state().campaign.sceneEvents[10][slot][4] == 222, "inconsistent third spider encounter");
+    {
+        UNSCOPED_INFO("inconsistent third spider encounter");
+        REQUIRE(game.state().campaign.sceneEvents[10][slot][4] == 222);
+    }
     fight(game, 63, 1);
     for (int slot = 27; slot <= 31; ++slot)
-        check(game.state().campaign.sceneEvents[10][slot][4] == 0, "spider trigger cleared after victory");
+    {
+        UNSCOPED_INFO("spider trigger cleared after victory");
+        REQUIRE(game.state().campaign.sceneEvents[10][slot][4] == 0);
+    }
     exitScene(game);
     enter(game, 97);
     interact(game, 1);
-    check(game.view().campaign.itemQuantity(141) == 1, "real Purple Mist Island chest");
+    UNSCOPED_INFO("real Purple Mist Island chest");
+    REQUIRE(game.state().campaign.itemQuantity(141) == 1);
 }
 }
 
-int main(int argc, char** argv)
-try
+struct EventFixture
 {
-    check(argc == 2, "Usage: kys_event_tests GAME");
     Scratch temp;
     TestInputs inputs;
-    Game game(argv[1], { }, &inputs);
-    start(game);
-    auto initial = std::make_unique<CampaignData>(game.state().campaign);
-    ready(*initial);
-    int failures = 0;
-    auto run = [&](const std::string& name, auto test)
+    Game game{ requireGame(gameDirectory()), { }, &inputs };
+    std::unique_ptr<CampaignData> data;
+
+    EventFixture()
     {
-        auto data = std::make_unique<CampaignData>(*initial);
-        try
-        {
-            test(*data);
-        } catch (const std::exception& error)
-        {
-            std::cerr << name << " in scene " << game.state().exploration.currentScene << " - " << error.what() << '\n';
-            ++failures;
-        }
-    };
-    run("packed facing",
-        [&](auto&)
-        {
-            packedFacing(game, temp);
-        });
-    run("village",
-        [&](auto& data)
-        {
-            village(game, temp, data);
-        });
-    run("arrival scripts",
-        [&](auto& data)
-        {
-            standingEvents(game, temp, data);
-        });
-    run("declined invitations",
-        [&](auto& data)
-        {
-            refuse(game, temp, data);
-        });
-    for (bool evil : { false, true })
-        for (auto [money, cave] : { std::pair{ 4999, 85 }, { 5000, 84 }, { 10000, 5 } })
-            run(std::format("treasure evil={} silver={}", evil, money),
-                [&](auto& data)
-                {
-                    treasure(game, temp, data, money, cave, evil);
-                });
-    for (bool retry : { false, true })
-        for (bool full : { false, true })
-            for (bool first : { false, true })
-                run(std::format("island retry={} full={} SongFirst={}", retry, full, first),
-                    [&](auto& data)
-                    {
-                        recruitment(game, temp, data, retry, full, first);
-                    });
-    for (int script : { 890, 911 })
-        run(std::format("guard K{}", script),
-            [&](auto& data)
-            {
-                guard(game, temp, data, script);
-            });
-    run("island fights",
-        [&](auto& data)
-        {
-            island(game, temp, data);
-        });
-    run("battle formations",
-        [&](auto& data)
-        {
-            formations(game, temp, data);
-        });
-    run("rescue",
-        [&](auto& data)
-        {
-            rescue(game, temp, data);
-        });
-    run("temple",
-        [&](auto& data)
-        {
-            temple(game, temp, data);
-        });
-    run("sword",
-        [&](auto& data)
-        {
-            sword(game, temp, data);
-        });
-    run("Xie Xun",
-        [&](auto& data)
-        {
-            xieXun(game, temp, data);
-        });
-    run("Shaolin before talk",
-        [&](auto& data)
-        {
-            shaolinHead(game, temp, data, HandIn::BeforeTalk);
-        });
-    run("Shaolin during rescue",
-        [&](auto& data)
-        {
-            shaolinHead(game, temp, data, HandIn::DuringRescue);
-        });
-    run("Shaolin after rescue",
-        [&](auto& data)
-        {
-            shaolinHead(game, temp, data, HandIn::AfterRescue);
-        });
-    run("spiders",
-        [&](auto& data)
-        {
-            spiders(game, temp, data);
-        });
-    return failures ? 1 : 0;
-} catch (const std::exception& error)
+        start(game);
+        data = std::make_unique<CampaignData>(game.state().campaign);
+        ready(*data);
+    }
+};
+
+TEST_CASE_METHOD(EventFixture, "The opening village handles conversations and rewards", "[integration][events]")
+{ village(game, temp, *data); }
+
+TEST_CASE_METHOD(EventFixture, "Arrival scripts run on standing event tiles", "[integration][events]")
+{ standingEvents(game, temp, *data); }
+
+TEST_CASE_METHOD(EventFixture, "Declining invitations preserves later quest choices", "[integration][events]")
+{ refuse(game, temp, *data); }
+
+TEST_CASE_METHOD(EventFixture, "Island fights and recruitment complete in order", "[integration][events]")
+{ island(game, temp, *data); }
+
+TEST_CASE_METHOD(
+    EventFixture, "Dragon formations place living actors on distinct walkable tiles", "[integration][events]")
+{ formations(game, temp, *data); }
+
+TEST_CASE_METHOD(EventFixture, "The rescue encounter preserves independent cultist health", "[integration][events]")
+{ rescue(game, temp, *data); }
+
+TEST_CASE_METHOD(EventFixture, "Temple encounters resolve their quest state", "[integration][events]")
+{ temple(game, temp, *data); }
+
+TEST_CASE_METHOD(EventFixture, "The sword quest updates the intended event", "[integration][events]")
+{ sword(game, temp, *data); }
+
+TEST_CASE_METHOD(EventFixture, "Xie Xun accepts the quest item without taking silver", "[integration][events]")
+{ xieXun(game, temp, *data); }
+
+TEST_CASE_METHOD(EventFixture, "Spider encounters preserve the quest route", "[integration][events]")
+{ spiders(game, temp, *data); }
+
+TEST_CASE_METHOD(EventFixture, "Treasure routes branch on silver and alignment", "[integration][events][treasure]")
 {
-    std::cerr << error.what() << '\n';
-    return 1;
+    const bool evil = GENERATE(false, true);
+    const auto [money, cave] = GENERATE(std::pair{ 4999, 85 }, std::pair{ 5000, 84 }, std::pair{ 10000, 5 });
+    CAPTURE(evil, money, cave);
+    treasure(game, temp, *data, money, cave, evil);
+}
+
+TEST_CASE_METHOD(
+    EventFixture, "Island recruitment respects retries party capacity and order", "[integration][events][island]")
+{
+    const bool retry = GENERATE(false, true);
+    const bool full = GENERATE(false, true);
+    const bool songFirst = GENERATE(false, true);
+    CAPTURE(retry, full, songFirst);
+    recruitment(game, temp, *data, retry, full, songFirst);
+}
+
+TEST_CASE_METHOD(EventFixture, "Quest guards preserve the correct dialogue", "[integration][events]")
+{
+    const int script = GENERATE(890, 911);
+    CAPTURE(script);
+    guard(game, temp, *data, script);
+}
+
+TEST_CASE_METHOD(EventFixture, "Shaolin hand-in works across rescue stages", "[integration][events][shaolin]")
+{
+    const auto order = GENERATE(HandIn::BeforeTalk, HandIn::DuringRescue, HandIn::AfterRescue);
+    CAPTURE(order);
+    shaolinHead(game, temp, *data, order);
 }

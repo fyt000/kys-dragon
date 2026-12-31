@@ -1,3 +1,4 @@
+#include "kys_battle.h"
 #include "kys_campaign.h"
 #include "kys_rule_execution.h"
 #include "dragon_dos12.h"
@@ -41,7 +42,7 @@ void rollStartingStats(TRole& role, const RulesRandom& random)
 
 int effectiveLevel(const TRole& role, const TMagic& magic, int trainedLevel)
 {
-    int level = std::clamp(trainedLevel, 1, 10);
+    int level = std::clamp(trainedLevel, 1, magicLevels);
     while (level > 1 && role.CurrentMP < magic.NeedMP * (level / 2)) { --level; }
     return level;
 }
@@ -99,8 +100,8 @@ int levelUp(RuleExecution inputs, TRole& role, const RulesRandom& random)
 
 int hpDamage(const TRole& a, const TRole& d, const TMagic& m, int level, const HitContext& c, const RulesRandom& random)
 {
-    int attack = word((3 * a.Attack + m.Attack[std::clamp(level, 1, 10) - 1]) / 2 + c.attackEquipment + c.weaponMatch
-        + c.attackKnowledge);
+    int attack = word((3 * a.Attack + m.Attack[std::clamp(level, 1, magicLevels) - 1]) / 2 + c.attackEquipment
+        + c.weaponMatch + c.attackKnowledge);
     int defence = word(d.Defence + c.defenceEquipment + c.defenceKnowledge);
     int damage = word(2 * (attack - 3 * defence) / 3 + noise(random, 20));
     if (damage <= 0) { damage = word(attack / 10 + noise(random, 4)); }
@@ -135,7 +136,7 @@ int applyHpHit(RuleExecution inputs, TRole& a, TRole& d, const TMagic& m, int tr
 
 int applyMpHit(RuleExecution inputs, TRole& a, TRole& d, const TMagic& m, int trained, const RulesRandom& random)
 {
-    int level = std::clamp(trained, 1, 10) - 1;
+    int level = std::clamp(trained, 1, magicLevels) - 1;
     int recoverNoise = noise(random, 3);
     int recovered = a.CurrentMP + m.AddMP[level] + recoverNoise;
     a.MaxMP = std::min<int>(a.MaxMP + bounded(random, m.AddMP[level] / 2), inputs.content.maxMp);
@@ -233,11 +234,17 @@ static dragon_dos12::HitContext hitContext(const BattleView& inputs, int bnum1, 
         + abs(inputs.state.battle.battleRoles[bnum1].Y - inputs.state.battle.battleRoles[bnum2].Y);
     for (int id : attacker.Equip)
     {
-        if (id >= 0 && id < 725) { context.attackEquipment += inputs.state.campaign.items[id].AddAttack; }
+        if (id >= 0 && id < inputs.state.campaign.itemCount)
+        {
+            context.attackEquipment += inputs.state.campaign.items[id].AddAttack;
+        }
     }
     for (int id : defender.Equip)
     {
-        if (id >= 0 && id < 725) { context.defenceEquipment += inputs.state.campaign.items[id].AddDefence; }
+        if (id >= 0 && id < inputs.state.campaign.itemCount)
+        {
+            context.defenceEquipment += inputs.state.campaign.items[id].AddDefence;
+        }
     }
     for (int i = 0; i < inputs.content.maxWeaponMatch; ++i)
     {
@@ -312,10 +319,10 @@ public:
     int strikeCount(const TRole& role) const override { return role.AttTwice == 1 ? 2 : 1; }
 
     int beginStrike(RuleExecution inputs, TRole& role, int slot, int) const override
-    { return role.MagLevel[slot] / 100 + 1; }
+    { return magicLevel(role.MagLevel[slot]); }
 
     void finishStrike(RuleExecution inputs, TRole& role, int slot) const override
-    { role.MagLevel[slot] = std::min<int>(role.MagLevel[slot] + rulesRandomDraw(inputs, 2) + 1, 999); }
+    { role.MagLevel[slot] = std::min<int>(role.MagLevel[slot] + rulesRandomDraw(inputs, 2) + 1, maxProficiency); }
 
     void finishAttack(TRole& role) const override { role.PhyPower = std::max<int>(role.PhyPower - 3, 0); }
 
@@ -323,27 +330,27 @@ public:
     {
         int rnum = battle.policyActor(bnum).rnum;
         auto& attacker = battle.campaign_.policyRole(rnum);
-        auto& magic = battle.inputs().state.campaign.magics[mnum];
+        auto& magic = battle.view_.state.campaign.magics[mnum];
         // Snapshot this cast's cost before MP recovery and independently of
         // whether it hits a target. The old DOS cache survives only in saves.
         int costTier = dragon_dos12::effectiveLevel(attacker, magic, level);
-        const auto& effect = battle.inputs().state.battle.battleField[battle::Effect];
-        for (int i = 0; i < battle.inputs().state.battle.battleRoleCount; ++i)
+        const auto& effect = battle.view_.state.battle.battleField[battle::Effect];
+        for (int i = 0; i < battle.view_.state.battle.battleRoleCount; ++i)
         {
             auto& target = battle.policyActor(i);
             target.ShowNumber = -1;
             if (!effect[target.X][target.Y] || battle.policyActor(bnum).Team == target.Team || target.Dead) continue;
             auto& defender = battle.campaign_.policyRole(target.rnum);
-            if (magic.HurtType == 0)
+            if (magic.HurtType == MagicDamage::HitPoints)
             {
                 target.ShowNumber = dragon_dos12::applyHpHit(battle.policy(), attacker, defender, magic, level,
-                    hitContext(battle.inputs(), bnum, i, mnum), battle.policyActor(bnum).ExpGot,
+                    hitContext(battle.view_, bnum, i, mnum), battle.policyActor(bnum).ExpGot,
                     [&battle](int bound)
                     {
                         return rulesRandomDraw(battle.policy(), bound);
                     });
             }
-            else if (magic.HurtType == 1)
+            else if (magic.HurtType == MagicDamage::DrainMP)
             {
                 target.ShowNumber = dragon_dos12::applyMpHit(battle.policy(), attacker, defender, magic, level,
                     [&battle](int bound)
@@ -360,9 +367,9 @@ public:
     {
         auto& role = battle.campaign_.policyRole(battle.policyActor(attacker).rnum);
         return dragon_dos12::hpDamage(role, battle.campaign_.policyRole(battle.policyActor(defender).rnum),
-            battle.inputs().state.campaign.magics[magic],
-            dragon_dos12::effectiveLevel(role, battle.inputs().state.campaign.magics[magic], trained),
-            hitContext(battle.inputs(), attacker, defender, magic),
+            battle.view_.state.campaign.magics[magic],
+            dragon_dos12::effectiveLevel(role, battle.view_.state.campaign.magics[magic], trained),
+            hitContext(battle.view_, attacker, defender, magic),
             [&battle](int bound)
             {
                 return rulesRandomDraw(battle.policy(), bound);
@@ -427,7 +434,9 @@ public:
 
     MagicRuleInfo inspectMagic(const TRole* role, const TMagic& magic, int trained) const override
     {
-        int effective = magic.HurtType == 0 && role ? dragon_dos12::effectiveLevel(*role, magic, trained) : trained;
+        int effective = magic.HurtType == MagicDamage::HitPoints && role ?
+            dragon_dos12::effectiveLevel(*role, magic, trained) :
+            trained;
         int costTier = role ? dragon_dos12::effectiveLevel(*role, magic, trained) : trained;
         return { effective, magic.NeedMP * (costTier / 2), 3, 0, true, false };
     }

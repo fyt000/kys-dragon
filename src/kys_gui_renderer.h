@@ -1,23 +1,28 @@
 #pragma once
-#include "kys_assets.h"
-#include "kys_audio.h"
-#include "kys_battle_gui.h"
 #include "kys_gui_display.h"
-#include "kys_gui_preferences.h"
 #include "kys_map_geometry.h"
 #include "kys_presentation.h"
-#include "kys_presenter.h"
-#include "kys_records.h"
-#include "kys_text.h"
+#include "kys_gui_style.h"
+#include "kys_sprite.h"
 #include "kys_travel_camera.h"
 #include "kys_view.h"
+#include <functional>
+#include <memory>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 
 namespace kysppc
 {
 enum class GroundMode;
-struct SurfaceResources;
+enum class ArtworkStatus;
+enum class Weather;
+class AudioPlayer;
+struct BattleEffectMask;
+struct GuiBattleAim;
+struct GuiPreferences;
+struct RenderStats;
 
 enum class CaptureRenderer
 {
@@ -31,6 +36,7 @@ struct GuiAnimationState
     int mainMapStep = 0, mainMapStill = 0, mainMapStillCount = 0;
     bool sceneIdle = false;
     unsigned ambientFrame = 0;
+    double minutes = 0;
     TravelCamera camera;
 };
 
@@ -73,7 +79,7 @@ public:
     WorldView worldView() const;
     void zoomWorld(int direction);
 
-    bool onWorldMap() const { return view.state.control.location == 0; }
+    bool onWorldMap() const { return view.state.control.location == GameLocation::World; }
 
     TPosition mapTileAt(float px, float py) const;
     void drawMapCursor(TPosition tile);
@@ -116,7 +122,7 @@ public:
     void list(const ui::List& layout, std::span<const std::string> options, int active, int size = 20,
         std::span<const Uint32> colors = { });
     void caption(const std::string& text, int x, int y, int width);
-    void drawRectangleWithoutFrame(SDL_Surface* sur, int x, int y, int w, int h, uint32_t colorin, int alpha);
+    void dimScreen(int opacity);
     TPosition getPositionOnScreen(int x, int y, int centerX, int centerY);
     void drawText(const std::string& word, int xPos, int yPos, uint32_t color);
     void drawEngText(const std::string& word, int xPos, int yPos, uint32_t color);
@@ -157,9 +163,8 @@ public:
     void invalidateMap();
     void resetMapVisit();
     void writePalette(const PaletteWriteEvent& cue);
-    const SurfaceResources& surfaces() const;
+    bool hasScreen() const;
     void clearBattlePortraits();
-    bool blit(SDL_Surface* from, const SDL_Rect* source, SDL_Surface* to, SDL_Rect* destination);
     void startTextInput(const SDL_Rect& area);
     void stopTextInput();
 
@@ -177,7 +182,7 @@ private:
     void addSceneTile(int num, int px, int py, int depth, DrawLayer layer = DrawLayer::Ground, int shiftedCell = -1);
     GroundMode addGround(const scene::Grid* tiles, MapKind kind);
     void addBattleCell(const BattleMapImage& map, int x, int y);
-    int drawBattleActors(const BattleEffectMask* hitArea = nullptr, int ownTeam = 0);
+    int drawBattleActors(const BattleEffectMask* hitArea = nullptr, BattleTeam ownTeam = BattleTeam::Party);
     void drawProgress(const BattleSceneImage* scene = nullptr);
     void drawEPic(int num, int px, int py, int depth);
     int drawFighter(
@@ -201,7 +206,6 @@ private:
     AudioPlayer& audio;
     GameView view;
     GuiAnimationState& animation;
-    ChineseConversion conversion;
     struct Data;
     std::unique_ptr<Data> gui;
     friend class WorldMapOverview;

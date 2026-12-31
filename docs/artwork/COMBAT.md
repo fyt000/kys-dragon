@@ -106,9 +106,9 @@ python -B -m tools.hd review-combat output/fighters output/combat --kits path/to
 
 ## 战场与动画回归验证
 
-实时渲染将招式光晕、招式图和火花依次绘制，按战场深度裁剪光效。无硬件加速时使用软件合成。在支持图形输出的机器上，可将环境变量 `KYS_TEST_RENDERER` 设为 `direct3d11`、`opengl` 或 `opengles2`，运行 `./build/Release/kys_rendering_tests.exe`，对比硬件和软件渲染并检查切图。
+实时渲染将招式光晕、招式图和火花依次绘制，按战场深度裁剪光效。无硬件加速时使用软件合成。在支持图形输出的机器上，可将环境变量 `KYS_TEST_RENDERER` 设为 `direct3d11`、`opengl` 或 `opengles2`，运行 `./build/Release/kys_rendering_tests.exe '[gpu]'`，对比硬件和软件渲染并检查切图。此项只在显式选择 `[gpu]` 时运行。
 
-用同一日志和固定时钟对比原图、角色、特效和附加光效。`--motion` 逐帧捕获，输出到新目录。
+用同一日志和固定时钟对比原图、角色、特效和附加光效。`--motion` 逐帧捕获，输出到新目录。`frames.jsonl` 中角色动作帧含 `kind="fight"` 和图号 `picture`，招式特效帧含 `kind="eft"` 和特效号 `effect`。读取这些字段即可区分动作和特效，无需解析文件名。
 
 ```powershell
 python -B -m tools.hd review-battles game-data/hd output/biomes output/battles

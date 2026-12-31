@@ -1,5 +1,8 @@
 #include "kys_main.h"
-#include "kys_gui_context.h"
+#include "kys_backend.h"
+#ifdef __ANDROID__
+#include <SDL3/SDL_system.h>
+#endif
 
 namespace kysppc
 {

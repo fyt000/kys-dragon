@@ -1,134 +1,81 @@
 #include "kys_campaign.h"
+#include "kys_item_fields.h"
 #include "kys_queries.h"
+#include "kys_view.h"
 #include "kys_rule_execution.h"
+#include "kys_rules.h"
+#include "kys_text.h"
 #include "mods/mod.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 
 namespace kysppc
 {
 
-Campaign::Campaign(const GameContent& content) : content_(content), state_(std::make_unique<CampaignData>()) { }
-
-Campaign::~Campaign() = default;
-
-void Campaign::bind(GameplayRandom& random, std::vector<PresentationEvent>& events)
-{
-    random_ = &random;
-    events_ = &events;
-}
-
-RuleExecution Campaign::policy() const { return { { *state_, content_ }, *random_ }; }
-
-void Campaign::initialize()
+Campaign::Campaign(const GameContent& content, GameplayRandom& random, std::vector<PresentationEvent>& events) :
+    random_(random), events_(events), content_(content), state_(std::make_unique<CampaignData>())
 {
     state_->maxAddPro = content_.initialMaxAddPro;
     state_->semiRealTime = content_.initialSemiRealTime;
     state_->expRate = content_.initialExpRate;
     state_->ruleConfig = content_.initialRuleConfig;
-    state_->inventory.assign(content_.maxItemAmount, TItemList{ -1, 0 });
+    state_->inventory.resize(content_.maxItemAmount);
 }
 
-int Campaign::itemQuantity(int item) const
-{
-    for (int slot = 0; slot < static_cast<int>(state_->inventory.size()); ++slot)
-        if (state_->inventory[slot].Number == item) return state_->inventory[slot].Amount;
-    return 0;
-}
+void Campaign::restore(CampaignData&& records) { *state_ = std::move(records); }
 
-ActionResult Campaign::equip(const UseItemAction& action)
-{
-    if (action.item < 0 || action.item >= state_->itemCount || itemQuantity(action.item) <= 0)
-        return rejectAction("Item is not owned");
-    const auto& item = state_->items[action.item];
-    if (item.ItemType != 1 && item.ItemType != 2) return rejectAction("Item is not equipment or a practice book");
-    if (!isPartyMember(action.recipient) || action.recipient < 0 || action.recipient >= state_->roleCount)
-        return rejectAction("Choose a party member as recipient");
-    if (item.User >= state_->roleCount) return rejectAction("Item has an invalid current user");
-    if (!canEquip(action.recipient, action.item)) return rejectAction("Role does not meet item requirements");
-    const auto& role = state_->roles[action.recipient];
-    const int slot = item.EquipType == 1 ? 1 : 0;
-    if ((item.ItemType == 1 && role.Equip[slot] >= state_->itemCount)
-        || (item.ItemType == 2 && role.PracticeBook >= state_->itemCount))
-        return rejectAction("Role has an invalid assigned item");
-    if (item.User >= 0 && !action.replaceExisting) return rejectAction("Confirm replacing the item's current user");
-    if ((action.item == 78 || action.item == 93) && role.Sexual != 2 && !action.acceptTransformation)
-        return rejectAction("Confirm the required character transformation");
-    if ((action.item == 78 || action.item == 93) && role.Sexual != 2) state_->roles[action.recipient].Sexual = 2;
-    assignEquipment(action.recipient, action.item);
-    return { };
-}
+RuleExecution Campaign::policy() const { return { { *state_, content_ }, random_ }; }
 
 namespace
 {
-constexpr std::variant<int16_t TRole::*, uint16_t TRole::*> roleStats[]{
-    &TRole::IncLife,
-    &TRole::Sexual,
-    &TRole::Level,
-    &TRole::Exp,
-    &TRole::CurrentHP,
-    &TRole::MaxHP,
-    &TRole::Hurt,
-    &TRole::Poison,
-    &TRole::PhyPower,
-    &TRole::ExpForMakeItem,
-    &TRole::MPType,
-    &TRole::CurrentMP,
-    &TRole::MaxMP,
-    &TRole::Attack,
-    &TRole::Speed,
-    &TRole::Defence,
-    &TRole::Medicine,
-    &TRole::UsePoi,
-    &TRole::MedPoi,
-    &TRole::DefPoi,
-    &TRole::Fist,
-    &TRole::Sword,
-    &TRole::Knife,
-    &TRole::Unusual,
-    &TRole::HidWeapon,
-    &TRole::Knowledge,
-    &TRole::Ethics,
-    &TRole::AttPoi,
-    &TRole::AttTwice,
-    &TRole::Repute,
-    &TRole::Aptitude,
-    &TRole::ExpForBook,
-};
-static_assert(std::size(roleStats) == static_cast<size_t>(RoleStat::ExpForBook) + 1);
+int16_t stackAmount(int current, int change)
+{ return static_cast<int16_t>(std::clamp<int64_t>(int64_t(current) + change, 0, std::numeric_limits<int16_t>::max())); }
+
+// Script writes and packed saves can contain holes or duplicate stacks.
+// Preserve the first occurrence of each item and keep the vector's size fixed.
+void compactInventory(std::vector<TItemList>& inventory)
+{
+    TItemList* stacks[CampaignData::itemCapacity]{ };
+    size_t count = 0;
+    for (auto entry : inventory)
+    {
+        if (entry.Number < 0 || entry.Number >= CampaignData::itemCapacity || entry.Amount <= 0) continue;
+        auto& stack = stacks[entry.Number];
+        if (!stack)
+        {
+            stack = &inventory[count++];
+            *stack = entry;
+        }
+        else
+            stack->Amount = stackAmount(stack->Amount, entry.Amount);
+    }
+    std::fill(inventory.begin() + count, inventory.end(), TItemList{ });
+}
 }
 
-void Campaign::setRoleStat(int role, RoleStat stat, int value)
+int CampaignData::itemQuantity(int item) const
 {
-    std::visit(
-        [&](auto field)
-        {
-            state_->roles[role].*field = value;
-        },
-        roleStats[static_cast<size_t>(stat)]);
+    if (item < 0 || item >= itemCapacity) return 0;
+    int total = 0;
+    for (const auto& entry : inventory)
+        if (entry.Number == item && entry.Amount > 0) total = stackAmount(total, entry.Amount);
+    return total;
 }
 
-void Campaign::changeRoleStat(int role, RoleStat stat, int amount)
-{
-    std::visit(
-        [&](auto field)
-        {
-            state_->roles[role].*field += amount;
-        },
-        roleStats[static_cast<size_t>(stat)]);
-}
+void Campaign::setRoleStat(int role, int16_t TRole::* stat, int value) { state_->roles[role].*stat = value; }
+
+void Campaign::changeRoleStat(int role, int16_t TRole::* stat, int amount) { state_->roles[role].*stat += amount; }
 
 void Campaign::setMagicSlot(int role, int slot, int magic, int level)
 {
     state_->roles[role].Magic[slot] = magic;
     state_->roles[role].MagLevel[slot] = level;
 }
-
-void Campaign::copyRole(int destination, int source) { state_->roles[destination] = state_->roles[source]; }
 
 void Campaign::nameCharacter(std::string_view name, std::string_view home, bool renameHome)
 {
@@ -153,37 +100,12 @@ void Campaign::initializeSceneAnimation(int scene)
     }
 }
 
-void Campaign::setMagicAttack(int magic, int level, int value) { state_->magics[magic].Attack[level] = value; }
-
-void Campaign::setSceneEntryCondition(int scene, int condition) { state_->scenes[scene].EnCondition = condition; }
+void Campaign::setSceneEntryCondition(int scene, SceneAccess condition)
+{ state_->scenes[scene].EnCondition = condition; }
 
 void Campaign::clearPartySlot(int slot) { state_->teamList[slot] = -1; }
 
-void Campaign::setMagicMoveDistance(int magic, int level, int value)
-{ state_->magics[magic].MoveDistance[level] = value; }
-
-void Campaign::setMagicAttackDistance(int magic, int level, int value)
-{ state_->magics[magic].AttDistance[level] = value; }
-
-void Campaign::setMagicArea(int magic, int value) { state_->magics[magic].AttAreaType = value; }
-
-void Campaign::setItemMagic(int item, int magic) { state_->items[item].Magic = magic; }
-
-void Campaign::setItemPracticeRole(int item, int role) { state_->items[item].OnlyPracRole = role; }
-
 void Campaign::consumeShopStock(int shop, int slot) { --state_->shops[shop].Amount[slot]; }
-
-void Campaign::setExperienceRate(double value) { state_->expRate = value; }
-
-void Campaign::setProgressBattle(int value) { state_->semiRealTime = value; }
-
-void Campaign::setMaximumGrowth(int value) { state_->maxAddPro = value; }
-
-void Campaign::setGrowthMode(GrowthMode mode)
-{
-    growthModeName(mode);
-    state_->ruleConfig.growthMode = mode;
-}
 
 int Campaign::heal(int actor, int recipient)
 { return battleRules(policy()).heal(policy(), state_->roles[actor], state_->roles[recipient]); }
@@ -217,148 +139,42 @@ bool Campaign::rollStartingStats(const std::string& name)
     return mods::active(policy()).applySpecialStartingStats(state_->roles[0], name) || stats.fixed;
 }
 
-bool Campaign::canEquip(int rnum, int inum) const
+bool CampaignData::canEquip(int roleId, int itemId) const
 {
-    const auto signof = [](int value)
+    if (roleId < 0 || roleId >= roleCount || itemId < 0 || itemId >= itemCount) return false;
+    const auto& role = roles[roleId];
+    const auto& item = items[itemId];
+
+    // The original checks this last and lets it override all other restrictions,
+    // including a full skill list. Matching zero slots also count.
+    bool hasSpace = false;
+    for (size_t slot = 0; slot < std::size(role.Magic); ++slot)
     {
-        return (value > 0) - (value < 0);
-    };
-    if (rnum < 0 || rnum >= state_->roleCount || inum < 0 || inum >= state_->itemCount) return false;
-    bool result = true;
-    if (signof(state_->items[inum].NeedMP) * state_->roles[rnum].MaxMP < state_->items[inum].NeedMP) { result = false; }
-    if (signof(state_->items[inum].NeedAttack) * state_->roles[rnum].Attack < state_->items[inum].NeedAttack)
-    {
-        result = false;
+        if (role.Magic[slot] == item.Magic && magicLevel(role.MagLevel[slot]) < magicLevels) return true;
+        if (role.Magic[slot] <= 0) hasSpace = true;
     }
-    if (signof(state_->items[inum].NeedSpeed) * state_->roles[rnum].Speed < state_->items[inum].NeedSpeed)
+    if (item.Magic > 0 && !hasSpace) return false;
+    if (item.OnlyPracRole >= 0 && item.OnlyPracRole != roleId) return false;
+    if (role.MPType < mpType::balanced && item.NeedMPType < mpType::balanced && role.MPType != item.NeedMPType)
+        return false;
+    for (const auto& field : itemRequirements)
     {
-        result = false;
+        const int required = item.*field.item;
+        const int value = role.*field.role;
+        if ((required > 0 && value < required) || (required < 0 && value > -required)) return false;
     }
-    if (signof(state_->items[inum].NeedUsePoi) * state_->roles[rnum].UsePoi < state_->items[inum].NeedUsePoi)
-    {
-        result = false;
-    }
-    if (signof(state_->items[inum].NeedMedicine) * state_->roles[rnum].Medicine < state_->items[inum].NeedMedicine)
-    {
-        result = false;
-    }
-    if (signof(state_->items[inum].NeedMedPoi) * state_->roles[rnum].MedPoi < state_->items[inum].NeedMedPoi)
-    {
-        result = false;
-    }
-    if (signof(state_->items[inum].NeedFist) * state_->roles[rnum].Fist < state_->items[inum].NeedFist)
-    {
-        result = false;
-    }
-    if (signof(state_->items[inum].NeedSword) * state_->roles[rnum].Sword < state_->items[inum].NeedSword)
-    {
-        result = false;
-    }
-    if (signof(state_->items[inum].NeedKnife) * state_->roles[rnum].Knife < state_->items[inum].NeedKnife)
-    {
-        result = false;
-    }
-    if (signof(state_->items[inum].NeedUnusual) * state_->roles[rnum].Unusual < state_->items[inum].NeedUnusual)
-    {
-        result = false;
-    }
-    if (signof(state_->items[inum].NeedHidWeapon) * state_->roles[rnum].HidWeapon < state_->items[inum].NeedHidWeapon)
-    {
-        result = false;
-    }
-    if (signof(state_->items[inum].NeedAptitude) * state_->roles[rnum].Aptitude < state_->items[inum].NeedAptitude)
-    {
-        result = false;
-    }
-    // 内力性质
-    if (state_->roles[rnum].MPType < 2 && state_->items[inum].NeedMPType < 2)
-    {
-        if (state_->roles[rnum].MPType != state_->items[inum].NeedMPType) { result = false; }
-    }
-    // 专用人物
-    if (state_->items[inum].OnlyPracRole >= 0 && result) { result = (state_->items[inum].OnlyPracRole == rnum); }
-    // 武功槽满
-    int r = 0;
-    for (int i = 0; i < 10; i++)
-    {
-        if (state_->roles[rnum].Magic[i] > 0) { r++; }
-    }
-    if (r >= 10 && state_->items[inum].Magic > 0) { result = false; }
-    // 已有该武功且未满级
-    for (int i = 0; i < 10; i++)
-    {
-        if (state_->roles[rnum].Magic[i] == state_->items[inum].Magic && state_->roles[rnum].MagLevel[i] < 900)
-        {
-            result = true;
-            break;
-        }
-    }
-    return result;
+    return true;
 }
 
-void Campaign::rearrangeInventory(int sort)
+void Campaign::removePartyMember(int role)
 {
-    std::vector<int> item(content_.maxItemAmount, -1);
-    std::vector<int> amount(726, 0);
-    int p = 0;
-    for (int i = 0; i < content_.maxItemAmount; i++)
-    {
-        if (state_->inventory[i].Number >= 0 && state_->inventory[i].Amount > 0)
-        {
-            if (amount[state_->inventory[i].Number] == 0) { item[p++] = state_->inventory[i].Number; }
-            amount[state_->inventory[i].Number] += state_->inventory[i].Amount;
-        }
-    }
-    if (sort == 0)
-    {
-        for (int i = 0; i < content_.maxItemAmount; i++)
-        {
-            if (i < p)
-            {
-                state_->inventory[i].Number = item[i];
-                state_->inventory[i].Amount = amount[item[i]];
-            }
-            else
-            {
-                state_->inventory[i].Number = -1;
-                state_->inventory[i].Amount = 0;
-            }
-        }
-    }
-    else
-    {
-        for (int i = 0; i < content_.maxItemAmount; i++)
-        {
-            state_->inventory[i].Number = -1;
-            state_->inventory[i].Amount = 0;
-        }
-        int j = 0;
-        for (int i = 0; i < (int)amount.size(); i++)
-        {
-            if (amount[i] > 0)
-            {
-                state_->inventory[j].Number = i;
-                state_->inventory[j].Amount = amount[i];
-                j++;
-            }
-        }
-    }
+    auto& team = state_->teamList;
+    auto end = std::remove(std::begin(team), std::end(team), role);
+    std::fill(end, std::end(team), -1);
 }
 
-void Campaign::removePartyMember(int rnum)
-{
-    int16_t newlist[6];
-    int p = 0;
-    for (int i = 0; i < 6; i++)
-    {
-        newlist[i] = -1;
-        if (state_->teamList[i] != rnum) { newlist[p++] = state_->teamList[i]; }
-    }
-    memcpy(state_->teamList, newlist, sizeof(state_->teamList));
-}
-
-bool Campaign::isPartyMember(int role) const
-{ return std::find(std::begin(state_->teamList), std::end(state_->teamList), role) != std::end(state_->teamList); }
+bool CampaignData::isPartyMember(int role) const
+{ return role >= 0 && role < roleCount && std::ranges::contains(teamList, role); }
 
 std::vector<TItemList> Campaign::addPartyMember(int role)
 {
@@ -368,7 +184,7 @@ std::vector<TItemList> Campaign::addPartyMember(int role)
         {
             member = role;
             auto& record = state_->roles[role];
-            for (int slot = 0; slot < 4; ++slot)
+            for (int slot = 0; slot < personalItemSlots; ++slot)
             {
                 if (record.TakingItem[slot] >= 0 && record.TakingItemAmount[slot] <= 0)
                     record.TakingItemAmount[slot] = 1;
@@ -385,110 +201,79 @@ std::vector<TItemList> Campaign::addPartyMember(int role)
     return received;
 }
 
-void Campaign::changeItemQuantity(int inum, int amount)
+void Campaign::changeItemQuantity(int item, int amount)
 {
-    if (amount == 0) { return; }
-    int i = 0;
-    while (i < content_.maxItemAmount && state_->inventory[i].Number >= 0)
-    {
-        if (state_->inventory[i].Number == inum)
+    if (!amount || item < 0 || item >= CampaignData::itemCapacity) return;
+    auto& inventory = state_->inventory;
+    compactInventory(inventory);
+    const auto slot = std::ranges::find_if(inventory,
+        [item](const TItemList& entry)
         {
-            int previousAmount = state_->inventory[i].Amount;
-            state_->inventory[i].Amount += amount;
-            if (state_->inventory[i].Amount < 0 && amount >= 0) { state_->inventory[i].Amount = 32767; }
-            if (state_->inventory[i].Amount < 0 && amount < 0) { state_->inventory[i].Amount = 0; }
-            // Quest handovers must not leave an unowned weapon/armor granting
-            // bonuses. Only an actual last-unit removal changes these links;
-            // existing save inconsistencies and practice books stay untouched.
-            if (amount < 0 && previousAmount > 0 && state_->inventory[i].Amount == 0 && inum >= 0
-                && inum < static_cast<int>(std::size(state_->items)) && state_->items[inum].ItemType == 1)
-            {
-                for (auto& role : state_->roles)
-                {
-                    for (auto& equipped : role.Equip)
-                    {
-                        if (equipped == inum) { equipped = -1; }
-                    }
-                }
-                state_->items[inum].User = -1;
-            }
-            break;
-        }
-        i++;
-    }
-    if (i < content_.maxItemAmount && state_->inventory[i].Number < 0)
+            return entry.Number == item || entry.Number < 0;
+        });
+    if (slot == inventory.end()) return;
+    if (slot->Number < 0)
     {
-        state_->inventory[i].Number = inum;
-        state_->inventory[i].Amount = amount;
+        if (amount > 0) *slot = { int16_t(item), stackAmount(0, amount) };
+        return;
     }
-    rearrangeInventory(0);
+    slot->Amount = stackAmount(slot->Amount, amount);
+    if (slot->Amount > 0) return;
+    std::move(slot + 1, inventory.end(), slot);
+    inventory.back() = { };
+
+    // Only an actual last-unit removal unlinks equipment. Practice books and
+    // existing inconsistencies in a packed save must remain untouched.
+    if (state_->items[item].ItemType != ItemCategory::Equipment) return;
+    for (auto& role : state_->roles)
+        for (auto& equipped : role.Equip)
+            if (equipped == item) equipped = -1;
+    state_->items[item].User = -1;
 }
 
-void Campaign::learnMagic(int rnum, int magicnum)
+void Campaign::learnMagic(int roleId, int magic)
 {
-    for (int i = 0; i < 10; i++)
+    auto& role = state_->roles[roleId];
+    for (int slot = 0; slot < magicSlots; ++slot)
     {
-        if (state_->roles[rnum].Magic[i] <= 0 || state_->roles[rnum].Magic[i] == magicnum)
-        {
-            if (state_->roles[rnum].Magic[i] > 0) { state_->roles[rnum].MagLevel[i] += 100; }
-            state_->roles[rnum].Magic[i] = magicnum;
-            if (state_->roles[rnum].MagLevel[i] > 999) { state_->roles[rnum].MagLevel[i] = 999; }
-            break;
-        }
+        if (role.Magic[slot] > 0 && role.Magic[slot] != magic) continue;
+        const int increment = role.Magic[slot] > 0 ? proficiencyPerLevel : 0;
+        role.MagLevel[slot] = std::min(role.MagLevel[slot] + increment, maxProficiency);
+        role.Magic[slot] = magic;
+        break;
     }
 }
 
-void Campaign::changePersonalItemQuantity(int rnum, int inum, int amount)
+void Campaign::changePersonalItemQuantity(int roleId, int item, int amount)
 {
-    int found = 0;
-    for (int i = 0; i < 4; i++)
+    auto& role = state_->roles[roleId];
+    auto* slot = std::ranges::find(role.TakingItem, item);
+    if (slot == std::end(role.TakingItem) && amount > 0) slot = std::ranges::find(role.TakingItem, -1);
+    if (slot != std::end(role.TakingItem))
     {
-        if (state_->roles[rnum].TakingItem[i] == inum)
-        {
-            state_->roles[rnum].TakingItemAmount[i] += amount;
-            found = 1;
-            break;
-        }
+        auto& quantity = role.TakingItemAmount[slot - role.TakingItem];
+        quantity = stackAmount(*slot == item ? quantity : 0, amount);
+        *slot = item;
     }
-    if (!found)
-    {
-        for (int i = 0; i < 4; i++)
+    for (int i = 0; i < personalItemSlots; ++i)
+        if (role.TakingItemAmount[i] <= 0)
         {
-            if (state_->roles[rnum].TakingItem[i] == -1)
-            {
-                state_->roles[rnum].TakingItem[i] = inum;
-                state_->roles[rnum].TakingItemAmount[i] = amount;
-                break;
-            }
+            role.TakingItem[i] = -1;
+            role.TakingItemAmount[i] = 0;
         }
-    }
-    for (int i = 0; i < 4; i++)
-    {
-        if (state_->roles[rnum].TakingItemAmount[i] <= 0)
-        {
-            state_->roles[rnum].TakingItem[i] = -1;
-            state_->roles[rnum].TakingItemAmount[i] = 0;
-        }
-    }
 }
 
-void Campaign::assignEquipment(int role, int itemNumber)
+void Campaign::assignEquipment(int itemNumber, const ItemRecipientChoice& choice)
 {
+    const int role = choice.member.role;
     auto& item = state_->items[itemNumber];
-    auto& recipient = state_->roles[role];
-    if (item.ItemType == 1)
-    {
-        const int slot = item.EquipType >= 0 && item.EquipType <= 1 ? item.EquipType : 0;
-        if (item.User >= 0) state_->roles[item.User].Equip[slot] = -1;
-        if (recipient.Equip[slot] >= 0) state_->items[recipient.Equip[slot]].User = -1;
-        recipient.Equip[slot] = itemNumber;
-    }
-    else
-    {
-        if (item.User >= 0) state_->roles[item.User].PracticeBook = -1;
-        if (recipient.PracticeBook >= 0) state_->items[recipient.PracticeBook].User = -1;
-        recipient.PracticeBook = itemNumber;
-    }
+    if (choice.requiresTransformation) state_->roles[role].Sexual = transformedSex;
+
+    // Remove both old links before attaching this item to the new owner.
+    if (item.User >= 0) assignedItem(state_->roles[item.User], item) = -1;
+    auto& current = assignedItem(state_->roles[role], item);
+    if (current >= 0) state_->items[current].User = -1;
+    current = itemNumber;
     item.User = role;
 }
 
@@ -496,7 +281,7 @@ int Campaign::healPartyMember(int actor, int recipient)
 {
     const int injury = state_->roles[recipient].Hurt;
     const int amount = heal(actor, recipient);
-    events_->emplace_back(PartySkillEffectEvent{
+    events_.emplace_back(PartySkillEffectEvent{
         PartySkill::Medicine, recipient, state_->roles[recipient], amount, injury - state_->roles[recipient].Hurt });
     return amount;
 }
@@ -504,102 +289,151 @@ int Campaign::healPartyMember(int actor, int recipient)
 int Campaign::detoxPartyMember(int actor, int recipient)
 {
     const int amount = detox(actor, recipient);
-    events_->emplace_back(PartySkillEffectEvent{ PartySkill::Detox, recipient, state_->roles[recipient], amount, 0 });
+    events_.emplace_back(PartySkillEffectEvent{ PartySkill::Detox, recipient, state_->roles[recipient], amount, 0 });
     return amount;
+}
+
+void Campaign::consumeItem(int roleId, int itemId, ItemSource source, bool acknowledge)
+{
+    const auto& role = state_->roles[roleId];
+    const auto& item = state_->items[itemId];
+    const auto before = role;
+    applyItem(roleId, itemId, 1);
+    events_.emplace_back(RoleProgressEvent{
+        RoleProgressKind::Consumed, roleId, role, 1, cp950toutf8(item.Name, sizeof(item.Name)), before, acknowledge });
+    if (source == ItemSource::Personal)
+        changePersonalItemQuantity(roleId, itemId, -1);
+    else
+        changeItemQuantity(itemId, -1);
+}
+
+void Campaign::recoverAfterBattle(int roleId, bool party)
+{
+    auto& role = state_->roles[roleId];
+    if (party)
+    {
+        role.CurrentHP = std::min<int>(role.MaxHP, std::max(1, role.CurrentHP + role.MaxHP / 2));
+        role.CurrentMP = std::min<int>(role.MaxMP, role.CurrentMP + role.MaxMP / 20);
+        role.PhyPower = std::min(content_.maxPhysicalPower, role.PhyPower + content_.maxPhysicalPower / 10);
+    }
+    else
+    {
+        role.Hurt = role.Poison = 0;
+        role.CurrentHP = role.MaxHP;
+        role.CurrentMP = role.MaxMP;
+        role.PhyPower = content_.maxPhysicalPower * 9 / 10;
+    }
+}
+
+void Campaign::awardExperience(int roleId, int amount)
+{
+    auto& role = state_->roles[roleId];
+    constexpr int maximum = std::numeric_limits<uint16_t>::max();
+    role.Exp = std::min(role.Exp + amount, maximum);
+    // DOS divides each award separately before applying the practice shares.
+    role.ExpForBook = std::min(role.ExpForBook + amount / 5 * 4, maximum);
+    role.ExpForMakeItem = std::min(role.ExpForMakeItem + amount / 5 * 3, maximum);
+}
+
+void Campaign::practiceBook(int roleId, bool allowCrafting)
+{
+    auto& role = state_->roles[roleId];
+    const int itemId = role.PracticeBook;
+    if (itemId < 0 || itemId >= state_->itemCount) return;
+    const auto& book = state_->items[itemId];
+    auto progress = practiceProgress(role, book);
+    int times = 0;
+    if (book.Magic > 0)
+    {
+        while (!progress.mastered() && role.ExpForBook >= progress.nextCost() && times < magicLevels)
+        {
+            role.ExpForBook -= progress.nextCost();
+            learnMagic(roleId, book.Magic);
+            ++progress.level;
+            ++times;
+        }
+    }
+    else
+        times = role.ExpForBook / std::max(1, progress.baseCost);
+
+    if (times > 0)
+    {
+        const auto before = role;
+        const int applied = applyItem(roleId, itemId, times);
+        events_.emplace_back(RoleProgressEvent{
+            RoleProgressKind::Practice, roleId, role, applied, cp950toutf8(book.Name, sizeof(book.Name)), before });
+        if (book.Magic <= 0) role.ExpForBook -= progress.baseCost * applied;
+    }
+
+    if (!allowCrafting || book.NeedExpForItem <= 0 || role.ExpForMakeItem < book.NeedExpForItem) return;
+    // The original draws once even when no recipe or material is available.
+    const int recipes = int(std::ranges::count_if(book.GetItem,
+        [](int id)
+        {
+            return id >= 0;
+        }));
+    const int slot = random_.next() % std::max(1, recipes);
+    const int product = book.GetItem[slot];
+    const int required = book.NeedMatAmount[slot];
+    if (product < 0 || product >= state_->itemCount || required > state_->itemQuantity(book.NeedMaterial)) return;
+    const int quantity = 1 + random_.next() % 5;
+    changeItemQuantity(product, quantity);
+    const auto& item = state_->items[product];
+    events_.emplace_back(RoleProgressEvent{
+        RoleProgressKind::Crafted, roleId, role, quantity, cp950toutf8(item.Name, sizeof(item.Name)) });
+    changeItemQuantity(book.NeedMaterial, -required);
+    role.ExpForMakeItem = 0;
 }
 
 int Campaign::applyItem(int rnum, int inum, int times)
 {
-    if (inum < 0 || inum >= 725) { return 0; }
+    if (inum < 0 || inum >= state_->itemCount) { return 0; }
 
     auto& role = state_->roles[rnum];
     const auto& item = state_->items[inum];
-    int addvalue[std::size(ItemEffects)] = { };
-    auto& hp = addvalue[itemEffectIndex(ItemEffect::CurrentHP)];
-    auto& maxHp = addvalue[itemEffectIndex(ItemEffect::MaxHP)];
-    auto& poison = addvalue[itemEffectIndex(ItemEffect::Poison)];
-    auto& stamina = addvalue[itemEffectIndex(ItemEffect::PhysicalPower)];
-    auto& mp = addvalue[itemEffectIndex(ItemEffect::CurrentMP)];
-    auto& maxMp = addvalue[itemEffectIndex(ItemEffect::MaxMP)];
-    auto& injury = addvalue[itemEffectIndex(ItemEffect::Injury)];
-    for (size_t i = 0; i < std::size(ItemEffects); ++i)
+    // Current HP/MP use the new maxima. Injury recovery uses the amount
+    // requested, even when the healing itself would overshoot maximum HP.
+    const int maxHp = std::max(0, std::min(content_.maxHp, role.MaxHP + item.AddMaxHP * times));
+    const int maxMp = std::max(0, std::min(content_.maxMp, role.MaxMP + item.AddMaxMP * times));
+    const bool statBook = item.ItemType == ItemCategory::PracticeBook && item.Magic <= 0;
+    int lessons = 0;
+    for (const auto& effect : itemEffects)
     {
-        const auto& effect = ItemEffects[i];
-        if (effect.item) addvalue[i] = item.*effect.item * (effect.kind == ItemEffectKind::Additive ? times : 1);
-    }
-    injury = -(hp / content_.lifeHurt);
-    if (-injury > role.Hurt) injury = -role.Hurt;
-    if (maxHp + role.MaxHP > content_.maxHp) maxHp = content_.maxHp - role.MaxHP;
-    if (maxMp + role.MaxMP > content_.maxMp) maxMp = content_.maxMp - role.MaxMP;
-    if (maxHp + role.MaxHP < 0) maxHp = -role.MaxHP;
-    if (maxMp + role.MaxMP < 0) maxMp = -role.MaxMP;
-    for (size_t i = itemEffectIndex(ItemEffect::Attack); i <= itemEffectIndex(ItemEffect::AttackPoison); ++i)
-    {
-        const auto& effect = ItemEffects[i];
-        const int value = role.*effect.role;
-        if (addvalue[i] != 0)
-        {
-            if (effect.limit == ItemEffectLimit::Property
-                && addvalue[i] + value > content_.maxProList[effect.propertyLimit])
-                addvalue[i] = content_.maxProList[effect.propertyLimit] - value;
-            if (addvalue[i] + value < 0) addvalue[i] = -value;
-        }
-    }
-    if (hp + role.CurrentHP > maxHp + role.MaxHP) hp = maxHp + role.MaxHP - role.CurrentHP;
-    if (poison + role.Poison < 0) poison = -role.Poison;
-    if (stamina + role.PhyPower > content_.maxPhysicalPower) stamina = content_.maxPhysicalPower - role.PhyPower;
-    if (mp + role.CurrentMP > maxMp + role.MaxMP) mp = maxMp + role.MaxMP - role.CurrentMP;
-
-    int effective = 0;
-    for (size_t i = 0; i < std::size(ItemEffects); ++i)
-    {
-        const auto& effect = ItemEffects[i];
-        if (effect.kind == ItemEffectKind::MPType)
-            effective += addvalue[i] == 2 && role.MPType != 2;
-        else if (effect.kind == ItemEffectKind::DoubleAttack)
-            effective += addvalue[i] == 1 && role.AttTwice != 1;
-        else
-            effective += addvalue[i] != 0;
-    }
-
-    int result;
-    if (item.ItemType == 2 && item.Magic <= 0)
-    {
-        result = 0;
-        for (size_t i = 0; i < std::size(ItemEffects); ++i)
-        {
-            const auto& effect = ItemEffects[i];
-            if (effect.kind == ItemEffectKind::Additive && effect.item && item.*effect.item != 0)
-            {
-                const int value = addvalue[i] == 0 ?
-                    0 :
-                    static_cast<int>(ceil(fabs(static_cast<double>(addvalue[i]) / (item.*effect.item))));
-                result = std::max(result, value);
-            }
-        }
-        result = std::min(times, result);
-        if (effective == 0) result = 0;
-    }
-    else
-        result = times;
-
-    for (size_t i = 0; i < std::size(ItemEffects); ++i)
-    {
-        const auto& effect = ItemEffects[i];
         auto& value = role.*effect.role;
+        if (effect.kind == ItemEffectKind::DerivedInjury)
+        {
+            value = std::max(0, value - item.AddCurrentHP * times / content_.lifeHurt);
+            continue;
+        }
+        const int unit = item.*effect.item;
+        int delta = effect.kind == ItemEffectKind::Additive ? unit * times : unit;
+        if (effect.property && delta)
+            delta = std::max(0, std::min(content_.propertyLimit(*effect.property), value + delta)) - value;
+
         if (effect.kind == ItemEffectKind::MPType)
         {
-            if (addvalue[i] == 2) value = 2;
+            if (delta == mpType::balanced) value = mpType::balanced;
+            continue;
         }
-        else if (effect.kind == ItemEffectKind::DoubleAttack)
+        if (effect.kind == ItemEffectKind::DoubleAttack)
         {
-            if (addvalue[i] == 1) value = 1;
+            if (delta == 1) value = 1;
+            continue;
         }
-        else
-            value += addvalue[i];
-    }
 
-    return result;
+        if (effect.role == &TRole::MaxHP) delta = maxHp - value;
+        if (effect.role == &TRole::MaxMP) delta = maxMp - value;
+        if (effect.role == &TRole::CurrentHP) delta = std::min(delta, maxHp - value);
+        if (effect.role == &TRole::CurrentMP) delta = std::min(delta, maxMp - value);
+        if (effect.role == &TRole::Poison) delta = std::max(delta, -value);
+        if (effect.role == &TRole::PhyPower) delta = std::min(delta, content_.maxPhysicalPower - value);
+        value += delta;
+
+        // Partial gains at a cap still cost one lesson. An effect that is
+        // already capped costs none, and a single lesson affects all fields.
+        if (statBook && unit) lessons = std::max(lessons, (std::abs(delta) + std::abs(unit) - 1) / std::abs(unit));
+    }
+    return statBook ? std::min(times, lessons) : times;
 }
 
 ActionResult Campaign::usePartySkill(const UsePartySkillAction& action)
@@ -607,7 +441,8 @@ ActionResult Campaign::usePartySkill(const UsePartySkillAction& action)
     if (action.skill < PartySkill::Medicine || action.skill > PartySkill::Detox)
         return rejectAction("Unknown party skill");
     if (action.actor < 0 || action.actor >= state_->roleCount || action.recipient < 0
-        || action.recipient >= state_->roleCount || !isPartyMember(action.actor) || !isPartyMember(action.recipient))
+        || action.recipient >= state_->roleCount || !state_->isPartyMember(action.actor)
+        || !state_->isPartyMember(action.recipient))
         return rejectAction("Choose party members as actor and recipient");
     const int amount = action.skill == PartySkill::Medicine ? healPartyMember(action.actor, action.recipient) :
                                                               detoxPartyMember(action.actor, action.recipient);
@@ -622,12 +457,14 @@ ActionResult evaluateSettingValue(RuleView inputs, const ChangeGameSettingAction
     switch (action.setting)
     {
     case GameSetting::ExperienceRate:
-        minimum = 1;
-        maximum = 100;
+        minimum = minimumExperienceRate;
+        maximum = maximumExperienceRate;
         break;
     case GameSetting::ProgressBattle:
     case GameSetting::MaximumGrowth: break;
     case GameSetting::GrowthMode:
+        minimum = int(GrowthMode::Original);
+        maximum = int(GrowthMode::Maximum);
         if (!hasConfigurableGrowth(inputs)) return rejectAction("This mod does not offer configurable growth");
         break;
     default: return rejectAction("Unknown gameplay setting");
@@ -641,7 +478,8 @@ ActionResult evaluateGameSetting(const ExplorationView& inputs, const ChangeGame
 {
     // Scheduler and growth choices are campaign settings, changed only between
     // operations. A pending battle/script cannot change rules underneath itself.
-    if (inputs.state.control.location == 2 || hasAutomaticWork(inputs.state) || needsGameInput(inputs.state))
+    if (inputs.state.control.location == GameLocation::Battle || hasAutomaticWork(inputs.state)
+        || needsGameInput(inputs.state))
         return rejectAction("Finish the active inputs operation before changing gameplay settings");
     return evaluateSettingValue(inputs, action);
 }
@@ -652,10 +490,10 @@ ActionResult Campaign::changeSetting(const ChangeGameSettingAction& action)
     if (!validation.accepted) return validation;
     switch (action.setting)
     {
-    case GameSetting::ExperienceRate: setExperienceRate(action.value); break;
-    case GameSetting::ProgressBattle: setProgressBattle(action.value); break;
-    case GameSetting::MaximumGrowth: setMaximumGrowth(action.value); break;
-    case GameSetting::GrowthMode: setGrowthMode(static_cast<GrowthMode>(action.value)); break;
+    case GameSetting::ExperienceRate: state_->expRate = action.value; break;
+    case GameSetting::ProgressBattle: state_->semiRealTime = action.value; break;
+    case GameSetting::MaximumGrowth: state_->maxAddPro = action.value; break;
+    case GameSetting::GrowthMode: state_->ruleConfig.growthMode = static_cast<GrowthMode>(action.value); break;
     }
     return { };
 }

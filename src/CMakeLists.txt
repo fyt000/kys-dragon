@@ -1,8 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
 option(KYS_BUILD_GUI "Build the SDL game frontend" ON)
+option(BUILD_TESTING "Build native test suites" ON)
 option(KYS_INTEGRATION_TESTS "Include integration tests that require local Dragon archives" OFF)
 if(KYS_BUILD_GUI)
     list(APPEND VCPKG_MANIFEST_FEATURES gui)
+endif()
+if(BUILD_TESTING)
+    list(APPEND VCPKG_MANIFEST_FEATURES tests)
 endif()
 project(kys_dragon VERSION 0.1.0 LANGUAGES CXX)
 
@@ -63,6 +67,7 @@ add_library(kys_backend STATIC
     kys_text.cpp
     kys_content_io.cpp
     kys_script.cpp
+    kys_script_extended.cpp
     kys_event.cpp
     kys_battle.cpp
     kys_battle_control.cpp
@@ -137,7 +142,7 @@ if(KYS_BUILD_GUI)
     endif()
     add_library(kys_gui STATIC
         kys_frontend.cpp kys_gui_context.cpp kys_gui_resources.cpp kys_gui_renderer.cpp
-        kys_gui_input.cpp kys_touch.cpp kys_gui_menus.cpp kys_gui_exploration.cpp kys_gui_travel.cpp
+        kys_gui_input.cpp kys_touch.cpp kys_gui_menus.cpp kys_gui_settings.cpp kys_gui_exploration.cpp kys_gui_travel.cpp
         kys_draw.cpp kys_main.cpp kys_presenter.cpp kys_floor_cursor.cpp kys_title_dragon.cpp kys_acrylic.cpp kys_sprite.cpp kys_hd_pack.cpp
         kys_biome.cpp kys_interiors.cpp kys_environment.cpp kys_world.cpp kys_render_stats.cpp kys_effect_layers.cpp
         kys_sprite_batch.cpp
@@ -214,36 +219,42 @@ if(KYS_BUILD_MCP)
 endif()
 
 include(CTest)
-if(BUILD_TESTING AND NOT EMSCRIPTEN)
+if(BUILD_TESTING AND NOT EMSCRIPTEN AND NOT ANDROID)
+    find_package(Catch2 3 CONFIG REQUIRED)
+    include(Catch)
     set(KYS_GAME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../game-data" CACHE PATH "Dragon data for integration tests")
-    add_executable(kys_travel_tests tests/travel_tests.cpp)
-    target_link_libraries(kys_travel_tests PRIVATE kys_backend)
-    add_test(NAME dragon_travel COMMAND kys_travel_tests "${KYS_GAME_DIR}")
-    set_tests_properties(dragon_travel PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
-    if(KYS_INTEGRATION_TESTS)
-        add_executable(kys_event_tests tests/event_tests.cpp)
-        target_link_libraries(kys_event_tests PRIVATE kys_backend)
-        add_test(NAME dragon_events COMMAND kys_event_tests "${KYS_GAME_DIR}")
-        set_tests_properties(dragon_events PROPERTIES LABELS integration TIMEOUT 90)
+    function(kys_test_suite suite library prefix coverage)
+        if(coverage STREQUAL "INTEGRATION" AND NOT KYS_INTEGRATION_TESTS)
+            return()
+        endif()
+
+        set(target kys_${suite}_tests)
+        add_executable(${target} tests/${suite}_tests.cpp)
+        if("CUSTOM_MAIN" IN_LIST ARGN)
+            target_link_libraries(${target} PRIVATE ${library} Catch2::Catch2)
+        else()
+            target_link_libraries(${target} PRIVATE ${library} Catch2::Catch2WithMain)
+        endif()
+
+        if(NOT coverage STREQUAL "INTEGRATION")
+            catch_discover_tests(${target} TEST_PREFIX "${prefix}." TEST_SPEC "~[.]~[integration]"
+                PROPERTIES LABELS unit TIMEOUT 45)
+        endif()
+        if(KYS_INTEGRATION_TESTS AND NOT coverage STREQUAL "UNIT")
+            catch_discover_tests(${target} TEST_PREFIX "${prefix}." TEST_SPEC "[integration]"
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                PROPERTIES LABELS integration TIMEOUT 90 SKIP_RETURN_CODE 4
+                    ENVIRONMENT "KYS_TEST_GAME_DIR=${KYS_GAME_DIR}")
+        endif()
+    endfunction()
+
+    kys_test_suite(travel kys_backend dragon_travel INTEGRATION)
+    kys_test_suite(event kys_backend dragon_events INTEGRATION)
+    if(KYS_BUILD_GUI)
+        kys_test_suite(ui kys_gui ui_coroutines MIXED CUSTOM_MAIN)
+        kys_test_suite(rendering kys_gui rendering_regressions MIXED)
+        kys_test_suite(portrait kys_gui portrait_regressions MIXED)
+        kys_test_suite(environment kys_gui environment_regressions UNIT)
+        kys_test_suite(guide kys_gui dragon_guide INTEGRATION CUSTOM_MAIN)
     endif()
-endif()
-if(BUILD_TESTING AND KYS_BUILD_GUI AND NOT EMSCRIPTEN)
-    add_executable(kys_ui_tests tests/ui_tests.cpp)
-    target_link_libraries(kys_ui_tests PRIVATE kys_gui)
-    add_test(NAME ui_coroutines COMMAND kys_ui_tests "${KYS_GAME_DIR}")
-    set_tests_properties(ui_coroutines PROPERTIES TIMEOUT 20)
-    add_executable(kys_rendering_tests tests/rendering_tests.cpp)
-    target_link_libraries(kys_rendering_tests PRIVATE kys_gui)
-    add_test(NAME rendering_regressions COMMAND kys_rendering_tests)
-    add_executable(kys_portrait_tests tests/portrait_tests.cpp)
-    target_link_libraries(kys_portrait_tests PRIVATE kys_gui)
-    add_test(NAME portrait_regressions COMMAND kys_portrait_tests)
-    add_executable(kys_environment_tests tests/environment_tests.cpp)
-    target_link_libraries(kys_environment_tests PRIVATE kys_gui)
-    add_test(NAME environment_regressions COMMAND kys_environment_tests)
-    add_executable(kys_guide_tests tests/guide_tests.cpp)
-    target_link_libraries(kys_guide_tests PRIVATE kys_gui)
-    add_test(NAME dragon_guide COMMAND kys_guide_tests
-        "${KYS_GAME_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../examples/dragon-guide.json")
-    set_tests_properties(dragon_guide PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 endif()

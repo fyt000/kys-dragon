@@ -6,7 +6,7 @@
 #include "kys_environment.h"
 #include "kys_effect_layers.h"
 #include "kys_sprite_batch.h"
-#include "kys_gui_resources.h"
+#include "kys_hd_pack.h"
 #include "kys_title_dragon.h"
 #include <algorithm>
 #include <cmath>

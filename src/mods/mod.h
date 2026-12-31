@@ -2,6 +2,7 @@
 #include "../kys_rule_view.h"
 
 #include "kys_rules.h"
+#include "kys_types.h"
 #include <span>
 
 namespace kysppc
@@ -58,12 +59,6 @@ public:
     // Apply visible hero-only presets before confirmation; defer other effects.
     virtual bool applySpecialStartingStats(TRole&, const std::string&) const { return false; }
 
-    virtual bool worldStepPassable(bool passable, int16_t& inShip) const { return passable; }
-
-    virtual bool worldPathTilePassable(int terrain, bool inShip) const;
-
-    virtual bool sceneTilePassable(int picture, bool passable) const { return passable; }
-
     virtual const char* partyMenuLabel() const { return "離隊"; }
 
     virtual const char* partySelectionPrompt() const { return "要求誰離隊？"; }
@@ -78,11 +73,14 @@ public:
 
     virtual int hiddenWeaponAnimation(int roleId, const TRole& role, int itemId) const { return 0; }
 
+    virtual bool requiresTransformation(int item) const { return false; }
+
     virtual bool attackRequirementMet(int attack, int minimum, int maximum) const;
 
     virtual bool instruction50UsesItemCheck(int instruction) const { return instruction > 128; }
 
-    virtual bool eventUsesWorldPictures(int location, int event) const { return location != 1; }
+    virtual bool eventUsesWorldPictures(GameLocation location, int event) const
+    { return location != GameLocation::Scene; }
 
     virtual bool eventRequestsNumber(int event) const { return false; }
 };

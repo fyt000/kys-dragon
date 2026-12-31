@@ -1,4 +1,5 @@
 #pragma once
+#include "kys_types.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
 
@@ -25,7 +26,7 @@ inline constexpr Uint32 balanced = 0xc8c2ff;
 inline constexpr Uint32 technique = 0xbbd9ee;
 inline constexpr Uint32 equipment = 0x99ddd8;
 
-inline constexpr Uint32 energy(int type) { return type == 0 ? yin : type == 1 ? yang : balanced; }
+inline constexpr Uint32 energy(int type) { return type == mpType::yin ? yin : type == mpType::yang ? yang : balanced; }
 
 inline constexpr Uint32 change(int delta) { return delta > 0 ? recovery : delta < 0 ? wounded : ivory; }
 

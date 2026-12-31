@@ -1,5 +1,4 @@
 #include "dragon_guide.h"
-#include "kys_campaign.h"
 #include "kys_content.h"
 #include "kys_content_io.h"
 #include "kys_event.h"
@@ -36,13 +35,17 @@ int consumedAtEntry(const ScriptObservation& code)
 {
     if (code.instructions.empty()) return -1;
     const auto& first = code.instructions.front();
-    if ((first.opcode != 18 && first.opcode != 43) || first.args[1] != 0 || first.args[2] <= 0) return -1;
-    const int failure = eventWidths[first.opcode] + first.args[2];
+    if ((first.opcode != event::IfHasItem && first.opcode != event::IfCarrying) || first.args[1] != 0
+        || first.args[2] <= 0)
+        return -1;
+    const int failure = event::width(first.opcode) + first.args[2];
     for (const auto& op : code.instructions)
     {
         if (op.pc >= failure) break;
-        if (op.pc == 0 || op.opcode == 0 || op.opcode == 3 || op.opcode == 26) continue;
-        if (op.opcode == 32 && op.args[0] == first.args[0] && op.args[1] == -1) return op.args[0];
+        if (op.pc == 0 || op.opcode == event::Refresh || op.opcode == event::EditEvent
+            || op.opcode == event::OffsetScripts)
+            continue;
+        if (op.opcode == event::ChangeInventory && op.args[0] == first.args[0] && op.args[1] == -1) return op.args[0];
         break;
     }
     return -1;
@@ -70,11 +73,12 @@ void readRumour(const GameView& game, const BookEvidence& book, GuideEntry& entr
     std::string text;
     for (const auto& op : code.instructions)
     {
-        if (op.opcode < 0 || op.opcode == 7) break;
-        if (op.opcode == 0) continue;
-        if (op.opcode != 1 || op.args[0] < 0 || op.args[0] >= int(game.content.talkOffsets.size())) return;
+        if (op.opcode < 0 || op.opcode == event::Return) break;
+        if (op.opcode == event::Refresh) continue;
+        if (op.opcode != event::Dialogue || op.args[0] < 0 || op.args[0] >= int(game.content.talkOffsets.size()))
+            return;
         if (!text.empty()) text += " ";
-        text += readTalk(game, op.args[0]);
+        text += readTalk(game.content, op.args[0]);
     }
     if (text.empty()) return;
     std::erase(text, '*');    // line breaks for the original dialogue box
@@ -129,10 +133,12 @@ std::string requirements(const GameView& game, BookEvidence::Grant grant, int ch
     {
         const int op = it->opcode;
         const auto& a = it->args;
-        if (op != 16 && op != 28 && op != 29 && !(op == 4 && channel == 3)) break;
+        if (op != event::IfInParty && op != event::IfEthics && op != event::IfAttack
+            && !(op == event::IfUsingItem && channel == scene::EventItemScript))
+            break;
         const int jump = a[a.size() - 2];
         if (jump <= 0 || a.back() != 0) break;
-        const int pass = it->pc + eventWidths[op] + jump;
+        const int pass = it->pc + event::width(op) + jump;
         const auto next = std::find_if(it + 1, code.end(),
             [pass](const auto& i)
             {
@@ -142,19 +148,20 @@ std::string requirements(const GameView& game, BookEvidence::Grant grant, int ch
         const auto stop = std::find_if(it + 1, next,
             [](const auto& i)
             {
-                return i.opcode != 0 && i.opcode != 1;
+                return i.opcode != event::Refresh && i.opcode != event::Dialogue;
             });
-        if (stop == next || stop->opcode != 7) break;
-        if (op == 4 && a[0] >= 0 && a[0] < state.itemCount)
+        if (stop == next || stop->opcode != event::Return) break;
+        if (op == event::IfUsingItem && a[0] >= 0 && a[0] < state.itemCount)
         {
             const auto& item = state.items[a[0]];
             result += "需使用" + cp950toutf8(item.Name, sizeof(item.Name)) + "。";
         }
-        else if (op == 16 && a[0] >= 0 && a[0] < state.roleCount)
-            result += roleDisplayName(game, a[0]) + (game.campaign.isPartyMember(a[0]) ? "已在隊中。" : "需在隊中。");
-        else if ((op == 28 || op == 29) && a[0] == 0)
-            result += std::format("主角{}需為 {} 至 {}，目前 {}。", op == 28 ? "品德" : "本身攻擊", a[1], a[2],
-                op == 28 ? state.roles[0].Ethics : state.roles[0].Attack);
+        else if (op == event::IfInParty && a[0] >= 0 && a[0] < state.roleCount)
+            result += roleDisplayName(game, a[0])
+                + (game.state.campaign.isPartyMember(a[0]) ? "已在隊中。" : "需在隊中。");
+        else if ((op == event::IfEthics || op == event::IfAttack) && a[0] == 0)
+            result += std::format("主角{}需為 {} 至 {}，目前 {}。", op == event::IfEthics ? "品德" : "本身攻擊", a[1],
+                a[2], op == event::IfEthics ? state.roles[0].Ethics : state.roles[0].Attack);
         else
             break;
         it = next;
@@ -167,9 +174,7 @@ DragonGuide::DragonGuide(const GameView& game, const std::string& file)
 {
     const auto& content = game.content;
     const auto layout = readPackedRecordLayout(content);
-    const int roles = (layout[1] - layout[0]) / sizeof(TRole);
-    const int items = (layout[2] - layout[1]) / sizeof(TItem);
-    const int scenes = (layout[3] - layout[2]) / sizeof(TScene);
+    const int roles = layout.roles, items = layout.items, scenes = layout.scenes;
     const int first = content.novelBook, scripts = int(content.scriptOffsets.size());
     if (first <= 0 || first > items - int(books_.size()))
         throw std::runtime_error("Guide needs the Dragon novel item range");
@@ -211,8 +216,7 @@ DragonGuide::DragonGuide(const GameView& game, const std::string& file)
                 || std::ranges::any_of(h.passable,
                     [scenes](const auto& tile)
                     {
-                        return tile.scene < 0 || tile.scene >= scenes || tile.x < 0 || tile.x >= 64 || tile.y < 0
-                            || tile.y >= 64;
+                        return tile.scene < 0 || tile.scene >= scenes || !scene::valid(tile.x, tile.y);
                     })
                 || (h.picture
                     && (h.picture->scene < 0 || h.picture->scene >= scenes || h.picture->slot < 0
@@ -250,17 +254,19 @@ DragonGuide::DragonGuide(const GameView& game, const std::string& file)
             for (const auto& op : page.instructions)
             {
                 const auto& a = op.args;
-                if ((op.opcode == 2 || op.opcode == 32) && a[1] > 0 && isBook(a[0]))
+                if ((op.opcode == event::GiveItem || op.opcode == event::ChangeInventory) && a[1] > 0 && isBook(a[0]))
                 {
                     books_[a[0] - first].grants.push_back({ id, op.pc });
                     rewards.insert(a[0]);
                 }
-                if (op.pc == 0 && op.opcode == 4) itemChecks_[id] = used = a[0];
-                if (op.opcode == 32 && a[1] == -1) consumed = a[0];
-                if (op.opcode == 3 && a[0] == -2 && a[1] == -2 && a[5] == 0 && a[7] > 0 && a[7] == a[8] && a[7] == a[9])
+                if (op.pc == 0 && op.opcode == event::IfUsingItem) itemChecks_[id] = used = a[0];
+                if (op.opcode == event::ChangeInventory && a[1] == -1) consumed = a[0];
+                if (op.opcode == event::EditEvent && a[0] == -2 && a[1] == -2 && a[5] == 0 && a[7] > 0 && a[7] == a[8]
+                    && a[7] == a[9])
                     picture = a[7];
                 // Absolute talk replacements (3) and relative advances (26).
-                if (!((op.opcode == 3 && a[4] > 0) || (op.opcode == 26 && a[2] > 0))) continue;
+                if (!((op.opcode == event::EditEvent && a[4] > 0) || (op.opcode == event::OffsetScripts && a[2] > 0)))
+                    continue;
                 if (a[0] < 0 || a[0] >= scenes || a[1] < 0 || a[1] >= scene::eventSlots) continue;
                 const int talk = initial[a[0] * scene::eventSlots + a[1]][scene::EventTalkScript];
                 if (talk > 0) writes[{ a[0], talk }].insert(a[1]);
@@ -299,7 +305,7 @@ std::vector<GuideEntry> DragonGuide::entries(const GameView& game) const
     const auto places = openPlaces(game);
     int heldBooks = 0;
     for (int i = 0; i < int(books_.size()); ++i)
-        if (game.campaign.itemQuantity(game.content.novelBook + i) > 0) ++heldBooks;
+        if (game.state.campaign.itemQuantity(game.content.novelBook + i) > 0) ++heldBooks;
     std::vector<GuideEntry> entries;
 
     // Record only mapped triggers, not stray D records. A script can be
@@ -322,10 +328,11 @@ std::vector<GuideEntry> DragonGuide::entries(const GameView& game) const
             const int script = event[scene::EventItemScript];
             if (script <= 0 || script >= int(itemChecks_.size())) continue;
             const int id = itemChecks_[script];
-            if (id < 0 || id >= state.itemCount || id == game.content.moneyId || game.campaign.itemQuantity(id) <= 0)
+            if (id < 0 || id >= state.itemCount || id == game.content.moneyId
+                || game.state.campaign.itemQuantity(id) <= 0)
                 continue;
             const auto& item = state.items[id];
-            if (item.ItemType != 0 || item.Unknown7 > 0) continue;
+            if (item.ItemType != ItemCategory::Story || item.Unknown7 > 0) continue;
             const int book = id - game.content.novelBook;
             if (book >= 0 && book < int(books_.size()) && books_[book].standScene == scene
                 && books_[book].standSlot == slot)
@@ -352,7 +359,7 @@ std::vector<GuideEntry> DragonGuide::entries(const GameView& game) const
                         return !places.contains(tile.scene) || !sceneTilePassable(game, tile.scene, tile.x, tile.y);
                     }))
                 continue;
-            if (h.picture && !instruct_60(game.state, h.picture->scene, h.picture->slot, h.picture->id, 1, 0)) continue;
+            if (h.picture && !eventShowsPicture(game.state, h.picture->scene, h.picture->slot, h.picture->id)) continue;
             // Book routes are always browsable. Only shared discoveries can have gated pages.
             if (!h.page.empty())
             {
@@ -363,10 +370,10 @@ std::vector<GuideEntry> DragonGuide::entries(const GameView& game) const
             if ((!current.empty() && !h.after) || h.after != (entry.held || entry.placed)
                 || (h.also > 0 && !active(h.also)) || (h.unless > 0 && active(h.unless))
                 || (h.heldBooks >= 0 && heldBooks != h.heldBooks)
-                || (h.have >= 0 && game.campaign.itemQuantity(h.have) <= 0)
-                || (h.missing >= 0 && game.campaign.itemQuantity(h.missing) > 0)
-                || (h.party >= 0 && !game.campaign.isPartyMember(h.party))
-                || (h.absent >= 0 && game.campaign.isPartyMember(h.absent))
+                || (h.have >= 0 && game.state.campaign.itemQuantity(h.have) <= 0)
+                || (h.missing >= 0 && game.state.campaign.itemQuantity(h.missing) > 0)
+                || (h.party >= 0 && !game.state.campaign.isPartyMember(h.party))
+                || (h.absent >= 0 && game.state.campaign.isPartyMember(h.absent))
                 || (h.attackBelow >= 0 && state.roles[0].Attack >= h.attackBelow)
                 || (h.ethicsBelow >= 0 && state.roles[0].Ethics >= h.ethicsBelow))
                 continue;
@@ -416,7 +423,7 @@ std::vector<GuideEntry> DragonGuide::entries(const GameView& game) const
         if (id >= state.itemCount) break;
         const auto& book = books_[i];
         GuideEntry entry{ id, cp950toutf8(state.items[id].Name, sizeof(state.items[id].Name)) };
-        entry.held = game.campaign.itemQuantity(id) > 0;
+        entry.held = game.state.campaign.itemQuantity(id) > 0;
         if (book.standScene >= 0 && book.standScene < state.sceneAmount)
         {
             const auto& stand = state.sceneEvents[book.standScene][book.standSlot];

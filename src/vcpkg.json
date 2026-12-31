@@ -6,6 +6,10 @@
     "glaze", "libiconv"
   ],
   "features": {
+    "tests": {
+      "description": "Native C++ test suites",
+      "dependencies": [ "catch2" ]
+    },
     "gui": {
       "description": "SDL window, text and audio frontend",
       "dependencies": [

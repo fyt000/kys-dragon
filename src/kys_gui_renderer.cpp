@@ -1,5 +1,8 @@
 #include "kys_gui_renderer.h"
+#include "kys_audio.h"
 #include "kys_bands.h"
+#include "kys_battle_gui.h"
+#include "kys_gui_preferences.h"
 #include "kys_gui_resources.h"
 #include "kys_content.h"
 #include "kys_content_io.h"
@@ -68,16 +71,13 @@ SceneImage GuiRenderer::sceneImage() const
 
 void GuiRenderer::clearBattlePortraits()
 {
-    gui->presenter.clear(gui->surfaces().screen);
+    gui->presenter.clear(gui->surfaces.screen);
     gui->progressHeads.clear();
     for (auto& group : gui->fSprites) { group.clear(); }
     gui->mapDirty = true;
 }
 
-const SurfaceResources& GuiRenderer::surfaces() const { return gui->surfaces(); }
-
-bool GuiRenderer::blit(SDL_Surface* from, const SDL_Rect* source, SDL_Surface* to, SDL_Rect* destination)
-{ return gui->presenter.blit(from, source, to, destination); }
+bool GuiRenderer::hasScreen() const { return gui->surfaces.screen.get() != nullptr; }
 
 void GuiRenderer::startTextInput(const SDL_Rect& area)
 {
@@ -87,9 +87,9 @@ void GuiRenderer::startTextInput(const SDL_Rect& area)
 
 void GuiRenderer::stopTextInput() { SDL_StopTextInput(gui->window); }
 
-int GuiRenderer::screenWidth() { return gui->surfaces().screen ? gui->surfaces().screen->w : preferences.centerX * 2; }
+int GuiRenderer::screenWidth() { return gui->surfaces.screen ? gui->surfaces.screen->w : preferences.centerX * 2; }
 
-int GuiRenderer::screenHeight() { return gui->surfaces().screen ? gui->surfaces().screen->h : preferences.centerY * 2; }
+int GuiRenderer::screenHeight() { return gui->surfaces.screen ? gui->surfaces.screen->h : preferences.centerY * 2; }
 
 void GuiRenderer::applyRenderScale()
 { gui->presenter.setScaleMode(preferences.smooth == 0 ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR); }
@@ -160,7 +160,7 @@ void FpsCounter::draw(SDL_Renderer* renderer, uint64_t now)
 
 void GuiRenderer::presentFrame()
 {
-    if (display.painting || !gui->renderer || !gui->surfaces().screen) { return; }
+    if (display.painting || !gui->renderer || !gui->surfaces.screen) { return; }
 #ifdef __EMSCRIPTEN__
     const double frameStart = emscripten_get_now();
     // Wake stationary UI once on a source change or after a failed read's cooldown.
@@ -174,12 +174,12 @@ void GuiRenderer::presentFrame()
             endMapTransition();
         requestFrame();
     }
-    if (display.background || view.state.control.location >= 2) animation.camera.reset();
+    if (display.background || !isExplorationMap(view.state.control.location)) animation.camera.reset();
     if (animation.camera.advance(SDL_GetTicks())) requestFrame();
-    if (!display.background && view.state.control.location == 3 && gui->surfaces().titleCover
+    if (!display.background && view.state.control.location == GameLocation::Title && gui->surfaces.titleCover
         && !preferences.environment.fixedTime && SDL_GetTicks() >= gui->nextTitleFrame)
         requestFrame();
-    if (!display.frameRequested && !display.background && view.state.control.location <= 2
+    if (!display.frameRequested && !display.background && isMapLocation(view.state.control.location)
         && !preferences.environment.fixedTime && gui->scrolling && gui->map.active())
         requestFrame();
     if (!display.frameRequested) return;
@@ -236,11 +236,11 @@ void GuiRenderer::resizeWindow(int w, int h)
 void GuiRenderer::switchFullscreen()
 {
     if (!gui->window) { return; }
-    bool targetFullscreen = (preferences.fullscreen == 0);
+    const bool targetFullscreen = !preferences.fullscreen;
     SDL_SetWindowFullscreen(gui->window, targetFullscreen);
 
     uint64_t flags = SDL_GetWindowFlags(gui->window);
-    preferences.fullscreen = (flags & SDL_WINDOW_FULLSCREEN) ? 1 : 0;
+    preferences.fullscreen = (flags & SDL_WINDOW_FULLSCREEN) != 0;
     SDL_GetWindowSize(gui->window, &preferences.resolutionX, &preferences.resolutionY);
     requestFrame();
 }
@@ -248,27 +248,27 @@ void GuiRenderer::switchFullscreen()
 void GuiRenderer::displayImage(const char* fileName, int x, int y)
 {
     std::string name(fileName);
-    auto [entry, inserted] = gui->surfaces().images.try_emplace(name);
+    auto [entry, inserted] = gui->surfaces.images.try_emplace(name);
     if (inserted) { entry->second = loadSurfaceFromFile(checkFileName(view, name)); }
     SDL_Surface* img = entry->second;
     if (!img) { return; }
     if (x < 0) { x = preferences.centerX - img->w / 2; }
     if (y < 0) { y = preferences.centerY - img->h / 2; }
     SDL_Rect dst = { x, y, img->w, img->h };
-    blit(img, nullptr, gui->surfaces().screen, &dst);
+    gui->presenter.blit(img, nullptr, gui->surfaces.screen, &dst);
 }
 
 uint32_t GuiRenderer::colColor(uint8_t num)
 {
     if (num * 3 + 2 >= 768) { return 0; }
-    return SDL_MapRGB(SDL_GetPixelFormatDetails(gui->surfaces().screen->format),
-        SDL_GetSurfacePalette(gui->surfaces().screen), gui->aCol[num * 3] * 4, gui->aCol[num * 3 + 1] * 4,
+    return SDL_MapRGB(SDL_GetPixelFormatDetails(gui->surfaces.screen->format),
+        SDL_GetSurfacePalette(gui->surfaces.screen), gui->aCol[num * 3] * 4, gui->aCol[num * 3 + 1] * 4,
         gui->aCol[num * 3 + 2] * 4);
 }
 
-void GuiRenderer::drawRectangleWithoutFrame(SDL_Surface* sur, int x, int y, int w, int h, uint32_t color, int alpha)
+void GuiRenderer::dimScreen(int opacity)
 {
-    if (sur) { gui->presenter.rectangle({ x, y, w, h }, color, 0, alpha, false); }
+    if (hasScreen()) fill({ 0, 0, screenWidth(), screenHeight() }, 0, opacity);
 }
 
 struct GuiRenderer::SpriteOptions
@@ -286,7 +286,7 @@ std::optional<int> GuiRenderer::drawSprite(
     const SpriteGroup& pictures, int num, int px, int py, const SpriteOptions& options)
 {
     if (num < 0 || num >= int(pictures.size())) { return std::nullopt; }
-    SDL_Surface* target = gui->surfaces().screen;
+    SDL_Surface* target = gui->surfaces.screen;
     const auto viewport = options.viewport;
     if (!target) { return std::nullopt; }
     SpriteDraw draw;
@@ -450,12 +450,12 @@ void GuiRenderer::drawText(const std::string& word, int xPos, int yPos, uint32_t
 
 void GuiRenderer::textCells(const std::string& word, int xPos, int yPos, Uint32 color, int size)
 {
-    SDL_Surface* sur = gui->surfaces().screen;
+    SDL_Surface* sur = gui->surfaces.screen;
     if (!sur || word.empty()) { return; }
     initialFonts();
     if (!gui->chineseFont) { return; }
     std::string text = word;
-    if (preferences.simple == 1) { text = conversion.toSimplified(view, text); }
+    if (preferences.simple) { text = gui->conversion.toSimplified(view, text); }
 
     uint8_t r, g, b;
     SDL_GetRGB(color, SDL_GetPixelFormatDetails(sur->format), SDL_GetSurfacePalette(sur), &r, &g, &b);
@@ -469,7 +469,7 @@ void GuiRenderer::textCells(const std::string& word, int xPos, int yPos, Uint32 
         if (c > 32)
         {
             uint32_t codepoint = c & (count == 1 ? 127 : count == 2 ? 31 : count == 3 ? 15 : 7);
-            for (size_t j = 1; j < count; ++j) { codepoint = (codepoint << 6) | (text[i + j] & scene::last); }
+            for (size_t j = 1; j < count; ++j) { codepoint = (codepoint << 6) | (text[i + j] & 0x3F); }
             const auto glyph = text.substr(i, count);
             // The brush font's figures fit half a cell but M and W span a
             // full one. Keep Latin words and keypad labels monospaced.
@@ -640,11 +640,11 @@ void GuiRenderer::initialFonts()
 void GuiRenderer::changeCol()
 {
     uint32_t now = SDL_GetTicks();
-    if (preferences.nightEffect == 1)
+    if (preferences.nightEffect)
     {
-        preferences.nowTime += 0.3;
-        if (preferences.nowTime > 1440) { preferences.nowTime = 0; }
-        double p = preferences.nowTime / 1440.0;
+        animation.minutes += 0.3;
+        if (animation.minutes > 1440) { animation.minutes = 0; }
+        double p = animation.minutes / 1440.0;
         if (p > 0.5) { p = 1.0 - p; }
         double p0 = 0.6 + p;
         double p1 = 0.6 + p;
@@ -693,7 +693,7 @@ void GuiRenderer::invalidateMap()
     gui->environment.invalidate();
     gui->map.reset();
     gui->scrolling = false;
-    gui->presenter.clear(gui->surfaces().screen);
+    gui->presenter.clear(gui->surfaces.screen);
     gui->mapDirty = true;
 }
 
@@ -750,7 +750,7 @@ static int standingPoseIndex(const GameContent& content, int head, int face)
 
 void GuiRenderer::prepareBattleAssets(const BattleSceneImage& scene)
 {
-    gui->presenter.clear(gui->surfaces().screen);
+    gui->presenter.clear(gui->surfaces.screen);
     if (usesAssetBundles() && canReadAhead())
     {
         ensureMapTiles(MapKind::Battle);
@@ -808,36 +808,31 @@ void GuiRenderer::initializeWindow()
     gui->window
         = SDL_CreateWindow(preferences.title.c_str(), preferences.resolutionX, preferences.resolutionY, screenFlag);
     if (!gui->window) throw std::runtime_error(SDL_GetError());
-    if (preferences.cellPhone == 1)
+    if (preferences.phoneMode || preferences.fullscreen)
     {
         SDL_SetWindowFullscreen(gui->window, true);
-        preferences.fullscreen = 1;
-    }
-    else if (preferences.fullscreen != 0)
-    {
-        SDL_SetWindowFullscreen(gui->window, true);
-        preferences.fullscreen = 1;
+        preferences.fullscreen = true;
     }
     SDL_GetWindowSize(gui->window, &preferences.resolutionX, &preferences.resolutionY);
-    kyslog(std::format("Window size: {}x{}", preferences.resolutionX, preferences.resolutionY).c_str());
+    std::fprintf(stderr, "Window size: %dx%d\n", preferences.resolutionX, preferences.resolutionY);
 
-    const char* rendererName = nullptr;
-#ifdef _WIN32
-    if (preferences.rendererDriverIndex == 1) { rendererName = "opengl"; }
-    if (preferences.rendererDriverIndex == 2) { rendererName = "software"; }
-    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "direct3d11,direct3d12,opengl,software");
-#elif defined(__EMSCRIPTEN__)
-    rendererName = "opengles2";
+#ifdef __EMSCRIPTEN__
+    const char* rendererName = "opengles2";
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2,software");
 #else
-    rendererName = "opengles2";
-    if (preferences.rendererDriverIndex == 1) { rendererName = "opengl"; }
-    if (preferences.rendererDriverIndex == 2) { rendererName = "software"; }
+#ifdef _WIN32
+    const char* rendererName = nullptr;
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "direct3d11,direct3d12,opengl,software");
+#else
+    const char* rendererName = "opengles2";
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2,opengl,software");
+#endif
+    if (preferences.rendererDriver == RendererDriver::OpenGL) rendererName = "opengl";
+    if (preferences.rendererDriver == RendererDriver::Software) rendererName = "software";
 #endif
     gui->renderer = SDL_CreateRenderer(gui->window, rendererName);
     if (!gui->renderer) throw std::runtime_error(SDL_GetError());
-    if (const char* chosen = SDL_GetRendererName(gui->renderer)) kyslog(std::format("Renderer: {}", chosen).c_str());
+    if (const char* chosen = SDL_GetRendererName(gui->renderer)) std::fprintf(stderr, "Renderer: %s\n", chosen);
     initializeSurfaces();
 }
 
@@ -890,11 +885,9 @@ void GuiRenderer::initializeSurfaces()
     gui->presenter.stats.begin(gui->renderer);
     preferences.environment.gpuLayers = renderStats().hardware() && gui->hd.hasBase();
     gui->initializeFonts();
-    gui->mutex = SDL_CreateMutex();
-    if (!gui->mutex) throw std::runtime_error(SDL_GetError());
-    gui->surfaces().screen = SDL_CreateSurface(
-        preferences.centerX * 2, preferences.centerY * 2, SDL_GetPixelFormatForMasks(32, rMask, gMask, bMask, aMask));
-    if (!gui->surfaces().screen) throw std::runtime_error(SDL_GetError());
+    gui->surfaces.screen
+        = SDL_CreateSurface(preferences.centerX * 2, preferences.centerY * 2, SDL_PIXELFORMAT_ARGB8888);
+    if (!gui->surfaces.screen) throw std::runtime_error(SDL_GetError());
     applyRenderScale();
     gui->imageWidth = (iso::stepX * scene::side + preferences.centerX) * 2;
     gui->imageHeight = (iso::stepY * scene::side + preferences.centerY) * 2;
@@ -979,7 +972,10 @@ void GuiRenderer::updateEnvironment(std::string notice)
 }
 
 Weather GuiRenderer::currentWeather() const
-{ return gui->scrolling && view.state.control.location <= 2 ? gui->map.weather() : gui->environment.weather(); }
+{
+    return gui->scrolling && isMapLocation(view.state.control.location) ? gui->map.weather() :
+                                                                          gui->environment.weather();
+}
 
 void GuiRenderer::loadInterfaceAssets()
 {
@@ -993,8 +989,8 @@ void GuiRenderer::loadInterfaceAssets()
     constexpr size_t paletteByteCount = 256 * 3;
     readFileInto(std::as_writable_bytes(std::span{ gui->aCol }.first(paletteByteCount)),
         view.content.appPath + "resource/mmap.col");
-    memcpy(gui->aCol1, gui->aCol, 768);
-    memcpy(gui->aCol2, gui->aCol, 768);
+    memcpy(gui->aCol1, gui->aCol, paletteByteCount);
+    memcpy(gui->aCol2, gui->aCol, paletteByteCount);
 
     readTiles();
 }
@@ -1014,8 +1010,8 @@ void GuiRenderer::writePalette(const PaletteWriteEvent& cue)
     if (cue.offset >= 0 && cue.offset + 1 < sizeof(gui->aCol))
         for (auto* palette : { gui->aCol, gui->aCol1, gui->aCol2 })
             std::memcpy(palette + cue.offset, &cue.value, sizeof(uint16_t));
-    gui->surfaces().classicHeads.clear();
-    gui->surfaces().overview.reset();
+    gui->surfaces.classicHeads.clear();
+    gui->surfaces.overview.reset();
     refreshPalette();
 }
 
@@ -1024,7 +1020,7 @@ void GuiRenderer::writePalette(const PaletteWriteEvent& cue)
 void GuiRenderer::drawTitleMenu(const ui::List& layout, int active)
 {
     // Keep the original lettering, including the mod's own brush shapes.
-    auto& cache = gui->surfaces();
+    auto& cache = gui->surfaces;
     auto& labels = cache.titleLabels;
     if (!cache.titleLabelsLoaded)
     {
@@ -1143,7 +1139,7 @@ void GuiRenderer::artworkIndicator(SDL_Rect box, ArtworkStatus status)
 
 void GuiRenderer::headPicture(int num, int px, int py, std::string_view variant, const SDL_Rect* box)
 {
-    SDL_Surface* target = gui->surfaces().screen;
+    SDL_Surface* target = gui->surfaces.screen;
     if (num < 0 || !target) return;
     const SDL_Rect bounds = box ? *box : SDL_Rect{ px, py - 60, 60, 60 };
     if (usesAssetBundles() && !gui->headIndexLoaded)
@@ -1179,7 +1175,7 @@ void GuiRenderer::headPicture(int num, int px, int py, std::string_view variant,
         {
             // Rasterize packed DOS coverage once, so a 60px portrait also
             // fills the enlarged matte when no HD replacement is installed.
-            auto& image = gui->surfaces().classicHeads[num];
+            auto& image = gui->surfaces.classicHeads[num];
             if (!image)
             {
                 image.reset(SDL_CreateSurface(60, 60, SDL_PIXELFORMAT_ARGB8888), SDL_DestroySurface);
@@ -1195,7 +1191,7 @@ void GuiRenderer::headPicture(int num, int px, int py, std::string_view variant,
     };
     auto blitLoose = [&](int id)
     {
-        if (usesAssetBundles() && !gui->surfaces().headSurface.contains(id))
+        if (usesAssetBundles() && !gui->surfaces.headSurface.contains(id))
         {
             const auto status = requestAssetFiles(std::format("{}head/{}.png", view.content.appPath, id));
             if (status == ArtworkStatus::Failed) return false;
@@ -1205,7 +1201,7 @@ void GuiRenderer::headPicture(int num, int px, int py, std::string_view variant,
                 return true;
             }
         }
-        const auto& image = looseImage(gui->surfaces().headSurface, view.content.appPath, "head", id);
+        const auto& image = looseImage(gui->surfaces.headSurface, view.content.appPath, "head", id);
         if (!image) return false;
         const SDL_Rect dest = box ? *box : SDL_Rect{ px, py - 60, image->w, image->h };
         gui->presenter.picture({ image, { }, { 0, 0, image->w, image->h } }, dest);
@@ -1251,7 +1247,7 @@ void GuiRenderer::drawIPic(int num, int px, int py, Uint64* decodeDeadline)
     const SDL_Rect bounds{ px, py, 40, 40 };
     if (gui->looseItems)
     {
-        auto& cache = gui->surfaces().itemSurface;
+        auto& cache = gui->surfaces.itemSurface;
         const auto status = usesAssetBundles() && !cache.contains(num) ?
             requestAssetFiles(std::format("{}item/{}.png", view.content.appPath, num)) :
             ArtworkStatus::Ready;
@@ -1292,7 +1288,7 @@ void GuiRenderer::drawIPic(int num, int px, int py, Uint64* decodeDeadline)
             draw.y = py;
             draw.clip = { 0, 0, screenWidth(), screenHeight() };
             std::memcpy(draw.palette.data(), gui->aCol, draw.palette.size());
-            gui->presenter.sprite(std::move(draw), gui->surfaces().screen);
+            gui->presenter.sprite(std::move(draw), gui->surfaces.screen);
             return;
         }
     }
@@ -1324,23 +1320,23 @@ int GuiRenderer::drawFighter(
 
 void GuiRenderer::redraw()
 {
-    gui->presenter.clear(gui->surfaces().screen);
+    gui->presenter.clear(gui->surfaces.screen);
 
     switch (view.state.control.location)
     {
-    case 0: drawMMap(); break;
-    case 1: drawScene(); break;
-    case 2:
+    case GameLocation::World: drawMMap(); break;
+    case GameLocation::Scene: drawScene(); break;
+    case GameLocation::Battle:
         if (gui->activeScene >= 0 || gui->mapDirty) initialBFieldImage();
         if (!gui->terrain.ground()) break;
         loadBfieldPart(view.state.battle.battleCursorX, view.state.battle.battleCursorY);
         drawBattleActors();
         break;
-    case 3:
+    case GameLocation::Title:
     {
         // Keep the HD cover at source resolution until the final screen blit.
-        auto& cover = gui->surfaces().titleCover;
-        auto& title = gui->surfaces().titleBackdrop;
+        auto& cover = gui->surfaces.titleCover;
+        auto& title = gui->surfaces.titleBackdrop;
         if (!cover && !title)
             cover.reset(loadSurfaceFromFile(checkFileName(view, "resource/open.webp")), SDL_DestroySurface);
         if (cover)
@@ -1370,11 +1366,11 @@ void GuiRenderer::redraw()
             }
             SDL_SetSurfaceBlendMode(title, SDL_BLENDMODE_NONE);
         }
-        gui->presenter.blitScaled(title, nullptr, gui->surfaces().screen, nullptr, true, 1);
+        gui->presenter.blitScaled(title, nullptr, gui->surfaces.screen, nullptr, true, 1);
         break;
     }
-    case 4:
-        gui->presenter.fill(gui->surfaces().screen, nullptr, 0xff000000);
+    case GameLocation::GameOver:
+        gui->presenter.fill(gui->surfaces.screen, nullptr, 0xff000000);
         displayImage("resource/dead.png", preferences.openPicPosition.x, preferences.openPicPosition.y);
         break;
     }
@@ -1394,7 +1390,7 @@ void GuiRenderer::repaint()
 
     gui->presenter.stats.begin(gui->renderer);
     gui->waitingForWorld = false;
-    gui->presenter.clear(gui->surfaces().screen);
+    gui->presenter.clear(gui->surfaces.screen);
     if (display.background) { display.background(); }
     else
     {
@@ -1402,8 +1398,8 @@ void GuiRenderer::repaint()
         if (gui->waitingForWorld) return;
         // Only keyboard changes set a notice. Keep it behind script text and
         // menus, and out of native captures and scripted background frames.
-        const int location = view.state.control.location;
-        if ((location == 0 || location == 1 || (location == 2 && preferences.environment.battles()))
+        const auto location = view.state.control.location;
+        if ((isExplorationMap(location) || (location == GameLocation::Battle && preferences.environment.battles()))
             && SDL_GetTicks() < display.environmentNoticeUntil)
         {
             const auto& text = display.environmentNotice;
@@ -1470,7 +1466,7 @@ int GuiRenderer::worldActorPicture() const
     const auto& travel = view.state.exploration;
     if (travel.inShip != 0) return 3715 + travel.worldFacing * 4 + (animation.mainMapStep + 1) / 2;
     if (animation.mainMapStill != 0) return 2528 + travel.worldFacing * 6 + animation.mainMapStep;
-    return 2501 + travel.worldFacing * 7 + animation.mainMapStep;
+    return walk::picture(travel.worldFacing, animation.mainMapStep);
 }
 
 WorldView GuiRenderer::worldView() const
@@ -1481,7 +1477,7 @@ WorldView GuiRenderer::worldView() const
 
 void GuiRenderer::zoomWorld(int direction)
 {
-    if (view.state.control.location != 0 || mapTransitionActive()) return;
+    if (view.state.control.location != GameLocation::World || mapTransitionActive()) return;
     const auto initial = defaultWorldZoom(gui->hd.hasBase());
     const auto current = preferences.worldZoom.value_or(initial);
     const auto next = adjustWorldZoom(current, direction, initial);
@@ -1541,7 +1537,7 @@ void GuiRenderer::drawMMap()
 {
     ensureEnvironment();
     ensureMapTiles(MapKind::World);
-    if (!gui->surfaces().screen) return;
+    if (!gui->surfaces.screen) return;
     const auto& pos = view.state.exploration;
     const auto pan = cameraShift();
     const auto extent = worldView();
@@ -1577,7 +1573,7 @@ void GuiRenderer::drawMMap()
         if (auto* cached = gui->environment.worldBackdrop(width, height))
         {
             const SDL_Rect viewport{ 0, 0, screenWidth(), screenHeight() };
-            gui->presenter.blitScaled(cached, nullptr, gui->surfaces().screen, &viewport);
+            gui->presenter.blitScaled(cached, nullptr, gui->surfaces.screen, &viewport);
         }
         else
             drawWorldTiles();
@@ -1591,7 +1587,7 @@ void GuiRenderer::drawMMap()
 
 void GuiRenderer::drawWorldTiles()
 {
-    gui->presenter.fill(gui->surfaces().screen, nullptr, 0);
+    gui->presenter.fill(gui->surfaces.screen, nullptr, 0);
     const auto& pos = view.state.exploration;
     const int cx = pos.worldX, cy = pos.worldY;
     const auto extent = worldView();
@@ -1622,7 +1618,7 @@ void GuiRenderer::drawWorldLabels()
     {
         const auto& scene = view.state.campaign.scenes[i];
         const int sx = scene.MainEntranceX1, sy = scene.MainEntranceY1;
-        if (unsigned(sx) >= world::side || unsigned(sy) >= world::side) continue;
+        if (!world::valid(sx, sy)) continue;
         const auto p = getPositionOnScreen(sx, sy, pos.worldX, pos.worldY);
         const auto a = extent.onScreen({ p.x + iso::stepX + pan.x, p.y + pan.y });
         // The fixed-width name field holds at most five full-width glyphs.
@@ -1706,12 +1702,12 @@ void GuiRenderer::drawScene(const SceneImage& image, MapView mode)
         const int w = screenWidth(), h = screenHeight();
         const int density = mapDensity(mode);
         const int pic
-            = scripted && image.picture > 0 ? image.picture : view.content.beginWalkPic + image.face * 7 + image.step;
+            = scripted && image.picture > 0 ? image.picture : view.content.walkPicture(image.face, image.step);
         const int rise
             = image.tiles[scene::Elevation][image.x][image.y] - (scripted ? 0 : animation.camera.heightOffset());
         std::optional<TPosition> actor;
         if (scripted) actor = TPosition{ image.x, image.y };
-        gui->presenter.clear(gui->surfaces().screen);
+        gui->presenter.clear(gui->surfaces.screen);
         gui->hd.setDensity(density);
         gui->map.setOverlayOpen(display.hasOverlay());
         gui->scrolling = gui->map.drawScene(gui->terrain, gui->sSprites, gui->hd, gui->environment,
@@ -1734,8 +1730,8 @@ void GuiRenderer::drawScene(const SceneImage& image, MapView mode)
 void GuiRenderer::drawRoleOnScene(const SceneImage& image, int cx, int cy)
 {
     TPosition pos = getPositionOnScreen(image.x, image.y, cx, cy);
-    int pic = image.event < 0 ? view.content.beginWalkPic + image.face * 7 + image.step : image.picture;
-    if (pic <= 0) { pic = view.content.beginWalkPic + image.face * 7 + image.step; }
+    int pic = image.event < 0 ? view.content.walkPicture(image.face, image.step) : image.picture;
+    if (pic <= 0) { pic = view.content.walkPicture(image.face, image.step); }
     const int foot = pos.y - image.tiles[scene::Elevation][image.x][image.y]
         + (image.event < 0 ? animation.camera.heightOffset() : 0);
     const int depth = calBlock(image.x, image.y);
@@ -1757,8 +1753,7 @@ void GuiRenderer::initialScene(const SceneImage& image)
 
     ensureEnvironment();
     ensureMapTiles(MapKind::Scene);
-    SDL_LockMutex(gui->mutex);
-    preferences.loadingScene = true;
+    const std::scoped_lock lock(gui->sceneMutex);
 
     // The travel fade, entry caption and walk loop can all request the
     // same scene. Compare the actual tiles, including heights and event
@@ -1777,8 +1772,6 @@ void GuiRenderer::initialScene(const SceneImage& image)
         // Ambient animation and scripted picture sequences change event
         // frames only. The connected terrain and its elevations are intact.
         gui->terrain.updateEvents(gui->sSprites, image.objects);
-        preferences.loadingScene = false;
-        SDL_UnlockMutex(gui->mutex);
         return;
     }
     gui->terrain.begin(false);
@@ -1786,7 +1779,7 @@ void GuiRenderer::initialScene(const SceneImage& image)
 
     // HD expansion already collected the non-raised ground once. Keep the
     // original second pass in classic mode. Level ground starts at depth 0.
-    const bool needGround = !gui->hd.hasBase() || preferences.expandGround == 0;
+    const bool needGround = !gui->hd.hasBase() || !preferences.expandGround;
     for (int i1 = 0; needGround && i1 < scene::side; i1++)
     {
         for (int i2 = 0; i2 < scene::side; i2++)
@@ -1824,8 +1817,6 @@ void GuiRenderer::initialScene(const SceneImage& image)
         gui->environment.layout(image.tiles, gui->sSprites, MapKind::Scene, groundMode, image.scene);
     gui->terrain.finish();
     gui->terrain.updateEvents(gui->sSprites, image.objects);
-    preferences.loadingScene = false;
-    SDL_UnlockMutex(gui->mutex);
 }
 
 // 匹配Pascal版: InitialSceneOnePosition(i1, i2, depth, temp)
@@ -1870,7 +1861,7 @@ void GuiRenderer::addSceneCell(const SceneImage& image, int x, int y)
 
 GroundMode GuiRenderer::addGround(const scene::Grid* tiles, MapKind kind)
 {
-    if (preferences.expandGround == 0) { return GroundMode::Disabled; }
+    if (!preferences.expandGround) { return GroundMode::Disabled; }
 
     const auto& ground = tiles[scene::Ground];
     ensureMapTiles(kind);
@@ -1912,7 +1903,7 @@ GroundMode GuiRenderer::addGround(const scene::Grid* tiles, MapKind kind)
 
 void GuiRenderer::blitTerrain(int x, int y, bool battle)
 {
-    gui->presenter.clear(gui->surfaces().screen);
+    gui->presenter.clear(gui->surfaces.screen);
     const SDL_Rect view{ x, y, screenWidth(), screenHeight() };
     const SDL_Point origin{ gui->imageWidth / 2, preferences.centerY + iso::stepY };
     const bool lit = gui->environment.active() && (!battle || preferences.environment.battles());
@@ -1926,7 +1917,7 @@ void GuiRenderer::blitTerrain(int x, int y, bool battle)
 // ---- 战场绘制 ----
 
 // Keep the original map traversal order for both ordinary turns and aiming.
-int GuiRenderer::drawBattleActors(const BattleEffectMask* hitArea, int ownTeam)
+int GuiRenderer::drawBattleActors(const BattleEffectMask* hitArea, BattleTeam ownTeam)
 {
     const auto& battle = view.state.battle;
     int targets = 0;
@@ -1998,7 +1989,7 @@ void GuiRenderer::drawBattleSnapshot(const BattleSceneImage& scene, const Battle
         if (!cells.empty() && cells.front().x == x && cells.front().y == y)
         {
             const bool ally = actor.Team == scene.actors[effect->actor].actor.Team;
-            if (effect->forTeam ? ally : !ally) mix = 10 + visualRandom() % 40;
+            if (effect->affectsAllies == ally) mix = 10 + visualRandom() % 40;
         }
         const bool action = id == frame.actionActor && frame.actionFrame >= 0;
         if (action || (effect && id == effect->actor && actor.Pic > 0))
@@ -2054,7 +2045,7 @@ void GuiRenderer::drawBattleActorImage(const BattleActorImage& image, int x, int
     const int height = drawStandingFighter(image, face, pos, alpha_, calBlock(x, y), mixColor, mixAlpha);
     const int hpOffset = std::max(52, height + 8);
     if (marked) panel({ pos.x - 5, pos.y - hpOffset - (preferences.showBattleHp ? 13 : 7), 10, 11 }, ui::Panel::Hit);
-    if (preferences.showBattleHp != 0)
+    if (preferences.showBattleHp)
     {
         // HP bar above head
         int maxHP = image.role.MaxHP;
@@ -2067,7 +2058,7 @@ void GuiRenderer::drawBattleActorImage(const BattleActorImage& image, int x, int
                 const int bx = pos.x - 13, by = pos.y - hpOffset;
                 const int fw = curHP <= 0 ? 0 : std::clamp(24 * curHP / maxHP, 1, 24);
                 fill({ bx, by, 26, 5 }, ui::coal, hpAlpha * 9 / 10);
-                fill({ bx + 1, by + 1, fw, 3 }, image.actor.Team == 0 ? 0x99c8df : 0xef8469, hpAlpha);
+                fill({ bx + 1, by + 1, fw, 3 }, image.actor.Team == BattleTeam::Party ? 0x99c8df : 0xef8469, hpAlpha);
             }
         }
     }
@@ -2125,12 +2116,12 @@ void GuiRenderer::loadBfieldPart(int cx, int cy, MapView mode)
     battleCamera.x = cx;
     battleCamera.y = cy;
     gui->scrolling = false;
-    if (!gui->terrain.ground() || !gui->surfaces().screen) { return; }
+    if (!gui->terrain.ground() || !gui->surfaces.screen) { return; }
     if (gui->renderer && gui->hd.hasBase() && preferences.environment.battles() && gui->environment.active())
     {
         const int w = screenWidth(), h = screenHeight();
         const int density = mapDensity(mode);
-        gui->presenter.clear(gui->surfaces().screen);
+        gui->presenter.clear(gui->surfaces.screen);
         gui->hd.setDensity(density);
         gui->map.setOverlayOpen(display.hasOverlay());
         gui->scrolling = gui->map.drawBattle(gui->terrain, gui->wSprites, gui->hd, gui->environment,
@@ -2146,11 +2137,11 @@ void GuiRenderer::loadBfieldPart(int cx, int cy, MapView mode)
 
 int GuiRenderer::drawBattleCursor(const GuiBattleAim& request, int aimX, int aimY)
 {
-    const auto effect = buildBattleEffectMask(
-        view.state, request.originX, request.originY, aimX, aimY, request.area, request.range, request.radius);
+    const auto effect = buildBattleEffectMask(view.state.random, { request.originX, request.originY }, { aimX, aimY },
+        request.area, request.range, request.radius);
     // The tile at the caster's feet connects the traces but never gains
     // an arrowhead. All affected actors come from the rule mask below.
-    const bool trace = request.area == 1 || request.area == 2;
+    const bool trace = request.area == AttackArea::Line || request.area == AttackArea::Cross;
     const auto origin = [&](int x, int y)
     {
         return x == request.originX && y == request.originY;
@@ -2159,7 +2150,7 @@ int GuiRenderer::drawBattleCursor(const GuiBattleAim& request, int aimX, int aim
     {
         if (!scene::valid(x, y) || view.state.battle.battleField[scene::Ground][x][y] <= 0) return { };
         if (trace && (origin(x, y) || effect.cells[x][y])) return ui::Panel::Trace;
-        if (request.area == 3 && effect.cells[x][y]) return ui::Panel::Effect;
+        if (request.area == AttackArea::Square && effect.cells[x][y]) return ui::Panel::Effect;
         if (!trace && request.selectable(x, y)) return ui::Panel::Reach;
         return { };
     };
@@ -2176,7 +2167,7 @@ int GuiRenderer::drawBattleCursor(const GuiBattleAim& request, int aimX, int aim
                 || p.y >= screenHeight() + iso::stepY)
                 continue;
             const SDL_Rect tile{ p.x - iso::stepX, p.y - iso::stepY, iso::tileWidth, iso::tileHeight };
-            if (request.area == 3 && request.selectable(x, y))
+            if (request.area == AttackArea::Square && request.selectable(x, y))
             {
                 // Let selectable centres show through the affected area.
                 // Only the actual attack boundary receives an outline.
@@ -2192,8 +2183,8 @@ int GuiRenderer::drawBattleCursor(const GuiBattleAim& request, int aimX, int aim
         }
     }
     // A cross is always centred on the caster, even while inspecting a foe.
-    const auto cursor = getPositionOnScreen(request.area == 2 ? request.originX : aimX,
-        request.area == 2 ? request.originY : aimY, request.originX, request.originY);
+    const auto cursor = getPositionOnScreen(request.area == AttackArea::Cross ? request.originX : aimX,
+        request.area == AttackArea::Cross ? request.originY : aimY, request.originX, request.originY);
     panel({ cursor.x - 22, cursor.y - 11, 44, 22 }, ui::Panel::Aim);
     // Keep fighters in their original colours and on the untinted sprite path.
     const bool offensive = request.action == BattleAction::Attack || request.action == BattleAction::Poison
@@ -2232,10 +2223,11 @@ void GuiRenderer::drawProgress(const BattleSceneImage* scene)
         });
     for (const auto* actor : order)
     {
-        const int x = left + std::clamp(int(actor->RealProgress), 0, 10000) * (span - side) / 10000;
+        const int x = left
+            + std::clamp(int(actor->RealProgress), 0, battle::turnProgress) * (span - side) / battle::turnProgress;
         const auto& [head, variant] = gui->progressHeads[actor->BHead];
         portrait(head, { x, y + 6, side, side }, variant);
-        fill({ x + 4, y + 41, side - 8, 2 }, actor->Team == 0 ? ui::yin : ui::wounded);
+        fill({ x + 4, y + 41, side - 8, 2 }, actor->Team == BattleTeam::Party ? ui::yin : ui::wounded);
     }
 }
 

@@ -93,7 +93,7 @@ struct StepResult
     ActionResult outcome;
 };
 struct StepAction { int direction; StepMode mode = StepMode::Keyboard; };
-enum class GameSetting { ExperienceRate, ProgressBattle, MaximumGrowth, GrowthMode, GrowthPriority };
+enum class GameSetting { ExperienceRate, ProgressBattle, MaximumGrowth, GrowthMode };
 struct ChangeGameSettingAction { GameSetting setting; int value; };
 struct TeleportAction { int x = -1, y = -1, scene = -1; };
 struct ReturnToTitleAction {};

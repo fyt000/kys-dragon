@@ -1,7 +1,6 @@
 #include "kys_packed_save.h"
 #include "kys_content.h"
 #include "kys_view.h"
-#include "rules/growth_state.h"
 
 #include <algorithm>
 #include <bit>
@@ -87,7 +86,6 @@ PackedCampaign readPackedCampaign(const GameContent& content, const CampaignData
     readBytes(inputs[1], s.sceneTiles, sizes[1]);
     readBytes(inputs[2], s.sceneEvents, sizes[2]);
     // Packed record contents are trusted player data.
-    rules::growth::prepareLoadedRoles(content, s.ruleConfig.growthMode, {s.roles, size_t(s.roleCount)});
     return loaded;
 }
 void writePackedCampaign(const GameView& game, const fs::path& directory, int slot)

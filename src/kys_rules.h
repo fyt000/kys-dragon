@@ -66,14 +66,11 @@ struct LevelGrowth
     int hp = 3, mp = 4, attack = 1, speed = 1, defence = 1;
 };
 
-enum class GrowthMode { Original, FixedRandom, Average, Maximum };
-enum class GrowthMaxPriority { Stats, Mp };
+enum class GrowthMode { Original, Maximum };
 
 bool hasConfigurableGrowth(RuleView inputs);
 GrowthMode getGrowthMode(RuleView inputs);
-GrowthMaxPriority getGrowthMaxPriority(RuleView inputs);
 const char* growthModeName(GrowthMode mode);
-const char* growthMaxPriorityName(GrowthMaxPriority priority);
 
 struct GameRuleDescription
 {
@@ -81,7 +78,7 @@ struct GameRuleDescription
     bool cumulativeExperience = false, batchGrowth = false;
     std::vector<uint16_t> xpThresholds;
     std::optional<LevelGrowth> growth;
-    std::optional<std::string> growthMode, growthMaxPriority;
+    std::optional<std::string> growthMode;
     std::optional<std::string> levelStatCaps;
 };
 

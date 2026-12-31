@@ -2,7 +2,6 @@
 #include "kys_content.h"
 #include "mod.h"
 #include "rules/dragon_dos12.h"
-#include "rules/growth_state.h"
 #include "rules/rules_internal.h"
 #include <algorithm>
 #include <charconv>
@@ -69,12 +68,6 @@ public:
         role.Fist = role.Sword = role.Knife = role.Unusual = role.HidWeapon = 30;
         role.Aptitude = alternate ? 45 : 100;
         return true;
-    }
-
-    void finishCharacterCreation(Campaign& campaign, const GameContent& content, const std::string& name, uint32_t seed) const override
-    {
-        // Growth has its own seed and does not consume battle randomness.
-        campaign.startGrowthCampaign(seed);
     }
 };
 }    //namespace

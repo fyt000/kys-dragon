@@ -88,7 +88,7 @@ RoleObservation inspectRole(const GameView& game, int id, const TRole& role, boo
 ActiveRulesObservation inspectActiveRules(const GameView& game)
 {
     auto info = describeGameRules(game);
-    return {info.profile, info.progression, info.combat, info.growthMode, info.growthMaxPriority};
+    return {info.profile, info.progression, info.combat, info.growthMode};
 }
 
 RulesObservation inspectRules(const GameView& game)
@@ -110,7 +110,6 @@ RulesObservation inspectRules(const GameView& game)
     if (info.growth)
     {
         result.growth_mode = info.growthMode;
-        result.growth_max_priority = info.growthMaxPriority;
         result.xp_thresholds = fields(info.xpThresholds);
         result.hp_growth_factor = info.growth->hp;
         result.mp_growth_factor = info.growth->mp;

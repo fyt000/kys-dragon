@@ -63,7 +63,6 @@ public:
     void setProgressBattle(int value);
     void setMaximumGrowth(int value);
     void setGrowthMode(GrowthMode mode);
-    void setGrowthMaxPriority(GrowthMaxPriority priority);
 
     // The policy receives only the mutable roles involved in this operation.
     int heal(int actor, int recipient);
@@ -75,8 +74,6 @@ public:
     void finishAttack(int role);
     int advanceRoleLevels(int role);
     bool rollStartingStats(const std::string& name);
-    void finishCharacterCreation(const std::string& name);
-    void startGrowthCampaign(uint32_t seed);
 private:
     RuleExecution policy() const;
     void bind(GameplayRandom& random, std::vector<PresentationEvent>& events);

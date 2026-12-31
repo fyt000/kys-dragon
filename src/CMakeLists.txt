@@ -69,7 +69,6 @@ add_library(kys_backend STATIC
     mods/mod.cpp
     mods/dragon.cpp
     rules/dragon_dos12.cpp
-    rules/growth_state.cpp
     "${MLCC_DIR}/filefunc.cpp"
     "${MLCC_DIR}/PotConv.cpp"
     "${MLCC_DIR}/SimpleCC.cpp"

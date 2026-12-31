@@ -69,8 +69,6 @@ private:
     void saveToggleOptionToIni(const char* section, const char* key, int value);
     void saveOptionToIni(const char* section, const char* key, const std::string& value);
     void saveSystemToggleSettings();
-    std::string growthSettingLabel();
-    UiTask<void> menuGrowthSettings(const SDL_Rect& parent);
     void drawVitals(const TRole& role, SDL_Rect line);
     UiTask<int> battleMenu(int bnum);
     TPosition battleTouch(float px, float py, int originX, int originY, bool preferActor);

@@ -254,6 +254,5 @@ struct DebugResult
 
 // Complete commands share the same validation and owner operations.
 ActionResult evaluateItemUse(const ExplorationView& game, int item);
-bool validAimTarget(const BattleView& game, int x, int y, int range);
 
 }    // namespace kysppc

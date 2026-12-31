@@ -239,7 +239,7 @@ public:
     void add(Placement p) { placements.push_back(p); }
 
     void addEvent(int event, int x, int y, int depth);
-    void updateEvents(const SpriteGroup& sprites, const int16_t (&objects)[200][11]);
+    void updateEvents(const SpriteGroup& sprites, const scene::EventTable& objects);
     void selectTiles(std::span<const HdTileset> tilesets, const SpriteGroup& group, const scene::Grid* tiles,
         int originX, int originY, MapKind kind);
     void finish();

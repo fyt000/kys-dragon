@@ -17,12 +17,10 @@ ActionResult validateBattleEntry(const BattleView& game, int battle)
     const auto& war = content.battles[battle];
     if (war.BFieldNum < 0 || war.BFieldNum > static_cast<int>(content.battleFieldOffsets.size()))
         return rejectAction("Invalid battle field");
-    const int offset = war.BFieldNum ? content.battleFieldOffsets[war.BFieldNum - 1] : 0;
-    if (offset < 0 || offset % 2 || static_cast<size_t>(offset / 2) + 8192 > content.battleFields.size())
-        return rejectAction("Incomplete battle field");
+    if (content.battleLayout(war.BFieldNum).empty()) return rejectAction("Incomplete battle field");
     auto valid = [&](int role, int x, int y)
     {
-        return role >= 0 && role < game.state.campaign.roleCount && x >= 0 && x < 64 && y >= 0 && y < 64;
+        return role >= 0 && role < game.state.campaign.roleCount && scene::valid(x, y);
     };
     bool fixedTeam = false;
     for (int slot = 0; slot < 6; ++slot)

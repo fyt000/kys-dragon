@@ -1236,7 +1236,7 @@ UiTask<void> GuiMenus::menuStatus()
         const auto aim = co_await selectGuiBattleAim(request);
         if (aim.accepted)
         {
-            const int actor = view.state.battle.battleField[2][aim.x][aim.y];
+            const int actor = view.state.battle.actorAt(aim.x, aim.y);
             if (actor >= 0 && actor < view.state.battle.battleRoleCount)
             {
                 auto statusLayer = render.layer(
@@ -2052,9 +2052,9 @@ TPosition GuiMenus::battleTouch(float px, float py, int originX, int originY, bo
 
 UiTask<void> GuiMenus::inspectBattleTile(TPosition tile)
 {
-    if (unsigned(tile.x) >= 64 || unsigned(tile.y) >= 64) co_return;
+    if (!scene::valid(tile.x, tile.y)) co_return;
     const auto& battle = view.state.battle;
-    const int actor = battle.battleField[2][tile.x][tile.y];
+    const int actor = battle.actorAt(tile.x, tile.y);
     auto mode = input.touch.enter(TouchMode::Menu);
     auto sheet = render.layer(
         [&]
@@ -2165,7 +2165,7 @@ UiTask<GuiBattleAimResult> GuiMenus::selectGuiBattleAim(const GuiBattleAim& requ
     {
         const int targets = render.drawBattleCursor(request, x, y);
         if (preview) render.caption("再點一次確認 · 長按查看", preferences.centerX - 130, 66, 260);
-        const int actor = view.state.battle.battleField[2][x][y];
+        const int actor = view.state.battle.actorAt(x, y);
         if (actor >= 0 && actor < view.state.battle.battleRoleCount)
             showSimpleStatus(view.state.battle.battleRoles[actor].rnum, render.screenWidth() - 198, 44);
         if (!title.empty())

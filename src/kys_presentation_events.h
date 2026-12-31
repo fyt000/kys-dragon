@@ -21,7 +21,7 @@ struct BattleCommandResolvedEvent
 
 struct BattleMapImage
 {
-    scene::Grid tiles[2]{ };
+    scene::Grid tiles[battle::terrainPlanes]{ };
 };
 
 struct BattleSceneImage
@@ -54,6 +54,7 @@ struct BattleEffectEvent
 {
     BattleSceneImage scene;
     int actor, effect, forTeam;
+    // One entry per affected cell in the same X, Y order used for actors.
     std::vector<BattleEffectCell> cells;
 };
 
@@ -74,6 +75,12 @@ struct BattleMovementEvent
     int actor = 0;
     std::vector<TPosition> path;
     BattleSceneImage scene;
+
+    int faceAt(size_t step) const
+    {
+        const auto from = path[step - 1], to = path[step];
+        return to.x > from.x ? 3 : to.x < from.x ? 0 : to.y < from.y ? 2 : 1;
+    }
 };
 
 struct BattleDeathsEvent
@@ -89,7 +96,6 @@ struct BattleProgressEvent
 struct BattleStartedEvent
 {
     int battle, music;
-    bool progress;
     BattleSceneImage scene;
 };
 
@@ -230,7 +236,7 @@ struct SceneImage
     int scene = -1, x = 0, y = 0, cameraX = 0, cameraY = 0;
     int face = 0, step = 0, picture = 0, event = -1;
     scene::Grid tiles[scene::PlaneCount]{ };
-    int16_t objects[200][11]{ };
+    scene::EventTable objects{ };
 };
 enum class SceneAnimationKind
 {

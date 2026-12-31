@@ -605,12 +605,12 @@ void TerrainCache::addEvent(int event, int x, int y, int depth)
     placements.push_back({ nullptr, x, y, depth, false, true, DrawLayer::Event });
 }
 
-void TerrainCache::updateEvents(const SpriteGroup& sprites, const int16_t (&objects)[200][11])
+void TerrainCache::updateEvents(const SpriteGroup& sprites, const scene::EventTable& objects)
 {
     bool changed = false;
     for (const auto& slot : events)
     {
-        const int id = objects[slot.event][5] / 2;
+        const int id = objects[slot.event][scene::EventPicture] / 2;
         auto& p = placements[slot.index];
         const auto* sprite
             = id > 0 && size_t(id) < sprites.size() ? &sprites[id == scene::ceilingMarker ? 0 : id] : nullptr;

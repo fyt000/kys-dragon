@@ -4,6 +4,7 @@
 #include "kys_records.h"
 #include "rules/rules_internal.h"
 #include <map>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -78,6 +79,7 @@ struct GameContent
     std::vector<TWarData> battles;
     std::vector<int> battleFieldOffsets;
     std::vector<int16_t> battleFields;
+    std::span<const int16_t> battleLayout(int id) const;
 };
 
 }    // namespace kysppc

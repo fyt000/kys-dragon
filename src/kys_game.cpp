@@ -18,9 +18,9 @@ std::vector<BattleTile> reachableBattleTiles(const BattleView& game, int actor)
     const auto selection = buildBattleSelection(
         game.state, actor, BattleSelectionMode::Movement, game.state.battle.battleRoles[actor].Step);
     std::vector<BattleTile> out;
-    for (int x = 0; x < 64; ++x)
-        for (int y = 0; y < 64; ++y)
-            if (selection.distance[x][y] > 0 && game.state.battle.battleField[2][x][y] < 0)
+    for (int x = 0; x < scene::side; ++x)
+        for (int y = 0; y < scene::side; ++y)
+            if (selection.distance[x][y] > 0 && game.state.battle.actorAt(x, y) < 0)
                 out.push_back({ x, y, selection.distance[x][y] });
     return out;
 }
@@ -37,7 +37,8 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
     if (c.action < BattleAction::Move || c.action > BattleAction::None) return reject("Unknown battle action");
     if (actor < 0 || actor >= game.state.battle.battleRoleCount || game.state.battle.battleRoles[actor].Dead)
         return reject("Choose a living battle actor");
-    if (c.x < -1 || c.x >= 64 || c.y < -1 || c.y >= 64) return reject("Battle coordinates must be 0..63");
+    if (c.x < -1 || c.x >= scene::side || c.y < -1 || c.y >= scene::side)
+        return reject("Battle coordinates must be 0..63");
     if (c.action != BattleAction::Auto && !c.autoModes.empty()) return reject("Auto modes require an auto command");
     std::vector<int> modeActors;
     for (const auto& choice : c.autoModes)
@@ -124,7 +125,7 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
     }
     if (r.PhyPower < info.minimumStamina) return reject("Stamina below action minimum");
     if (!validateTarget || !info.needsTarget) return info;
-    if (c.x < 0 || c.x >= 64 || c.y < 0 || c.y >= 64) return reject("Battle coordinates must be 0..63");
+    if (!scene::valid(c.x, c.y)) return reject("Battle coordinates must be 0..63");
     int distance = std::abs(c.x - b.X) + std::abs(c.y - b.Y);
     if (c.action == BattleAction::Move)
     {
@@ -142,20 +143,13 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
     }
     else
     {
-        int target = game.state.battle.battleField[2][c.x][c.y];
+        int target = game.state.battle.actorAt(c.x, c.y);
         if (target < 0 || game.state.battle.battleRoles[target].Dead) return reject("Target must be a living actor");
         bool friendly = c.action == BattleAction::Medicine || c.action == BattleAction::Detox;
         if ((game.state.battle.battleRoles[target].Team == b.Team) != friendly) return reject("Target on wrong team");
         if (distance > info.range) return reject("Target outside native skill range");
     }
     return info;
-}
-
-bool validAimTarget(const BattleView& game, int x, int y, int range)
-{
-    return x >= 0 && x < 64 && y >= 0 && y < 64
-        && std::abs(x - game.state.battle.battleCursorX) + std::abs(y - game.state.battle.battleCursorY) <= range
-        && game.state.battle.battleField[3][x][y] >= 0;
 }
 
 }    // namespace kysppc

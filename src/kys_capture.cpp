@@ -1,4 +1,5 @@
 #include "kys_capture.h"
+#include "kys_battle_control.h"
 #include "kys_commands.h"
 #include "kys_content.h"
 #include "kys_gui_context.h"
@@ -17,6 +18,7 @@
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <stdexcept>
 
@@ -54,37 +56,38 @@ static void viewIds(std::string_view option, std::set<int>& ids)
 
 // Pick a populated view without invoking any travel, entrance or event code.
 // The camera may be over an obstacle. There is deliberately no extra actor.
-static SceneImage sceneView(const CampaignData& campaign, int scene)
+static SceneImage sceneView(const CampaignData& campaign, int id)
 {
     SceneImage result;
-    result.scene = scene;
-    std::memcpy(result.tiles, campaign.sceneTiles[scene], sizeof(result.tiles));
-    std::memcpy(result.objects, campaign.sceneEvents[scene], sizeof(result.objects));
-    const auto& entry = campaign.scenes[scene];
-    std::array<int, 16384> frequency{ };
-    for (const auto& column : result.tiles[1])
+    result.scene = id;
+    std::memcpy(result.tiles, campaign.sceneTiles[id], sizeof(result.tiles));
+    std::memcpy(result.objects, campaign.sceneEvents[id], sizeof(result.objects));
+    const auto& entry = campaign.scenes[id];
+    std::array<int, std::numeric_limits<int16_t>::max() / 2 + 1> frequency{ };
+    for (const auto& column : result.tiles[scene::Building])
         for (const int word : column)
             if (word > 0) ++frequency[word / 2];
-    int weights[64][64];
-    for (int x = 0; x < 64; ++x)
-        for (int y = 0; y < 64; ++y)
+    int weights[scene::side][scene::side];
+    for (int x = 0; x < scene::side; ++x)
+        for (int y = 0; y < scene::side; ++y)
         {
-            const int event = result.tiles[3][x][y];
-            const bool visible = event >= 0 && event < 200 && result.objects[event][5] > 0;
-            const int object = result.tiles[1][x][y] / 2;
+            const int event = result.tiles[scene::Event][x][y];
+            const bool visible
+                = size_t(event) < std::size(result.objects) && result.objects[event][scene::EventPicture] > 0;
+            const int object = result.tiles[scene::Building][x][y] / 2;
             // Hundreds of identical rock or tree cells often enclose the
             // entire playable area. Prefer open paths and less common props.
-            int weight = result.tiles[0][x][y] > 0 ? 2 : 0;
+            int weight = result.tiles[scene::Ground][x][y] > 0 ? 2 : 0;
             if (object > 0) weight = frequency[object] > 240 ? 0 : frequency[object] > 70 ? 3 : 7;
-            weights[x][y] = weight + 6 * (result.tiles[2][x][y] > 0) + 64 * visible;
+            weights[x][y] = weight + 6 * (result.tiles[scene::Upper][x][y] > 0) + 64 * visible;
         }
     int best = -1;
-    for (int x = 3; x < 64; x += 4)
-        for (int y = 3; y < 64; y += 4)
+    for (int x = 3; x < scene::side; x += 4)
+        for (int y = 3; y < scene::side; y += 4)
         {
             int score = std::max(0, 80 - std::abs(x - entry.EntranceX) - std::abs(y - entry.EntranceY));
-            for (int i = 0; i < 64; ++i)
-                for (int j = 0; j < 64; ++j)
+            for (int i = 0; i < scene::side; ++i)
+                for (int j = 0; j < scene::side; ++j)
                 {
                     const int u = std::abs((j - y) - (i - x)), v = std::abs((i - x) + (j - y) - 3);
                     if (u > 20 || v > 21) continue;
@@ -104,17 +107,12 @@ static SceneImage sceneView(const CampaignData& campaign, int scene)
 // unused Dragon layouts still get a camera over the open part of the map.
 static BattleSceneImage battleView(const GameContent& content, int id)
 {
-    const int start = id ? content.battleFieldOffsets.at(id - 1) : 0;
-    const int end = content.battleFieldOffsets.at(id);
-    if (start < 0 || end < start || (start | end) & 1 || size_t(end - start) < sizeof(BattleMapImage)
-        || size_t(end / 2) > content.battleFields.size())
-        throw std::runtime_error(std::format("Invalid WMP layout {}", id));
-    const auto* ground = content.battleFields.data() + start / 2;
-    const auto* buildings = ground + 4096;
+    const auto terrain = content.battleLayout(id);
+    if (terrain.empty()) throw std::runtime_error(std::format("Invalid WMP layout {}", id));
     int64_t sx = 0, sy = 0, n = 0;
     auto add = [&](int x, int y)
     {
-        if (unsigned(x) >= 64 || unsigned(y) >= 64 || (!x && !y)) return;
+        if (!scene::valid(x, y) || (!x && !y)) return;
         sx += x;
         sy += y;
         ++n;
@@ -122,18 +120,18 @@ static BattleSceneImage battleView(const GameContent& content, int id)
     for (const auto& war : content.battles)
         if (war.BFieldNum == id)
         {
-            for (int i = 0; i < 6; ++i) add(war.TeamX[i], war.TeamY[i]);
-            for (int i = 0; i < 20; ++i)
+            for (size_t i = 0; i < std::size(war.TeamX); ++i) add(war.TeamX[i], war.TeamY[i]);
+            for (size_t i = 0; i < std::size(war.Enemy); ++i)
                 if (war.Enemy[i] >= 0) add(war.EnemyX[i], war.EnemyY[i]);
         }
     if (!n)
-        for (int i = 0; i < 4096; ++i)
-            if (ground[i] > 0 && buildings[i] <= 0) add(i / 64, i % 64);
-    BattleSceneImage scene;
-    scene.map = id;
-    scene.cameraX = n ? int((sx + n / 2) / n) : 32;
-    scene.cameraY = n ? int((sy + n / 2) / n) : 32;
-    return scene;
+        for (int i = 0; i < scene::cells; ++i)
+            if (terrain[i] > 0 && terrain[scene::cells + i] <= 0) add(i / scene::side, i % scene::side);
+    BattleSceneImage image;
+    image.map = id;
+    image.cameraX = n ? int((sx + n / 2) / n) : scene::side / 2;
+    image.cameraY = n ? int((sy + n / 2) / n) : scene::side / 2;
+    return image;
 }
 
 // Ordinary captures run in isolation. A route explicitly keeps the same
@@ -253,13 +251,6 @@ public:
             report << "}\n";
             if (!report) throw std::runtime_error("Cannot write capture index");
         };
-        auto prepare = [&](const BattleSceneImage& scene)
-        {
-            BattleStartedEvent started{ };
-            started.scene.actors = scene.actors;
-            started.progress = scene.progress;
-            renderer.prepareBattleAssets(started);
-        };
         int sequence = 0;
         for (const auto& event : events)
         {
@@ -270,7 +261,7 @@ public:
                 // Retain the event's own terrain and actors even when the
                 // command has already returned the player to the scene.
                 const auto info = playbackEvent(event);
-                prepare(*info.scene);
+                renderer.prepareBattleAssets(*info.scene);
                 int frame = 0;
                 gui->recordBattleFrame = [&](int delay)
                 {
@@ -308,27 +299,29 @@ public:
             renderer.beginBattlePresentation();
             if (const auto* action = std::get_if<BattleActionAnimationEvent>(&event))
             {
-                prepare(action->scene);
+                renderer.prepareBattleAssets(action->scene);
                 for (int f = action->begin; f <= action->end; ++f)
                 {
                     auto layer = renderer.background(
                         [&]
                         {
-                            gui->drawBattleSnapshot(action->scene, action->actor, f);
+                            renderer.drawBattleSnapshot(
+                                action->scene, { .actionActor = action->actor, .actionFrame = f });
                         });
                     capture(std::format("-{:03}-fight-{:03}", sequence, f));
                 }
             }
             if (const auto* effect = std::get_if<BattleEffectEvent>(&event))
             {
-                prepare(effect->scene);
-                const auto [first, duration, minimum] = effectTimeline(view.content, *effect);
-                for (int t = 0; t < duration; ++t)
+                renderer.prepareBattleAssets(effect->scene);
+                const auto timeline = effectTimeline(view.content, *effect);
+                for (int t = 0; t < timeline.count; ++t)
                 {
                     auto layer = renderer.background(
                         [&]
                         {
-                            gui->drawBattleSnapshot(effect->scene, -1, -1, effect, first + t, minimum);
+                            renderer.drawBattleSnapshot(
+                                effect->scene, { .effect = effect, .timeline = timeline, .effectTick = t });
                         });
                     capture(std::format("-{:03}-eft{:02}-{:03}", sequence, effect->effect, t));
                 }
@@ -344,12 +337,8 @@ public:
         {
             BattleSceneImage battle;
             battle.progress = state.campaign.semiRealTime == 1;
-            for (int i = 0; i < state.battle.battleRoleCount; ++i)
-            {
-                const auto& actor = state.battle.battleRoles[i];
-                battle.actors.push_back({ actor, state.campaign.roles[actor.rnum] });
-            }
-            prepare(battle);
+            battle.actors = captureBattleImages(state);
+            renderer.prepareBattleAssets(battle);
         }
         // The CLI has no GUI event loop to deliver invalidations on script
         // edits. Only reuse immutable world data, or identical scene layers.
@@ -657,8 +646,9 @@ int runDesktopCli(int argc, char** argv)
                 {
                     int n{ };
                     auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), n);
-                    if (error != std::errc{ } || end != value.data() + value.size() || n < 0 || n >= 64)
-                        throw std::runtime_error("Use --scene-at X,Y with coordinates 0 through 63");
+                    if (error != std::errc{ } || end != value.data() + value.size() || n < 0 || n >= scene::side)
+                        throw std::runtime_error(
+                            std::format("Use --scene-at X,Y with coordinates 0 through {}", scene::last));
                     return n;
                 };
                 if (comma == xy.npos) throw std::runtime_error("Use --scene-at X,Y");

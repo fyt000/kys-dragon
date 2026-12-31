@@ -16,7 +16,7 @@ struct GuiBattleAim
 
     bool selectable(int x, int y) const
     {
-        if (unsigned(x) >= 64 || unsigned(y) >= 64) return false;
+        if (!scene::valid(x, y)) return false;
         const int distance = std::abs(x - originX) + std::abs(y - originY);
         if (area == 1) return distance == 1;
         if (area == 2) return true;

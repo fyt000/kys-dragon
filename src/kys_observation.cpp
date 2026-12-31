@@ -132,8 +132,7 @@ BattleInspection inspectBattle(const GameView& game, int actor, int x, int y, in
         "Choose a living battle actor index");
     if (x == -1) x = game.state.battle.battleRoles[actor].X;
     if (y == -1) y = game.state.battle.battleRoles[actor].Y;
-    require(
-        x >= 0 && x < 64 && y >= 0 && y < 64 && radius >= 0 && radius <= 10, "Battle coordinates/radius out of range");
+    require(scene::valid(x, y) && radius >= 0 && radius <= 10, "Battle coordinates/radius out of range");
     BattleInspection result{ };
     result.battle = inspectBattleState(game);
     result.actor = actor;
@@ -142,10 +141,10 @@ BattleInspection inspectBattle(const GameView& game, int actor, int x, int y, in
     result.radius = radius;
     for (const auto& tile : reachableBattleTiles(game, actor))
         result.reachable.push_back({ tile.x, tile.y, tile.cost });
-    for (int nx = std::max(0, x - radius); nx <= std::min(63, x + radius); ++nx)
-        for (int ny = std::max(0, y - radius); ny <= std::min(63, y + radius); ++ny)
-            result.tiles.push_back({ nx, ny, game.state.battle.battleField[0][nx][ny],
-                game.state.battle.battleField[1][nx][ny], game.state.battle.battleField[2][nx][ny] });
+    for (int nx = std::max(0, x - radius); nx <= std::min(scene::last, x + radius); ++nx)
+        for (int ny = std::max(0, y - radius); ny <= std::min(scene::last, y + radius); ++ny)
+            result.tiles.push_back({ nx, ny, game.state.battle.battleField[scene::Ground][nx][ny],
+                game.state.battle.battleField[scene::Building][nx][ny], game.state.battle.actorAt(nx, ny) });
     const auto& role = game.state.campaign.roles[game.state.battle.battleRoles[actor].rnum];
     for (int slot : learnedMagicSlots(game.state, game.state.battle.battleRoles[actor].rnum))
     {
@@ -181,15 +180,15 @@ SceneObservation inspectScene(const GameView& game, int id, bool inactive, int x
         if (!inactive && event[2] <= 0 && event[3] <= 0 && event[4] <= 0 && event[5] <= 0) continue;
         SceneEventObservation entry{ slot, { event[10], event[9] }, { }, event[0], event[2], event[3], event[4],
             event[5] };
-        for (int nx = 0; nx < 64; ++nx)
-            for (int ny = 0; ny < 64; ++ny)
+        for (int nx = 0; nx < scene::side; ++nx)
+            for (int ny = 0; ny < scene::side; ++ny)
                 if (game.state.campaign.sceneTiles[id][3][nx][ny] == slot) entry.tiles.push_back({ nx, ny });
         if (inactive) entry.raw = fields(event);
         result.events.push_back(std::move(entry));
     }
     if (x != -1 || y != -1)
     {
-        require(x >= 0 && x < 64 && y >= 0 && y < 64, "Tile coordinates must be 0..63");
+        require(scene::valid(x, y), "Tile coordinates must be 0..63");
         SceneTileObservation tile{ };
         tile.xy = { x, y };
         tile.data_xy = { y, x };
@@ -299,7 +298,7 @@ AuditObservation auditGameData(const GameView& game)
     for (int scene = 0; scene < game.state.campaign.sceneAmount; ++scene)
     {
         int x = game.state.campaign.scenes[scene].EntranceX, y = game.state.campaign.scenes[scene].EntranceY;
-        if (x < 0 || x >= 64 || y < 0 || y >= 64)
+        if (!scene::valid(x, y))
             result.entry_candidates.push_back(
                 { scene, recordName(game.state.campaign.scenes[scene].Name), { x, y }, "out of bounds" });
         else if (!sceneTilePassable(game, scene, x, y))

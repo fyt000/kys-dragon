@@ -19,7 +19,7 @@ struct CampaignData
     int itemCount = 725;
     int magicCount = 999;
     scene::Grid sceneTiles[401][scene::PlaneCount]{ };
-    int16_t sceneEvents[401][200][11]{ };
+    scene::EventTable sceneEvents[401]{ };
     int semiRealTime = 0;
     int maxAddPro = 0;
     double expRate = 1.0;

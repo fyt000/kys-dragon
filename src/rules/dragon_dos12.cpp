@@ -353,19 +353,17 @@ public:
         // Snapshot this cast's cost before MP recovery and independently of
         // whether it hits a target. The old DOS cache survives only in saves.
         int costTier = dragon_dos12::effectiveLevel(attacker, magic, level);
+        const auto& effect = battle.inputs().state.battle.battleField[battle::Effect];
         for (int i = 0; i < battle.inputs().state.battle.battleRoleCount; ++i)
         {
-            battle.policyActor(i).ShowNumber = -1;
-            if (battle.inputs().state.battle.battleField[4][battle.policyActor(i).X][battle.policyActor(i).Y] == 0
-                || battle.policyActor(bnum).Team == battle.policyActor(i).Team || battle.policyActor(i).Dead)
-            {
-                continue;
-            }
-            auto& defender = battle.campaign_.policyRole(battle.policyActor(i).rnum);
+            auto& target = battle.policyActor(i);
+            target.ShowNumber = -1;
+            if (!effect[target.X][target.Y] || battle.policyActor(bnum).Team == target.Team || target.Dead) continue;
+            auto& defender = battle.campaign_.policyRole(target.rnum);
             if (magic.HurtType == 0)
             {
-                battle.policyActor(i).ShowNumber = dragon_dos12::applyHpHit(battle.policy(), attacker, defender, magic,
-                    level, hitContext(battle.inputs(), bnum, i, mnum), battle.policyActor(bnum).ExpGot,
+                target.ShowNumber = dragon_dos12::applyHpHit(battle.policy(), attacker, defender, magic, level,
+                    hitContext(battle.inputs(), bnum, i, mnum), battle.policyActor(bnum).ExpGot,
                     [&battle](int bound)
                     {
                         return rulesRandomDraw(battle.policy(), bound);
@@ -373,12 +371,11 @@ public:
             }
             else if (magic.HurtType == 1)
             {
-                battle.policyActor(i).ShowNumber
-                    = dragon_dos12::applyMpHit(battle.policy(), attacker, defender, magic, level,
-                        [&battle](int bound)
-                        {
-                            return rulesRandomDraw(battle.policy(), bound);
-                        });
+                target.ShowNumber = dragon_dos12::applyMpHit(battle.policy(), attacker, defender, magic, level,
+                    [&battle](int bound)
+                    {
+                        return rulesRandomDraw(battle.policy(), bound);
+                    });
             }
         }
         dragon_dos12::payMagicCost(attacker, magic, costTier);

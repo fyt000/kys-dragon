@@ -24,6 +24,20 @@ std::string_view GameContent::portraitVariant(int id, const TRole& role) const
 
 namespace fs = std::filesystem;
 
+// The index counts bytes. Some records have a third plane which is not
+// terrain. Never read through a short record into the following layout.
+std::span<const int16_t> GameContent::battleLayout(int id) const
+{
+    if (id < 0 || size_t(id) > battleFieldOffsets.size()) return { };
+    const std::span data{ battleFields };
+    const size_t start = id ? battleFieldOffsets[id - 1] : 0;
+    const size_t end = size_t(id) < battleFieldOffsets.size() ? battleFieldOffsets[id] : data.size_bytes();
+    constexpr size_t words = battle::terrainPlanes * scene::cells;
+    if (start > end || end > data.size_bytes() || end - start < words * sizeof(int16_t)) return { };
+    if (start % sizeof(int16_t) || end % sizeof(int16_t)) return { };
+    return data.subspan(start / sizeof(int16_t), words);
+}
+
 void readFileInto(std::span<std::byte> buffer, const std::string& filename)
 {
     std::unique_ptr<FILE, decltype(&fclose)> file(fopen(filename.c_str(), "rb"), &fclose);

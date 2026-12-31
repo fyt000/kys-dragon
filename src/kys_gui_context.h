@@ -87,13 +87,9 @@ private:
     UiTask<void> battleFrame(int milliseconds);
     std::function<void(int)> recordBattleFrame;
     UiTask<void> playRoleProgress(const RoleProgressEvent& progress);
-    void drawBattleSnapshot(const BattleSceneImage& scene, int actionActor = -1, int actionFrame = -1,
-        const BattleEffectEvent* effect = nullptr, int effectFrame = 0, int minimumDelay = 0);
     UiTask<void> playBattleAction(const BattleActionAnimationEvent& action);
     UiTask<void> playBattleEffect(const BattleEffectEvent& effect);
     UiTask<void> playBattleNumbers(const BattleNumbersEvent& numbers);
-    void drawBattleImages(const BattleSceneImage& scene, int cameraX, int cameraY, int movingActor = -1,
-        int movingFace = 0, int fade = 0);
     UiTask<void> playBattleMovement(const BattleMovementEvent& movement);
     UiTask<void> driveGuiGameStep();
     UiTask<bool> answerGuiScriptInput();

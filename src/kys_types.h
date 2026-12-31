@@ -28,12 +28,6 @@ enum class BattleSelectionMode
     TargetInRange,
     Occupied
 };
-enum class BattleLayer
-{
-    Actors = 2,
-    Selection = 3,
-    Effect = 4
-};
 enum class BattleItemCategory
 {
     MedicineOrFood = 3,

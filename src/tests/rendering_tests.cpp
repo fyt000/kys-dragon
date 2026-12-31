@@ -1778,10 +1778,10 @@ void standingPoseTests()
     GuiRenderer render({ view.state, view.campaign, *content, view.derived }, display, animation, preferences, audio);
     render.loadInterfaceAssets();
     render.initializeSurfaces();
-    BattleStartedEvent start{ };
-    start.scene.actors.resize(2);
-    start.scene.actors[0].role.AmiFrameNum[2] = 2;
-    start.scene.actors[1].role.HeadNum = 1;
+    BattleSceneImage start;
+    start.actors.resize(2);
+    start.actors[0].role.AmiFrameNum[2] = 2;
+    start.actors[1].role.HeadNum = 1;
     render.prepareBattleAssets(start);
     SurfaceHandle output;
     auto capture = [&](int head, int face)
@@ -1789,7 +1789,7 @@ void standingPoseTests()
         auto background = render.background(
             [&]
             {
-                render.drawBattleActorImage(start.scene.actors[head], 1, 1, 1, 1, face);
+                render.drawBattleActorImage(start.actors[head], 1, 1, 1, 1, face);
             });
         check(render.captureFrame(output) == "cpu", "Surface-only capture must report software rendering");
         return pixel(output, preferences.centerX, preferences.centerY) & 0xffffff;

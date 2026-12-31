@@ -53,11 +53,23 @@ namespace scene
 {
 constexpr int side = 64, last = side - 1, cells = side * side;
 using Grid = int16_t[side][side];
+using EventTable = int16_t[200][11];
+
+// The original event table stores the last frame before the first, and Y before X.
+enum EventField
+{
+    EventBlocking = 0,
+    EventItemScript = 3,
+    EventPicture = 5,
+    EventLastFrame = 6,
+    EventFirstFrame = 7,
+    EventY = 9,
+    EventX = 10
+};
 
 // The original scene renderer substitutes a raised black tile for this marker.
 constexpr int ceilingMarker = 1941, ceilingLift = 50;
 
-// Battle layouts share only the first two planes of a scene.
 enum Plane
 {
     Ground = 0,
@@ -90,5 +102,25 @@ inline void neighbors(int cell, auto visit)
             visit(index(i, j));
         });
 }
+}
+
+namespace battle
+{
+// Only the ground and building planes come from the map. The rest belong
+// to the live battle and must keep their original indices for scripts.
+constexpr int terrainPlanes = 2;
+
+// Movement search and playback must break ties in the original order.
+constexpr std::pair<int, int> stepOffsets[]{ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+
+enum Plane
+{
+    Actors = terrainPlanes,
+    Selection = 3,
+    Effect = 4,
+    InitialRange = 6,
+    Adjacent = 7,
+    PlaneCount
+};
 }
 }    // namespace kysppc

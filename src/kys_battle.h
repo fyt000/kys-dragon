@@ -73,7 +73,7 @@ struct MovementSearchResult
 
 struct BattleData
 {
-    scene::Grid battleField[8]{ };
+    scene::Grid battleField[battle::PlaneCount]{ };
     TWarData battleRecord{ };
     int currentBattle = 0;
     TBattleRole battleRoles[200] = { };
@@ -88,6 +88,8 @@ struct BattleData
     std::optional<BattleOperationContinuation> battleOperation;
     std::optional<BattleAttackContinuation> battleAttack;
     uint64_t nextBattleDecision = 1;
+
+    int actorAt(int x, int y) const { return battleField[battle::Actors][x][y]; }
 };
 
 struct BattleScriptReturn
@@ -153,7 +155,7 @@ private:
     void calMoveAbility();
     void reArrangeBRole();
     int battleStatus();
-    bool moveBattleActor(int bnum);
+    void moveBattleActor(int bnum);
     void calCanSelect(int bnum, BattleSelectionMode mode, int step);
     void beginBattleAttack(size_t scriptDepth, int bnum, int i, int mnum, int level);
     void attackAction(int bnum, int mnum, int level);

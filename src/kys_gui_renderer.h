@@ -5,7 +5,7 @@
 #include "kys_gui_display.h"
 #include "kys_gui_preferences.h"
 #include "kys_map_geometry.h"
-#include "kys_presentation_events.h"
+#include "kys_presentation.h"
 #include "kys_presenter.h"
 #include "kys_records.h"
 #include "kys_text.h"
@@ -34,6 +34,18 @@ struct GuiAnimationState
     TravelCamera camera;
 };
 
+// Only the active cue changes the captured scene for this frame.
+struct BattleFrame
+{
+    int actionActor = -1, actionFrame = -1;
+    const BattleEffectEvent* effect = nullptr;
+    EffectTimeline timeline{ };
+    int effectTick = 0;
+    const BattleMovementEvent* movement = nullptr;
+    size_t step = 0;
+    int fade = 0;
+};
+
 class GuiRenderer
 {
 public:
@@ -47,9 +59,6 @@ public:
     void portrait(int num, SDL_Rect box, std::string_view variant = { });
     void rolePortrait(int id, const TRole& role, SDL_Rect box);
     void drawIPic(int num, int px, int py, Uint64* decodeDeadline = nullptr);
-    void drawEPic(int num, int px, int py, int depth);
-    int drawFighter(
-        const BattleActorImage& image, int num, TPosition pos, int alpha, int depth, uint32_t mixColor, int mixAlpha);
     void redraw();
 
     GuiLayer layer(std::function<void()> paint) { return GuiLayer(display, std::move(paint)); }
@@ -84,18 +93,13 @@ public:
     void initialScene(const SceneImage& image);
     TPosition calPosOnImage(int x, int y);
     TPosition calLtPosOnImageByCenter(int cx, int cy);
-    void drawBField(int needProgress = 1);
-    void drawBfieldWithoutRole();
-    void drawRoleOnBfield(int x, int y, uint32_t mixColor = 0, int mixAlpha = 0, int alpha_ = 75);
     void drawBattleActorImage(const BattleActorImage& image, int x, int y, int cameraX, int cameraY, int face,
         uint32_t mixColor = 0, int mixAlpha = 0, int alpha = 75, bool marked = false);
     void initialBFieldImage();
     void initialBFieldImage(const BattleMapImage& map);
     void loadBfieldPart(int cx, int cy, MapView mode = MapView::Gameplay);
     int drawBattleCursor(const GuiBattleAim& request, int aimX, int aimY);
-    void drawProgress();
-    void drawProgress(std::span<const TBattleRole> actors);
-    void drawProgress(std::span<const TBattleRole> actors, bool progressMode);
+    void drawBattleSnapshot(const BattleSceneImage& scene, const BattleFrame& frame = { });
     void readTiles();
     void ensureMapTiles(MapKind tiles);
     void prefetchPortraits(int head);
@@ -146,7 +150,7 @@ public:
     void prepareBattleMap(const BattleSceneImage& scene);
     void beginBattlePresentation();
     void endBattlePresentation();
-    void prepareBattleAssets(const BattleStartedEvent& started);
+    void prepareBattleAssets(const BattleSceneImage& scene);
     void changeCol();
     void advanceSceneAnimation();
     void refreshPalette();
@@ -173,6 +177,11 @@ private:
     void addSceneTile(int num, int px, int py, int depth, DrawLayer layer = DrawLayer::Ground, int shiftedCell = -1);
     GroundMode addGround(const scene::Grid* tiles, MapKind kind);
     void addBattleCell(const BattleMapImage& map, int x, int y);
+    int drawBattleActors(const BattleEffectMask* hitArea = nullptr, int ownTeam = 0);
+    void drawProgress(const BattleSceneImage* scene = nullptr);
+    void drawEPic(int num, int px, int py, int depth);
+    int drawFighter(
+        const BattleActorImage& image, int num, TPosition pos, int alpha, int depth, uint32_t mixColor, int mixAlpha);
     bool environmentPending = false;
     void ensureEnvironment();
     void textCells(const std::string& word, int x, int y, Uint32 color, int size);

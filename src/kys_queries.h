@@ -2,6 +2,7 @@
 
 #include "kys_types.h"
 #include "kys_game.h"
+#include "kys_map_geometry.h"
 #include <vector>
 
 namespace kysppc
@@ -14,9 +15,9 @@ struct GameStateView;
 // Query-local scratch. Asking for choices never writes a live BField layer.
 struct BattleSelection
 {
-    int16_t distance[64][64]{ };
-    int16_t initialRange[64][64]{ };
-    int16_t adjacent[64][64]{ };
+    scene::Grid distance{ };
+    scene::Grid initialRange{ };
+    scene::Grid adjacent{ };
 };
 
 BattleSelection buildBattleSelection(BattleStateView state, int actor, BattleSelectionMode mode, int step);
@@ -41,7 +42,7 @@ bool canWalkInScene(const ExplorationView& game, int fromX, int fromY, int x, in
 
 struct BattleEffectMask
 {
-    int16_t cells[64][64]{ };
+    scene::Grid cells{ };
 };
 
 BattleEffectMask buildBattleEffectMask(

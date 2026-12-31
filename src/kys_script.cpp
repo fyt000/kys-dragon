@@ -149,8 +149,7 @@ bool ScriptMachine::yieldExtendedScriptInput(const std::vector<int>& args)
         const int actor = value(2, 0), range = value(3, 1);
         requireVariable(args[4]);
         if (actor < 0 || actor >= inputs().state.battle.battleRoleCount || range < 0
-            || inputs().state.battle.battleCursorX < 0 || inputs().state.battle.battleCursorX >= 64
-            || inputs().state.battle.battleCursorY < 0 || inputs().state.battle.battleCursorY >= 64)
+            || !scene::valid(inputs().state.battle.battleCursorX, inputs().state.battle.battleCursorY))
             throw std::runtime_error("Invalid script aim request");
         continuation.decision = ScriptAimDecision{ continuation.nextDecision++, actor, range, args[4],
             inputs().state.battle.battleCursorX, inputs().state.battle.battleCursorY };
@@ -372,9 +371,8 @@ ActionResult ScriptMachine::answer(const AnswerScriptText& reply)
 
 bool validScriptAimTarget(const ScriptView& game, const ScriptAimDecision& decision, int x, int y)
 {
-    return x >= 0 && x < 64 && y >= 0 && y < 64
-        && std::abs(x - decision.originX) + std::abs(y - decision.originY) <= decision.range
-        && game.state.battle.battleField[3][x][y] >= 0;
+    return scene::valid(x, y) && std::abs(x - decision.originX) + std::abs(y - decision.originY) <= decision.range
+        && game.state.battle.battleField[battle::Selection][x][y] >= 0;
 }
 
 ActionResult ScriptMachine::validate(const AnswerScriptAim& reply) const
@@ -397,7 +395,7 @@ ActionResult ScriptMachine::answer(const AnswerScriptAim& reply)
     data_->x50[28927] = reply.cancel ? 0 : 1;
     battle_->setAnimationPosition(0, decision.range);
     data_->x50[decision.destination]
-        = inputs().state.battle.battleField[2][inputs().state.battle.battleAimX][inputs().state.battle.battleAimY];
+        = inputs().state.battle.actorAt(inputs().state.battle.battleAimX, inputs().state.battle.battleAimY);
     data_->scriptContinuation.frames.back().pc += 8;
     data_->scriptContinuation.decision = std::monostate{ };
     return { true, reply.cancel ? ActionStatus::Canceled : ActionStatus::Completed, { } };
@@ -1403,7 +1401,7 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
         if (t1 >= scriptAddress::battleField && t1 < scriptAddress::battleFieldEnd)
         {
             i = (t1 - scriptAddress::battleField) / 2;
-            memory.word(e5) = inputs().state.battle.battleField[2][i % 64][i / 64];
+            memory.word(e5) = inputs().state.battle.actorAt(i % scene::side, i / scene::side);
         }
     }
     break;
@@ -1432,7 +1430,7 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
         e2 = scriptValue(inputs().state, 0, e1, e2);
         e3 = scriptValue(inputs().state, 1, e1, e3);
         memory.word(e4)
-            = inputs().state.battle.battleField[2][inputs().state.battle.battleAimX][inputs().state.battle.battleAimY];
+            = inputs().state.battle.actorAt(inputs().state.battle.battleAimX, inputs().state.battle.battleAimY);
     }
     break;
     case 30:

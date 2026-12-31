@@ -54,12 +54,13 @@ SceneImage GuiRenderer::sceneImage() const
     // pictures stay authoritative; rendering never advances those record words.
     for (auto& object : image.objects)
     {
-        const int first = object[7], last = object[6];
+        const int first = object[scene::EventFirstFrame], last = object[scene::EventLastFrame];
         if (first < last)
         {
+            auto& picture = object[scene::EventPicture];
             const unsigned frames = (last - first) / 2 + 1;
-            const unsigned initial = object[5] >= first && object[5] <= last ? (object[5] - first) / 2 : 0;
-            object[5] = first + 2 * ((initial + animation.ambientFrame) % frames);
+            const unsigned initial = picture >= first && picture <= last ? (picture - first) / 2 : 0;
+            picture = first + 2 * ((initial + animation.ambientFrame) % frames);
         }
     }
     return image;
@@ -715,10 +716,10 @@ void GuiRenderer::prepareBattleMap(const BattleSceneImage& scene)
     }
     else if (scene.map >= 0 && (gui->displayedBattleMap != scene.map || gui->mapDirty || gui->activeScene >= 0))
     {
-        const int offset = scene.map ? view.content.battleFieldOffsets.at(scene.map - 1) / 2 : 0;
+        const auto layout = view.content.battleLayout(scene.map);
+        if (layout.empty()) return;
         BattleMapImage map;
-        if (offset < 0 || size_t(offset) + sizeof(map) / 2 > view.content.battleFields.size()) { return; }
-        std::memcpy(map.tiles, view.content.battleFields.data() + offset, sizeof(map.tiles));
+        std::memcpy(map.tiles, layout.data(), layout.size_bytes());
         initialBFieldImage(map);
         gui->displayedBattleMap = scene.map;
     }
@@ -747,14 +748,14 @@ static int standingPoseIndex(const GameContent& content, int head, int face)
     return id > 0 && id < content.itemBeginPic ? int(id) : -1;
 }
 
-void GuiRenderer::prepareBattleAssets(const BattleStartedEvent& started)
+void GuiRenderer::prepareBattleAssets(const BattleSceneImage& scene)
 {
     gui->presenter.clear(gui->surfaces().screen);
     if (usesAssetBundles() && canReadAhead())
     {
         ensureMapTiles(MapKind::Battle);
         std::vector<const HdRecord*> poses;
-        for (const auto& image : started.scene.actors)
+        for (const auto& image : scene.actors)
         {
             const auto variant = mods::dragonFighterVariant(image);
             for (int face = 0; face < 4; ++face)
@@ -774,12 +775,11 @@ void GuiRenderer::prepareBattleAssets(const BattleStartedEvent& started)
     // banks shared by the current roster instead of decoding them per event.
     std::array<bool, std::extent_v<decltype(gui->fSprites)>> used{ };
     gui->progressHeads.clear();
-    if (started.progress) gui->progressHeads.reserve(started.scene.actors.size());
-    for (size_t actor = 0; actor < started.scene.actors.size(); ++actor)
+    if (scene.progress) gui->progressHeads.reserve(scene.actors.size());
+    for (const auto& image : scene.actors)
     {
-        const auto& image = started.scene.actors[actor];
         const int head = image.role.HeadNum;
-        if (started.progress)
+        if (scene.progress)
             gui->progressHeads.emplace_back(head, view.content.portraitVariant(image.actor.rnum, image.role));
         // Only the original HeadNum selects a fight archive.
         if (head < 0 || head >= int(std::size(gui->fSprites))) continue;
@@ -1330,7 +1330,12 @@ void GuiRenderer::redraw()
     {
     case 0: drawMMap(); break;
     case 1: drawScene(); break;
-    case 2: drawBField(); break;
+    case 2:
+        if (gui->activeScene >= 0 || gui->mapDirty) initialBFieldImage();
+        if (!gui->terrain.ground()) break;
+        loadBfieldPart(view.state.battle.battleCursorX, view.state.battle.battleCursorY);
+        drawBattleActors();
+        break;
     case 3:
     {
         // Keep the HD cover at source resolution until the final screen blit.
@@ -1691,8 +1696,9 @@ void GuiRenderer::drawScene(const SceneImage& image, MapView mode)
     // An event at the player's tile may already supply the character art.
     const bool scripted = preview || image.event >= 0;
     const bool hidePlayer = preview
-        || (scripted && size_t(image.event) < std::size(image.objects) && image.objects[image.event][10] == image.x
-            && image.objects[image.event][9] == image.y && image.objects[image.event][5] > 0);
+        || (size_t(image.event) < std::size(image.objects) && image.objects[image.event][scene::EventX] == image.x
+            && image.objects[image.event][scene::EventY] == image.y
+            && image.objects[image.event][scene::EventPicture] > 0);
     const int cx = scripted ? image.cameraX : image.x, cy = scripted ? image.cameraY : image.y;
     const auto pan = scripted ? TPosition{ } : cameraShift();
     if (gui->renderer && gui->hd.hasBase() && gui->environment.active())
@@ -1857,12 +1863,9 @@ void GuiRenderer::addSceneCell(const SceneImage& image, int x, int y)
     }
 
     // 事件图沿用第一层建筑的高度。
-    if (preferences.sceneAnimationMode == 2 && image.tiles[scene::Event][x][y] >= 0
-        && image.tiles[scene::Event][x][y] < 200)
-    {
-        const int event = image.tiles[scene::Event][x][y], py = pos.y - image.tiles[scene::Elevation][x][y];
-        gui->terrain.addEvent(event, pos.x, py, depth);
-    }
+    const int event = image.tiles[scene::Event][x][y];
+    if (preferences.sceneAnimationMode == 2 && size_t(event) < std::size(image.objects))
+        gui->terrain.addEvent(event, pos.x, pos.y - image.tiles[scene::Elevation][x][y], depth);
 }
 
 GroundMode GuiRenderer::addGround(const scene::Grid* tiles, MapKind kind)
@@ -1922,39 +1925,98 @@ void GuiRenderer::blitTerrain(int x, int y, bool battle)
 
 // ---- 战场绘制 ----
 
-// 严格按Pascal版: 遍历64x64地图, 按坐标顺序绘制角色以保证遮挡正确
-void GuiRenderer::drawBField(int needProgress)
+// Keep the original map traversal order for both ordinary turns and aiming.
+int GuiRenderer::drawBattleActors(const BattleEffectMask* hitArea, int ownTeam)
 {
-    drawBfieldWithoutRole();
-    for (int i1 = 0; i1 <= scene::last; i1++)
-    {
-        for (int i2 = 0; i2 <= scene::last; i2++)
+    const auto& battle = view.state.battle;
+    int targets = 0;
+    for (int x = 0; x < scene::side; ++x)
+        for (int y = 0; y < scene::side; ++y)
         {
-            if (view.state.battle.battleField[2][i1][i2] >= 0
-                && view.state.battle.battleRoles[view.state.battle.battleField[2][i1][i2]].Dead == 0)
-            {
-                drawRoleOnBfield(i1, i2);
-            }
+            const int id = battle.actorAt(x, y);
+            if (id < 0 || battle.battleRoles[id].Dead) continue;
+            const auto& actor = battle.battleRoles[id];
+            const bool marked = hitArea && actor.Team != ownTeam && hitArea->cells[x][y] > 0;
+            if (marked) ++targets;
+            drawBattleActorImage({ actor, view.state.campaign.roles[actor.rnum] }, x, y, battleCamera.x, battleCamera.y,
+                actor.Face, 0, 0, 75, marked);
+        }
+    drawProgress();
+    return targets;
+}
+
+void GuiRenderer::drawBattleSnapshot(const BattleSceneImage& scene, const BattleFrame& frame)
+{
+    const int moving = frame.movement ? frame.movement->actor : -1;
+    const TPosition camera
+        = frame.movement ? frame.movement->path[frame.step] : TPosition{ scene.cameraX, scene.cameraY };
+    prepareBattleMap(scene);
+    loadBfieldPart(camera.x, camera.y);
+
+    // Merge two ordered lists. At a shared tile the actor precedes its effect.
+    // Movement changes one actor's sort key without changing the saved scene.
+    struct Placement
+    {
+        int x, y, actor;
+    };
+
+    std::vector<Placement> order;
+    order.reserve(scene.actors.size());
+    for (int id = 0; id < int(scene.actors.size()); ++id)
+    {
+        const auto& actor = scene.actors[id].actor;
+        if (actor.Dead) continue;
+        order.push_back({ id == moving ? camera.x : actor.X, id == moving ? camera.y : actor.Y, id });
+    }
+    std::ranges::sort(order, { },
+        [](const Placement& p)
+        {
+            return scene::index(p.x, p.y);
+        });
+
+    const auto* effect = frame.effect;
+    std::span<const BattleEffectCell> cells;
+    if (effect) cells = effect->cells;
+    auto effectsBefore = [&](int next)
+    {
+        while (!cells.empty() && scene::index(cells.front().x, cells.front().y) < next)
+        {
+            const auto [x, y, delay] = cells.front();
+            cells = cells.subspan(1);
+            const int tick = frame.effectTick + frame.timeline.minimumDelay - delay;
+            if (tick < 0 || tick >= view.content.effectList[effect->effect]) continue;
+            const auto pos = getPositionOnScreen(x, y, camera.x, camera.y);
+            drawEPic(frame.timeline.first + tick, pos.x, pos.y, calBlock(x, y));
+        }
+    };
+    for (const auto [x, y, id] : order)
+    {
+        effectsBefore(scene::index(x, y));
+        const auto& image = scene.actors[id];
+        const auto& actor = image.actor;
+        int mix = 0;
+        if (!cells.empty() && cells.front().x == x && cells.front().y == y)
+        {
+            const bool ally = actor.Team == scene.actors[effect->actor].actor.Team;
+            if (effect->forTeam ? ally : !ally) mix = 10 + visualRandom() % 40;
+        }
+        const bool action = id == frame.actionActor && frame.actionFrame >= 0;
+        if (action || (effect && id == effect->actor && actor.Pic > 0))
+        {
+            const auto pos = getPositionOnScreen(x, y, camera.x, camera.y);
+            drawFighter(
+                image, action ? frame.actionFrame : actor.Pic, pos, 75, calBlock(x, y), action ? 0 : 0xFFFFFFFF, mix);
+        }
+        else
+        {
+            const int face = id == moving ? frame.movement->faceAt(frame.step) : actor.Face;
+            const int fade = image.role.CurrentHP <= 0 ? frame.fade : 0;
+            drawBattleActorImage(
+                image, x, y, camera.x, camera.y, face, fade ? 0 : 0xFFFFFFFF, fade ? fade : mix, fade * 256 + 75);
         }
     }
-    if (needProgress == 1) { drawProgress(); }
-}
-
-void GuiRenderer::drawBfieldWithoutRole()
-{
-    if (gui->activeScene >= 0 || gui->mapDirty) { initialBFieldImage(); }
-
-    if (!gui->terrain.ground()) { return; }
-    loadBfieldPart(view.state.battle.battleCursorX, view.state.battle.battleCursorY);
-}
-
-// 严格按Pascal版: 按地图坐标(x,y)绘制角色, 包含depth遮挡
-void GuiRenderer::drawRoleOnBfield(int x, int y, uint32_t mixColor, int mixAlpha, int alpha_)
-{
-    if (view.state.battle.battleField[2][x][y] < 0) return;
-    const auto actor = view.state.battle.battleRoles[view.state.battle.battleField[2][x][y]];
-    drawBattleActorImage({ actor, view.state.campaign.roles[actor.rnum] }, x, y, view.state.battle.battleCursorX,
-        view.state.battle.battleCursorY, actor.Face, mixColor, mixAlpha, alpha_);
+    effectsBefore(scene::cells);
+    drawProgress(&scene);
 }
 
 int GuiRenderer::drawStandingFighter(
@@ -2136,38 +2198,17 @@ int GuiRenderer::drawBattleCursor(const GuiBattleAim& request, int aimX, int aim
     // Keep fighters in their original colours and on the untinted sprite path.
     const bool offensive = request.action == BattleAction::Attack || request.action == BattleAction::Poison
         || request.action == BattleAction::Item;
-    int targets = 0;
-    for (int i1 = 0; i1 <= scene::last; i1++)
-    {
-        for (int i2 = 0; i2 <= scene::last; i2++)
-        {
-            int bnum2 = view.state.battle.battleField[2][i1][i2];
-            if (bnum2 >= 0 && view.state.battle.battleRoles[bnum2].Dead == 0)
-            {
-                const auto& actor = view.state.battle.battleRoles[bnum2];
-                const bool marked = offensive && actor.Team != view.state.battle.battleRoles[request.actor].Team
-                    && effect.cells[i1][i2] > 0;
-                if (marked) ++targets;
-                drawBattleActorImage({ actor, view.state.campaign.roles[actor.rnum] }, i1, i2, request.originX,
-                    request.originY, actor.Face, 0, 0, 75, marked);
-            }
-        }
-    }
-    drawProgress();
-    return targets;
+    return offensive ? drawBattleActors(&effect, view.state.battle.battleRoles[request.actor].Team) :
+                       drawBattleActors();
 }
 
 // ---- 进度条、虚拟按键 ----
 
-void GuiRenderer::drawProgress()
-{ drawProgress({ view.state.battle.battleRoles, static_cast<size_t>(view.state.battle.battleRoleCount) }); }
-
-void GuiRenderer::drawProgress(std::span<const TBattleRole> actors)
-{ drawProgress(actors, view.state.campaign.semiRealTime == 1); }
-
-void GuiRenderer::drawProgress(std::span<const TBattleRole> actors, bool progressMode)
+void GuiRenderer::drawProgress(const BattleSceneImage* scene)
 {
-    if (!progressMode || gui->progressHeads.size() != actors.size() || actors.empty()) return;
+    if (scene ? !scene->progress : view.state.campaign.semiRealTime != 1) return;
+    const size_t count = scene ? scene->actors.size() : view.state.battle.battleRoleCount;
+    if (!count || gui->progressHeads.size() != count) return;
 
     // Keep the turn order and 0..10000 scale visible between the menus.
     // Draw the actor nearest the next turn last if portraits overlap.
@@ -2178,9 +2219,12 @@ void GuiRenderer::drawProgress(std::span<const TBattleRole> actors, bool progres
     for (int i = 1; i < 10; ++i) fill({ left + i * span / 10, y + 22, 1, 5 }, ui::rule, 75);
 
     std::vector<const TBattleRole*> order;
-    order.reserve(actors.size());
-    for (const auto& actor : actors)
+    order.reserve(count);
+    for (size_t i = 0; i < count; ++i)
+    {
+        const auto& actor = scene ? scene->actors[i].actor : view.state.battle.battleRoles[i];
         if (!actor.Dead && unsigned(actor.BHead) < gui->progressHeads.size()) order.push_back(&actor);
+    }
     std::stable_sort(order.begin(), order.end(),
         [](const auto* a, const auto* b)
         {

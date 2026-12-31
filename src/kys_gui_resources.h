@@ -70,7 +70,7 @@ public:
     MutexHandle mutex;
     WindowHandle window;
     RendererHandle renderer;
-    bool captureRequested = false;
+    CaptureRenderer captureRenderer = CaptureRenderer::Cpu;
     FontHandle chineseFont, englishFont, fullChineseFont;
     bool fullChineseFontAttempted = false;
     uint64_t nextTitleFrame = 0;

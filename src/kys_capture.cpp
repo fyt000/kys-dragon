@@ -141,13 +141,7 @@ static BattleSceneImage battleView(const GameContent& content, int id)
 class NativeCapture final : public CommandObserver
 {
 public:
-    enum class Renderer
-    {
-        Auto,
-        Gpu,
-        Cpu
-    };
-    Renderer captureRenderer = Renderer::Auto;
+    CaptureRenderer captureRenderer = CaptureRenderer::Auto;
     fs::path output;
     std::set<int> steps, sceneIds, battleIds;
     std::optional<SDL_Point> sceneAt;
@@ -203,14 +197,7 @@ public:
             gui->preferences.resolutionY = height;
             gui->menus.readFiles();
             gui->menus.setModVersion();
-            if (captureRenderer != Renderer::Cpu)
-            {
-                const bool available = gui->render.initializeCaptureRenderer();
-                if (!available && captureRenderer == Renderer::Gpu)
-                    throw std::runtime_error(std::format("Cannot initialize GPU capture: {}", SDL_GetError()));
-            }
-            gui->render.initializeSurfaces();
-            gui->render.initialFonts();
+            gui->render.initializeCapture(captureRenderer);
         }
         auto& renderer = gui->render;
         // readFiles mounts the same game-local kit as the desktop. Freeze
@@ -221,21 +208,12 @@ public:
         if (sky.directory.empty() && ambientFrames > 1) throw std::runtime_error("Ambient frames require a biome kit");
         std::srand(step);    // Presentation-only flashes use visualRandom().
         std::string timing;
-        auto draw = [&]
-        {
-            const auto backend = renderer.captureFrame(surface);
-            if (captureRenderer == Renderer::Gpu && backend == "cpu")
-                throw std::runtime_error(std::format(
-                    "GPU capture failed at step {} ({}). Use --capture-renderer auto to allow software rendering.",
-                    step, renderer.renderStats().fallback));
-            return backend;
-        };
         auto capture =
             [&](const std::string& suffix, const SceneImage* scene = nullptr, const BattleSceneImage* battle = nullptr)
         {
             const auto name = std::format("{:04}{}.{}", step, suffix, bmp ? "bmp" : "png");
             const auto start = std::chrono::steady_clock::now();
-            const auto backend = draw();
+            const auto backend = renderer.captureFrame(surface);
             const auto elapsed = std::chrono::steady_clock::now() - start;
             const auto file = (output / name).string();
             const bool saved
@@ -402,7 +380,7 @@ public:
                     {
                         if (rebuild) renderer.invalidateMap();
                         const auto start = std::chrono::steady_clock::now();
-                        const auto used = draw();
+                        const auto used = renderer.captureFrame(surface);
                         const auto elapsed = std::chrono::steady_clock::now() - start;
                         backend = n && backend != used ? "mixed" : used;
                         if (!n)
@@ -595,11 +573,11 @@ int runDesktopCli(int argc, char** argv)
             {
                 const std::string_view value(argv[++i]);
                 if (value == "auto")
-                    observer.captureRenderer = NativeCapture::Renderer::Auto;
+                    observer.captureRenderer = CaptureRenderer::Auto;
                 else if (value == "gpu")
-                    observer.captureRenderer = NativeCapture::Renderer::Gpu;
+                    observer.captureRenderer = CaptureRenderer::Gpu;
                 else if (value == "cpu")
-                    observer.captureRenderer = NativeCapture::Renderer::Cpu;
+                    observer.captureRenderer = CaptureRenderer::Cpu;
                 else
                     throw std::runtime_error("Use --capture-renderer auto|gpu|cpu");
                 options = true;

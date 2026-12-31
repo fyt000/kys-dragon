@@ -19,6 +19,13 @@ namespace kysppc
 enum class GroundMode;
 struct SurfaceResources;
 
+enum class CaptureRenderer
+{
+    Auto,
+    Gpu,
+    Cpu
+};
+
 struct GuiAnimationState
 {
     int mainMapStep = 0, mainMapStill = 0, mainMapStillCount = 0;
@@ -128,7 +135,7 @@ public:
     int screenHeight();
     int displayRefreshRate() const;
     void initializeWindow();
-    bool initializeCaptureRenderer();
+    void initializeCapture(CaptureRenderer mode);
     void initializeSurfaces();
     void setCaptureTime(uint64_t timeMs);
     std::string_view captureFrame(SurfaceHandle& output);
@@ -153,6 +160,7 @@ public:
     void stopTextInput();
 
 private:
+    bool initializeCaptureRenderer();
     struct SpriteOptions;
     // Classic sprites and HD poses with a zero pivot both draw successfully at height zero.
     std::optional<int> drawSprite(const SpriteGroup& pictures, int num, int px, int py, const SpriteOptions& options);

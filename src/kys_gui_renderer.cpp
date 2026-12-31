@@ -840,9 +840,18 @@ void GuiRenderer::initializeWindow()
     initializeSurfaces();
 }
 
+void GuiRenderer::initializeCapture(CaptureRenderer mode)
+{
+    gui->captureRenderer = mode;
+    const bool accelerated = mode != CaptureRenderer::Cpu && initializeCaptureRenderer();
+    if (mode == CaptureRenderer::Gpu && !accelerated)
+        throw std::runtime_error(std::format("Cannot initialize GPU capture: {}", SDL_GetError()));
+    initializeSurfaces();
+    initialFonts();
+}
+
 bool GuiRenderer::initializeCaptureRenderer()
 {
-    gui->captureRequested = true;
     if (!gui->initializeVideo()) return false;
     const int w = preferences.resolutionX, h = preferences.resolutionY;
     WindowHandle window;
@@ -934,7 +943,10 @@ std::string_view GuiRenderer::captureFrame(SurfaceHandle& output)
         backend = SDL_GetRendererName(gui->renderer);
     else
     {
-        if (gui->captureRequested && !gui->renderer) gui->presenter.stats.fallback = "no-accelerator";
+        if (gui->captureRenderer == CaptureRenderer::Gpu)
+            throw std::runtime_error(std::format("GPU capture failed ({})", renderStats().fallback));
+        if (!gui->renderer && gui->captureRenderer == CaptureRenderer::Auto)
+            gui->presenter.stats.fallback = "no-accelerator";
         if (!output || output->w != w || output->h != h || output->format != SDL_PIXELFORMAT_ARGB8888)
             output = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
         if (!output) throw std::runtime_error(SDL_GetError());

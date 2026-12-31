@@ -29,6 +29,9 @@ public:
     void picture(const HdSample& art, SDL_Rect rect, Uint32 color = 0xffffff);
     void titleCover(const std::shared_ptr<SDL_Surface>& image, SDL_Rect rect, uint64_t timeMs);
     void sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport = { });
+    // The background and world sprites form one image at artwork density.
+    // Subsequent labels and UI still draw at display resolution.
+    void finishWorldTiles(SDL_Point pixelSize);
     void environment(Environment& effect, SDL_Point viewport = { });
     // A nonzero revision identifies immutable lit pixels, even when the
     // same surface is reused after a page swap. Zero always refreshes.

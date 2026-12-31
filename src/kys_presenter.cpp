@@ -11,6 +11,7 @@
 #include <list>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -254,8 +255,8 @@ struct Presenter::Impl
     std::array<CachedBlit, 2> cachedBlits;
     SurfaceHandle spriteScratch;
     TextureHandle spriteLinear, spriteNearest;
-    TextureHandle composed;
-    ResourceHandle<SDL_Surface, SDL_DestroySurface> output;
+    TextureHandle composed, worldTexture;
+    SurfaceHandle output;
     TextureHandle texture, pageTexture, stagingTexture;
     TextureHandle held;
     TextureHandle* last = nullptr;
@@ -278,6 +279,20 @@ struct Presenter::Impl
         Environment* light{ };
         EnvironmentOptions settings{ };
     } battleContacts{ };
+
+    struct WorldTiles
+    {
+        SDL_Point size;
+        size_t end;
+    } worldTiles{ };
+
+    void clearCommands()
+    {
+        commands.clear();
+        stageRequest = { };
+        battleContacts = { };
+        worldTiles = { };
+    }
 
     SDL_FRect pageView{ }, heldView{ };
     SDL_Color pageSky{ }, heldSky{ };
@@ -1290,89 +1305,62 @@ struct Presenter::Impl
             return drawAccent(renderer, d, false, frame, sx, sy) && drawSpriteOverlay(renderer, body, frame, sx, sy)
                 && drawAccent(renderer, d, true, frame, sx, sy);
         }
-        if (d.hd.image)
+        const auto& h = d.hd;
+        const bool hd = bool(h.image);
+        SDL_Rect bounds;
+        if (hd)
+            bounds = { d.x - h.x, d.y - h.y, h.source.w / h.scale, h.source.h / h.scale };
+        else
         {
-            const auto& h = d.hd;
-            const int left = d.x - h.x, top = d.y - h.y;
-            const SDL_Rect bounds{ left, top, h.source.w / h.scale, h.source.h / h.scale };
-            const bool clipCovers = d.clip.x <= bounds.x && d.clip.y <= bounds.y
-                && d.clip.x + d.clip.w >= bounds.x + bounds.w && d.clip.y + d.clip.h >= bounds.y + bounds.h;
-            if (clipCovers && !d.totalPixels && !spriteOccluded(d, bounds))
+            if (!d.sprite || !d.sprite->surface) return true;
+            const auto& sp = *d.sprite;
+            const bool indexed = sp.surface->format == SDL_PIXELFORMAT_INDEX8;
+            if (indexed && sp.surface->w <= 1 && sp.surface->h <= 1) return true;
+            bounds = { d.x - sp.anchorX + indexed, d.y - sp.anchorY + indexed, sp.surface->w, sp.surface->h };
+        }
+
+        // The GPU already clips at the viewport. A tile crossing a screen
+        // edge still uses its cached texture, without a new scratch upload.
+        SDL_Rect visible, clipped;
+        if (!SDL_GetRectIntersection(&bounds, &frame, &visible)
+            || !SDL_GetRectIntersection(&visible, &d.clip, &clipped))
+            return true;
+        if (SDL_RectsEqual(&visible, &clipped) && !d.totalPixels && (hd || (d.sprite->id && !d.accent))
+            && !spriteOccluded(d, bounds))
+        {
+            const int fade = !d.blocks ? (d.alpha < 100 ? d.alpha : 0) : ((d.alpha >> 8) & 255);
+            const auto opacity = Uint8(std::clamp(255 * (100 - fade) / 100, 0, 255));
+            SDL_Texture* tex;
+            SDL_FRect dst, src;
+            const bool original = hd && !d.mixAlpha && !d.shadow;
+            if (hd)
             {
-                const int fade = !d.blocks ? (d.alpha < 100 ? d.alpha : 0) : ((d.alpha >> 8) & 255);
-                const auto opacity = Uint8(std::clamp(255 * (100 - fade) / 100, 0, 255));
-                const SDL_FRect dst{ left * sx, top * sy, float(h.source.w) * sx / h.scale,
+                dst = { bounds.x * sx, bounds.y * sy, float(h.source.w) * sx / h.scale,
                     float(h.source.h) * sy / h.scale };
                 if (!d.shadow && d.mixAlpha > 0 && d.mixAlpha <= 100)
                 {
                     if (auto drawn = drawLitSprite(renderer, d, dst, opacity)) return *drawn;
                 }
-                if (!d.mixAlpha && !d.shadow)
-                {
-                    auto* tex = cachedHdTexture(renderer, h.image);
-                    if (!tex) return false;
-                    SDL_SetTextureAlphaMod(tex, opacity);
-                    SDL_SetTextureColorMod(tex, 255, 255, 255);
-                    const SDL_FRect src{ float(h.source.x), float(h.source.y), float(h.source.w), float(h.source.h) };
-                    return SDL_RenderTexture(renderer, tex, &src, &dst);
-                }
-                auto* tex = cachedTintedHdTexture(renderer, h, d.mixColor, d.mixAlpha, d.shadow);
-                if (!tex) return false;
-                SDL_SetTextureAlphaMod(tex, opacity);
-                SDL_SetTextureColorMod(tex, 255, 255, 255);
-                return SDL_RenderTexture(renderer, tex, nullptr, &dst);
+                src = { float(h.source.x), float(h.source.y), float(h.source.w), float(h.source.h) };
+                tex = original ? cachedHdTexture(renderer, h.image) :
+                                 cachedTintedHdTexture(renderer, h, d.mixColor, d.mixAlpha, d.shadow);
             }
-            SDL_Rect vis, clipped;
-            if (!SDL_GetRectIntersection(&bounds, &d.clip, &vis) || !SDL_GetRectIntersection(&vis, &frame, &clipped))
-                return true;
-            const int s = h.scale, pw = clipped.w * s, ph = clipped.h * s;
-            TextureHandle* tex = nullptr;
-            if (!ensureScratch(renderer, pw, ph, true, tex)) return false;
-            const SDL_Rect clear{ 0, 0, pw, ph };
-            SDL_SetSurfaceClipRect(spriteScratch, &clear);
-            SDL_FillSurfaceRect(spriteScratch, &clear, 0);
-            SpriteDraw local = d;
-            local.x -= clipped.x;
-            local.y -= clipped.y;
-            local.clip = { 0, 0, clipped.w, clipped.h };
-            if (local.blocks)
+            else
             {
-                local.blockX += clipped.x;
-                local.blockY += clipped.y;
+                const auto out = scaled(bounds, sx, sy);
+                dst = { float(out.x), float(out.y), float(out.w), float(out.h) };
+                tex = cachedIndexedTexture(renderer, d);
             }
-            executeSprite(local, spriteScratch, float(s), float(s), true);
-            SDL_SetSurfaceClipRect(spriteScratch, nullptr);
-            const auto out = scaled(clipped, sx, sy);
-            const SDL_FRect dst{ float(out.x), float(out.y), float(out.w), float(out.h) };
-            return uploadAndDrawScratch(renderer, *tex, pw, ph, dst);
-        }
-        if (!d.sprite || !d.sprite->surface) return true;
-        const auto& sp = *d.sprite;
-        const bool indexed = sp.surface->format == SDL_PIXELFORMAT_INDEX8;
-        if (indexed && sp.surface->w <= 1 && sp.surface->h <= 1) return true;
-        const int left = d.x - sp.anchorX + (indexed ? 1 : 0), top = d.y - sp.anchorY + (indexed ? 1 : 0);
-        const SDL_Rect bounds{ left, top, sp.surface->w, sp.surface->h };
-        const bool clipCovers = d.clip.x <= bounds.x && d.clip.y <= bounds.y
-            && d.clip.x + d.clip.w >= bounds.x + bounds.w && d.clip.y + d.clip.h >= bounds.y + bounds.h
-            && frame.x <= bounds.x && frame.y <= bounds.y && frame.x + frame.w >= bounds.x + bounds.w
-            && frame.y + frame.h >= bounds.y + bounds.h;
-        if (clipCovers && sp.id && !d.totalPixels && !d.accent && !spriteOccluded(d, bounds))
-        {
-            auto* tex = cachedIndexedTexture(renderer, d);
             if (!tex) return false;
-            const int fade = !d.blocks ? (d.alpha < 100 ? d.alpha : 0) : ((d.alpha >> 8) & 255);
-            SDL_SetTextureAlphaMod(tex, Uint8(std::clamp(255 * (100 - fade) / 100, 0, 255)));
+            SDL_SetTextureAlphaMod(tex, opacity);
             SDL_SetTextureColorMod(tex, 255, 255, 255);
-            const auto out = scaled(bounds, sx, sy);
-            const SDL_FRect dst{ float(out.x), float(out.y), float(out.w), float(out.h) };
-            return SDL_RenderTexture(renderer, tex, nullptr, &dst);
+            return SDL_RenderTexture(renderer, tex, original ? &src : nullptr, &dst);
         }
-        SDL_Rect vis, clipped;
-        if (!SDL_GetRectIntersection(&bounds, &d.clip, &vis) || !SDL_GetRectIntersection(&vis, &frame, &clipped))
-            return true;
-        const int pw = clipped.w, ph = clipped.h;
+
+        const int scale = hd ? h.scale : 1;
+        const int pw = clipped.w * scale, ph = clipped.h * scale;
         TextureHandle* tex = nullptr;
-        if (!ensureScratch(renderer, pw, ph, false, tex)) return false;
+        if (!ensureScratch(renderer, pw, ph, hd, tex)) return false;
         const SDL_Rect clear{ 0, 0, pw, ph };
         SDL_SetSurfaceClipRect(spriteScratch, &clear);
         SDL_FillSurfaceRect(spriteScratch, &clear, 0);
@@ -1385,21 +1373,20 @@ struct Presenter::Impl
             local.blockX += clipped.x;
             local.blockY += clipped.y;
         }
-        executeSprite(local, spriteScratch, 1.f, 1.f, true);
+        executeSprite(local, spriteScratch, float(scale), float(scale), true);
         SDL_SetSurfaceClipRect(spriteScratch, nullptr);
         const auto out = scaled(clipped, sx, sy);
         const SDL_FRect dst{ float(out.x), float(out.y), float(out.w), float(out.h) };
         return uploadAndDrawScratch(renderer, *tex, pw, ph, dst);
     }
 
-    bool overlays(SDL_Renderer* renderer, size_t end, SDL_Rect frame, int width, int height)
+    bool overlays(SDL_Renderer* renderer, std::span<const Command> layers, SDL_Rect frame, int width, int height)
     {
         acrylic.beginFrame();
         const float uiX = float(width) / frame.w, uiY = float(height) / frame.h;
         bool clipped = false;
-        for (size_t i = 1; i < end; ++i)
+        for (const auto& command : layers)
         {
-            const auto& command = commands[i];
             const bool fullClip = SDL_RectsEqual(&command.clip, &frame);
             if (!fullClip)
             {
@@ -1660,14 +1647,30 @@ struct Presenter::Impl
             && horizon(renderer, pageSky);
     }
 
-    bool ensureComposed(SDL_Renderer* renderer, int width, int height)
+    // Keep the caller's target intact even if an overlay needs software drawing.
+    template <class Draw> bool renderTo(SDL_Renderer* renderer, TextureHandle& target, int width, int height, Draw draw)
     {
-        if (composed && composed->w == width && composed->h == height) return true;
-        composed = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, width, height);
-        if (!composed) return false;
-        SDL_SetTextureBlendMode(composed, SDL_BLENDMODE_NONE);
-        SDL_SetTextureScaleMode(composed, SDL_SCALEMODE_LINEAR);
-        framePanels.clear();
+        if (!target || target->w != width || target->h != height)
+        {
+            target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, width, height);
+            if (!target) return false;
+            SDL_SetTextureBlendMode(target, SDL_BLENDMODE_NONE);
+            SDL_SetTextureScaleMode(target, SDL_SCALEMODE_LINEAR);
+            if (&target == &composed) framePanels.clear();
+        }
+        auto* previous = SDL_GetRenderTarget(renderer);
+        if (!SDL_SetRenderTarget(renderer, target)) return false;
+        const bool drawn = draw();
+        return SDL_SetRenderTarget(renderer, previous) && drawn;
+    }
+
+    // Keep the complete frame for repeats and map transitions.
+    template <class Draw> bool compose(SDL_Renderer* renderer, int width, int height, Draw draw)
+    {
+        if (!renderTo(renderer, composed, width, height, draw)
+            || !SDL_RenderTexture(renderer, composed, nullptr, nullptr))
+            return false;
+        last = &composed;
         return true;
     }
 
@@ -1700,12 +1703,6 @@ struct Presenter::Impl
                 --end;
             }
         }
-        for (size_t i = 1; i < end; ++i)
-        {
-            const auto& c = commands[i];
-            if (std::holds_alternative<Environment*>(c.operation) || std::holds_alternative<MapPage>(c.operation))
-                return false;
-        }
         if (!streamPage(renderer, map)) return false;
         advanceStaging(renderer);
         SDL_SetTextureColorMod(pageTexture, Uint8(light), Uint8(light), Uint8(light));
@@ -1733,16 +1730,13 @@ struct Presenter::Impl
         }
         if (end > 1 || hasContacts)
         {
-            if (!ensureComposed(renderer, width, height)) return false;
-            auto* previous = SDL_GetRenderTarget(renderer);
-            if (!SDL_SetRenderTarget(renderer, composed)) return false;
-            const bool drawn = drawPage(renderer)
-                && drawBattleContacts(renderer, map, frame, float(width) / frame.w, float(height) / frame.h)
-                && overlays(renderer, end, frame, width, height);
-            if (!SDL_SetRenderTarget(renderer, previous) || !drawn
-                || !SDL_RenderTexture(renderer, composed, nullptr, nullptr))
-                return false;
-            last = &composed;
+            const auto terrain = [&]
+            {
+                return drawPage(renderer)
+                    && drawBattleContacts(renderer, map, frame, float(width) / frame.w, float(height) / frame.h)
+                    && overlays(renderer, std::span(commands).subspan(1, end - 1), frame, width, height);
+            };
+            if (!compose(renderer, width, height, terrain)) return false;
         }
         else
         {
@@ -1756,9 +1750,34 @@ struct Presenter::Impl
         return cursor->draw(renderer, scaled(cursor->bounds, sx, sy));
     }
 
-    // GPU-accelerated path for cached terrain blits (battle targeting cursor
-    // and unlit HD maps): upload ground/buildings once per cache revision and
-    // render dim, highlights, sprites, and HUD directly on the GPU.
+    // Filter adjacent tile edges together to avoid seams on fractional zoom.
+    bool presentWorld(SDL_Renderer* renderer, int width, int height)
+    {
+        const auto [size, end] = worldTiles;
+        const auto layers = std::span(commands);
+        const auto frame = commands.front().destination;
+        if (!SDL_RectsEqual(&commands.front().clip, &frame)) return false;
+        if (end == layers.size() || (size.x == width && size.y == height))
+            return compose(renderer, size.x, size.y,
+                [&]
+                {
+                    return overlays(renderer, layers, frame, size.x, size.y);
+                });
+
+        // A separate target is only needed when UI follows a scaled map.
+        const auto world = [&]
+        {
+            return overlays(renderer, layers.first(end), frame, size.x, size.y);
+        };
+        if (!renderTo(renderer, worldTexture, size.x, size.y, world)) return false;
+        return compose(renderer, width, height,
+            [&]
+            {
+                return SDL_RenderTexture(renderer, worldTexture, nullptr, nullptr)
+                    && overlays(renderer, layers.subspan(end), frame, width, height);
+            });
+    }
+
     bool presentBlit(SDL_Renderer* renderer, const Blit& base, int width, int height)
     {
         if ((!base.cacheKey && !base.titleTime) || !base.image || base.source.w <= 0 || base.source.h <= 0)
@@ -1767,36 +1786,27 @@ struct Presenter::Impl
         if (!SDL_RectsEqual(&commands.front().clip, &frame)
             || (!base.titleTime && !SDL_RectsEqual(&commands.front().destination, &frame)))
             return false;
-        for (size_t i = 1; i < commands.size(); ++i)
-        {
-            const auto& c = commands[i];
-            if (std::holds_alternative<Environment*>(c.operation) || std::holds_alternative<MapPage>(c.operation))
-                return false;
-        }
-        auto* baseTex = base.titleTime ? cachedHdTexture(renderer, base.art) : cachedBlitTexture(renderer, base);
-        if (!baseTex) return false;
-        SDL_SetTextureBlendMode(baseTex, SDL_BLENDMODE_NONE);
-        SDL_SetTextureColorMod(baseTex, base.modulation.r, base.modulation.g, base.modulation.b);
-        SDL_SetTextureAlphaMod(baseTex, base.modulation.a);
-        if (!ensureComposed(renderer, width, height)) return false;
-        auto* previous = SDL_GetRenderTarget(renderer);
-        if (!SDL_SetRenderTarget(renderer, composed)) return false;
-        bool drawn;
-        if (base.titleTime)
-        {
-            if (!dragon) dragon = std::make_unique<TitleDragon>();
-            const auto dst = scaled(commands.front().destination, float(width) / frame.w, float(height) / frame.h);
-            drawn = SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer)
-                && dragon->draw(renderer, baseTex, dst, *base.titleTime);
-        }
-        else
-            drawn = SDL_RenderTexture(renderer, baseTex, nullptr, nullptr);
-        drawn = drawn && overlays(renderer, commands.size(), frame, width, height);
-        if (!SDL_SetRenderTarget(renderer, previous) || !drawn
-            || !SDL_RenderTexture(renderer, composed, nullptr, nullptr))
-            return false;
-        last = &composed;
-        return true;
+        auto* tex = base.titleTime ? cachedHdTexture(renderer, base.art) : cachedBlitTexture(renderer, base);
+        if (!tex) return false;
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+        SDL_SetTextureColorMod(tex, base.modulation.r, base.modulation.g, base.modulation.b);
+        SDL_SetTextureAlphaMod(tex, base.modulation.a);
+        return compose(renderer, width, height,
+            [&]
+            {
+                if (base.titleTime)
+                {
+                    if (!dragon) dragon = std::make_unique<TitleDragon>();
+                    const auto dst
+                        = scaled(commands.front().destination, float(width) / frame.w, float(height) / frame.h);
+                    if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)
+                        || !dragon->draw(renderer, tex, dst, *base.titleTime))
+                        return false;
+                }
+                else if (!SDL_RenderTexture(renderer, tex, nullptr, nullptr))
+                    return false;
+                return overlays(renderer, std::span(commands).subspan(1), frame, width, height);
+            });
     }
 
     SDL_Rect bounds() const
@@ -1961,9 +1971,7 @@ struct Presenter::Impl
         }
         tiles.flush(sx, sy);
         SDL_SetSurfaceClipRect(target, nullptr);
-        commands.clear();
-        stageRequest = { };
-        battleContacts = { };
+        clearCommands();
     }
 };
 
@@ -2076,17 +2084,14 @@ void Presenter::sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport)
     impl_->commands.push_back({ { }, impl_->bounds(), std::move(draw), viewport });
 }
 
+void Presenter::finishWorldTiles(SDL_Point pixelSize) { impl_->worldTiles = { pixelSize, impl_->commands.size() }; }
+
 void Presenter::glyph(TTF_Font* font, const char* text, int x, int y, SDL_Color color, float size)
 { impl_->commands.push_back({ { x, y, 0, 0 }, impl_->bounds(), Impl::Glyph{ font, text, color, size } }); }
 
 void Presenter::clear(SDL_Surface* target)
 {
-    if (impl_->screen && target == impl_->screen->get())
-    {
-        impl_->commands.clear();
-        impl_->stageRequest = { };
-        impl_->battleContacts = { };
-    }
+    if (impl_->screen && target == impl_->screen->get()) impl_->clearCommands();
 }
 
 void Presenter::shutdown()
@@ -2099,7 +2104,7 @@ void Presenter::shutdown()
     impl_->last = nullptr;
     impl_->heldSlot = nullptr;
     impl_->held.reset();
-    impl_->commands.clear();
+    impl_->clearCommands();
     impl_->clearText();
     impl_->framePanels.clear();
     impl_->acrylic = { };
@@ -2116,6 +2121,7 @@ void Presenter::shutdown()
     impl_->pageTexture.reset();
     impl_->stagingTexture.reset();
     impl_->composed.reset();
+    impl_->worldTexture.reset();
     impl_->uploadedRevision = 0;
     impl_->uploadedPatchRevision = 0;
     impl_->stagingRevision = 0;
@@ -2123,8 +2129,6 @@ void Presenter::shutdown()
     impl_->stagingUploaded = { };
     impl_->stagingReady = false;
     impl_->pageActive = false;
-    impl_->stageRequest = { };
-    impl_->battleContacts = { };
     impl_->textureLimit = 0;
     std::vector<Uint32>{ }.swap(impl_->upload);
     impl_->output.reset();
@@ -2146,12 +2150,13 @@ bool Presenter::holdFrame()
     {
         auto* renderer = SDL_GetRendererFromTexture(impl_->pageTexture);
         int w, h;
-        if (!renderer || !SDL_GetRenderOutputSize(renderer, &w, &h) || !impl_->ensureComposed(renderer, w, h))
+        if (!renderer || !SDL_GetRenderOutputSize(renderer, &w, &h)
+            || !impl_->renderTo(renderer, impl_->composed, w, h,
+                [&]
+                {
+                    return impl_->drawPage(renderer);
+                }))
             return false;
-        auto* previous = SDL_GetRenderTarget(renderer);
-        if (!SDL_SetRenderTarget(renderer, impl_->composed)) return false;
-        const bool drawn = impl_->drawPage(renderer);
-        if (!SDL_SetRenderTarget(renderer, previous) || !drawn) return false;
         impl_->last = &impl_->composed;
     }
     impl_->heldSlot = impl_->last;
@@ -2202,6 +2207,9 @@ bool Presenter::drawAccelerated(SDL_Renderer* renderer, int w, int h, SurfaceHan
 {
     impl_->pageActive = false;
     if (impl_->commands.empty()) return false;
+    for (const auto& cmd : std::span(impl_->commands).subspan(1))
+        if (std::holds_alternative<Environment*>(cmd.operation) || std::holds_alternative<Impl::MapPage>(cmd.operation))
+            return false;
     const auto& first = impl_->commands.front().operation;
     const auto* map = std::get_if<Impl::MapPage>(&first);
     if (map)
@@ -2212,7 +2220,7 @@ bool Presenter::drawAccelerated(SDL_Renderer* renderer, int w, int h, SurfaceHan
     {
         if (!impl_->presentBlit(renderer, *base, w, h)) return false;
     }
-    else
+    else if (!impl_->worldTiles.end || !std::holds_alternative<Uint32>(first) || !impl_->presentWorld(renderer, w, h))
         return false;
     if (capture)
     {
@@ -2222,8 +2230,7 @@ bool Presenter::drawAccelerated(SDL_Renderer* renderer, int w, int h, SurfaceHan
         if (!*capture || (*capture)->w != w || (*capture)->h != h) return false;
     }
     impl_->pageActive = map != nullptr;
-    impl_->commands.clear();
-    impl_->battleContacts = { };
+    impl_->clearCommands();
     return true;
 }
 

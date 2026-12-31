@@ -1010,6 +1010,31 @@ void acceleratedEffects(const char* driver)
     check(p.drawAccelerated(renderer, 128, 96, &capture) && !p.canStagePage(),
         "Capture an accented sprite over a cached battle background");
     verify(capture);
+
+    // The two halves share an opaque diagonal. Filtering each half before
+    // composition would show the black background along that diagonal.
+    p.fill(screen, nullptr, 0);
+    for (bool upper : { false, true })
+    {
+        SpriteDraw tile;
+        tile.clip = view;
+        tile.hd.image.reset(SDL_CreateSurface(100, 80, SDL_PIXELFORMAT_ARGB8888), SDL_DestroySurface);
+        tile.hd.source = { 0, 0, 100, 80 };
+        tile.hd.scale = 2;
+        for (int y = 0; y < 80; ++y)
+        {
+            const SDL_Rect row{ upper ? y : 0, y, upper ? 100 - y : y, 1 };
+            SDL_FillSurfaceRect(tile.hd.image.get(), &row, 0xff182432);
+        }
+        p.sprite(tile, screen, { 50, 40 });
+    }
+    p.finishWorldTiles({ 100, 80 });
+    const SDL_Rect label{ 7, 9, 5, 3 }, pixels{ 14, 18, 10, 6 };
+    p.fill(screen, &label, 0xffcc7722);
+    SDL_FillSurfaceRect(reference, nullptr, 0xff182432);
+    SDL_FillSurfaceRect(reference, &pixels, 0xffcc7722);
+    check(p.drawAccelerated(renderer, 128, 96, &capture), "Capture a scaled world with a full-resolution label");
+    verify(capture);
     p.shutdown();
 }
 

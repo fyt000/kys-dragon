@@ -1613,6 +1613,8 @@ void GuiRenderer::drawWorldTiles()
         const auto p = getPositionOnScreen(tile.x, tile.y, cx, cy);
         drawSprite(gui->mSprites, tile.b, p.x, p.y, { .depth = tile.c, .viewport = { extent.width, extent.height } });
     }
+    if (gui->renderer && gui->hd.hasBase() && !gui->environment.active())
+        gui->presenter.finishWorldTiles({ extent.width * gui->hd.density(), extent.height * gui->hd.density() });
 }
 
 void GuiRenderer::drawWorldLabels()

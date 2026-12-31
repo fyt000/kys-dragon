@@ -9,7 +9,9 @@
 #include <SDL3_image/SDL_image.h>
 #include <algorithm>
 #include <array>
+#include <deque>
 #include <filesystem>
+#include <initializer_list>
 #include <fstream>
 #include <stdexcept>
 
@@ -40,6 +42,21 @@ std::vector<uint32_t> pixels(SDL_Surface* surface)
     for (int y = 0; y < surface->h; ++y)
         result.insert(result.end(), &pixel(surface, 0, y), &pixel(surface, 0, y) + surface->w);
     return result;
+}
+
+// Catch's default vector comparison prints millions of entries for a single bad pixel.
+template <class T> bool sameRaster(const std::vector<T>& a, const std::vector<T>& b, int width)
+{
+    if (a.size() != b.size())
+    {
+        UNSCOPED_INFO("Raster sizes " << a.size() << " and " << b.size());
+        return false;
+    }
+    const auto [left, right] = std::mismatch(a.begin(), a.end(), b.begin());
+    if (left == a.end()) return true;
+    const auto i = left - a.begin();
+    UNSCOPED_INFO("First mismatch at (" << i % width << ", " << i / width << ") " << *left << " vs " << *right);
+    return false;
 }
 
 struct Kit
@@ -1254,41 +1271,82 @@ TEST_CASE("Depth ties preserve world rendering order", "[environment]")
     }
 }
 
-TEST_CASE("Scrolling through a scene preserves rendered terrain", "[environment]")
+// The full-page reference renderers use their own projection and compositing.
+// Share only the input sprites, camera dimensions and output surface.
+struct TravelCamera
 {
+    static constexpr int w = 512, h = 320, px = 108, py = 54;
+    static constexpr TPosition origin{ 1552, 234 };
+    static constexpr int cx = origin.x, cy = origin.y + 32 * 18;
+
     Kit kit;
-    std::ofstream(kit.root / "pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"scene":26}})";
-    fs::create_directories(kit.root / "art" / "travel");
+    EnvironmentOptions options = kit.options;
+    std::deque<Picture> pictures;    // The sprite pointers must survive subsequent insertions.
+    SpriteGroup sprites;
     HdPack art;
-    art.open("", kit.root.string());
-    Picture pool(1, 0, 0, 240, 190, base), player(2, 0, 0, 22, 39, 0xffb01d30);
-    Picture sill(6, 0, 0, 7, 45, 0xff2961d2), lotus(5, 0, 0, 20, 18, 0xff0fa612);
-    Picture trees(25, 0, 0, 180, 140);
-    SpriteGroup sprites(26);
-    for (auto* p : { &pool, &player, &sill, &lotus, &trees })
-    {
-        auto& r = p->record;
-        auto& sprite = sprites[r.id];
-        sprite.hd = &r;
-        sprite.anchorX = r.x = r.width / 4;
-        sprite.anchorY = r.y = r.id == 1 ? 95 : r.height / 2 - 2;
-        sprite.surface = SDL_CreateSurface(r.width / 2, r.height / 2, SDL_PIXELFORMAT_ARGB8888);
-        const auto name = "art/travel/scene" + std::to_string(r.id);
-        r.image = name + ".png";
-        kit.save(name, p->draw.hd.image);
-    }
-    auto options = kit.options;
-    options.weather = Weather::Rain;
     Environment lighting;
-    lighting.open(options);
-    int16_t tiles[6][64][64]{ };
-    tiles[0][32][32] = tiles[0][33][32] = 2;
-    lighting.layout(tiles, sprites);
-    constexpr int w = 512, h = 320, px = 108, py = 54;
-    const TPosition origin{ 1552, 234 };
-    const int cx = origin.x, cy = origin.y + 32 * 18;
-    const SDL_Rect page{ -w / 2 - px, 32 * 18 - h / 2 - py, w + 2 * px, h + 2 * py };
+    SurfaceHandle screen;
+    Presenter presenter;
     std::array<uint8_t, 768> palette{ };
+    scene::Tiles tiles{ };
+
+    void open(std::string_view bank, size_t count, Weather weather)
+    {
+        std::ofstream(kit.root / "pack.json")
+            << R"({"version":1,"logicalTile":[36,18],"banks":{")" << bank << R"(":)" << count << "}}";
+        fs::create_directories(kit.root / "art/travel");
+        art.open("", kit.root.string());
+        sprites.resize(count);
+        options.weather = weather;
+        lighting.open(options);
+        screen = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
+        REQUIRE(screen);
+        presenter.bindTarget(screen);
+    }
+
+    HdRecord& picture(int slot, int id, int width, int height, int anchorY, uint32_t color)
+    {
+        auto& p = pictures.emplace_back(id, 0, 0, width, height, color);
+        auto& s = sprites.at(slot);
+        s.hd = &p.record;
+        s.anchorX = p.record.x = width / 2;
+        s.anchorY = p.record.y = anchorY;
+        s.surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_ARGB8888);
+        REQUIRE(s.surface);
+        const auto name = "art/travel/" + std::to_string(slot);
+        p.record.image = name + ".png";
+        kit.save(name, p.draw.hd.image);
+        return p.record;
+    }
+
+    HdRecord& localSprites(int wallWidth)
+    {
+        picture(1, 1, 240, 190, 95, base);
+        picture(6, 6, wallWidth, 45, 43, 0xff2961d2);
+        tiles[scene::Ground][32][32] = tiles[scene::Ground][33][32] = 2;
+        return picture(2, 2, 22, 39, 37, 0xffb01d30);
+    }
+
+    std::vector<uint32_t> crop(SDL_Surface* full, int scale, TPosition shift = { })
+    {
+        auto view = image(w * scale, h * scale, 0);
+        const SDL_Rect area{ (px - shift.x) * scale, (py - shift.y) * scale, view->w, view->h };
+        REQUIRE(SDL_SetSurfaceBlendMode(full, SDL_BLENDMODE_NONE));
+        REQUIRE(SDL_BlitSurface(full, &area, view.get(), nullptr));
+        return pixels(view.get());
+    }
+
+    void worldTravel(bool backgroundJobs);
+};
+
+TEST_CASE_METHOD(TravelCamera, "Scrolling through a scene preserves rendered terrain", "[environment][camera]")
+{
+    open("scene", 26, Weather::Rain);
+    localSprites(7);
+    picture(5, 5, 20, 18, 16, 0xff0fa612);
+    picture(25, 25, 180, 140, 138, 0xff5e6f42);
+    lighting.layout(tiles, sprites);
+    const SDL_Rect page{ -w / 2 - px, 32 * 18 - h / 2 - py, w + 2 * px, h + 2 * py };
     TerrainCache terrain;
     const auto update = [&](bool animate, int offset)
     {
@@ -1300,10 +1358,6 @@ TEST_CASE("Scrolling through a scene preserves rendered terrain", "[environment]
     };
     update(false, 0);
     MapScroll scroll(false);
-    Presenter presenter;
-    SurfaceHandle screen;
-    screen = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
-    presenter.bindTarget(screen);
     const auto walk = [&](MapScroll& cache, int k, TPosition shift, int rise, int x, int y)
     {
         auto result = image(w * k, h * k, 0);
@@ -1352,22 +1406,17 @@ TEST_CASE("Scrolling through a scene preserves rendered terrain", "[environment]
             lighting.player(actor);
         }
         lighting.paint(full.get(), float(k), float(k));
-        auto view = image(w * k, h * k, 0);
-        const SDL_Rect crop{ (px - shift.x) * k, (py - shift.y) * k, w * k, h * k };
-        SDL_SetSurfaceBlendMode(full.get(), SDL_BLENDMODE_NONE);
-        UNSCOPED_INFO("Crop scene reference");
-        REQUIRE((SDL_BlitSurface(full.get(), &crop, view.get(), nullptr)));
-        return pixels(view.get());
+        return crop(full.get(), k, shift);
     };
     for (int k : { 2, 4 })
     {
         const auto first = draw(k, { }, 0);
         UNSCOPED_INFO("Scene player, wall and wet reflections differ from a full redraw");
-        REQUIRE(first == reference(k, { }, 0));
+        REQUIRE(sameRaster(first, reference(k, { }, 0), w * k));
         UNSCOPED_INFO("Raised scene actor or cropped weather differs");
-        REQUIRE(draw(k, { 9, 5 }, 7) == reference(k, { 9, 5 }, 7));
+        REQUIRE(sameRaster(draw(k, { 9, 5 }, 7), reference(k, { 9, 5 }, 7), w * k));
         UNSCOPED_INFO("A moving player must restore the scene depth and material grid");
-        REQUIRE(first == draw(k, { }, 0));
+        REQUIRE(sameRaster(first, draw(k, { }, 0), w * k));
         const auto scripted = [&](int picture, TPosition position)
         {
             auto result = image(w * k, h * k, 0);
@@ -1378,12 +1427,13 @@ TEST_CASE("Scrolling through a scene preserves rendered terrain", "[environment]
             return pixels(result.get());
         };
         UNSCOPED_INFO("A scripted camera must preserve the off-centre player and shadows");
-        REQUIRE(scripted(2, { 32, 34 }) == reference(k, { }, 0, false, { 36, 18 }));
+        REQUIRE(sameRaster(scripted(2, { 32, 34 }), reference(k, { }, 0, false, { 36, 18 }), w * k));
         const auto hidden = reference(k, { }, 0, true);
         UNSCOPED_INFO("A replaced or offscreen player leaves the scene intact");
-        REQUIRE((scripted(-1, { 32, 32 }) == hidden && scripted(2, { 32, 55 }) == hidden));
+        REQUIRE(sameRaster(scripted(-1, { 32, 32 }), hidden, w * k));
+        REQUIRE(sameRaster(scripted(2, { 32, 55 }), hidden, w * k));
         UNSCOPED_INFO("Returning from a scripted camera restores the traveller");
-        REQUIRE(draw(k, { }, 0) == first);
+        REQUIRE(sameRaster(draw(k, { }, 0), first, w * k));
     }
     // Change an event frame without moving the camera. Do not show a mix
     // of old and new masks during a cooperative repaint.
@@ -1397,13 +1447,13 @@ TEST_CASE("Scrolling through a scene preserves rendered terrain", "[environment]
     while (current != fresh && ++passes < 100)
     {
         UNSCOPED_INFO("An incomplete animated scene cannot be published");
-        REQUIRE(current == previous);
+        REQUIRE(sameRaster(current, previous, w * 2));
         current = draw(2, { 9, 5 }, 7);
     }
     UNSCOPED_INFO("Scene animation must reach the static and depth layers together");
-    REQUIRE(current == fresh);
+    REQUIRE(sameRaster(current, fresh, w * 2));
     UNSCOPED_INFO("Animated scene object must leave no stale mask");
-    REQUIRE(old != draw(2, { }, 0));
+    REQUIRE((old != draw(2, { }, 0)));
     // Force both raster buffers to slide in all directions. Shift the
     // foreground object between draws, including across the crop edge.
     int offset = -8;
@@ -1413,12 +1463,12 @@ TEST_CASE("Scrolling through a scene preserves rendered terrain", "[environment]
         update(true, offset);
         MapScroll freshPage(false);
         UNSCOPED_INFO("Scrolled scene, mask or character differs from a freshly rendered page");
-        REQUIRE(walk(scroll, 2, { }, 3, x, y) == walk(freshPage, 2, { }, 3, x, y));
+        REQUIRE(sameRaster(walk(scroll, 2, { }, 3, x, y), walk(freshPage, 2, { }, 3, x, y), w * 2));
         offset += 17;
     }
     update(false, 0);
     UNSCOPED_INFO("Full invalidation must replace the scene immediately");
-    REQUIRE(draw(2, { }, 0) == old);
+    REQUIRE(sameRaster(draw(2, { }, 0), old, w * 2));
 
     // Force a page change into dense trees, rebuild the same scene, then
     // leave and come back through the same entrance under a different sky.
@@ -1451,66 +1501,57 @@ TEST_CASE("Scrolling through a scene preserves rendered terrain", "[environment]
     REQUIRE(scroll.weather() == Weather::Mist);
 }
 
-TEST_CASE("Battle camera travel preserves terrain and lighting", "[environment]")
+EffectAccent battleGlow()
 {
-    Kit kit;
-    std::ofstream(kit.root / "pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"battle":7}})";
-    fs::create_directories(kit.root / "art" / "travel");
-    HdPack art;
-    art.open("", kit.root.string());
-    Picture turf(1, 0, 0, 240, 190, base), fighter(2, 0, 0, 22, 39, 0xffb01d30);
-    Picture wall(6, 0, 0, 10, 45, 0xff2961d2);
-    SpriteGroup sprites(7);
-    for (auto* p : { &turf, &fighter, &wall })
-    {
-        auto& r = p->record;
-        auto& sprite = sprites[r.id];
-        sprite.hd = &r;
-        sprite.anchorX = r.x = r.width / 4;
-        sprite.anchorY = r.y = r.id == 1 ? 95 : r.height / 2 - 2;
-        if (r.id == 2) r.feet = std::vector<std::array<float, 2>>{ { -4.f, 0.f }, { 4.f, 0.f } };
-        sprite.surface = SDL_CreateSurface(r.width / 2, r.height / 2, SDL_PIXELFORMAT_ARGB8888);
-        const auto name = "art/travel/battle" + std::to_string(r.id);
-        r.image = name + ".png";
-        kit.save(name, p->draw.hd.image);
-    }
-    auto options = kit.options;
-    options.weather = Weather::Clear;
-    Environment lighting;
-    lighting.open(options);
-    int16_t tiles[6][64][64]{ };
-    tiles[0][32][32] = tiles[0][33][32] = 2;
+    EffectAccent glow;
+    glow.x = 0;
+    glow.y = -8;
+    glow.radius = 18;
+    glow.strength = 160;
+    glow.color = 0x44aaffu;
+    glow.motes = 4;
+    glow.age = 1;
+    glow.duration = 6;
+    glow.seed = 17;
+    return glow;
+}
+
+TEST_CASE_METHOD(TravelCamera, "Battle camera travel preserves terrain and lighting", "[environment][camera]")
+{
+    open("battle", 7, Weather::Clear);
+    auto& fighter = localSprites(10);
+    fighter.feet = std::vector<std::array<float, 2>>{ { -4.f, 0.f }, { 4.f, 0.f } };
     lighting.layout(tiles, sprites, MapKind::Battle);
-    constexpr int w = 512, h = 320, px = 108, py = 54;
-    const TPosition origin{ 1552, 234 };
-    const int cx = origin.x, cy = origin.y + 32 * 18;
-    std::array<uint8_t, 768> palette{ };
     TerrainCache terrain;
     terrain.begin(false);
     terrain.add({ &sprites[1], cx, cy, 0, false, false, DrawLayer::Ground });
     terrain.add({ &sprites[6], cx + 4, cy + 2, 128, true, true, DrawLayer::Building });
     terrain.finish();
     MapScroll scroll(false);
-    Presenter presenter;
-    SurfaceHandle screen;
-    screen = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
-    presenter.bindTarget(screen);
 
-    auto renderScroll = [&](int k, int camX, int camY, int fighterX, int fighterY, int depth, bool withContacts,
-                            const EffectAccent* accent = nullptr)
+    struct Frame
     {
+        TPosition camera{ 32, 32 }, pose{ w / 2, h / 2 };
+        int depth = 200;
+        bool contacts = true;
+        const EffectAccent* accent = nullptr;
+    };
+
+    auto renderScroll = [&](int k, const Frame& frame)
+    {
+        const auto& [camera, pose, depth, withContacts, accent] = frame;
         presenter.clear(screen);
         UNSCOPED_INFO("HD battle travel unavailable");
         REQUIRE(scroll.drawBattle(
-            terrain, sprites, art, lighting, options, presenter, origin, palette.data(), camX, camY, w, h, k));
+            terrain, sprites, art, lighting, options, presenter, origin, palette.data(), camera.x, camera.y, w, h, k));
         const auto depthInfo = scroll.battleDepth();
         UNSCOPED_INFO("Battle scroll must expose full-page depth mask");
         REQUIRE((depthInfo.blocks && depthInfo.scale == k));
         SpriteDraw actor;
         actor.sprite = &sprites[2];
         actor.hd = art.sample(*actor.sprite);
-        actor.x = fighterX;
-        actor.y = fighterY;
+        actor.x = pose.x;
+        actor.y = pose.y;
         actor.clip = { 0, 0, w, h };
         actor.blocks = depthInfo.blocks;
         actor.blockWidth = depthInfo.width;
@@ -1529,10 +1570,11 @@ TEST_CASE("Battle camera travel preserves terrain and lighting", "[environment]"
         return pixels(result.get());
     };
 
-    auto renderReference = [&](int k, int camX, int camY, int fighterX, int fighterY, int depth, bool withContacts,
-                               const EffectAccent* accent = nullptr)
+    auto renderReference = [&](int k, const Frame& frame)
     {
-        const SDL_Rect page{ (camY - camX) * 18 - w / 2 - px, (camX + camY) * 9 - h / 2 - py, w + 2 * px, h + 2 * py };
+        const auto& [camera, pose, depth, withContacts, accent] = frame;
+        const SDL_Rect page{ (camera.y - camera.x) * 18 - w / 2 - px, (camera.x + camera.y) * 9 - h / 2 - py,
+            w + 2 * px, h + 2 * py };
         MapPlan plan;
         terrain.resolve(plan, art, page, origin.x, origin.y, palette.data(), true);
         auto ground = image(page.w * k, page.h * k, 0);
@@ -1550,8 +1592,8 @@ TEST_CASE("Battle camera travel preserves terrain and lighting", "[environment]"
         SpriteDraw actor;
         actor.sprite = &sprites[2];
         actor.hd = art.sample(*actor.sprite);
-        actor.x = fighterX + px;
-        actor.y = fighterY + py;
+        actor.x = pose.x + px;
+        actor.y = pose.y + py;
         actor.clip = { 0, 0, page.w, page.h };
         actor.blocks = blocks.data();
         actor.blockWidth = area.w;
@@ -1565,42 +1607,28 @@ TEST_CASE("Battle camera travel preserves terrain and lighting", "[environment]"
         if (accent) lighting.battleEffect(actor.x, actor.y, *accent);
         lighting.paint(ground.get(), float(k), float(k));
         executeSprite(actor, ground.get(), float(k), float(k));
-        auto view = image(w * k, h * k, 0);
-        const SDL_Rect crop{ px * k, py * k, w * k, h * k };
-        SDL_SetSurfaceBlendMode(ground.get(), SDL_BLENDMODE_NONE);
-        UNSCOPED_INFO("Crop battle reference");
-        REQUIRE((SDL_BlitSurface(ground.get(), &crop, view.get(), nullptr)));
-        return pixels(view.get());
+        return crop(ground.get(), k);
     };
 
-    EffectAccent glow;
-    glow.x = 0;
-    glow.y = -8;
-    glow.radius = 18;
-    glow.strength = 160;
-    glow.color = 0x44aaffu;
-    glow.motes = 4;
-    glow.age = 1;
-    glow.duration = 6;
-    glow.seed = 17;
+    const auto verify = [&](int k, const Frame& frame)
+    {
+        CAPTURE(k, frame.camera.x, frame.camera.y, frame.pose.x, frame.pose.y, frame.depth, frame.accent != nullptr);
+        const auto actual = renderScroll(k, frame);
+        const auto expected = renderReference(k, frame);
+        REQUIRE(sameRaster(actual, expected, w * k));
+        return actual;
+    };
 
+    const auto glow = battleGlow();
     for (int k : { 2, 4 })
     {
-        const auto noContacts = renderScroll(k, 32, 32, w / 2, h / 2, 200, false);
-        const auto withContacts = renderScroll(k, 32, 32, w / 2, h / 2, 200, true);
+        const auto noContacts = renderScroll(k, { .contacts = false });
+        const auto withContacts = verify(k, { });
         UNSCOPED_INFO("Battle presenter execute() must apply fighter contact shadows");
-        REQUIRE(withContacts != noContacts);
-        UNSCOPED_INFO("Battle scroll terrain + contacts + fighter must match full-page reference");
-        REQUIRE(withContacts == renderReference(k, 32, 32, w / 2, h / 2, 200, true));
-        UNSCOPED_INFO("Battle scroll software fallback with VFX accent must preserve fighter contacts");
-        REQUIRE((renderScroll(k, 32, 32, w / 2, h / 2, 200, true, &glow)
-            == renderReference(k, 32, 32, w / 2, h / 2, 200, true, &glow)));
-        UNSCOPED_INFO("Battle scroll building occlusion must match full-page reference");
-        REQUIRE(renderScroll(k, 32, 32, w / 2 + 4, h / 2 + 2, 64, true)
-            == renderReference(k, 32, 32, w / 2 + 4, h / 2 + 2, 64, true));
-        UNSCOPED_INFO("Panned battle scroll camera must match full-page reference");
-        REQUIRE(renderScroll(k, 34, 31, w / 2 - 18, h / 2 - 9, 200, true)
-            == renderReference(k, 34, 31, w / 2 - 18, h / 2 - 9, 200, true));
+        REQUIRE((withContacts != noContacts));
+        verify(k, { .accent = &glow });
+        verify(k, { .pose = { w / 2 + 4, h / 2 + 2 }, .depth = 64 });    // Behind the wall.
+        verify(k, { .camera = { 34, 31 }, .pose = { w / 2 - 18, h / 2 - 9 } });
     }
 
     options.weather = Weather::Storm;
@@ -1609,66 +1637,67 @@ TEST_CASE("Battle camera travel preserves terrain and lighting", "[environment]"
     for (int k : { 2, 4 })
     {
         scroll.reset();
-        UNSCOPED_INFO("Lightning must match across direct and resident battle terrain");
-        REQUIRE(
-            renderScroll(k, 32, 32, w / 2, h / 2, 200, true) == renderReference(k, 32, 32, w / 2, h / 2, 200, true));
+        INFO("Lightning must match across direct and resident battle terrain");
+        verify(k, { });
     }
-    options = kit.options;
-    options.weather = Weather::Clear;
-    lighting.setOptions(options);
+}
 
-    // Interleaved ground + building placements (EXPAND_GROUND=0) must keep all
-    // buildings above all ground tiles when flattened onto one battle surface.
+TEST_CASE_METHOD(TravelCamera, "Flattened battle buildings stay above interleaved ground", "[environment][camera]")
+{
+    open("battle", 4, Weather::Clear);
+    picture(1, 1, 240, 190, 95, base);
+    picture(3, 3, 20, 32, 30, 0x802050d0);
+    using Placement = TerrainCache::Placement;
+    const Placement ground{ &sprites[1], cx, cy, 0, false, false, DrawLayer::Ground };
+    const Placement overlapping{ &sprites[1], cx + 4, cy + 2, 0, false, false, DrawLayer::Ground };
+    const Placement wall{ &sprites[3], cx, cy, 64, true, true, DrawLayer::Building };
+
+    const SDL_Rect area{ -w / 2, 32 * 18 - h / 2, w, h };
+    const auto planFor = [&](std::initializer_list<Placement> placements)
     {
-        Picture translucentWall(3, 0, 0, 20, 32, 0x802050d0);
-        auto& wr = translucentWall.record;
-        sprites[3].hd = &wr;
-        sprites[3].anchorX = wr.x = wr.width / 4;
-        sprites[3].anchorY = wr.y = wr.height / 2 - 2;
-        sprites[3].surface = SDL_CreateSurface(wr.width / 2, wr.height / 2, SDL_PIXELFORMAT_ARGB8888);
-        wr.image = "art/travel/battle3.png";
-        kit.save("art/travel/battle3", translucentWall.draw.hd.image);
-        TerrainCache interleaved, ordered, groundOnly;
-        interleaved.begin(false);
-        interleaved.add({ &sprites[1], cx, cy, 0, false, false, DrawLayer::Ground });
-        interleaved.add({ &sprites[3], cx, cy, 64, true, true, DrawLayer::Building });
-        // A later ground tile overlapping the earlier translucent building.
-        interleaved.add({ &sprites[1], cx + 4, cy + 2, 0, false, false, DrawLayer::Ground });
-        interleaved.finish();
-        ordered.begin(false);
-        ordered.add({ &sprites[1], cx, cy, 0, false, false, DrawLayer::Ground });
-        ordered.add({ &sprites[1], cx + 4, cy + 2, 0, false, false, DrawLayer::Ground });
-        ordered.add({ &sprites[3], cx, cy, 64, true, true, DrawLayer::Building });
-        ordered.finish();
-        groundOnly.begin(false);
-        groundOnly.add({ &sprites[1], cx, cy, 0, false, false, DrawLayer::Ground });
-        groundOnly.add({ &sprites[1], cx + 4, cy + 2, 0, false, false, DrawLayer::Ground });
-        groundOnly.finish();
-        const SDL_Rect area{ -w / 2, 32 * 18 - h / 2, w, h };
-        MapPlan planFlat, planOrdered, planGround;
-        interleaved.resolve(planFlat, art, area, origin.x, origin.y, palette.data(), true);
-        ordered.resolve(planOrdered, art, area, origin.x, origin.y, palette.data(), true);
-        groundOnly.resolve(planGround, art, area, origin.x, origin.y, palette.data(), true);
-        auto flat = image(w * 2, h * 2, 0), ref = image(w * 2, h * 2, 0), ground = image(w * 2, h * 2, 0),
-             buildings = image(w * 2, h * 2, 0);
-        auto justGround = image(w * 2, h * 2, 0);
-        const SDL_Rect clip{ 0, 0, w * 2, h * 2 };
-        std::vector<int16_t> flatBlocks(size_t(w * 2) * h * 2, -1), ordBlocks(size_t(w * 2) * h * 2, -1),
-            twoBlocks(size_t(w * 2) * h * 2, -1);
-        TileBatch b1, b2, b3, b4;
-        planFlat.queue(b1, { flat.get(), area, 2, { &clip, 1 }, flatBlocks.data(), nullptr, -1 }, nullptr);
-        b1.flush(2.f, 2.f);
-        planOrdered.queue(b2, { ref.get(), area, 2, { &clip, 1 }, ordBlocks.data(), nullptr, -1 }, nullptr);
-        b2.flush(2.f, 2.f);
-        planFlat.queue(b3, { ground.get(), area, 2, { &clip, 1 }, twoBlocks.data(), buildings.get(), -1 }, nullptr);
-        b3.flush(2.f, 2.f);
-        planGround.queue(b4, { justGround.get(), area, 2, { &clip, 1 }, nullptr, nullptr, -1 }, nullptr);
-        b4.flush(2.f, 2.f);
-        UNSCOPED_INFO("Flattened battle plan must preserve ground-before-buildings order with EXPAND_GROUND=0");
-        REQUIRE((pixels(flat.get()) == pixels(ref.get()) && flatBlocks == ordBlocks && flatBlocks == twoBlocks
-            && pixels(flat.get()) != pixels(justGround.get())));
-    }
+        TerrainCache terrain;
+        terrain.begin(false);
+        for (const auto& tile : placements) terrain.add(tile);
+        terrain.finish();
+        MapPlan plan;
+        terrain.resolve(plan, art, area, origin.x, origin.y, palette.data(), true);
+        return plan;
+    };
+    const auto render = [&](const MapPlan& plan, SDL_Surface* buildings = nullptr)
+    {
+        auto surface = image(w * 2, h * 2, 0);
+        const SDL_Rect clip{ 0, 0, surface->w, surface->h };
+        std::vector<int16_t> depth(size_t(clip.w) * clip.h, -1);
+        TileBatch batch;
+        plan.queue(batch, { surface.get(), area, 2, { &clip, 1 }, depth.data(), buildings, -1 }, nullptr);
+        batch.flush(2.f, 2.f);
+        return std::pair{ pixels(surface.get()), std::move(depth) };
+    };
+    // With EXPAND_GROUND=0 a later tile can overlap an earlier translucent wall.
+    const auto interleaved = planFor({ ground, wall, overlapping });
+    const auto [flat, depth] = render(interleaved);
+    const auto [ordered, orderedDepth] = render(planFor({ ground, overlapping, wall }));
+    auto buildings = image(w * 2, h * 2, 0);
+    const auto [floor, separateDepth] = render(interleaved, buildings.get());
+    CHECK(sameRaster(flat, ordered, 2 * w));
+    CHECK(sameRaster(depth, orderedDepth, 2 * w));
+    CHECK(sameRaster(depth, separateDepth, 2 * w));
+    CHECK(sameRaster(floor, render(planFor({ ground, overlapping })).first, 2 * w));
+    // Compare inside the translucent wall, away from the page's clear color.
+    const auto behindWall = (h - 2) * (2 * w) + w;
+    CHECK(floor[behindWall] == base);
+    CHECK(flat[behindWall] != floor[behindWall]);
+    CHECK(depth[behindWall] == wall.depth);
+}
 
+TEST_CASE("Battle effect lights and contact shadows stay local", "[environment][camera]")
+{
+    Kit kit;
+    auto options = kit.options;
+    options.weather = Weather::Clear;
+    Environment lighting;
+    lighting.open(options);
+    auto glow = battleGlow();
     Picture lawn(4, 0, 0, 160, 90);
     lighting.beginMapArea({ 0, 0, 160, 90 }, options, MapKind::Battle, true);
     lighting.place(lawn.draw);
@@ -1726,47 +1755,22 @@ TEST_CASE("Battle camera travel preserves terrain and lighting", "[environment]"
     REQUIRE(!lighting.hasFighters());
 }
 
-void worldTravel(Kit& kit, bool backgroundJobs)
+void TravelCamera::worldTravel(bool backgroundJobs)
 {
-    std::ofstream(kit.root / "pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"world":4}})";
-    fs::create_directories(kit.root / "art" / "travel");
-    HdPack art;
-    art.open("", kit.root.string());
-    Picture sea(1, 0, 0, 36, 18, base), person(2, 0, 0, 20, 32, 0xffdc2929), wall(6, 0, 0, 4, 36, 0xff1e52df);
-    Picture meadow(4, 0, 0, 36, 18, 0xff42832e);
-    SpriteGroup sprites(4);
-    auto make = [&](int slot, Picture& p, int x, int y)
-    {
-        auto& s = sprites[slot];
-        s.hd = &p.record;
-        s.anchorX = p.record.x = x;
-        s.anchorY = p.record.y = y;
-        s.surface = SDL_CreateSurface(p.record.width / 2, p.record.height / 2, SDL_PIXELFORMAT_ARGB8888);
-        const auto name = "art/travel/" + std::to_string(slot);
-        p.record.image = name + ".png";
-        kit.save(name, p.draw.hd.image);
-    };
-    make(0, sea, 18, 9);
-    make(1, person, 10, 30);
-    make(2, wall, 2, 36);
-    make(3, meadow, 18, 9);
+    open("world", 4, Weather::Clear);
+    picture(0, 1, 36, 18, 9, base);
+    picture(1, 2, 20, 32, 30, 0xffdc2929);
+    picture(2, 6, 4, 36, 36, 0xff1e52df);
+    picture(3, 4, 36, 18, 9, 0xff42832e);
     auto content = std::make_unique<GameContent>();
     content->building[101][101] = 4;
-    auto settings = kit.options;
-    settings.weather = Weather::Clear;
-    Environment env;
-    env.open(settings);
-    Presenter presenter;
-    SurfaceHandle screen;
-    screen = SDL_CreateSurface(512, 320, SDL_PIXELFORMAT_ARGB8888);
-    presenter.bindTarget(screen);
     MapScroll scroll(backgroundJobs);
     using WorldDraw = MapScroll::WorldDraw;
     auto draw = [&](int x, int y, TPosition shift)
     {
-        auto surface = image(1024, 640, 0);
+        auto surface = image(2 * w, 2 * h, 0);
         UNSCOPED_INFO("Padded map render");
-        REQUIRE(scroll.drawWorld(*content, sprites, art, env, settings, presenter, x, y, 1, shift, 512, 320, 2)
+        REQUIRE(scroll.drawWorld(*content, sprites, art, lighting, options, presenter, x, y, 1, shift, w, h, 2)
             == WorldDraw::Ready);
         presenter.execute(surface.get());
         return surface;
@@ -1776,32 +1780,32 @@ void worldTravel(Kit& kit, bool backgroundJobs)
     REQUIRE(scroll.weather() == Weather::Clear);
     // Blue foreground covers the middle of the red traveller, whose
     // shoulder is still visible. Replay the entire map for a pixel oracle.
-    auto full = image(1024, 640, 0);
-    env.beginWorld(512, 320, 100, 100, 1);
-    for (const auto& tile : worldPlacements(*content, sprites, 100, 100, 512, 320, 1, true))
+    auto full = image(2 * w, 2 * h, 0);
+    lighting.beginWorld(w, h, 100, 100, 1);
+    for (const auto& tile : worldPlacements(*content, sprites, 100, 100, w, h, 1, true))
     {
         SpriteDraw d;
         d.sprite = &sprites[tile.b];
         d.hd = art.sample(*d.sprite, tile.x, tile.y, true);
-        d.x = 256 + (tile.y - tile.x) * 18;
-        d.y = 160 + (tile.x + tile.y - 200) * 9;
-        d.clip = { 0, 0, 512, 320 };
-        env.place(d);
+        d.x = w / 2 + (tile.y - tile.x) * 18;
+        d.y = h / 2 + (tile.x + tile.y - 200) * 9;
+        d.clip = { 0, 0, w, h };
+        lighting.place(d);
         executeSprite(d, full.get(), 2, 2);
     }
-    env.finishMap();
-    env.paint(full.get(), 2, 2);
+    lighting.finishMap();
+    lighting.paint(full.get(), 2, 2);
     UNSCOPED_INFO("Cached actor, wall, shadow, and shore must match a full redraw");
-    REQUIRE(pixels(first.get()) == pixels(full.get()));
+    REQUIRE(sameRaster(pixels(first.get()), pixels(full.get()), 2 * w));
     auto red = [](uint32_t c)
     {
         return (c >> 16 & 255) > (c & 255);
     };
     UNSCOPED_INFO("Foreground depth at the traveller");
     REQUIRE((red(pixel(first.get(), 500, 300)) && !red(pixel(first.get(), 512, 300))));
-    auto hovered = image(1024, 640, 0);
+    auto hovered = image(2 * w, 2 * h, 0);
     UNSCOPED_INFO("Reuse the world page under a floor cursor");
-    REQUIRE(scroll.drawWorld(*content, sprites, art, env, settings, presenter, 100, 100, 1, { }, 512, 320, 2)
+    REQUIRE(scroll.drawWorld(*content, sprites, art, lighting, options, presenter, 100, 100, 1, { }, w, h, 2)
         == WorldDraw::Ready);
     presenter.mapCursor({ 256, 153 });
     presenter.execute(hovered.get());
@@ -1816,34 +1820,41 @@ void worldTravel(Kit& kit, bool backgroundJobs)
     auto reverse = draw(100, 96, { });
     auto returned = draw(100, 100, { });
     UNSCOPED_INFO("Returning across a pending page must restore the full scene");
-    REQUIRE(pixels(returned.get()) == pixels(first.get()));
-    auto changeView = [&](int w, int h)
+    REQUIRE(sameRaster(pixels(returned.get()), pixels(first.get()), 2 * w));
+    auto changeView = [&](int width, int height)
     {
-        auto frame = image(2 * w, 2 * h, 0);
+        auto frame = image(2 * width, 2 * height, 0);
         UNSCOPED_INFO("Keep the fast renderer at every world zoom");
-        REQUIRE(scroll.drawWorld(*content, sprites, art, env, settings, presenter, 100, 100, 1, { }, w, h, 2)
+        REQUIRE(
+            scroll.drawWorld(*content, sprites, art, lighting, options, presenter, 100, 100, 1, { }, width, height, 2)
             == WorldDraw::Ready);
         presenter.execute(frame.get());
         return frame;
     };
     // Compare map-space features in neutral daylight. The golden horizon
     // intentionally follows the display edge at each zoom.
-    settings.light = Sunlight::Day;
+    options.light = Sunlight::Day;
     auto wide = changeView(800, 450);
     auto close = changeView(512, 288);
+    const int dx = (wide->w - close->w) / 2;
+    const int dy = (wide->h - close->h) / 2;
+    REQUIRE(dx >= 0);
+    REQUIRE(dy >= 0);
     for (int y = 0; y < close->h; ++y)
-        for (int x = 0; x < close->w; ++x)
-        {
-            UNSCOPED_INFO("Zoom must preserve map-space texture, occlusion and pivot");
-            REQUIRE(pixel(close.get(), x, y) == pixel(wide.get(), x + 288, y + 162));
-        }
-    settings.light = kit.options.light;
+    {
+        const auto* row = &pixel(close.get(), 0, y);
+        const auto* expected = &pixel(wide.get(), dx, y + dy);
+        const auto [a, b] = std::mismatch(row, row + close->w, expected);
+        if (a != row + close->w)
+            FAIL("Zoom changed a pixel at (" << a - row << ", " << y << ") " << *a << " vs " << *b);
+    }
+    options.light = kit.options.light;
     UNSCOPED_INFO("Restore the old camera after zooming");
-    REQUIRE(pixels(draw(100, 100, { }).get()) == pixels(first.get()));
+    REQUIRE(sameRaster(pixels(draw(100, 100, { }).get()), pixels(first.get()), 2 * w));
     scroll.reset();
     auto reference = draw(100, 96, { });
     UNSCOPED_INFO("A direction reversal cannot reveal a clipped page");
-    REQUIRE(pixels(reference.get()) == pixels(reverse.get()));
+    REQUIRE(sameRaster(pixels(reference.get()), pixels(reverse.get()), 2 * w));
     draw(100, 100, { });
     draw(80, 90, { });    // A jump must never display the pending page.
     scroll.reset();
@@ -1855,17 +1866,16 @@ void worldTravel(Kit& kit, bool backgroundJobs)
     scene.begin(false);
     scene.add({ &sprites[3], 0, 32 * 18, 0, false, false, DrawLayer::Ground });
     scene.finish();
-    std::array<uint8_t, 768> palette{ };
     auto enterScene = [&]
     {
         UNSCOPED_INFO("Enter a subscene from the world");
         REQUIRE(scroll.drawScene(
-            scene, sprites, art, env, settings, presenter, { }, palette.data(), 32, 32, 1, 9, 0, { }, 512, 320, 2));
+            scene, sprites, art, lighting, options, presenter, { }, palette.data(), 32, 32, 1, 9, 0, { }, w, h, 2));
         presenter.execute(full.get());
     };
     auto stepReturn = [&](int x, int y)
     {
-        return scroll.drawWorld(*content, sprites, art, env, settings, presenter, x, y, 1, { }, 512, 320, 2, true);
+        return scroll.drawWorld(*content, sprites, art, lighting, options, presenter, x, y, 1, { }, w, h, 2, true);
     };
     auto returnWorld = [&](int x, int y)
     {
@@ -1882,82 +1892,82 @@ void worldTravel(Kit& kit, bool backgroundJobs)
         }
         UNSCOPED_INFO("Deferred world did not finish");
         REQUIRE(result == WorldDraw::Ready);
-        auto surface = image(1024, 640, 0);
+        auto surface = image(2 * w, 2 * h, 0);
         presenter.execute(surface.get());
         return pixels(surface.get());
     };
     enterScene();
-    settings.fixedTime.reset();
-    settings.motionTime = kit.options.fixedTime;
-    settings.weather = Weather::Rain;
+    options.fixedTime.reset();
+    options.motionTime = kit.options.fixedTime;
+    options.weather = Weather::Rain;
     const auto arrival = returnWorld(100, 100);
     UNSCOPED_INFO("First frame back from a subscene must use current weather");
     REQUIRE(scroll.weather() == Weather::Rain);
     UNSCOPED_INFO("Stationary rain must keep requesting frames between relights");
     REQUIRE(scroll.active());
-    settings.motionTime = *kit.options.fixedTime + 16;
+    options.motionTime = *kit.options.fixedTime + 16;
     UNSCOPED_INFO("Rain stalled on a resident terrain page");
-    REQUIRE(arrival != pixels(draw(100, 100, { }).get()));
-    settings.motionTime = kit.options.fixedTime;
+    REQUIRE((arrival != pixels(draw(100, 100, { }).get())));
+    options.motionTime = kit.options.fixedTime;
     scroll.reset();
     UNSCOPED_INFO("First world frame after a subscene must match a fresh rainy draw");
-    REQUIRE(arrival == pixels(draw(100, 100, { }).get()));
+    REQUIRE(sameRaster(arrival, pixels(draw(100, 100, { }).get()), 2 * w));
 
     // Seed the last visible motion time, then let the live clock resume it.
     // Neither time in battle nor time spent advancing the job should leak in.
     UNSCOPED_INFO("Enter battle from the world");
-    REQUIRE(scroll.drawBattle(scene, sprites, art, env, settings, presenter, { }, palette.data(), 32, 32, 512, 320, 2));
+    REQUIRE(scroll.drawBattle(scene, sprites, art, lighting, options, presenter, { }, palette.data(), 32, 32, w, h, 2));
     presenter.clear(screen);
-    settings.motionTime.reset();
+    options.motionTime.reset();
     const auto resumed = returnWorld(100, 100);
     scroll.reset();
-    settings.motionTime = *kit.options.fixedTime + 33;
+    options.motionTime = *kit.options.fixedTime + 33;
     UNSCOPED_INFO("World particle phase jumped after battle");
-    REQUIRE(resumed == pixels(draw(100, 100, { }).get()));
+    REQUIRE(sameRaster(resumed, pixels(draw(100, 100, { }).get()), 2 * w));
 
     enterScene();
     const auto jumped = returnWorld(80, 90);
     scroll.reset();
     UNSCOPED_INFO("A distant exit reused the previous world layout");
-    REQUIRE(jumped == pixels(draw(80, 90, { }).get()));
+    REQUIRE(sameRaster(jumped, pixels(draw(80, 90, { }).get()), 2 * w));
     enterScene();
     UNSCOPED_INFO("Start a return before resizing");
     REQUIRE(stepReturn(80, 90) == WorldDraw::Pending);
     const auto resized = changeView(512, 288);
     scroll.reset();
     UNSCOPED_INFO("Resize must discard a pending return");
-    REQUIRE(pixels(resized.get()) == pixels(changeView(512, 288).get()));
+    REQUIRE(sameRaster(pixels(resized.get()), pixels(changeView(512, 288).get()), 2 * w));
 
     scroll.reset();
-    settings = kit.options;
-    settings.weather = Weather::Auto;
-    settings.fixedTime = 239999;
+    options = kit.options;
+    options.weather = Weather::Auto;
+    options.fixedTime = 239999;
     draw(100, 100, { });
     UNSCOPED_INFO("Expected clear skies before entering the scene");
     REQUIRE(scroll.weather() == Weather::Clear);
     enterScene();
-    settings.fixedTime = 245000;
+    options.fixedTime = 245000;
     const auto forecast = returnWorld(100, 100);
     UNSCOPED_INFO("Automatic forecast did not advance during the scene visit");
     REQUIRE(scroll.weather() == Weather::Rain);
     scroll.reset();
     UNSCOPED_INFO("First frame must include the current forecast blend");
-    REQUIRE(forecast == pixels(draw(100, 100, { }).get()));
+    REQUIRE(sameRaster(forecast, pixels(draw(100, 100, { }).get()), 2 * w));
     enterScene();
     UNSCOPED_INFO("Start a return before interrupting the dissolve");
     REQUIRE(stepReturn(100, 100) == WorldDraw::Pending);
     UNSCOPED_INFO("Interrupted dissolve must finish the same world job");
-    REQUIRE(forecast == pixels(draw(100, 100, { }).get()));
+    REQUIRE(sameRaster(forecast, pixels(draw(100, 100, { }).get()), 2 * w));
     scroll.reset();
-    settings = kit.options;
-    settings.weather = Weather::Clear;
+    options = kit.options;
+    options.weather = Weather::Clear;
 
     if (!backgroundJobs)
     {
         // Keep the visible weather and pixels coherent while a rainy page
         // is being drawn. No row of a partial bake should leak through.
         draw(100, 100, { });
-        settings.weather = Weather::Rain;
+        options.weather = Weather::Rain;
         auto old = draw(100, 103, { });    // predict (100,104)
         UNSCOPED_INFO("A submitted page cannot replace the frame being drawn");
         REQUIRE(scroll.weather() == Weather::Clear);
@@ -1969,7 +1979,8 @@ void worldTravel(Kit& kit, bool backgroundJobs)
             auto partial = draw(100, 103, { });
             if (scroll.weather() == Weather::Rain) break;
             UNSCOPED_INFO("Only complete relights can be displayed");
-            REQUIRE((scroll.weather() == Weather::Clear && pixels(partial.get()) == pixels(old.get())));
+            REQUIRE(scroll.weather() == Weather::Clear);
+            REQUIRE(sameRaster(pixels(partial.get()), pixels(old.get()), 2 * w));
         }
         UNSCOPED_INFO("A sliced relight did not finish in 64 frames");
         REQUIRE(passes < 64);
@@ -1978,14 +1989,14 @@ void worldTravel(Kit& kit, bool backgroundJobs)
         REQUIRE(scroll.weather() == Weather::Rain);
         scroll.reset();
         UNSCOPED_INFO("Sliced lighting and rain must match a single complete pass");
-        REQUIRE(pixels(rainy.get()) == pixels(draw(100, 104, { }).get()));
+        REQUIRE(sameRaster(pixels(rainy.get()), pixels(draw(100, 104, { }).get()), 2 * w));
         scroll.reset();
         // Shift far enough to require an immediate full page. Different
         // land and water stripes make copying from the wrong row visible.
         for (int x = 45; x < 155; ++x)
             for (int y = 45; y < 155; ++y)
                 if ((x * 7 + y * 3) % 11 < 5) content->earth[x][y] = 6;
-        settings.weather = Weather::Clear;
+        options.weather = Weather::Clear;
         for (const auto delta : std::array<TPosition, 8>{
                  { { 8, 0 }, { -8, 0 }, { 0, 8 }, { 0, -8 }, { 4, 4 }, { -4, -4 }, { 4, -4 }, { -4, 4 } } })
         {
@@ -1994,51 +2005,51 @@ void worldTravel(Kit& kit, bool backgroundJobs)
             scroll.reset();
             auto clean = draw(100 + delta.x, 100 + delta.y, { });
             UNSCOPED_INFO("Scrolled strips differ from a fresh terrain page");
-            REQUIRE(pixels(moved.get()) == pixels(clean.get()));
+            REQUIRE(sameRaster(pixels(moved.get()), pixels(clean.get()), 2 * w));
             scroll.reset();
         }
     }
     scroll.reset();
-    settings.weather = Weather::Auto;
-    settings.fixedTime = 239999;
+    options.weather = Weather::Auto;
+    options.fixedTime = 239999;
     draw(100, 100, { });
     UNSCOPED_INFO("Classic weather before the boundary");
     REQUIRE(scroll.weather() == Weather::Clear);
-    settings.fixedTime = 245000;
+    options.fixedTime = 245000;
     const auto transition = draw(100, 100, { });
     UNSCOPED_INFO("Stationary map must advance its forecast");
     REQUIRE(scroll.weather() == Weather::Rain);
     scroll.reset();
     UNSCOPED_INFO("Relit forecast differs from fresh page");
-    REQUIRE(pixels(transition.get()) == pixels(draw(100, 100, { }).get()));
-    settings.weather = Weather::Storm;
-    settings.fixedTime = 4500;
+    REQUIRE(sameRaster(pixels(transition.get()), pixels(draw(100, 100, { }).get()), 2 * w));
+    options.weather = Weather::Storm;
+    options.fixedTime = 4500;
     const auto flash = draw(100, 100, { });
     scroll.reset();
     UNSCOPED_INFO("Resident lightning differs from fresh page");
-    REQUIRE(pixels(flash.get()) == pixels(draw(100, 100, { }).get()));
+    REQUIRE(sameRaster(pixels(flash.get()), pixels(draw(100, 100, { }).get()), 2 * w));
     // Keep particle motion deterministic without disabling predictive
     // walking. Compare the first turn beyond each edge of a cold crop
     // to a complete page at the same clock and sun bearing.
-    settings.light = Sunlight::Golden;
-    settings.weather = Weather::Rain;
-    settings.motionTime = kit.options.fixedTime;
+    options.light = Sunlight::Golden;
+    options.weather = Weather::Rain;
+    options.motionTime = kit.options.fixedTime;
     for (auto [dx, dy] : std::array<TPosition, 4>{ { { 3, 0 }, { -3, 0 }, { 0, 3 }, { 0, -3 } } })
     {
         scroll.reset();
-        settings.fixedTime = kit.options.fixedTime;
+        options.fixedTime = kit.options.fixedTime;
         draw(100, 100, { });
         auto expected = draw(100 + dx, 100 + dy, { });
         scroll.reset();
-        settings.fixedTime.reset();
+        options.fixedTime.reset();
         draw(100, 100, { });
         UNSCOPED_INFO("Crossing a partial page exposed an unlit pixel");
-        REQUIRE(pixels(draw(100 + dx, 100 + dy, { }).get()) == pixels(expected.get()));
+        REQUIRE(sameRaster(pixels(draw(100 + dx, 100 + dy, { }).get()), pixels(expected.get()), 2 * w));
     }
     scroll.reset();
     sprites[0].hd = nullptr;
     UNSCOPED_INFO("A missing replacement must use the ordinary fallback renderer");
-    REQUIRE(scroll.drawWorld(*content, sprites, art, env, settings, presenter, 100, 100, 1, { }, 512, 320, 2)
+    REQUIRE(scroll.drawWorld(*content, sprites, art, lighting, options, presenter, 100, 100, 1, { }, w, h, 2)
         == WorldDraw::Fallback);
 }
 
@@ -3970,14 +3981,8 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
 }
 }
 
-TEST_CASE("World travel retains terrain during synchronous rendering", "[environment]")
-{
-    Kit kit;
-    worldTravel(kit, false);
-}
+TEST_CASE_METHOD(TravelCamera, "World travel retains terrain during synchronous rendering", "[environment][camera]")
+{ worldTravel(false); }
 
-TEST_CASE("World travel retains terrain with background rendering jobs", "[environment]")
-{
-    Kit kit;
-    worldTravel(kit, true);
-}
+TEST_CASE_METHOD(TravelCamera, "World travel retains terrain with background rendering jobs", "[environment][camera]")
+{ worldTravel(true); }

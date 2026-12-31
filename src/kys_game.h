@@ -104,8 +104,7 @@ enum class GameSetting
     ExperienceRate,
     ProgressBattle,
     MaximumGrowth,
-    GrowthMode,
-    GrowthPriority
+    GrowthMode
 };
 
 struct ChangeGameSettingAction

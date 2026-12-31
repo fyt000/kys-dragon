@@ -530,7 +530,6 @@ bool Game::advanceCreation()
         return true;
     }
     case CharacterCreationStage::Finish:
-        runtime.campaign.finishCharacterCreation(creation.name);
         runtime.presentationEvents.emplace_back(
             IntroductionEvent{ filefunc::readFileToString(runtime.content.appPath + "list/start.txt") });
         creation.stage = CharacterCreationStage::EnterScene;

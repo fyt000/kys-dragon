@@ -58,11 +58,6 @@ public:
     // Apply visible hero-only presets before confirmation; defer other effects.
     virtual bool applySpecialStartingStats(TRole&, const std::string&) const { return false; }
 
-    virtual void finishCharacterCreation(
-        Campaign& campaign, const GameContent& content, const std::string& name, uint32_t seed) const
-    {
-    }
-
     virtual bool worldStepPassable(bool passable, int16_t& inShip) const { return passable; }
 
     virtual bool worldPathTilePassable(int terrain, bool inShip) const;

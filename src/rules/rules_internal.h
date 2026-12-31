@@ -14,7 +14,6 @@ struct Configuration
     std::vector<uint16_t> xpThresholds;
     LevelGrowth growth;
     GrowthMode growthMode = GrowthMode::Original;
-    GrowthMaxPriority growthMaxPriority = GrowthMaxPriority::Stats;
 };
 
 struct ProgressionDefaults

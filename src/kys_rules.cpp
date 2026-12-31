@@ -36,23 +36,10 @@ void loadGameRules(GameContent& content, const std::string& iniPath)
     if (mods::find(content.modVersion).configurableGrowth())
     {
         auto growth = ini.getString("rules", "growth_mode", "original");
-        if (growth == "original")
-            content.initialRuleConfig.growthMode = GrowthMode::Original;
-        else if (growth == "fixed_random")
-            content.initialRuleConfig.growthMode = GrowthMode::FixedRandom;
-        else if (growth == "average")
-            content.initialRuleConfig.growthMode = GrowthMode::Average;
-        else if (growth == "maximum")
-            content.initialRuleConfig.growthMode = GrowthMode::Maximum;
-        else
-            throw std::runtime_error("Invalid [rules] growth_mode (use original, fixed_random, average or maximum)");
-        auto priority = ini.getString("rules", "growth_max_priority", "stats");
-        if (priority == "stats")
-            content.initialRuleConfig.growthMaxPriority = GrowthMaxPriority::Stats;
-        else if (priority == "mp")
-            content.initialRuleConfig.growthMaxPriority = GrowthMaxPriority::Mp;
-        else
-            throw std::runtime_error("Invalid [rules] growth_max_priority (use stats or mp)");
+        if (growth == "maximum") content.initialRuleConfig.growthMode = GrowthMode::Maximum;
+        // Retired modes in existing INIs fall back to the original rules.
+        else if (growth != "original" && growth != "fixed_random" && growth != "average")
+            throw std::runtime_error("Invalid [rules] growth_mode (use original or maximum)");
     }
     auto progression = mods::find(content.modVersion).progression().defaults(content);
     auto combat = mods::find(content.modVersion).combat().defaults(content);
@@ -121,28 +108,14 @@ bool hasConfigurableGrowth(RuleView inputs) { return mods::active(inputs).config
 
 GrowthMode getGrowthMode(RuleView inputs) { return inputs.campaign.ruleConfig.growthMode; }
 
-GrowthMaxPriority getGrowthMaxPriority(RuleView inputs) { return inputs.campaign.ruleConfig.growthMaxPriority; }
-
 const char* growthModeName(GrowthMode mode)
 {
     switch (mode)
     {
     case GrowthMode::Original: return "original";
-    case GrowthMode::FixedRandom: return "fixed_random";
-    case GrowthMode::Average: return "average";
     case GrowthMode::Maximum: return "maximum";
     }
     throw std::runtime_error("Invalid growth mode");
-}
-
-const char* growthMaxPriorityName(GrowthMaxPriority priority)
-{
-    switch (priority)
-    {
-    case GrowthMaxPriority::Stats: return "stats";
-    case GrowthMaxPriority::Mp: return "mp";
-    }
-    throw std::runtime_error("Invalid growth maximum priority");
 }
 
 GameRuleDescription describeGameRules(RuleView inputs)

@@ -2,7 +2,6 @@
 #include "kys_queries.h"
 #include "kys_rule_execution.h"
 #include "mods/mod.h"
-#include "rules/growth_state.h"
 
 #include <algorithm>
 #include <cmath>
@@ -186,12 +185,6 @@ void Campaign::setGrowthMode(GrowthMode mode)
     state_->ruleConfig.growthMode = mode;
 }
 
-void Campaign::setGrowthMaxPriority(GrowthMaxPriority priority)
-{
-    growthMaxPriorityName(priority);
-    state_->ruleConfig.growthMaxPriority = priority;
-}
-
 int Campaign::heal(int actor, int recipient)
 { return battleRules(policy()).heal(policy(), state_->roles[actor], state_->roles[recipient]); }
 
@@ -223,11 +216,6 @@ bool Campaign::rollStartingStats(const std::string& name)
         });
     return mods::active(policy()).applySpecialStartingStats(state_->roles[0], name) || stats.fixed;
 }
-
-void Campaign::startGrowthCampaign(uint32_t seed) { rules::growth::startCampaign(policy(), state_->roles, seed); }
-
-void Campaign::finishCharacterCreation(const std::string& name)
-{ mods::active(policy()).finishCharacterCreation(*this, content_, name, random_->state()); }
 
 bool Campaign::canEquip(int rnum, int inum) const
 {
@@ -452,7 +440,6 @@ void Campaign::learnMagic(int rnum, int magicnum)
 
 void Campaign::changePersonalItemQuantity(int rnum, int inum, int amount)
 {
-    rules::growth::checkPersonalItemWrite(content_, state_->roles[rnum], rnum);
     int found = 0;
     for (int i = 0; i < 4; i++)
     {
@@ -641,9 +628,7 @@ ActionResult evaluateSettingValue(RuleView inputs, const ChangeGameSettingAction
     case GameSetting::ProgressBattle:
     case GameSetting::MaximumGrowth: break;
     case GameSetting::GrowthMode:
-    case GameSetting::GrowthPriority:
         if (!hasConfigurableGrowth(inputs)) return rejectAction("This mod does not offer configurable growth");
-        maximum = action.setting == GameSetting::GrowthMode ? 3 : 1;
         break;
     default: return rejectAction("Unknown gameplay setting");
     }
@@ -671,7 +656,6 @@ ActionResult Campaign::changeSetting(const ChangeGameSettingAction& action)
     case GameSetting::ProgressBattle: setProgressBattle(action.value); break;
     case GameSetting::MaximumGrowth: setMaximumGrowth(action.value); break;
     case GameSetting::GrowthMode: setGrowthMode(static_cast<GrowthMode>(action.value)); break;
-    case GameSetting::GrowthPriority: setGrowthMaxPriority(static_cast<GrowthMaxPriority>(action.value)); break;
     }
     return { };
 }

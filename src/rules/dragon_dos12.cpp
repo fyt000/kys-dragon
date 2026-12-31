@@ -2,7 +2,6 @@
 #include "kys_rule_execution.h"
 #include "dragon_dos12.h"
 #include "rules_internal.h"
-#include "growth_state.h"
 #include <algorithm>
 #include <bit>
 #include <stdexcept>
@@ -50,7 +49,7 @@ int effectiveLevel(const TRole& role, const TMagic& magic, int trainedLevel)
 void payMagicCost(TRole& role, const TMagic& magic, int effectiveLevel)
 { role.CurrentMP = std::max<int>(word(role.CurrentMP - magic.NeedMP * (effectiveLevel / 2)), 0); }
 
-int levelUp(RuleExecution inputs, TRole& role, const RulesRandom& random, int roleIndex)
+int levelUp(RuleExecution inputs, TRole& role, const RulesRandom& random)
 {
     if (role.Level < 1 || role.Level >= inputs.content.maxLevel) { return 0; }
     int next = role.Level;
@@ -61,46 +60,23 @@ int levelUp(RuleExecution inputs, TRole& role, const RulesRandom& random, int ro
     int delta = next - role.Level;
     if (!delta) { return 0; }
     int tier = role.Aptitude < 30 ? 2 : role.Aptitude < 50 ? 3 : role.Aptitude < 70 ? 4 : role.Aptitude < 90 ? 5 : 6;
-    uint32_t seed = 0;
-    auto mode = getGrowthMode(inputs);
-    if (mode == GrowthMode::FixedRandom)
-    {
-        seed = growth::readSeed(inputs.campaign.roles[0]);
-        if (roleIndex < 0)
-            for (int i = 0; i < 2032; ++i)
-                if (&role == &inputs.campaign.roles[i])
-                {
-                    roleIndex = i;
-                    break;
-                }
-        if (roleIndex < 0) throw std::runtime_error("Fixed growth requires the role's array index");
-    }
+    const auto mode = getGrowthMode(inputs);
     while (role.Level < next)
     {
         int levels = mode == GrowthMode::Original ? delta : 1;
         role.Level += levels;
-        auto draw = [&](int group, int bound)
+        auto draw = [&](int bound)
         {
-            if (mode == GrowthMode::FixedRandom) return growth::fixedDraw(seed, roleIndex, role.Level, group, bound);
-            if (mode == GrowthMode::Average) return (bound - 1) / 2;
-            if (mode == GrowthMode::Maximum) return bound - 1;
-            return bounded(random, bound);
+            return mode == GrowthMode::Maximum ? bound - 1 : bounded(random, bound);
         };
-        // Group 0 is the linked three-stat/MP roll, group 1 is HP;
-        // ability group IDs are their stable Data indices.
-        int gain = mode == GrowthMode::Maximum && getGrowthMaxPriority(inputs) == GrowthMaxPriority::Mp ?
-            1 :
-            1 + draw(0, tier);
-        bool half = growth::hasHalf(role);
+        const int gain = 1 + draw(tier);
         auto statGain = [&](int factor)
         {
-            return mode == GrowthMode::Average ? ((tier + 1) * factor + int(half)) / 2 : gain * factor * levels;
+            return gain * factor * levels;
         };
-        int mpGain = mode == GrowthMode::Average ?
-            ((17 - tier) * inputs.campaign.ruleConfig.growth.mp + int(!half)) / 2 :
-            inputs.campaign.ruleConfig.growth.mp * (9 - gain) * levels;
+        const int mpGain = inputs.campaign.ruleConfig.growth.mp * (9 - gain) * levels;
         role.MaxHP
-            = std::min<int>(role.MaxHP + levels * inputs.campaign.ruleConfig.growth.hp * (role.IncLife + draw(1, 3)),
+            = std::min<int>(role.MaxHP + levels * inputs.campaign.ruleConfig.growth.hp * (role.IncLife + draw(3)),
                 inputs.content.maxHp);
         role.CurrentHP = role.MaxHP;
         role.Hurt = 0;
@@ -111,12 +87,11 @@ int levelUp(RuleExecution inputs, TRole& role, const RulesRandom& random, int ro
         role.Attack = word(role.Attack + statGain(inputs.campaign.ruleConfig.growth.attack));
         role.Speed = word(role.Speed + statGain(inputs.campaign.ruleConfig.growth.speed));
         role.Defence = word(role.Defence + statGain(inputs.campaign.ruleConfig.growth.defence));
-        if (mode == GrowthMode::Average) growth::storeHalf(role, half != (tier % 2 == 0));
         for (int index : { 46, 47, 48, 50, 51, 52 })
         {
-            if (role.Data[index] > 20) { role.Data[index] = word(role.Data[index] + draw(index, 3)); }
+            if (role.Data[index] > 20) { role.Data[index] = word(role.Data[index] + draw(3)); }
         }
-        role.HidWeapon = word(role.HidWeapon + draw(54, 3));
+        role.HidWeapon = word(role.HidWeapon + draw(3));
         for (int index : { 46, 47, 48 }) { role.Data[index] = std::min<int>(role.Data[index], 100); }
     }
     return delta;
@@ -322,7 +297,6 @@ public:
         out.xpThresholds = inputs.campaign.ruleConfig.xpThresholds;
         out.growth = inputs.campaign.ruleConfig.growth;
         out.growthMode = growthModeName(getGrowthMode(inputs));
-        out.growthMaxPriority = growthMaxPriorityName(getGrowthMaxPriority(inputs));
         out.levelStatCaps
             = "Medicine/use-poison/detox 100; attack/speed/defence/fist/sword/knife/hidden weapon retain original 16-bit growth without a 100 cap. Resistance/unusual do not grow.";
     }

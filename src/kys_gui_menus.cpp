@@ -10,7 +10,6 @@
 #include "kys_rules.h"
 #include "kys_text.h"
 #include "mods/mod.h"
-#include "rules/growth_state.h"
 #include "INIReader.h"
 #include "filefunc.h"
 
@@ -840,148 +839,10 @@ void GuiMenus::saveSystemToggleSettings()
     saveToggleOptionToIni("system", "EXPAND_GROUND", preferences.expandGround);
 }
 
-std::string GuiMenus::growthSettingLabel()
-{
-    switch (getGrowthMode(view))
-    {
-    case GrowthMode::Original: return "原版";
-    case GrowthMode::FixedRandom: return "固定隨機";
-    case GrowthMode::Average: return "平均";
-    case GrowthMode::Maximum: return getGrowthMaxPriority(view) == GrowthMaxPriority::Stats ? "最大三維" : "最大內力";
-    }
-    return "";
-}
-
-UiTask<void> GuiMenus::menuGrowthSettings(const SDL_Rect& parent)
-{
-    auto touchMode = input.touch.enter(TouchMode::Menu);
-    const int x = parent.x + parent.w + 7, y = parent.y;
-    const int width = std::min(390, render.screenWidth() - x - 10);
-    constexpr int rowHeight = 48;
-    const int priorityY = 52 + 4 * rowHeight + 8;
-    const int height = std::max(parent.h, priorityY + 122);
-    const SDL_Rect panel = { x, y, width, height };
-    const std::string names[] = { "原版隨機", "固定隨機", "平均成長", "最大成長" };
-    const std::string descriptions[] = { "連升共用抽籤，可讀檔重抽。", "逐級隨機，讀檔不會重抽。",
-        "各項取平均，符合條件的能力 +1。", "生命與能力最高，三維、內力擇一。" };
-    SDL_Rect targets[7];
-    for (int i = 0; i < 4; ++i) targets[i] = { x + 8, y + 52 + i * rowHeight, width - 16, rowHeight - 2 };
-    targets[4] = { x + 8, y + priorityY + 24, width - 16, 28 };
-    targets[5] = { x + 8, y + priorityY + 56, width - 16, 28 };
-    targets[6] = { x + 8, y + height - 36, 88, 25 };
-    int selected = static_cast<int>(getGrowthMode(view));
-    auto enabled = [&](int index)
-    {
-        return index < 4 || index == 6 || getGrowthMode(view) == GrowthMode::Maximum;
-    };
-    auto draw = [&]()
-    {
-        using enum ui::Align;
-        render.panel(panel);
-        render.label("升級成長", { x + 18, y + 11, 120, 30 }, ui::light, 21);
-        render.label("戰鬥隨機不變", { x + width - 144, y + 11, 126, 30 }, ui::muted, 15, Right);
-        render.fill({ x + 17, y + 45, width - 34, 1 }, ui::rule, 46);
-        for (int i = 0; i < 7; ++i)
-        {
-            const auto& rect = targets[i];
-            const bool active = i < 4 ? i == static_cast<int>(getGrowthMode(view)) :
-                                        i < 6 && i - 4 == static_cast<int>(getGrowthMaxPriority(view));
-            const Uint32 color = !enabled(i) ? 0xa49990 : i == selected ? ui::light : ui::ivory;
-            if (i == selected) render.panel(rect, ui::Panel::Focus);
-            if (active && enabled(i)) render.fill({ rect.x + 9, rect.y + 8, 3, 11 }, ui::bronze);
-            if (i < 4)
-            {
-                render.label(names[i], { rect.x + 18, rect.y, 142, 24 }, color, 18);
-                if (active) render.label("使用中", { rect.x + rect.w - 86, rect.y, 76, 24 }, ui::recovery, 15, Right);
-                render.label(descriptions[i], { rect.x + 18, rect.y + 23, rect.w - 30, 21 }, ui::muted, 15);
-            }
-            else if (i < 6)
-                render.label(i == 4 ? "三維高、內力低" : "內力高、三維低", { rect.x + 18, rect.y, rect.w - 36, rect.h },
-                    color, 17);
-            else
-                render.label("返回", rect, color, 17, Center);
-        }
-        render.fill({ x + 17, y + priorityY - 6, width - 34, 1 }, ui::rule, 46);
-        render.label("最大檔取捨", { x + 18, y + priorityY, 138, 23 }, ui::bronze, 17);
-        render.label("僅最大檔生效", { x + width - 140, y + priorityY, 122, 23 }, ui::muted, 15, Right);
-        render.label("選擇即保存", { x + width - 132, y + height - 36, 114, 25 }, ui::muted, 15, Right);
-    };
-    auto growthLayer = render.layer(draw);
-    auto hit = [&](float px, float py)
-    {
-        int mx = int(px), my = int(py);
-        for (int i = 0; i < 7; ++i)
-        {
-            const auto& rect = targets[i];
-            if (enabled(i) && mx >= rect.x && mx < rect.x + rect.w && my >= rect.y && my < rect.y + rect.h) return i;
-        }
-        return -1;
-    };
-    render.requestFrame();
-    const UiBindings controls{ .leftCancels = true };
-    while (auto action = co_await input.nextAction(controls))
-    {
-        bool activate = false, close = false;
-        switch (action->kind)
-        {
-        case UiActionKind::Navigate:
-            if (!action->dy) continue;
-            do { selected = (selected + action->dy + 7) % 7; } while (!enabled(selected));
-            break;
-        case UiActionKind::Cancel: close = true; break;
-        case UiActionKind::Confirm:
-            if (!action->fromPointer())
-            {
-                activate = true;
-                break;
-            }
-            if (action->x >= parent.x && action->x < parent.x + parent.w && action->y >= parent.y
-                && action->y < parent.y + parent.h)
-            {
-                // Replay the original pointer event to the parent after closing.
-                input.push();
-                close = true;
-            }
-            else
-            {
-                int index = hit(action->x, action->y);
-                if (index < 0) continue;
-                selected = index;
-                activate = true;
-            }
-            break;
-        case UiActionKind::PointerMove:
-        {
-            int index = hit(action->x, action->y);
-            if (index < 0 || index == selected) continue;
-            selected = index;
-            break;
-        }
-        default: continue;
-        }
-        if (close || (activate && selected == 6)) break;
-        if (activate)
-        {
-            if (selected < 4)
-                owner.beginAction(ChangeGameSettingAction{ GameSetting::GrowthMode, selected });
-            else
-                owner.beginAction(ChangeGameSettingAction{ GameSetting::GrowthPriority, selected - 4 });
-            saveOptionToIni("rules", "growth_mode", growthModeName(getGrowthMode(view)));
-            saveOptionToIni("rules", "growth_max_priority", growthMaxPriorityName(getGrowthMaxPriority(view)));
-        }
-        render.requestFrame();
-    }
-    input.setKey(0);
-    input.setButton(0);
-    growthLayer.hide();
-    render.requestFrame();
-    co_return;
-}
-
 UiTask<void> GuiMenus::menuSettings()
 {
     auto touchMode = input.touch.enter(TouchMode::Menu);
-    constexpr int settingsMenuMax = 17;
+    constexpr int settingsMenuMax = 16;
     constexpr ui::List layout{ 112, 16, 280, settingsMenuMax + 1, 22, 11 };
     const SDL_Rect settings = layout.bounds();
     const int right = settings.x + settings.w - 16;
@@ -1047,10 +908,9 @@ UiTask<void> GuiMenus::menuSettings()
     {
         render.panel(settings);
 
-        const std::string labels[settingsMenuMax + 1]
-            = { "地圖延時", "場景延時", "戰鬥延時", "音樂音量", "音效音量", "經驗倍率", "簡繁體", "全屏", "半即時",
-                  "觸摸行走", "行走慢啟動", "戰鬥顯示血條", hasConfigurableGrowth(view) ? "升級成長" : "升級屬性固定",
-                  "顯示場景名", "擴展地面", "畫面風格", "顯示 FPS", "返回" };
+        const std::string labels[settingsMenuMax + 1] = { "地圖延時", "場景延時", "戰鬥延時", "音樂音量", "音效音量",
+            "經驗倍率", "簡繁體", "全屏", "半即時", "觸摸行走", "行走慢啟動", "戰鬥顯示血條",
+            hasConfigurableGrowth(view) ? "升級成長" : "升級屬性固定", "顯示場景名", "擴展地面", "顯示 FPS", "返回" };
         const std::string states[settingsMenuMax] = { formatNumericState(preferences.walkSpeed),
             formatNumericState(preferences.walkSpeed2), formatNumericState(preferences.battleSpeed),
             formatNumericState(preferences.volume), formatNumericState(preferences.soundVolume),
@@ -1058,11 +918,11 @@ UiTask<void> GuiMenus::menuSettings()
             preferences.fullscreen ? "打開" : "關閉", view.state.campaign.semiRealTime ? "打開" : "關閉",
             preferences.touchWalk ? "打開" : "關閉", preferences.walkSlowStart ? "打開" : "關閉",
             preferences.showBattleHp ? "打開" : "關閉",
-            hasConfigurableGrowth(view)       ? growthSettingLabel() :
+            hasConfigurableGrowth(view)       ? (getGrowthMode(view) == GrowthMode::Maximum ? "最大" : "原版") :
                 view.state.campaign.maxAddPro ? "打開" :
                                                 "關閉",
             preferences.showSubsceneName ? "打開" : "關閉", preferences.expandGround ? "打開" : "關閉",
-            preferences.smooth == 0 ? "銳利" : "平滑", preferences.showFps ? "打開" : "關閉" };
+            preferences.showFps ? "打開" : "關閉" };
         for (int i = 0; i <= settingsMenuMax; ++i)
         {
             const auto row = layout.row(i);
@@ -1078,8 +938,7 @@ UiTask<void> GuiMenus::menuSettings()
             }
             else
             {
-                const bool submenu = i == 12 && hasConfigurableGrowth(view);
-                render.label(states[i] + (submenu ? "  >" : ""), { right - 103, row.y, 103, row.h },
+                render.label(states[i], { right - 103, row.y, 103, row.h },
                     states[i] == "關閉"     ? ui::muted :
                         states[i] == "打開" ? ui::recovery :
                                               ui::technique,
@@ -1103,7 +962,7 @@ UiTask<void> GuiMenus::menuSettings()
         case UiActionKind::Navigate:
             if (action->dy)
                 i = (i + action->dy + settingsMenuMax + 1) % (settingsMenuMax + 1);
-            else if (!adjustNumericSetting(i, action->dx) && action->dx > 0 && i == 12 && hasConfigurableGrowth(view)
+            else if (!adjustNumericSetting(i, action->dx) && action->dx != 0 && i == 12 && hasConfigurableGrowth(view)
                 && !action->repeat)
                 activate = true;
             render.requestFrame();
@@ -1181,7 +1040,13 @@ UiTask<void> GuiMenus::menuSettings()
             saveSystemToggleSettings();
             break;
         case 12:
-            if (hasConfigurableGrowth(view)) { co_await menuGrowthSettings(settings); }
+            if (hasConfigurableGrowth(view))
+            {
+                const auto mode
+                    = getGrowthMode(view) == GrowthMode::Original ? GrowthMode::Maximum : GrowthMode::Original;
+                owner.beginAction(ChangeGameSettingAction{ GameSetting::GrowthMode, static_cast<int>(mode) });
+                saveOptionToIni("rules", "growth_mode", growthModeName(getGrowthMode(view)));
+            }
             else
             {
                 owner.beginAction(
@@ -1201,11 +1066,6 @@ UiTask<void> GuiMenus::menuSettings()
 
             break;
         case 15:
-            preferences.smooth = preferences.smooth == 0 ? 2 : 0;
-            saveIntegerSetting("system", "SMOOTH", preferences.smooth);
-            render.applyRenderScale();
-            break;
-        case 16:
             preferences.showFps = !preferences.showFps;
             saveToggleOptionToIni("system", "SHOW_FPS", preferences.showFps);
             break;

@@ -26,7 +26,7 @@ struct HitContext
 void rollStartingStats(TRole&, const RulesRandom&);
 int effectiveLevel(const TRole&, const TMagic&, int trainedLevel);
 void payMagicCost(TRole&, const TMagic&, int effectiveLevel);
-int levelUp(RuleExecution inputs, TRole&, const RulesRandom&, int roleIndex = -1);
+int levelUp(RuleExecution inputs, TRole&, const RulesRandom&);
 int hpDamage(const TRole&, const TRole&, const TMagic&, int effectiveLevel, const HitContext&, const RulesRandom&);
 int applyHpHit(RuleExecution inputs, TRole&, TRole&, const TMagic&, int trainedLevel, const HitContext&,
     int16_t& experience, const RulesRandom&);

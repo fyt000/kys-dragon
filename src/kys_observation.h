@@ -50,7 +50,7 @@ struct RoleObservation
 struct ActiveRulesObservation
 {
     std::string profile, progression, combat;
-    std::optional<std::string> growth_mode, growth_max_priority;
+    std::optional<std::string> growth_mode;
 };
 
 struct RulesObservation
@@ -59,7 +59,7 @@ struct RulesObservation
     int revision, max_level, max_hp, max_mp, max_stamina;
     std::string xp_mode, growth_roll;
     int min_knowledge, life_hurt, poison_hurt;
-    std::optional<std::string> growth_mode, growth_max_priority;
+    std::optional<std::string> growth_mode;
     std::optional<std::vector<int>> xp_thresholds;
     std::optional<int> hp_growth_factor, mp_growth_factor, attack_growth_factor, speed_growth_factor,
         defence_growth_factor;

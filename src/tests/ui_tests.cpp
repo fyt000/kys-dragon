@@ -2,6 +2,8 @@
 #include "kys_ui_actions.h"
 #include "kys_backend.h"
 #include "kys_random.h"
+#include "kys_rules.h"
+#include "INIReader.h"
 #include "kys_save_slots.h"
 #include "kys_gui_context.h"
 #include "kys_gui_utils.h"
@@ -620,6 +622,18 @@ void settingsMenu()
     check(!restored.preferences.showFps, "disabling FPS persists");
 
     auto& ui = restored.input.tasks();
+    for (auto mode : { GrowthMode::Maximum, GrowthMode::Original })
+    {
+        ui.start(restored.menus.menuSettings());
+        check(ui.iterate(), "open growth setting");
+        for (int i = 0; i < 12; ++i) enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
+        enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+        enqueue(ui, SDL_EVENT_KEY_UP, SDLK_ESCAPE);
+        check(!ui.iterate() && getGrowthMode(restored.game.view()) == mode, "toggle growth without a submenu");
+        INIReaderNormal ini;
+        check(ini.loadFile("kysmod.ini") == 0 && ini.getString("rules", "growth_mode", "") == growthModeName(mode),
+            "persist growth mode");
+    }
     ui.start(restored.menus.menuSettings());
     check(ui.iterate(), "reopen settings");
     for (int i = 0; i < 14; ++i) enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
@@ -628,14 +642,12 @@ void settingsMenu()
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
     enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
-    enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
-    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
     check(!ui.iterate(), "return follows the FPS setting");
     InputFixture graphics;
     graphics.menus.readFiles();
-    check(graphics.preferences.expandGround == 1 && graphics.preferences.smooth == 0,
-        "ground expansion and display style persist after the scene name setting");
-    check(graphics.preferences.showFps, "FPS follows display style");
+    check(graphics.preferences.expandGround == 1 && graphics.preferences.smooth == 1,
+        "ground expansion persists without changing scaling");
+    check(graphics.preferences.showFps, "FPS follows ground expansion");
 }
 
 void walkingControls()

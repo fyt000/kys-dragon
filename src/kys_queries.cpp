@@ -61,7 +61,7 @@ BattleSelection BattleSelection::movement(const BattleData& board, int actor)
 
     // Water and living actors block movement. Moving again in the same turn
     // cannot open a route outside the original range.
-    if (role.Turn != BattleTurn::Ready)
+    if (role.Acted != BattleTurn::Ready)
         std::memcpy(result.initialRange, board.battleField[battle::InitialRange], sizeof(result.initialRange));
     std::vector<TPosition> queue{ { role.X, role.Y } };
     result.distance[role.X][role.Y] = 0;
@@ -107,7 +107,7 @@ BattleSelection BattleSelection::movement(const BattleData& board, int actor)
             queue.push_back(reachable[i]);
         }
     }
-    if (role.Turn == BattleTurn::Ready) std::memcpy(result.initialRange, result.distance, sizeof(result.initialRange));
+    if (role.Acted == BattleTurn::Ready) std::memcpy(result.initialRange, result.distance, sizeof(result.initialRange));
     return result;
 }
 

@@ -17,6 +17,7 @@ struct TItemList
 // Fixed dimensions of the original records. A role's learned slots and a
 // technique's proficiency levels are independent, even though both are ten.
 inline constexpr int partyCapacity = 6, enemyCapacity = 20, personalItemSlots = 4;
+inline constexpr int animationGroups = 5, recipeSlots = 5, shopSlots = 5;
 inline constexpr int magicSlots = 10, magicLevels = 10, proficiencyPerLevel = 100;
 inline constexpr int maxProficiency = magicLevels * proficiencyPerLevel - 1;
 
@@ -43,7 +44,7 @@ struct TRole
             int16_t CurrentHP, MaxHP, Hurt, Poison, PhyPower;
             uint16_t ExpForMakeItem;
             int16_t Equip[2];
-            int16_t AmiFrameNum[5], AmiDelay[5], SoundDelay[5];
+            int16_t AmiFrameNum[animationGroups], AmiDelay[animationGroups], SoundDelay[animationGroups];
             int16_t MPType, CurrentMP, MaxMP;
             int16_t Attack, Speed, Defence, Medicine, UsePoi, MedPoi, DefPoi;
             int16_t Fist, Sword, Knife, Unusual, HidWeapon;
@@ -104,7 +105,7 @@ struct TItem
             int16_t OnlyPracRole, NeedMPType, NeedMP, NeedAttack, NeedSpeed, NeedUsePoi, NeedMedicine, NeedMedPoi;
             int16_t NeedFist, NeedSword, NeedKnife, NeedUnusual, NeedHidWeapon, NeedAptitude;
             int16_t NeedExp, NeedExpForItem, NeedMaterial;
-            int16_t GetItem[5], NeedMatAmount[5];
+            int16_t GetItem[recipeSlots], NeedMatAmount[recipeSlots];
         };
 
         int16_t Data[95];
@@ -124,7 +125,7 @@ struct TScene
             SceneAccess EnCondition;
             int16_t MainEntranceY1, MainEntranceX1, MainEntranceY2, MainEntranceX2;
             int16_t EntranceY, EntranceX;
-            int16_t ExitY[3], ExitX[3];
+            int16_t ExitY[sceneExitCount], ExitX[sceneExitCount];
             int16_t JumpY1, JumpX1, JumpY2, JumpX2;
         };
 
@@ -159,7 +160,7 @@ struct TShop
     {
         struct
         {
-            int16_t Item[5], Amount[5], Price[5];
+            int16_t Item[shopSlots], Amount[shopSlots], Price[shopSlots];
         };
 
         int16_t Data[15];
@@ -175,7 +176,7 @@ struct TBattleRole
             int16_t rnum;
             BattleTeam Team;
             int16_t Y, X, Face, Dead, Step;
-            BattleTurn Turn;
+            BattleTurn Acted;
             int16_t Pic, ShowNumber, UnUse1, UnUse2, UnUse3, ExpGot, Auto;
             int16_t RealSpeed, RealProgress, BHead;
             BattleStrategy AutoMode;
@@ -207,7 +208,7 @@ struct TWarData
 static_assert(sizeof(TRole) == 182 && sizeof(TScene) == 52 && sizeof(TMagic) == 136);
 static_assert(offsetof(TScene, EnCondition) == 18 && offsetof(TBattleRole, Team) == 2);
 static_assert(offsetof(TMagic, HurtType) == 28 && offsetof(TMagic, AttAreaType) == 30);
-static_assert(sizeof(TBattleRole) == 38 && offsetof(TBattleRole, Turn) == 14 && offsetof(TBattleRole, AutoMode) == 36);
+static_assert(sizeof(TBattleRole) == 38 && offsetof(TBattleRole, Acted) == 14 && offsetof(TBattleRole, AutoMode) == 36);
 static_assert(sizeof(TShop) == 30 && sizeof(TWarData) == 186);
 static_assert(sizeof(TItem) == 190 && offsetof(TItem, ItemType) == 82);
 

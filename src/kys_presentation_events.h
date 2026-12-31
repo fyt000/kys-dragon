@@ -80,7 +80,7 @@ struct BattleMovementEvent
     int faceAt(size_t step) const
     {
         const auto from = path[step - 1], to = path[step];
-        return to.x > from.x ? 3 : to.x < from.x ? 0 : to.y < from.y ? 2 : 1;
+        return facing::toward(to.x - from.x, to.y - from.y);
     }
 };
 

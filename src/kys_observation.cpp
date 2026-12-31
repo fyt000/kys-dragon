@@ -182,7 +182,8 @@ SceneObservation inspectScene(const GameView& game, int id, bool inactive, int x
     SceneObservation result{ id, recordName(scene.Name), int(scene.EnCondition), checkCanEnter(game, id),
         { scene.EntranceX, scene.EntranceY }, { scene.MainEntranceY1, scene.MainEntranceX1 }, { }, scene.JumpScene,
         { scene.JumpX1, scene.JumpY1 }, { scene.JumpX2, scene.JumpY2 } };
-    for (int index = 0; index < 3; ++index) result.exits[index] = { scene.ExitX[index], scene.ExitY[index] };
+    for (int index = 0; index < std::ssize(result.exits); ++index)
+        result.exits[index] = { scene.ExitX[index], scene.ExitY[index] };
     for (int slot = 0; slot < scene::eventSlots; ++slot)
     {
         const auto& event = game.state.campaign.sceneEvents[id][slot];

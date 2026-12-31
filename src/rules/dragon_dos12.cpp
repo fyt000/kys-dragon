@@ -29,7 +29,8 @@ void rollStartingStats(TRole& role, const RulesRandom& random)
 {
     role.MPType = bounded(random, 2);
     role.MaxMP = 21 + bounded(random, 20);
-    for (int index = 43; index <= 54; ++index) { role.Data[index] = 21 + bounded(random, 10); }
+    for (int index = int(RoleProperty::Attack); index <= int(RoleProperty::HiddenWeapon); ++index)
+        role.Data[firstPropertyWord + index] = 21 + bounded(random, 10);
     role.IncLife = 3 + bounded(random, 5);
     role.MaxHP = word(29 + 3 * role.IncLife * role.Level);
     int aptitudeTier = bounded(random, 10);

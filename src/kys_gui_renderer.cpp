@@ -686,8 +686,8 @@ void GuiRenderer::endBattlePresentation()
 
 static int standingPoseIndex(const GameContent& content, int head, int face)
 {
-    if (head < 0 || face < 0 || face >= 4 || content.beginBattleRolePic < 0) return -1;
-    const auto id = int64_t(content.beginBattleRolePic) + int64_t(head) * 4 + face;
+    if (head < 0 || !facing::valid(face) || content.beginBattleRolePic < 0) return -1;
+    const auto id = int64_t(content.beginBattleRolePic) + int64_t(head) * facing::count + face;
     return id > 0 && id < content.itemBeginPic ? int(id) : -1;
 }
 
@@ -701,7 +701,7 @@ void GuiRenderer::prepareBattleAssets(const BattleSceneImage& scene)
         for (const auto& image : scene.actors)
         {
             const auto variant = mods::dragonFighterVariant(image);
-            for (int face = 0; face < 4; ++face)
+            for (int face = 0; face < facing::count; ++face)
             {
                 const int id = standingPoseIndex(view.content, image.role.HeadNum, face);
                 if (size_t(id) >= gui->wSprites.size()) continue;
@@ -1954,7 +1954,7 @@ int GuiRenderer::drawStandingFighter(
 {
     // Some Dragon roles have all four standing poses but no fight archive.
     ensureMapTiles(MapKind::Battle);
-    if (face < 0 || face >= 4) return 0;
+    if (!facing::valid(face)) return 0;
     const int stance = standingPoseIndex(view.content, image.role.HeadNum, face);
     if (stance >= 0)
     {

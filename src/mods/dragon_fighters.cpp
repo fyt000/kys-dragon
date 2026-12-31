@@ -1,4 +1,5 @@
 #include "dragon_fighters.h"
+#include "kys_map_geometry.h"
 #include <algorithm>
 
 namespace kysppc::mods
@@ -46,7 +47,7 @@ static_assert(
         size_t count = 0;
         for (const auto& bank : banks)
         {
-            if (bank.frames.empty() || bank.frames.size() % 4) return false;
+            if (bank.frames.empty() || bank.frames.size() % facing::count) return false;
             for (size_t i = 0; i < bank.frames.size(); ++i)
                 if (bank.frames[i].frame != int(i) || &bank.frames[i] != &poses[count++]) return false;
         }
@@ -94,9 +95,10 @@ void alignDragonFighters(std::string_view bank, std::span<const int> ends, std::
         else if (bank == "battle" && firstStance >= 0)
         {
             // WMP entries here are exact copies of the four opening poses.
-            const auto base = size_t(firstStance) + 4 * set.head;
-            if (stanceEnd < 0 || base + 4 > size_t(stanceEnd)) continue;
-            for (size_t face = 0; face < 4; ++face) place(base + face, set.frames[face * (set.frames.size() / 4)]);
+            const auto base = size_t(firstStance) + facing::count * set.head;
+            if (stanceEnd < 0 || base + facing::count > size_t(stanceEnd)) continue;
+            const auto stride = set.frames.size() / facing::count;
+            for (size_t face = 0; face < facing::count; ++face) place(base + face, set.frames[face * stride]);
         }
     }
 }

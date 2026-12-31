@@ -135,7 +135,7 @@ struct SceneObservation
     int entry_condition;
     bool can_enter;
     Coordinates entry_xy, world_data_xy;
-    std::array<Coordinates, 3> exits;
+    std::array<Coordinates, sceneExitCount> exits;
     int jump_scene;
     Coordinates jump_xy, jump_landing_xy;
     std::vector<SceneEventObservation> events;

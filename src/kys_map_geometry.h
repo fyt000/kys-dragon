@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <utility>
 
 namespace kysppc
@@ -20,6 +21,14 @@ struct TBuildInfo
 // traversal order and must not use this table for tie-breaking.
 namespace facing
 {
+enum Direction
+{
+    NegativeX = 0,
+    PositiveY = 1,
+    NegativeY = 2,
+    PositiveX = 3
+};
+
 constexpr TPosition offsets[]{ { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 0 } };
 constexpr int count = int(std::size(offsets));
 
@@ -27,9 +36,15 @@ constexpr bool valid(int value) { return unsigned(value) < count; }
 
 constexpr int opposite(int value) { return count - 1 - value; }
 
-constexpr int toward(int dx, int dy) { return dx < 0 ? 0 : dy > 0 ? 1 : dy < 0 ? 2 : 3; }
+// For diagonal attacks, prefer the X axis on ties. Movement supplies one nonzero axis.
+inline int toward(int dx, int dy)
+{
+    if (std::abs(dx) >= std::abs(dy)) return dx < 0 ? NegativeX : PositiveX;
+    return dy < 0 ? NegativeY : PositiveY;
+}
 
-constexpr int fromScreen(float dx, float dy) { return dx >= 0 ? (dy < 0 ? 0 : 1) : (dy < 0 ? 2 : 3); }
+constexpr int fromScreen(float dx, float dy)
+{ return dx >= 0 ? (dy < 0 ? NegativeX : PositiveY) : (dy < 0 ? NegativeY : PositiveX); }
 }
 
 namespace walk

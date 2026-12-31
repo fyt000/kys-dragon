@@ -165,7 +165,7 @@ bool Exploration::resolveTransition()
 {
     if (view_.state.control.location != GameLocation::Scene) return false;
     const auto& scene = view_.state.campaign.scenes[data_.currentScene];
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < std::ssize(scene.ExitX); ++i)
     {
         if (data_.sceneX == scene.ExitX[i] && data_.sceneY == scene.ExitY[i])
         {

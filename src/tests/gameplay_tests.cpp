@@ -527,7 +527,7 @@ TEST_CASE_METHOD(
     CHECK(board.battleField[battle::Selection][0][1] == 0);
     CHECK(board.battleField[battle::InitialRange][0][1] == 0);
 
-    actor.Turn = BattleTurn::Moved;
+    actor.Acted = BattleTurn::Moved;
     board.battleField[battle::InitialRange][0][1] = -1;
     const auto later = BattleSelection::movement(board, 0);
     CHECK(later.distance[0][0] == 1);
@@ -708,6 +708,51 @@ struct ScriptFixture : Fixture
         return pending->id;
     }
 };
+
+TEST_CASE("Attack animations use the first affected enemy and each preceding group of poses", "[battle]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    auto data = std::make_unique<CampaignData>();
+    auto& role = data->roles[1];
+    role.AmiFrameNum[0] = 3;
+    role.AmiFrameNum[2] = 2;
+    role.AmiFrameNum[4] = 5;
+    role.SoundDelay[4] = 3;
+    data->magics[1].SoundNum = 73;
+    f->campaign.restore(std::move(*data));
+
+    auto& board = f->combat;
+    board.battleRoleCount = 2;
+    auto& actor = board.battleRoles[0];
+    actor.rnum = 1;
+    board.battleCursorX = actor.X = 4;
+    board.battleCursorY = actor.Y = 8;
+    f->battle.setAim(4, 11);
+    auto& enemy = board.battleRoles[1];
+    enemy.Team = BattleTeam::Enemy;
+    enemy.X = 6;
+    enemy.Y = 6;
+    board.battleField[battle::Effect][enemy.X][enemy.Y] = 1;
+    f->battle.prepareBattleActionAnimation(0, 4, 1);
+    CHECK(actor.Face == facing::PositiveX);
+    REQUIRE(f->events.size() == 1);
+    const auto& animation = std::get<BattleActionAnimationEvent>(f->events.front());
+    CHECK(animation.begin == 35);    // 20 preceding frames, then three five-frame directions.
+    CHECK(animation.end == 39);
+    CHECK(animation.soundAt == 37);
+    CHECK(animation.sound == 73);
+    CHECK(actor.Pic == animation.end);
+
+    enemy.Dead = 1;
+    f->battle.prepareBattleActionAnimation(0, 1);
+    CHECK(actor.Face == facing::PositiveY);
+    CHECK(f->events.size() == 1);
+    f->battle.setAim(actor.X, actor.Y);
+    f->battle.prepareBattleActionAnimation(0, 1);
+    CHECK(actor.Face == facing::PositiveY);
+    CHECK_THROWS_AS(f->battle.prepareBattleActionAnimation(0, animationGroups), std::runtime_error);
+    CHECK_THROWS_AS(f->battle.prepareBattleActionAnimation(board.battleRoleCount, 0), std::runtime_error);
+}
 
 TEST_CASE("Event edits preserve untouched channels and move the map marker", "[gameplay][script]")
 {

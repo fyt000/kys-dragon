@@ -40,6 +40,8 @@ enum class BattleTurn : int16_t
     Moved = 2
 };
 
+inline constexpr int sceneExitCount = 3;
+
 enum class SceneAccess : int16_t
 {
     Open = 0,

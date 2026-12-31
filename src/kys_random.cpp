@@ -60,12 +60,15 @@ int16_t GameplayInputs::scriptClock()
     // Fixed runs advance on reads, independent of rendering and player pauses.
     if (fixed_) return static_cast<int16_t>(tick_++);
     using namespace std::chrono;
-    return static_cast<int16_t>(duration_cast<milliseconds>(steady_clock::now() - origin_).count() / 55);
+    constexpr auto dosTick = milliseconds{ 55 };
+    return static_cast<int16_t>((steady_clock::now() - origin_) / dosTick);
 }
 
 int GameplayRandom::next()
 {
-    state_ = state_ * 1664525u + 1013904223u;
+    // The 32-bit LCG and its high 31 bits are part of seeded replay compatibility.
+    constexpr uint32_t multiplier = 1'664'525, increment = 1'013'904'223;
+    state_ = state_ * multiplier + increment;
     return static_cast<int>(state_ >> 1);
 }
 

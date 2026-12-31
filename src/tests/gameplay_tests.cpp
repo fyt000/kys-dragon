@@ -802,6 +802,51 @@ struct ScriptFixture : Fixture
     }
 };
 
+TEST_CASE("Balanced AI rolls only for resources below the threshold and stops after one item", "[battle]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    auto data = std::make_unique<CampaignData>();
+    auto& role = data->roles[1];
+    role.MaxHP = role.MaxMP = 100;
+    role.CurrentMP = 1;
+    role.PhyPower = 10;
+    data->inventory = { { 1, 1 }, { 2, 1 }, { 3, 1 } };
+    for (int id : { 1, 2, 3 }) data->items[id].ItemType = ItemCategory::Consumable;
+    data->items[1].AddCurrentHP = 25;
+    data->items[2].AddCurrentMP = 25;
+    data->items[3].AddPhyPower = 25;
+
+    // With this seed the first roll misses and the second succeeds.
+    f->random.seed(123);
+    auto expected = f->random;
+    expected.next();
+    expected.next();
+    bool recoverMp = false;
+    SECTION("Critical HP gets the first roll and MP gets the second")
+    {
+        role.CurrentHP = 19;
+        recoverMp = true;
+    }
+    SECTION("At exactly one fifth HP the second roll is for stamina") { role.CurrentHP = 20; }
+    f->campaign.restore(std::move(*data));
+    auto& board = f->combat;
+    board.battleRoleCount = 1;
+    auto& actor = board.battleRoles[0];
+    actor.rnum = 1;
+    actor.Auto = 1;
+    actor.AutoMode = BattleStrategy::Balanced;
+    board.battleControl.emplace().stage = BattleControlStage::Actor;
+    REQUIRE(f->battle.advanceBattleControl());
+    const auto& campaign = f->campaign.view();
+    CHECK(actor.Acted == BattleTurn::Complete);
+    CHECK(campaign.itemQuantity(1) == 1);
+    CHECK(campaign.itemQuantity(2) == (recoverMp ? 0 : 1));
+    CHECK(campaign.itemQuantity(3) == (recoverMp ? 1 : 0));
+    CHECK(campaign.roles[1].CurrentMP == (recoverMp ? 26 : 1));
+    CHECK(campaign.roles[1].PhyPower == (recoverMp ? 10 : 35));
+    CHECK(f->random.state() == expected.state());
+}
+
 TEST_CASE("Attack animations use the first affected enemy and each preceding group of poses", "[battle]")
 {
     auto f = std::make_unique<ScriptFixture>();

@@ -23,6 +23,24 @@ namespace kysppc
 
 namespace
 {
+// These are indices in the DOS effect list, independent of floating-number kinds.
+enum class SkillEffect
+{
+    Medicine = 0,
+    Poison = 30,
+    Detox = 36
+};
+
+// AI thresholds are deliberately more conservative than the command minima.
+namespace tactics
+{
+constexpr int criticalResourceDivisor = 5;    // Below one fifth of maximum HP or MP.
+constexpr int lowStamina = 20, treatmentSkill = 50;
+constexpr int supportStamina = 70, poisonStamina = 60, hiddenWeaponStamina = 30;
+constexpr int recoverHpPercent = 70, recoverMpPercent = 60, recoverStaminaPercent = 80, skillPercent = 50;
+constexpr int ignoreRestorativesUpTo = 10, targetCeiling = 10'000, scoreNoiseRange = 5;
+}
+
 // Guests can share a party start and some war records place enemies on
 // scenery. Reserve every valid starting square before finding the nearest
 // free ground for each misplaced actor. Keep the ordering deterministic.
@@ -159,10 +177,11 @@ void BattleSystem::reArrangeBRole()
         for (int i2 = i1 + 1; i2 < data_.battleRoleCount; i2++)
         {
             // Keep the baseline tie-break draw order explicit across owner changes.
-            const int leftTie = random_.next() % 10;
-            const int rightTie = random_.next() % 10;
-            if (view_.state.campaign.roles[data_.battleRoles[i1].rnum].Speed * 10 + leftTie
-                < view_.state.campaign.roles[data_.battleRoles[i2].rnum].Speed * 10 + rightTie)
+            constexpr int tieRange = 10;
+            const int leftTie = random_.next() % tieRange;
+            const int rightTie = random_.next() % tieRange;
+            if (view_.state.campaign.roles[data_.battleRoles[i1].rnum].Speed * tieRange + leftTie
+                < view_.state.campaign.roles[data_.battleRoles[i2].rnum].Speed * tieRange + rightTie)
             {
                 std::swap(data_.battleRoles[i1], data_.battleRoles[i2]);
             }
@@ -444,23 +463,24 @@ void BattleSystem::useSkill(int actor, BattleSkill skill, bool targeted)
     auto& recipient = data_.battleRoles[target];
     if ((recipient.Team != user.Team) != poison) return;
 
-    int amount, effect;
+    int amount;
+    SkillEffect effect;
     BattleNumberKind numbers;
     switch (skill)
     {
     case BattleSkill::Poison:
         amount = campaign_.poison(user.rnum, recipient.rnum);
-        effect = 30;
+        effect = SkillEffect::Poison;
         numbers = BattleNumberKind::Poison;
         break;
     case BattleSkill::Medicine:
         amount = campaign_.heal(user.rnum, recipient.rnum);
-        effect = 0;
+        effect = SkillEffect::Medicine;
         numbers = BattleNumberKind::Healing;
         break;
     case BattleSkill::Detox:
         amount = campaign_.detox(user.rnum, recipient.rnum);
-        effect = 36;
+        effect = SkillEffect::Detox;
         numbers = BattleNumberKind::Detox;
         break;
     }
@@ -468,7 +488,7 @@ void BattleSystem::useSkill(int actor, BattleSkill skill, bool targeted)
     battleRules(policy()).awardSkillExperience(*this, actor, target, amount);
     setEffectMask(AttackArea::Point, 0);
     prepareBattleActionAnimation(actor, 0);
-    emitBattleEffect(actor, effect, !poison);
+    emitBattleEffect(actor, int(effect), !poison);
     emitBattleNumbers(numbers);
 }
 
@@ -555,33 +575,44 @@ void BattleSystem::autoBattle(int actor)
     events_.emplace_back(BattleActorReadyEvent{ captureBattleScene(), actor });
 
     // Keep the chance rolls behind their original conditions and in DOS order.
+    const auto canAct = [&]
+    {
+        return user.Acted != BattleTurn::Complete;
+    };
+    const auto chance = [&](int percent)
+    {
+        return random_.next() % 100 < percent;
+    };
     if (balanced)
     {
-        if (user.Acted != BattleTurn::Complete && role.CurrentHP < role.MaxHP / 5 && random_.next() % 100 < 70)
+        if (canAct() && role.CurrentHP < role.MaxHP / tactics::criticalResourceDivisor
+            && chance(tactics::recoverHpPercent))
         {
-            if (role.Medicine >= 50 && role.PhyPower >= battle::treatmentStamina && random_.next() % 100 < 50)
+            if (role.Medicine >= tactics::treatmentSkill && role.PhyPower >= battle::treatmentStamina
+                && chance(tactics::skillPercent))
                 useSkill(actor, BattleSkill::Medicine);
             else
                 autoUseItem(actor, &TItem::AddCurrentHP);
         }
-        if (user.Acted != BattleTurn::Complete && role.CurrentMP < role.MaxMP / 5 && random_.next() % 100 < 60)
+        if (canAct() && role.CurrentMP < role.MaxMP / tactics::criticalResourceDivisor
+            && chance(tactics::recoverMpPercent))
             autoUseItem(actor, &TItem::AddCurrentMP);
-        if (user.Acted != BattleTurn::Complete && role.PhyPower < 20 && random_.next() % 100 < 80)
+        if (canAct() && role.PhyPower < tactics::lowStamina && chance(tactics::recoverStaminaPercent))
             autoUseItem(actor, &TItem::AddPhyPower);
 
-        if (user.Acted != BattleTurn::Complete && role.Medicine > 50 && role.PhyPower >= 70 && random_.next() % 100 < 50
-            && approachTarget(actor, AutoTarget::InjuredAlly, 0))
+        if (canAct() && role.Medicine > tactics::treatmentSkill && role.PhyPower >= tactics::supportStamina
+            && chance(tactics::skillPercent) && approachTarget(actor, AutoTarget::InjuredAlly, 0))
             useSkill(actor, BattleSkill::Medicine);
-        if (user.Acted != BattleTurn::Complete && role.MedPoi > 50 && role.PhyPower >= 70 && random_.next() % 100 < 50
-            && approachTarget(actor, AutoTarget::PoisonedAlly, 0))
+        if (canAct() && role.MedPoi > tactics::treatmentSkill && role.PhyPower >= tactics::supportStamina
+            && chance(tactics::skillPercent) && approachTarget(actor, AutoTarget::PoisonedAlly, 0))
             useSkill(actor, BattleSkill::Detox);
-        if (user.Acted != BattleTurn::Complete && role.UsePoi > role.Attack && role.PhyPower >= 60
-            && random_.next() % 100 < 50
+        if (canAct() && role.UsePoi > role.Attack && role.PhyPower >= tactics::poisonStamina
+            && chance(tactics::skillPercent)
             && approachTarget(actor, AutoTarget::LeastResistantEnemy, battle::skillRange(role.UsePoi)))
             useSkill(actor, BattleSkill::Poison);
     }
 
-    if (attacks && user.Acted != BattleTurn::Complete && role.HidWeapon > 0 && role.PhyPower >= 30
+    if (attacks && canAct() && role.HidWeapon > 0 && role.PhyPower >= tactics::hiddenWeaponStamina
         && (role.HidWeapon > role.Attack
             || std::ranges::none_of(role.Magic,
                 [](int id)
@@ -591,7 +622,7 @@ void BattleSystem::autoBattle(int actor)
         && approachTarget(actor, AutoTarget::WeakestEnemy, 1))
         useHiddenWeapon(actor, -1);
 
-    if (attacks && user.Acted != BattleTurn::Complete && role.PhyPower >= battle::attackStamina)
+    if (attacks && canAct() && role.PhyPower >= battle::attackStamina)
     {
         selectMovement(actor);
         AttackSearchResult best;
@@ -623,7 +654,7 @@ void BattleSystem::autoBattle(int actor)
             beginBattleAttack(scripts_.frames.size(), actor, bestSlot, role.Magic[bestSlot], bestLevel);
         }
     }
-    if (user.Acted != BattleTurn::Complete)
+    if (canAct())
     {
         if (attacks) approachTarget(actor, AutoTarget::NearestEnemy, 1);
         rest(actor);
@@ -634,7 +665,7 @@ void BattleSystem::autoUseItem(int actor, int16_t TItem::* field)
 {
     auto& user = data_.battleRoles[actor];
     int item = -1;
-    int best = 10;    // Ignore small restoratives.
+    int best = tactics::ignoreRestorativesUpTo;
     forEachBattleItem(view_.state.campaign, user,
         [&](int id, int quantity, const TItem& candidate)
         {
@@ -699,7 +730,8 @@ AttackSearchResult BattleSystem::tryMoveAttack(const AttackSearch& search)
                         {
                             if (aimHurt[i1][i2] > 0)
                             {
-                                temphurt = aimHurt[i1][i2] + random_.next() % 5 - random_.next() % 5;
+                                temphurt = aimHurt[i1][i2] + random_.next() % tactics::scoreNoiseRange
+                                    - random_.next() % tactics::scoreNoiseRange;
                             }
                         }
                         else
@@ -744,8 +776,7 @@ bool BattleSystem::approachTarget(int actor, AutoTarget goal, int distance)
 
     BattlePosition target, nearest;
     int nearestDistance = std::numeric_limits<int>::max();
-    // The original only considers HP and resistance below 10000.
-    int best = goal == AutoTarget::PoisonedAlly ? 0 : 10'000;
+    int best = goal == AutoTarget::PoisonedAlly ? 0 : tactics::targetCeiling;
     for (int i = 0; i < data_.battleRoleCount; ++i)
     {
         const auto& candidate = data_.battleRoles[i];

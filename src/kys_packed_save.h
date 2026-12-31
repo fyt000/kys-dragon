@@ -35,9 +35,23 @@ struct PackedRecordLayout
     uintmax_t bytes;
 };
 
+// Replacement and rollback use the same R/S/D order as the original files.
+namespace packedFile
+{
+enum Part
+{
+    Records,    // ranger.grp / rN.grp
+    Tiles,      // allsin.grp / sN.grp
+    Events,     // alldef.grp / dN.grp
+    Count
+};
+}
+
+using PackedSlotPaths = std::array<std::filesystem::path, packedFile::Count>;
+
 PackedRecordLayout readPackedRecordLayout(const GameContent& content);
 PackedCampaign readInitialCampaign(const GameContent& content, const CampaignData& settings);
-std::array<std::filesystem::path, 3> packedSlotPaths(const std::filesystem::path& directory, int slot);
+PackedSlotPaths packedSlotPaths(const std::filesystem::path& directory, int slot);
 PackedCampaign readPackedCampaign(
     const GameContent& content, const CampaignData& settings, const std::filesystem::path& directory, int slot);
 void writePackedCampaign(const GameView& game, const std::filesystem::path& directory, int slot);

@@ -58,9 +58,9 @@ void visitRecords(auto& s, const PackedRecordLayout& layout, auto visit)
 }
 }
 
-std::array<fs::path, 3> packedSlotPaths(const fs::path& directory, int slot)
+PackedSlotPaths packedSlotPaths(const fs::path& directory, int slot)
 {
-    if (!validSaveSlot(slot)) throw std::runtime_error("Save slot must be 1..11");
+    if (!validSaveSlot(slot)) throw std::runtime_error("Save slot must be 1.." + std::to_string(autoSaveSlot));
     const auto suffix = std::to_string(slot) + ".grp";
     return { directory / ("r" + suffix), directory / ("s" + suffix), directory / ("d" + suffix) };
 }
@@ -82,13 +82,13 @@ PackedRecordLayout readPackedRecordLayout(const GameContent& content)
 }
 
 static PackedCampaign readCampaignFiles(
-    const GameContent& content, const CampaignData& settings, const std::array<fs::path, 3>& paths)
+    const GameContent& content, const CampaignData& settings, const PackedSlotPaths& paths)
 {
     const auto layout = readPackedRecordLayout(content);
-    const std::array<uintmax_t, 3> sizes{ layout.bytes, layout.scenes * sizeof(scene::Tiles),
+    const std::array<uintmax_t, packedFile::Count> sizes{ layout.bytes, layout.scenes * sizeof(scene::Tiles),
         layout.scenes * sizeof(scene::EventTable) };
     // Check all files before decoding. Checked reads also catch later truncation.
-    std::array<std::ifstream, 3> inputs;
+    std::array<std::ifstream, packedFile::Count> inputs;
     for (size_t i = 0; i < paths.size(); ++i)
     {
         inputs[i].open(paths[i], std::ios::binary | std::ios::ate);
@@ -107,14 +107,14 @@ static PackedCampaign readCampaignFiles(
     s.sceneAmount = layout.scenes;
     s.magicCount = layout.magics;
     s.inventory.resize(content.maxItemAmount);
-    readBytes(inputs[0], &loaded.position, sizeof(loaded.position));
+    readBytes(inputs[packedFile::Records], &loaded.position, sizeof(loaded.position));
     visitRecords(s, layout,
         [&](void* records, size_t bytes)
         {
-            readBytes(inputs[0], records, bytes);
+            readBytes(inputs[packedFile::Records], records, bytes);
         });
-    readBytes(inputs[1], s.sceneTiles, sizes[1]);
-    readBytes(inputs[2], s.sceneEvents, sizes[2]);
+    readBytes(inputs[packedFile::Tiles], s.sceneTiles, sizes[packedFile::Tiles]);
+    readBytes(inputs[packedFile::Events], s.sceneEvents, sizes[packedFile::Events]);
     // Packed record contents are trusted player data.
     return loaded;
 }
@@ -147,8 +147,8 @@ void writePackedCampaign(const GameView& game, const fs::path& directory, int sl
         PackedPosition::direction(
             s.control.location == GameLocation::Scene ? s.exploration.sceneFacing : s.exploration.shipFace) };
     fs::create_directories(directory);
-    std::array<fs::path, 3> temporary, previous;
-    std::array<bool, 3> backedUp{ }, installed{ };
+    PackedSlotPaths temporary, previous;
+    std::array<bool, packedFile::Count> backedUp{ }, installed{ };
     for (size_t i = 0; i < paths.size(); ++i)
     {
         temporary[i] = paths[i];
@@ -158,20 +158,22 @@ void writePackedCampaign(const GameView& game, const fs::path& directory, int sl
     }
     try
     {
-        std::array<std::ofstream, 3> outputs;
+        std::array<std::ofstream, packedFile::Count> outputs;
         for (size_t i = 0; i < paths.size(); ++i)
         {
             outputs[i].open(temporary[i], std::ios::binary | std::ios::trunc);
             if (!outputs[i]) throw std::runtime_error("Cannot stage packed save");
         }
-        writeBytes(outputs[0], &position, sizeof(position));
+        writeBytes(outputs[packedFile::Records], &position, sizeof(position));
         visitRecords(s.campaign, layout,
             [&](const void* records, size_t bytes)
             {
-                writeBytes(outputs[0], records, bytes);
+                writeBytes(outputs[packedFile::Records], records, bytes);
             });
-        writeBytes(outputs[1], s.campaign.sceneTiles, size_t(s.campaign.sceneAmount) * sizeof(scene::Tiles));
-        writeBytes(outputs[2], s.campaign.sceneEvents, size_t(s.campaign.sceneAmount) * sizeof(scene::EventTable));
+        writeBytes(
+            outputs[packedFile::Tiles], s.campaign.sceneTiles, size_t(s.campaign.sceneAmount) * sizeof(scene::Tiles));
+        writeBytes(outputs[packedFile::Events], s.campaign.sceneEvents,
+            size_t(s.campaign.sceneAmount) * sizeof(scene::EventTable));
         for (auto& output : outputs)
         {
             output.close();

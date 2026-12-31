@@ -29,7 +29,7 @@ std::filesystem::path gameSlotDirectory(const GameView& game)
 }
 
 std::filesystem::path gameSlotPath(const GameView& game, int slot)
-{ return packedSlotPaths(gameSlotDirectory(game), slot)[0]; }
+{ return packedSlotPaths(gameSlotDirectory(game), slot)[packedFile::Records]; }
 
 ActionResult saveGameSlot(Game& game, int slot) { return game.saveSlot(gameSlotDirectory(game.view()), slot); }
 

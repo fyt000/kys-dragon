@@ -484,7 +484,7 @@ public:
             // A recorded save is always replayed in scratch. A recording that
             // starts from a player slot reads it without changing its files.
             const bool external = replay.verifying() && load && validSaveSlot(slot)
-                && !fs::exists(packedSlotPaths(replay.scratch(), slot)[0]);
+                && !fs::exists(packedSlotPaths(replay.scratch(), slot)[packedFile::Records]);
             auto checkpoint = (external ? initialSaves : saves).checkpoint(ownedGame, slot, load);
             checkpoint.state.debug_enabled = debug;
             if (action == "load" && checkpoint.outcome.accepted)

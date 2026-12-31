@@ -343,11 +343,11 @@ void play(Game& game, const DragonGuide& automatic, const DragonGuide& notes, co
     REQUIRE((game.state().random == rng && std::holds_alternative<std::monostate>(game.pendingDecision())));
     UNSCOPED_INFO("save after inspection");
     REQUIRE(game.saveSlot(dir, 2).accepted);
-    for (int i = 0; i < 3; ++i)
+    const auto before = packedSlotPaths(dir, 1), after = packedSlotPaths(dir, 2);
+    for (size_t i = 0; i < before.size(); ++i)
     {
-        UNSCOPED_INFO("guide changed packed records");
-        REQUIRE(readBinaryVector<char>(packedSlotPaths(dir, 1)[i].string())
-            == readBinaryVector<char>(packedSlotPaths(dir, 2)[i].string()));
+        CAPTURE(before[i], after[i]);
+        REQUIRE(readBinaryVector<char>(before[i].string()) == readBinaryVector<char>(after[i].string()));
     }
 
     complete(game, game.navigate(45, 29).outcome);

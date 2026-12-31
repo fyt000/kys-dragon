@@ -940,7 +940,7 @@ void playthroughMenu(const char* gamePath, const char* slots)
     for (int index = 0; index < 10; ++index)
     {
         PackedPosition pos{ };
-        std::ifstream record(packedSlotPaths(slots, index + 1)[0], std::ios::binary);
+        std::ifstream record(packedSlotPaths(slots, index + 1)[packedFile::Records], std::ios::binary);
         UNSCOPED_INFO("read expected position");
         REQUIRE((bool(record.read(reinterpret_cast<char*>(&pos), sizeof(pos)))));
         int selected = -1;

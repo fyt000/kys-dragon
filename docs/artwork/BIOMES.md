@@ -138,6 +138,6 @@
 - `--ambient-frames` 含首帧，最多 600 帧，默认间隔 80 ms。固定游戏状态，表现时间写入 `frames.jsonl`。
 - `--scene-views`、`--battle-views` 遍历只读机位，可加 `=ID,ID`。编号从零开始，战场用布局号，如战斗 151 对应 28。`--scene-at X,Y` 指定场景机位，两轴均为 0–63。
 - `--benchmark-route` 单独运行，沿途复用缓存并逐步记录 `drawMs`。`--benchmark-frames N` 用 1–600 帧分别测缓存命中和强制重建，在 `timings.jsonl` 记录中位数和 P95。耗时包括绘制和 GPU 读回，排除编码与写盘。
-- `frames.jsonl` 和 `timings.jsonl` 的 `renderer` 记录实际后端，如 `direct3d11` 或 `cpu`。同一组计时混用后端时标为 `mixed`。GPU 模式仍由 CPU 构建地形、材质和光照缓存。
+- `frames.jsonl` 和 `timings.jsonl` 的 `renderer` 记录实际后端，如 `direct3d11` 或 `cpu`。同一组计时混用后端时标为 `mixed`。硬件加速时，原版和关闭环境的高清地图由 GPU 拼合。开启环境后，CPU 准备地形、材质和光照缓存，GPU 合成地形与动态效果。两种方式都保留逐像素遮挡。
 - 计时模式下，`render` 单独记录 SDL 驱动、是否硬件加速、实际合成路径和回退原因。桌面运行时设置 `KYS_RENDER_STATS=1` 也可逐帧查看。`cpuRasterMs` 是 CPU 像素处理的耗时，含本帧收到的后台烘焙结果，可能和前台重叠。`uploadBytes` 按实际提交的 RGBA 像素计数，截屏读回另计。成组数据取每帧平均值。
 - `python -B -m tools.hd review-biomes output/biomes output/environment` 生成对照图集。可加 `--movies`（需 FFmpeg 和 libx264）。

@@ -92,7 +92,6 @@ private:
     void gameOver();
     void offsetScripts(int scene, int slot, int talk, int item, int step);
     void walkPlayer(int y1, int x1, int y2, int x2);
-    bool canPay(int price) const;
     void learnMagic(int role, int magic, int mode);
     void addAptitude(int role, int amount);
     void setMagic(int role, int slot, int magic, int experience);

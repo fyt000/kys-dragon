@@ -26,6 +26,13 @@ enum class ItemSource
     Personal
 };
 
+enum class PurchaseResult
+{
+    Bought,
+    InsufficientFunds,
+    InventoryFull
+};
+
 class Campaign
 {
 public:
@@ -40,7 +47,9 @@ public:
     ActionResult usePartySkill(const UsePartySkillAction& action);
     int healPartyMember(int actor, int recipient);
     int detoxPartyMember(int actor, int recipient);
-    void changeItemQuantity(int item, int amount);
+    int changeItemQuantity(int item, int amount);    // actual change after stack and slot limits
+    bool canPay(int price) const;
+    PurchaseResult buyFromShop(int shop, int slot);
     void changePersonalItemQuantity(int role, int item, int amount);
     std::vector<TItemList> addPartyMember(int role);
     void removePartyMember(int role);
@@ -57,7 +66,6 @@ public:
     void initializeSceneAnimation(int scene);
     void setSceneEntryCondition(int scene, SceneAccess condition);
     void clearPartySlot(int slot);
-    void consumeShopStock(int shop, int slot);
 
     // The policy receives only the mutable roles involved in this operation.
     int heal(int actor, int recipient);

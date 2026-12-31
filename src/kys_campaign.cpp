@@ -105,8 +105,6 @@ void Campaign::setSceneEntryCondition(int scene, SceneAccess condition)
 
 void Campaign::clearPartySlot(int slot) { state_->teamList[slot] = -1; }
 
-void Campaign::consumeShopStock(int shop, int slot) { --state_->shops[shop].Amount[slot]; }
-
 int Campaign::heal(int actor, int recipient)
 { return battleRules(policy()).heal(policy(), state_->roles[actor], state_->roles[recipient]); }
 
@@ -201,9 +199,9 @@ std::vector<TItemList> Campaign::addPartyMember(int role)
     return received;
 }
 
-void Campaign::changeItemQuantity(int item, int amount)
+int Campaign::changeItemQuantity(int item, int amount)
 {
-    if (!amount || item < 0 || item >= CampaignData::itemCapacity) return;
+    if (!amount || item < 0 || item >= CampaignData::itemCapacity) return 0;
     auto& inventory = state_->inventory;
     compactInventory(inventory);
     const auto slot = std::ranges::find_if(inventory,
@@ -211,24 +209,54 @@ void Campaign::changeItemQuantity(int item, int amount)
         {
             return entry.Number == item || entry.Number < 0;
         });
-    if (slot == inventory.end()) return;
+    if (slot == inventory.end()) return 0;
     if (slot->Number < 0)
     {
-        if (amount > 0) *slot = { int16_t(item), stackAmount(0, amount) };
-        return;
+        if (amount <= 0) return 0;
+        *slot = { int16_t(item), stackAmount(0, amount) };
+        return slot->Amount;
     }
-    slot->Amount = stackAmount(slot->Amount, amount);
-    if (slot->Amount > 0) return;
+    const int previous = slot->Amount;
+    slot->Amount = stackAmount(previous, amount);
+    if (slot->Amount > 0) return slot->Amount - previous;
     std::move(slot + 1, inventory.end(), slot);
     inventory.back() = { };
 
     // Only an actual last-unit removal unlinks equipment. Practice books and
     // existing inconsistencies in a packed save must remain untouched.
-    if (state_->items[item].ItemType != ItemCategory::Equipment) return;
-    for (auto& role : state_->roles)
-        for (auto& equipped : role.Equip)
-            if (equipped == item) equipped = -1;
-    state_->items[item].User = -1;
+    if (state_->items[item].ItemType == ItemCategory::Equipment)
+    {
+        for (auto& role : state_->roles)
+            for (auto& equipped : role.Equip)
+                if (equipped == item) equipped = -1;
+        state_->items[item].User = -1;
+    }
+    return -previous;
+}
+
+bool Campaign::canPay(int price) const
+{
+    // The DOS money condition tests a single stack, even in a save with duplicate stacks.
+    return std::ranges::any_of(state_->inventory,
+        [&](const auto& stack)
+        {
+            return stack.Number == content_.moneyId && stack.Amount >= price;
+        });
+}
+
+PurchaseResult Campaign::buyFromShop(int shop, int slot)
+{
+    if (shop < 0 || shop >= std::ssize(state_->shops) || slot < 0 || slot >= shopSlots)
+        throw std::runtime_error("Invalid shop slot");
+    auto& stock = state_->shops[shop];
+    const int item = stock.Item[slot], price = stock.Price[slot];
+    if (stock.Amount[slot] <= 0 || item < 0 || item >= state_->itemCount || price < 0)
+        throw std::runtime_error("Invalid shop stock");
+    if (!canPay(price)) return PurchaseResult::InsufficientFunds;
+    if (!changeItemQuantity(item, 1)) return PurchaseResult::InventoryFull;
+    changeItemQuantity(content_.moneyId, -price);
+    --stock.Amount[slot];
+    return PurchaseResult::Bought;
 }
 
 void Campaign::learnMagic(int roleId, int magic)

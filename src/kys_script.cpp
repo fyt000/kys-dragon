@@ -20,6 +20,26 @@
 namespace kysppc
 {
 
+namespace
+{
+namespace merchant
+{
+// Only the first five shops participate in the DOS random shop event.
+constexpr int shopCount = 5, portrait = 0x6F;
+constexpr int greeting = 0xB9E, insufficientFunds = 0xB9F, purchase = 0xBA0;
+}
+
+namespace contest
+{
+constexpr int opponentsPerRound = 2, restInterval = 3;
+constexpr int heads[][opponentsPerRound] = { { 8, 21 }, { 23, 31 }, { 32, 43 }, { 7, 11 }, { 14, 20 }, { 33, 34 },
+    { 10, 12 }, { 19, 22 }, { 56, 68 }, { 13, 55 }, { 62, 67 }, { 70, 71 }, { 26, 57 }, { 60, 64 }, { 3, 69 } };
+constexpr int firstBattle = 102, firstChallenge = 2854;
+constexpr int restTalk = 2891, restPortrait = 70;
+constexpr int firstReward = 2884, rewardLines = 6, rewardItem = 0x8F;
+}
+}
+
 ScriptAdvanceResult ScriptMachine::advanceTournament(ScriptFrame& frame)
 {
     auto& tournament = *frame.tournament;
@@ -27,14 +47,13 @@ ScriptAdvanceResult ScriptMachine::advanceTournament(ScriptFrame& frame)
     {
     case TournamentStage::Challenge:
     {
-        static constexpr int heads[]{ 8, 21, 23, 31, 32, 43, 7, 11, 14, 20, 33, 34, 10, 12, 19, 22, 56, 68, 13, 55, 62,
-            67, 70, 71, 26, 57, 60, 64, 3, 69 };
-        const int opponent = random_.next() % 2;
+        const int opponent = random_.next() % contest::opponentsPerRound;
+        const int index = tournament.round * contest::opponentsPerRound + opponent;
         const int side = random_.next() % 2;
         const int box = random_.next() % 2;
-        showDialogue(2854 + tournament.round * 2 + opponent, heads[tournament.round * 2 + opponent], side * 4 + box);
+        showDialogue(contest::firstChallenge + index, contest::heads[tournament.round][opponent], side * 4 + box);
         tournament.stage = TournamentStage::Result;
-        return { true, ScriptBattleRequest{ 102 + tournament.round * 2 + opponent, 0 } };
+        return { true, ScriptBattleRequest{ contest::firstBattle + index, 0 } };
     }
     case TournamentStage::Result:
         if (view_.state.battle.battleResult != BattleResult::Win)
@@ -48,25 +67,26 @@ ScriptAdvanceResult ScriptMachine::advanceTournament(ScriptFrame& frame)
     case TournamentStage::Recover:
         events_.emplace_back(ScreenFadeEvent{ true });
         events_.emplace_back(ScreenFadeEvent{ false });
-        if (tournament.round % 3 == 2)
+        if ((tournament.round + 1) % contest::restInterval == 0)
         {
-            showDialogue(2891, 70, 4);
+            showDialogue(contest::restTalk, contest::restPortrait, 4);
             restParty();
             events_.emplace_back(ScreenFadeEvent{ true });
             events_.emplace_back(ScreenFadeEvent{ false });
         }
-        tournament.stage = ++tournament.round < 15 ? TournamentStage::Challenge : TournamentStage::Reward;
+        tournament.stage
+            = ++tournament.round < std::ssize(contest::heads) ? TournamentStage::Challenge : TournamentStage::Reward;
         return { true, { } };
     case TournamentStage::Reward:
         // Preserve the original Where != 3 check, including defeat's Where=4.
-        if (view_.state.control.location != GameLocation::Title && tournament.rewardLine < 6)
+        if (view_.state.control.location != GameLocation::Title && tournament.rewardLine < contest::rewardLines)
         {
             const int line = tournament.rewardLine++;
-            showDialogue(2884 + line, 0, line == 5 ? 1 : 3);
+            showDialogue(contest::firstReward + line, 0, line == contest::rewardLines - 1 ? 1 : 3);
         }
         else
         {
-            if (view_.state.control.location != GameLocation::Title) giveItem(0x8F, 1);
+            if (view_.state.control.location != GameLocation::Title) giveItem(contest::rewardItem, 1);
             frame.tournament.reset();
             frame.pc += event::width(event::Tournament);
         }
@@ -77,24 +97,25 @@ ScriptAdvanceResult ScriptMachine::advanceTournament(ScriptFrame& frame)
 
 void ScriptMachine::beginScriptShop()
 {
-    const int shop = random_.next() % 5;
+    const int shop = random_.next() % merchant::shopCount;
+    const auto& campaign = view_.state.campaign;
+    const auto& stock = campaign.shops[shop];
     auto& continuation = data_.scriptContinuation;
     ScriptChoiceDecision decision;
     decision.id = continuation.nextDecision++;
     decision.title = "選購物品";
     decision.effect = ScriptChoiceEffect::Shop;
     decision.destination = shop;
-    for (int slot = 0; slot < 5; ++slot)
-        if (view_.state.campaign.shops[shop].Amount[slot] > 0)
-        {
-            const int item = view_.state.campaign.shops[shop].Item[slot];
-            if (item < 0 || item >= view_.state.campaign.itemCount) throw std::runtime_error("Invalid shop item");
-            decision.options.push_back(std::format("{:<20s}{:5d}",
-                cp950toutf8(view_.state.campaign.items[item].Name, sizeof(view_.state.campaign.items[item].Name)),
-                view_.state.campaign.shops[shop].Price[slot]));
-            decision.values.push_back(slot);
-        }
-    showDialogue(0xB9E, 0x6F, 0);
+    for (int slot = 0; slot < std::ssize(stock.Item); ++slot)
+    {
+        if (stock.Amount[slot] <= 0) continue;
+        const int item = stock.Item[slot];
+        if (item < 0 || item >= campaign.itemCount) throw std::runtime_error("Invalid shop item");
+        const auto& name = campaign.items[item].Name;
+        decision.options.push_back(std::format("{:<20s}{:5d}", cp950toutf8(name, sizeof(name)), stock.Price[slot]));
+        decision.values.push_back(slot);
+    }
+    showDialogue(merchant::greeting, merchant::portrait, 0);
     if (!decision.options.empty()) continuation.decision = std::move(decision);
 }
 
@@ -157,16 +178,17 @@ ActionResult ScriptMachine::answer(const AnswerScriptChoice& reply)
         if (reply.index >= 0)
         {
             const int shop = decision.destination, slot = decision.values[reply.index];
-            const int price = view_.state.campaign.shops[shop].Price[slot];
-            if (canPay(price))
+            switch (campaign_.buyFromShop(shop, slot))
             {
-                giveItem(view_.state.campaign.shops[shop].Item[slot], 1);
-                campaign_.changeItemQuantity(view_.content.moneyId, -price);
-                campaign_.consumeShopStock(shop, slot);
-                showDialogue(0xBA0, 0x6F, 0);
+            case PurchaseResult::Bought:
+                announceItem(view_.state.campaign.shops[shop].Item[slot], 1);
+                showDialogue(merchant::purchase, merchant::portrait, 0);
+                break;
+            case PurchaseResult::InsufficientFunds:
+                showDialogue(merchant::insufficientFunds, merchant::portrait, 0);
+                break;
+            case PurchaseResult::InventoryFull: events_.emplace_back(ScriptNoticeEvent{ { }, "物品欄已滿" }); break;
             }
-            else
-                showDialogue(0xB9F, 0x6F, 0);
         }
         break;
     }
@@ -355,7 +377,7 @@ ScriptAdvanceResult ScriptMachine::advance()
         branch(mods::active(view_).attackRequirementMet(records.roles[args[0]].Attack, args[1], args[2]));
         break;
     case event::Walk: walkPlayer(args[0], args[1], args[2], args[3]); break;
-    case event::IfMoney: branch(canPay(args[0])); break;
+    case event::IfMoney: branch(campaign_.canPay(args[0])); break;
     case event::ChangeInventory: campaign_.changeItemQuantity(args[0], args[1]); break;
     case event::LearnMagic: learnMagic(args[0], args[1], args[2]); break;
     case event::AddAptitude: addAptitude(args[0], args[1]); break;
@@ -547,21 +569,14 @@ void ScriptMachine::walkPlayer(int x1, int y1, int x2, int y2)
 {
     events_.emplace_back(SceneAnimationEvent{
         std::make_unique<SceneImage>(captureSceneImage(view_.state)), SceneAnimationKind::Walk, y1, x1, y2, x2 });
-    if (x2 != x1) exploration_.setFacing(x2 > x1 ? 1 : 2);
-    if (y2 != y1) exploration_.setFacing(y2 > y1 ? 3 : 0);
+    if (y2 != y1)
+        exploration_.setFacing(y2 > y1 ? facing::PositiveX : facing::NegativeX);
+    else if (x2 != x1)
+        exploration_.setFacing(x2 > x1 ? facing::PositiveY : facing::NegativeY);
     exploration_.setScenePosition(y2, x2);
     exploration_.resetStep();
     exploration_.setCamera(y2, x2);
     exploration_.setPicture(walk::picture(view_.state.exploration.sceneFacing));
-}
-
-bool ScriptMachine::canPay(int price) const
-{
-    return std::ranges::any_of(campaign_.view().inventory,
-        [&](const auto& stack)
-        {
-            return stack.Number == view_.content.moneyId && stack.Amount >= price;
-        });
 }
 
 void ScriptMachine::learnMagic(int rnum, int magicnum, int dismode)

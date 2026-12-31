@@ -4,6 +4,7 @@
 #include "kys_campaign.h"
 #include "kys_chinese_conversion.h"
 #include "kys_content.h"
+#include "kys_event.h"
 #include "kys_exploration.h"
 #include "kys_item_fields.h"
 #include "kys_queries.h"
@@ -752,6 +753,87 @@ TEST_CASE("Attack animations use the first affected enemy and each preceding gro
     CHECK(actor.Face == facing::PositiveY);
     CHECK_THROWS_AS(f->battle.prepareBattleActionAnimation(0, animationGroups), std::runtime_error);
     CHECK_THROWS_AS(f->battle.prepareBattleActionAnimation(board.battleRoleCount, 0), std::runtime_error);
+}
+
+TEST_CASE("A script shop charges money and stock only for a delivered item", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    auto data = std::make_unique<CampaignData>();
+    f->content->moneyId = 1;
+    f->content->talkOffsets.resize(3000);    // Empty synthetic dialogue records.
+    auto expectedRandom = f->random;
+    const int shop = expectedRandom.next() % 5;
+    const int slot = shopSlots - 1;
+    auto& stock = data->shops[shop];
+    stock.Amount[slot] = 1;
+    stock.Item[slot] = 7;
+    stock.Price[slot] = 10;
+    data->inventory = { { 1, 12 }, { } };
+    int answer = 0;
+    bool bought = false, full = false;
+    SECTION("The first visible option buys the last stocked slot") { bought = true; }
+    SECTION("Cancel leaves the offer intact") { answer = -1; }
+    SECTION("The player cannot afford the item") { data->inventory[0].Amount = 9; }
+    SECTION("The last slot already holds another item")
+    {
+        data->inventory[1] = { 2, 1 };
+        full = true;
+    }
+    SECTION("The purchased stack is already at the word limit")
+    {
+        data->inventory[1] = { 7, std::numeric_limits<int16_t>::max() };
+        full = true;
+    }
+    const int money = data->itemQuantity(1), items = data->itemQuantity(7);
+    f->campaign.restore(std::move(*data));
+    f->start({ event::Shop, event::Return });
+    f->advance();
+    auto choice = f->prompt<ScriptChoiceDecision>();
+    f->events.clear();
+    REQUIRE(f->machine.answer(AnswerScriptChoice{ choice, answer }).accepted);
+    const auto& records = f->campaign.view();
+    CHECK(records.itemQuantity(1) == money - (bought ? 10 : 0));
+    CHECK(records.itemQuantity(7) == items + int(bought));
+    CHECK(records.shops[shop].Amount[slot] == (bought ? 0 : 1));
+    CHECK(f->random.state() == expectedRandom.state());
+    if (full)
+    {
+        REQUIRE_FALSE(f->events.empty());
+        CHECK(std::holds_alternative<ScriptNoticeEvent>(f->events.front()));
+    }
+    CHECK(std::ranges::count_if(f->events,
+              [](const auto& cue)
+              {
+                  return std::holds_alternative<ItemChangeEvent>(cue);
+              })
+        == int(bought));
+    f->advance();
+    CHECK(f->data.scriptContinuation.frames.empty());
+}
+
+TEST_CASE("Tournament wins advance through all opponent pairs and give one reward", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    f->content->talkOffsets.resize(3000);
+    f->control.location = GameLocation::Scene;
+    f->combat.battleResult = BattleResult::Win;
+    f->start({ event::Tournament, event::Return });
+    int round = 0;
+    for (int step = 0; step < 100; ++step)
+    {
+        const auto result = f->machine.advance();
+        if (!result.advanced) break;
+        if (const auto* request = std::get_if<ScriptBattleRequest>(&result.control))
+        {
+            CAPTURE(round, request->battle);
+            const int first = 102 + 2 * round;
+            CHECK((request->battle == first || request->battle == first + 1));
+            ++round;
+        }
+    }
+    CHECK(round == 15);
+    CHECK(f->campaign.view().itemQuantity(143) == 1);
+    CHECK(f->data.scriptContinuation.frames.empty());
 }
 
 TEST_CASE("Event edits preserve untouched channels and move the map marker", "[gameplay][script]")

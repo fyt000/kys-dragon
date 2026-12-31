@@ -337,6 +337,38 @@ TEST_CASE("World movement and pathfinding share terrain rules", "[gameplay]")
     CHECK(canSteerOnWorld(view, x, y));
 }
 
+TEST_CASE("A building click finds a door on the same building", "[travel]")
+{
+    Game game;
+    const auto& live = game.state();
+    auto content = std::make_unique<GameContent>();
+    auto map = std::make_unique<ExplorationData>();
+    const ExplorationView view{ { live.control, live.campaign, live.scripts, *map, live.battle }, *content };
+    for (auto& row : map->entrance) std::ranges::fill(row, -1);
+    auto checkTarget = [&](int x, int y)
+    {
+        const auto target = worldWalkTarget(view, { 1, 1 });
+        REQUIRE(target);
+        CHECK(target->x == x);
+        CHECK(target->y == y);
+    };
+    checkTarget(1, 1);
+    content->buildX[1][1] = 2;
+    content->buildY[1][1] = 3;
+    map->entrance[1][2] = 0;
+    checkTarget(2, 3);    // The neighboring door belongs to a different building.
+    content->buildX[2][2] = 2;
+    content->buildY[2][2] = 3;
+    map->entrance[2][2] = 1;
+    checkTarget(2, 2);
+    map->entrance[1][1] = 2;
+    checkTarget(1, 1);
+    map->entrance[1][1] = -1;
+    content->buildX[1][1] = world::side;
+    CHECK_FALSE(worldWalkTarget(view, { 1, 1 }));
+    CHECK_FALSE(worldWalkTarget(view, { -1, 1 }));
+}
+
 TEST_CASE("Attack effects stop at the board edges", "[gameplay]")
 {
     constexpr BattlePosition origin{ 1, 2 }, aim{ 0, 2 };

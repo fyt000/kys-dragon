@@ -1029,7 +1029,7 @@ TEST_CASE_METHOD(SdlEvents, "Scene handoff keeps the opening and gate exit respo
         const int height
             = world ? 0 : game.state().campaign.sceneTiles[pos.currentScene][scene::Elevation][x][start - 2];
         exploration.reset();
-        ui.start(world ? exploration.walk() : menuResult(exploration.walkInScene(), result));
+        ui.start(exploration.walk());
         UNSCOPED_INFO("ready for click walking");
         REQUIRE(ui.iterate());
         auto point = fixture.render.getPositionOnScreen(x, start - 2, x, start);
@@ -1077,7 +1077,7 @@ TEST_CASE_METHOD(SdlEvents, "Scene handoff keeps the opening and gate exit respo
         const auto& y = world ? pos.worldY : pos.sceneY;
         const int start = y;
         exploration.reset();
-        ui.start(world ? exploration.walk() : menuResult(exploration.walkInScene(), result));
+        ui.start(exploration.walk());
         UNSCOPED_INFO("ready to steer");
         REQUIRE(ui.iterate());
         auto point = [&](uint32_t type, int tiles)
@@ -1141,7 +1141,7 @@ TEST_CASE_METHOD(SdlEvents, "Scene handoff keeps the opening and gate exit respo
     fixture.preferences.walkSlowStart = true;
     UNSCOPED_INFO("return to the village gate");
     REQUIRE(game.navigate(31, 40).reached);
-    ui.start(menuResult(exploration.walkInScene(), result));
+    ui.start(exploration.walk());
     const bool started = ui.iterate();
     const auto layers = fixture.display.layers.size();
     UNSCOPED_INFO("the scene cursor must not throttle live map lighting");
@@ -1164,12 +1164,16 @@ TEST_CASE_METHOD(SdlEvents, "Scene handoff keeps the opening and gate exit respo
         running = ui.iterate();
         if (game.state().control.location == GameLocation::Scene) SDL_Delay(1);
     }
-    ui.stop();
     UNSCOPED_INFO("scene input adds only its cursor, never a second name and music cue");
-    REQUIRE((started && layers == 1));
+    REQUIRE(started);
+    REQUIRE(layers == 1);
     UNSCOPED_INFO("the world receives control as soon as the scene exit finishes");
-    REQUIRE((!running && result == 0 && game.state().control.location == GameLocation::World));
-    UNSCOPED_INFO("scene cursor removed on exit");
+    REQUIRE(running);
+    REQUIRE(game.state().control.location == GameLocation::World);
+    CHECK(fixture.input.touch.mode == TouchMode::World);
+    CHECK(fixture.display.layers.size() == 1);
+    ui.stop();
+    UNSCOPED_INFO("map cursor removed on exit");
     REQUIRE(fixture.display.layers.empty());
     UNSCOPED_INFO("walking out should request a single map transition");
     REQUIRE(transitions == 1);

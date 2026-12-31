@@ -1083,28 +1083,41 @@ UiTask<int> GuiMenus::teleport()
 {
     auto touchMode = input.touch.enter(TouchMode::Menu);
     WorldMapOverview overview(render.screenWidth(), render.screenHeight());
-    auto sceneAt = [&](int x, int y)
+
+    struct Entrance
     {
-        int scene = -1;
-        int nearest = 19;
-        for (int i = 0; i < view.state.campaign.sceneAmount; i++)
-        {
-            int sx = view.state.campaign.scenes[i].MainEntranceX1;
-            int sy = view.state.campaign.scenes[i].MainEntranceY1;
-            if (sx <= 0 || sx >= 480 || sy <= 0 || sy >= 480) { continue; }
-            auto point = overview.screenPosition(sx, sy);
-            int dx = x - point.x, dy = y - point.y;
-            int distance = dx * dx + dy * dy;
-            if (std::abs(dx) <= 3 && std::abs(dy) <= 3 && distance < nearest)
-            {
-                scene = i;
-                nearest = distance;
-            }
-        }
-        return scene;
+        int scene;
+        TPosition point;
     };
 
-    auto drawOverview = [&](int hoverScene)
+    std::vector<Entrance> entrances;
+    const auto& campaign = view.state.campaign;
+    for (int i = 0; i < campaign.sceneAmount; ++i)
+    {
+        const auto& scene = campaign.scenes[i];
+        const int x = scene.MainEntranceX1, y = scene.MainEntranceY1;
+        if (world::validEntrance(x, y)) entrances.push_back({ i, overview.screenPosition(x, y) });
+    }
+    auto entranceAt = [&](int x, int y)
+    {
+        constexpr int hitRadius = 3;
+        const Entrance* nearest = nullptr;
+        int best = 0;
+        for (const auto& entrance : entrances)
+        {
+            const int dx = x - entrance.point.x, dy = y - entrance.point.y;
+            if (std::abs(dx) > hitRadius || std::abs(dy) > hitRadius) continue;
+            const int distance = dx * dx + dy * dy;
+            if (!nearest || distance < best)
+            {
+                nearest = &entrance;
+                best = distance;
+            }
+        }
+        return nearest;
+    };
+
+    auto drawOverview = [&](const Entrance* hover)
     {
         render.panel({ 36, 33, render.screenWidth() - 72, render.screenHeight() - 66 });
         overview.draw(render);
@@ -1115,21 +1128,15 @@ UiTask<int> GuiMenus::teleport()
             render.fill({ point.x - radius - 1, point.y - radius - 1, s + 2, s + 2 }, ui::coal, 90);
             render.fill({ point.x - radius, point.y - radius, s, s }, color);
         };
-        for (int i = 0; i < view.state.campaign.sceneAmount; i++)
-        {
-            const auto& scene = view.state.campaign.scenes[i];
-            const int sx = scene.MainEntranceX1, sy = scene.MainEntranceY1;
-            if (sx > 0 && sx < 480 && sy > 0 && sy < 480)
-                marker(overview.screenPosition(sx, sy), i == hoverScene ? ui::light : ui::ivory, 2);
-        }
+        for (const auto& entrance : entrances) marker(entrance.point, &entrance == hover ? ui::light : ui::ivory, 2);
         marker(overview.screenPosition(p.worldX, p.worldY), ui::wounded, 3);
         render.label("大地圖", { 56, 48, 140, 26 }, ui::light, 21);
         marker({ 61, 91 }, ui::wounded, 3);
         render.label(std::format("位置  {}，{}", p.worldY, p.worldX), { 72, 79, 165, 23 }, ui::paper, 16);
-        if (hoverScene >= 0)
+        if (hover)
         {
-            const auto& scene = view.state.campaign.scenes[hoverScene];
-            const auto point = overview.screenPosition(scene.MainEntranceX1, scene.MainEntranceY1);
+            const auto& scene = campaign.scenes[hover->scene];
+            const auto point = hover->point;
             const auto name = cp950toutf8(scene.Name, sizeof(scene.Name));
             const int width = drawLength(name) * 10 + 18;
             const int x = std::clamp(point.x - width / 2, 22, render.screenWidth() - width - 22);
@@ -1140,11 +1147,11 @@ UiTask<int> GuiMenus::teleport()
 
     int mx, my;
     input.getMouseState(mx, my);
-    int hoverScene = sceneAt(mx, my);
+    const Entrance* hover = entranceAt(mx, my);
     auto overviewLayer = render.layer(
         [&]
         {
-            drawOverview(hoverScene);
+            drawOverview(hover);
         });
     render.requestFrame();
     while (auto action = co_await input.nextAction())
@@ -1162,14 +1169,12 @@ UiTask<int> GuiMenus::teleport()
             if (action->kind == UiActionKind::Confirm)
             {
                 if (!action->fromPointer()) co_return 0;
-                int scene = sceneAt(mx, my);
-                auto tile = overview.mapPosition(float(mx), float(my));
-                if (scene >= 0)
-                    tile = { view.state.campaign.scenes[scene].MainEntranceX1,
-                        view.state.campaign.scenes[scene].MainEntranceY1 };
-                if (inRegion(tile.x, tile.y, 0, 0, 480, 480))
+                const auto* entrance = entranceAt(mx, my);
+                const auto tile = overview.mapPosition(float(mx), float(my));
+                if (entrance || world::valid(tile.x, tile.y))
                 {
-                    const auto result = owner.beginAction(TeleportAction{ tile.x, tile.y, scene });
+                    const auto result = owner.beginAction(
+                        entrance ? TeleportAction{ .scene = entrance->scene } : TeleportAction{ tile.x, tile.y });
                     if (!result.accepted)
                     {
                         co_await showSaveFailure(result);
@@ -1177,20 +1182,16 @@ UiTask<int> GuiMenus::teleport()
                     }
                     overviewLayer.hide();
                     co_await session.driveGuiGameOperation();
-                    if (view.state.control.location == GameLocation::Scene)
-                    {
-                        saveGameSlot(owner, autoSaveSlot);
-                        co_await session.walkInScene();
-                    }
+                    if (view.state.control.location == GameLocation::Scene) saveGameSlot(owner, autoSaveSlot);
                     input.cleanKeyValue();
                     co_return 1;
                 }
             }
         } while ((action = co_await input.nextAction({ }, std::chrono::milliseconds(0))));
-        int nextHover = sceneAt(mx, my);
-        if (nextHover != hoverScene)
+        const auto* nextHover = entranceAt(mx, my);
+        if (nextHover != hover)
         {
-            hoverScene = nextHover;
+            hover = nextHover;
             render.requestFrame();
         }
     }
@@ -1201,37 +1202,27 @@ UiTask<int> GuiMenus::teleportByList()
 {
     if (view.state.campaign.sceneAmount <= 0) { co_return 0; }
 
-    std::vector<std::string> sceneMenu;
-    std::vector<int> sceneIdx;
-    std::vector<std::string> sortKey;
-    sceneMenu.reserve(view.state.campaign.sceneAmount);
-    sceneIdx.reserve(view.state.campaign.sceneAmount);
-    sortKey.reserve(view.state.campaign.sceneAmount);
-
-    // 仅显示当前可进入的场景，并提取排序键（末字符）
-    for (int i = 0; i < view.state.campaign.sceneAmount; i++)
+    struct Destination
     {
-        if (!owner.validateAction(TeleportAction{ -1, -1, i }).accepted) { continue; }
-        sceneIdx.push_back(i);
-        std::string nameStr
-            = cp950toutf8(view.state.campaign.scenes[i].Name, sizeof(view.state.campaign.scenes[i].Name));
-        if (drawLength(nameStr) <= 0) { nameStr = std::format("場景{}", i); }
-        // 取最后一个UTF-8字符
-        int k = (int)nameStr.size();
-        if (k > 0)
-        {
-            k--;
-            while (k > 0 && ((unsigned char)nameStr[k] & 0xC0) == 0x80) { k--; }
-            sortKey.push_back(nameStr.substr(k));
-        }
-        else
-        {
-            sortKey.push_back("");
-        }
-        sceneMenu.push_back(nameStr);
+        int scene;
+        std::string name;
+        std::string suffix;
+    };
+
+    std::vector<Destination> destinations;
+    for (int i = 0; i < view.state.campaign.sceneAmount; ++i)
+    {
+        if (!owner.validateAction(TeleportAction{ .scene = i }).accepted) continue;
+        const auto& scene = view.state.campaign.scenes[i];
+        auto name = cp950toutf8(scene.Name, sizeof(scene.Name));
+        if (name.empty()) name = std::format("場景{}", i);
+        // Sort by the last UTF-8 character and keep scene ID order for ties.
+        size_t last = name.size() - 1;
+        while (last > 0 && (static_cast<unsigned char>(name[last]) & 0xC0) == 0x80) --last;
+        destinations.push_back({ i, name, name.substr(last) });
     }
 
-    if (sceneIdx.empty())
+    if (destinations.empty())
     {
         auto promptLayer = render.layer(
             [&]
@@ -1243,31 +1234,10 @@ UiTask<int> GuiMenus::teleportByList()
         co_return 0;
     }
 
-    // 插入排序（按末字符+编号）
-    for (int i = 1; i < (int)sceneIdx.size(); i++)
-    {
-        int tmpI = sceneIdx[i];
-        std::string tmpS = sortKey[i];
-        int j = i - 1;
-        while (j >= 0 && (sortKey[j] > tmpS || (sortKey[j] == tmpS && sceneIdx[j] > tmpI)))
-        {
-            sceneIdx[j + 1] = sceneIdx[j];
-            sortKey[j + 1] = sortKey[j];
-            j--;
-        }
-        sceneIdx[j + 1] = tmpI;
-        sortKey[j + 1] = tmpS;
-    }
-
-    // 重建菜单字符串（排序后）
-    for (int i = 0; i < (int)sceneIdx.size(); i++)
-    {
-        int sc = sceneIdx[i];
-        std::string nameStr
-            = cp950toutf8(view.state.campaign.scenes[sc].Name, sizeof(view.state.campaign.scenes[sc].Name));
-        if (drawLength(nameStr) <= 0) { nameStr = std::format("場景{}", sc); }
-        sceneMenu[i] = nameStr;
-    }
+    std::ranges::stable_sort(destinations, { }, &Destination::suffix);
+    std::vector<std::string> labels;
+    labels.reserve(destinations.size());
+    for (auto& destination : destinations) labels.push_back(std::move(destination.name));
 
     auto promptLayer = render.layer(
         [&]
@@ -1275,13 +1245,10 @@ UiTask<int> GuiMenus::teleportByList()
             render.caption("傳送列表", 73, 22, 654);
         });
     render.requestFrame();
-    int maxShowRows = 16;
-    if (preferences.phoneMode) { maxShowRows = 8; }
-    int menu = co_await commonGridMenu(80, 64, 5, 128, maxShowRows, sceneMenu);
-    if (menu < 0) { co_return 0; }
+    const int menu = co_await commonGridMenu(80, 64, 5, 128, preferences.phoneMode ? 8 : 16, labels);
+    if (menu < 0) co_return 0;
 
-    int scene = sceneIdx[menu];
-    const auto result = owner.beginAction(TeleportAction{ -1, -1, scene });
+    const auto result = owner.beginAction(TeleportAction{ .scene = destinations[menu].scene });
     if (!result.accepted)
     {
         co_await showSaveFailure(result);
@@ -1289,8 +1256,7 @@ UiTask<int> GuiMenus::teleportByList()
     }
     promptLayer.hide();
     co_await session.driveGuiGameOperation();
-    saveGameSlot(owner, autoSaveSlot);
-    co_await session.walkInScene();
+    if (view.state.control.location == GameLocation::Scene) saveGameSlot(owner, autoSaveSlot);
     co_return 1;
 }
 

@@ -28,6 +28,8 @@ constexpr bool valid(int value) { return unsigned(value) < count; }
 constexpr int opposite(int value) { return count - 1 - value; }
 
 constexpr int toward(int dx, int dy) { return dx < 0 ? 0 : dy > 0 ? 1 : dy < 0 ? 2 : 3; }
+
+constexpr int fromScreen(float dx, float dy) { return dx >= 0 ? (dy < 0 ? 0 : 1) : (dy < 0 ? 2 : 3); }
 }
 
 namespace walk
@@ -35,8 +37,23 @@ namespace walk
 constexpr int firstPicture = 2501, framesPerFacing = 7;
 constexpr int firstStepTicks = 4;
 
+// Frame zero is the standing pose. Walking cycles through frames one to six.
+constexpr int nextFrame(int frame) { return frame + 1 < framesPerFacing ? frame + 1 : 1; }
+
 constexpr int picture(int direction, int frame = 0, int first = firstPicture)
 { return first + direction * framesPerFacing + frame; }
+
+constexpr int idlePicture(int direction, int frame)
+{
+    constexpr int first = firstPicture + facing::count * framesPerFacing;
+    return first + direction * (framesPerFacing - 1) + frame - 1;
+}
+
+constexpr int shipPicture(int direction, int frame)
+{
+    constexpr int first = 3715, poses = 4;
+    return first + direction * poses + (frame + 1) / 2;
+}
 }
 
 enum class MapKind

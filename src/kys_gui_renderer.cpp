@@ -1464,8 +1464,8 @@ void GuiRenderer::paintScriptOverlays()
 int GuiRenderer::worldActorPicture() const
 {
     const auto& travel = view.state.exploration;
-    if (travel.inShip != 0) return 3715 + travel.worldFacing * 4 + (animation.mainMapStep + 1) / 2;
-    if (animation.mainMapStill != 0) return 2528 + travel.worldFacing * 6 + animation.mainMapStep;
+    if (travel.inShip != 0) return walk::shipPicture(travel.worldFacing, animation.mainMapStep);
+    if (animation.worldIdle) return walk::idlePicture(travel.worldFacing, animation.mainMapStep);
     return walk::picture(travel.worldFacing, animation.mainMapStep);
 }
 

@@ -25,6 +25,4 @@ int drawLength(std::string_view text)
     return cells;
 }
 
-bool inRegion(int x1, int y1, int x, int y, int w, int h) { return x1 >= x && x1 < x + w && y1 >= y && y1 < y + h; }
-
 }    // namespace kysppc

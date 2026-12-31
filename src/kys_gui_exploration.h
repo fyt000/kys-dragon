@@ -28,10 +28,11 @@ public:
     void reset();
 
     UiTask<void> walk();
-    UiTask<int> walkInScene();
     UiTask<void> showSceneName(int snum);
 
 private:
+    UiTask<void> walkMap(GameLocation location);
+    UiTask<void> pointToTile(WalkInput& movement, const UiAction& action);
     bool handleMovement(WalkInput& walk, const UiAction& action);
     int updateSteering(WalkInput& walk);
     UiTask<void> advanceWalk(WalkInput& walk);

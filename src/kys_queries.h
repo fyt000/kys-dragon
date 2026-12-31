@@ -38,6 +38,7 @@ struct WorldStepEvaluation
 
 WorldStepEvaluation evaluateWorldStep(const ExplorationView& game, int x, int y);
 bool worldPathTilePassable(const ExplorationView& game, int x, int y);
+std::optional<TPosition> worldWalkTarget(const ExplorationView& game, TPosition tile);
 bool canSteerOnWorld(const ExplorationView& game, int x, int y);
 bool checkCanEnter(const ExplorationView& game, int scene);
 bool sceneTilePassable(const ExplorationView& game, int scene, int x, int y);

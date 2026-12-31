@@ -49,10 +49,6 @@ GuiSession::GuiSession(Game& game) : view(game.view()), owner(game)
     {
         return exploration.showSceneName(scene);
     };
-    callbacks.walkInScene = [this]
-    {
-        return exploration.walkInScene();
-    };
     callbacks.useGuiItem = [this](int item)
     {
         return useGuiItem(item);
@@ -207,12 +203,8 @@ UiTask<void> GuiSession::start()
                 if (co_await menus.menuSlots(GuiMenus::SlotMenu::TitleLoad) >= 0)
                 {
                     if (view.state.control.location == GameLocation::Scene)
-                    {
-                        // Restoring a save refreshes the map without running
-                        // the scene entry script or emitting SceneEnteredEvent.
+                        // A restored save does not emit SceneEnteredEvent.
                         co_await exploration.showSceneName(view.state.exploration.currentScene);
-                        co_await exploration.walkInScene();
-                    }
                     co_await exploration.walk();
                 }
                 break;
@@ -221,11 +213,7 @@ UiTask<void> GuiSession::start()
                 // This optional prefetch includes the entire biome kit.
                 if (!preferences.environment.directory.empty()) EM_ASM({ Module.preparePlay(); });
 #endif
-                if (co_await startNewGame())
-                {
-                    if (view.state.control.location == GameLocation::Scene) co_await exploration.walkInScene();
-                    co_await exploration.walk();
-                }
+                if (co_await startNewGame()) co_await exploration.walk();
                 break;
             }
 #ifdef __EMSCRIPTEN__

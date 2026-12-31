@@ -165,6 +165,24 @@ bool worldPathTilePassable(const ExplorationView& game, int x, int y)
         && !(surface >= 1692 && surface <= 1700);
 }
 
+std::optional<TPosition> worldWalkTarget(const ExplorationView& game, TPosition tile)
+{
+    if (!world::valid(tile.x, tile.y)) return std::nullopt;
+    const auto& entrances = game.state.exploration.entrance;
+    const auto& map = game.content;
+    const int bx = map.buildX[tile.x][tile.y], by = map.buildY[tile.x][tile.y];
+    if (by <= 0 || entrances[tile.x][tile.y] >= 0) return tile;
+    if (!world::valid(bx, by)) return std::nullopt;
+
+    // A click on a building can land up to three tiles behind its anchor.
+    // Ignore doors on adjacent buildings even when their footprints overlap.
+    constexpr int reach = 3;
+    for (int x = std::max(0, bx - reach); x <= bx; ++x)
+        for (int y = std::max(0, by - reach); y <= by; ++y)
+            if (entrances[x][y] >= 0 && map.buildX[x][y] == bx && map.buildY[x][y] == by) return TPosition{ x, y };
+    return TPosition{ bx, by };
+}
+
 bool canSteerOnWorld(const ExplorationView& game, int x, int y)
 {
     if (!world::interior(x, y)) return false;

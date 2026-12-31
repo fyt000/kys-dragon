@@ -190,7 +190,7 @@ StepResult Exploration::step(int direction, StepMode mode)
             result.outcome.status = ActionStatus::Blocked;
         return result;
     }
-    if (++data_.sceneStep >= walk::framesPerFacing) data_.sceneStep = 1;
+    data_.sceneStep = walk::nextFrame(data_.sceneStep);
     int x = data_.sceneX + facing::offsets[direction].x, y = data_.sceneY + facing::offsets[direction].y;
     result.moved = mode == StepMode::Path ? canWalkInScene(view_, data_.sceneX, data_.sceneY, x, y) :
                                             canWalkInScene(view_, x, y);

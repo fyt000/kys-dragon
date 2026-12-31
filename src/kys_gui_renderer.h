@@ -33,8 +33,8 @@ enum class CaptureRenderer
 
 struct GuiAnimationState
 {
-    int mainMapStep = 0, mainMapStill = 0, mainMapStillCount = 0;
-    bool sceneIdle = false;
+    int mainMapStep = 0;
+    bool worldIdle = false, sceneIdle = false;
     unsigned ambientFrame = 0;
     double minutes = 0;
     TravelCamera camera;

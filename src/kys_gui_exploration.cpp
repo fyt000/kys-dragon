@@ -117,11 +117,7 @@ UiTask<void> GuiExplorationInput::advanceWalk(WalkInput& movement)
     if (movement.idle()) co_return;
 
     const bool world = view.state.control.location == GameLocation::World;
-    if (world)
-    {
-        animation.mainMapStill = 0;
-        animation.mainMapStillCount = 0;
-    }
+    if (world) animation.worldIdle = false;
     const auto source = movement.source();
     if (source == Source::Path && path->empty())
     {
@@ -148,7 +144,7 @@ UiTask<void> GuiExplorationInput::advanceWalk(WalkInput& movement)
             direction = world ? path->next(pos.worldX, pos.worldY) : path->next(pos.sceneX, pos.sceneY);
         else if (source == Source::Steering)
             direction = heading;
-        if (world && ++animation.mainMapStep >= walk::framesPerFacing) animation.mainMapStep = 1;
+        if (world) animation.mainMapStep = walk::nextFrame(animation.mainMapStep);
         if (direction < 0)
             movement.stop();
         else
@@ -285,54 +281,105 @@ TPosition GuiExplorationInput::sceneTouch(float x, float y) const
     return tile;
 }
 
+UiTask<void> GuiExplorationInput::pointToTile(WalkInput& movement, const UiAction& action)
+{
+    const auto& pos = view.state.exploration;
+    if (view.state.control.location == GameLocation::World)
+    {
+        const auto target = worldWalkTarget(view, render.mapTileAt(action.x, action.y));
+        if (!target)
+        {
+            movement.stop();
+            co_return;
+        }
+        movement.followPath();
+        planWalk(target->x, target->y, pos.entrance[target->x][target->y] >= 0);
+        co_return;
+    }
+
+    // In a scene a second click cancels the current route.
+    if (!movement.idle())
+    {
+        movement.stop();
+        co_return;
+    }
+    const auto [x, y] = action.fromTouch() ? sceneTouch(action.x, action.y) : render.mapTileAt(action.x, action.y);
+    if (!scene::valid(x, y)) co_return;
+    const auto& campaign = view.state.campaign;
+    const int id = campaign.sceneTiles[pos.currentScene][scene::Event][x][y];
+    const bool event = unsigned(id) < scene::eventSlots;
+    const bool approach = event
+        && (!canWalkInScene(view, x, y)
+            || (action.fromTouch() && campaign.sceneEvents[pos.currentScene][id][scene::EventTalkScript] >= 0));
+    if (event && std::abs(x - pos.sceneX) + std::abs(y - pos.sceneY) == 1)
+    {
+        owner.beginAction(FaceAction{ facing::toward(x - pos.sceneX, y - pos.sceneY) });
+        if ((co_await interactGuiGame()).interacted || approach) co_return;
+    }
+    movement.followPath();
+    planWalk(x, y, approach);
+}
+
 UiTask<void> GuiExplorationInput::walk()
 {
-    auto touchMode = input.touch.enter(TouchMode::World);
-    if (!isMapLocation(view.state.control.location)) { co_return; }
+    // Release the previous map's cursor, touch mode and held movement before
+    // opening the next one, including after a teleport or an in-game load.
+    while (isExplorationMap(view.state.control.location)) co_await walkMap(view.state.control.location);
+}
 
-    uint32_t next_time = SDL_GetTicks();
-
+UiTask<void> GuiExplorationInput::walkMap(GameLocation location)
+{
+    const bool world = location == GameLocation::World;
+    const auto mode = world ? TouchMode::World : TouchMode::Scene;
+    auto touchMode = input.touch.enter(mode);
+    const uint64_t idleFrameMs = world ? 320 : 200;
+    const int framesBeforeIdle = world ? 10 : 20;
+    auto nextFrame = SDL_GetTicks();
+    int idleFrames = 0;
     WalkInput movement;
-    render.requestFrame();
-    animation.mainMapStill = 0;
-    animation.mainMapStillCount = 0;
+    if (world)
+    {
+        animation.mainMapStep = 0;
+        animation.worldIdle = false;
+    }
+    else
+    {
+        // The entry event or save restoration already presented the caption and music.
+        reset();
+        render.initialScene();
+    }
     auto cursorLayer = render.floorLayer(
         [&]
         {
-            if (view.state.control.location == GameLocation::World && movement.idle()
-                && preferences.worldAnimationEnabled > 0)
-                drawCursor();
-            if (input.touch.mode == TouchMode::World && input.touch.stickVisible()) drawStick();
+            const bool animated = world ? preferences.worldAnimationEnabled > 0 : preferences.sceneAnimationMode > 0;
+            if (view.state.control.location == location && movement.idle() && animated) drawCursor();
+            if (input.touch.mode == mode && input.touch.stickVisible()) drawStick();
         });
+    render.requestFrame();
 
     const UiBindings controls{ .navigation = UiNavigation::Movement,
         .enter = UiActionKind::Interact,
         .space = UiActionKind::Interact,
         .primary = UiActionKind::Point,
         .middle = UiActionKind::Interact,
-        .worldZoom = true };
+        .worldZoom = world };
 
-    while (true)
+    while (view.state.control.location == location)
     {
-        if (!isMapLocation(view.state.control.location)) { break; }
-
-        uint32_t now = SDL_GetTicks();
-
-        // 每320ms步伐动画
-        if ((int)(now - next_time) > 0 && view.state.control.location == GameLocation::World)
+        const auto now = SDL_GetTicks();
+        if (now > nextFrame)
         {
-            if (movement.idle()) { animation.mainMapStillCount++; }
-            else
+            if (movement.idle() && ++idleFrames >= framesBeforeIdle)
             {
-                animation.mainMapStillCount = 0;
+                if (world)
+                {
+                    animation.worldIdle = true;
+                    animation.mainMapStep = walk::nextFrame(animation.mainMapStep);
+                }
+                else
+                    animation.sceneIdle = true;
             }
-            if (animation.mainMapStillCount >= 10)
-            {
-                animation.mainMapStill = 1;
-                animation.mainMapStep++;
-                if (animation.mainMapStep >= walk::framesPerFacing) { animation.mainMapStep = 1; }
-            }
-            next_time = now + 320;
+            nextFrame = now + idleFrameMs;
         }
 
         // Drain input before rendering; a quick press/release still takes one step.
@@ -345,204 +392,48 @@ UiTask<void> GuiExplorationInput::walk()
             case UiActionKind::Cancel:
                 co_await menus.menuEsc();
                 movement.stop();
-                break;
-            case UiActionKind::PointerMove:
-                // Hover can face the idle player. It must not redirect the
-                // keyboard step queued by an earlier event in the same poll.
-                if (movement.idle() && !preferences.phoneMode)
+                if (!world && view.state.control.location == GameLocation::World)
                 {
-                    const int mx2 = int(action->x), my2 = int(action->y);
-                    if (mx2 < preferences.centerX && my2 < preferences.centerY) { owner.beginAction(FaceAction{ 2 }); }
-                    if (mx2 > preferences.centerX && my2 < preferences.centerY) { owner.beginAction(FaceAction{ 0 }); }
-                    if (mx2 < preferences.centerX && my2 > preferences.centerY) { owner.beginAction(FaceAction{ 3 }); }
-                    if (mx2 > preferences.centerX && my2 > preferences.centerY) { owner.beginAction(FaceAction{ 1 }); }
-                }
-                break;
-            case UiActionKind::Point:
-                if (preferences.touchWalk)
-                {
-                    movement.followPath();
-                    auto [axp, ayp] = render.mapTileAt(action->x, action->y);
-                    if (world::valid(axp, ayp))
-                    {
-                        if (view.content.buildY[axp][ayp] > 0 && view.state.exploration.entrance[axp][ayp] < 0)
-                        {
-                            int bx = view.content.buildX[axp][ayp];
-                            int by = view.content.buildY[axp][ayp];
-                            axp = bx;
-                            ayp = by;
-                            auto setBuildingEntrance = [&]()
-                            {
-                                for (int i1 = bx - 3; i1 <= bx; i1++)
-                                {
-                                    for (int i2 = by - 3; i2 <= by; i2++)
-                                    {
-                                        if (i1 >= 0 && i2 >= 0 && view.state.exploration.entrance[i1][i2] >= 0
-                                            && view.content.buildX[i1][i2] == bx && view.content.buildY[i1][i2] == by)
-                                        {
-                                            axp = i1;
-                                            ayp = i2;
-                                            return;
-                                        }
-                                    }
-                                }
-                            };
-                            setBuildingEntrance();
-                        }
-                        planWalk(axp, ayp, view.state.exploration.entrance[axp][ayp] >= 0);
-                    }
-                    else
-                    {
-                        movement.stop();
-                    }
-                }
-                break;
-            default: break;
-            }
-        }
-
-        co_await advanceWalk(movement);
-        if (view.state.control.location == GameLocation::Scene)
-        {
-            movement.stop();
-            animation.mainMapStep = 0;
-            animation.mainMapStill = 0;
-            animation.mainMapStillCount = 0;
-            co_await walkInScene();
-        }
-        if (view.state.control.location == GameLocation::World) co_await waitForMovement(movement);
-    }
-    co_return;
-}
-
-// ---- 场景行走 ----
-
-UiTask<int> GuiExplorationInput::walkInScene()
-{
-    auto touchMode = input.touch.enter(TouchMode::Scene);
-    uint32_t next_time = SDL_GetTicks();
-    reset();
-    WalkInput movement;
-    int localStillcount = 0;
-    auto cursorLayer = render.floorLayer(
-        [&]
-        {
-            if (view.state.control.location == GameLocation::Scene && movement.idle()
-                && preferences.sceneAnimationMode > 0)
-                drawCursor();
-            if (input.touch.mode == TouchMode::Scene && input.touch.stickVisible()) drawStick();
-        });
-
-    // SceneEnteredEvent and save restoration have already presented the
-    // entrance. A second caption here would also restart the entrance music.
-    render.initialScene();
-    render.requestFrame();
-
-    const UiBindings controls{ .navigation = UiNavigation::Movement,
-        .enter = UiActionKind::Interact,
-        .space = UiActionKind::Interact,
-        .primary = UiActionKind::Point,
-        .middle = UiActionKind::Interact };
-
-    while (true)
-    {
-        if (view.state.control.location != GameLocation::Scene) { break; }
-        uint32_t now = SDL_GetTicks();
-        // 每200ms NPC动画+换色
-        if ((int)(now - next_time) > 0)
-        {
-            if (movement.idle()) { localStillcount++; }
-            else
-            {
-                localStillcount = 0;
-            }
-            if (localStillcount >= 20)
-            {
-                animation.sceneIdle = true;
-                localStillcount = 0;
-            }
-            next_time = now + 200;
-        }
-
-        // Drain input before rendering; a quick press/release still takes one step.
-        while (auto action = co_await input.nextAction(controls, std::chrono::milliseconds(0)))
-        {
-            if (handleMovement(movement, *action)) continue;
-            switch (action->kind)
-            {
-            case UiActionKind::Cancel:
-                co_await menus.menuEsc();
-                movement.stop();
-                if (view.state.control.location == GameLocation::World)
-                {
-                    if (view.state.exploration.currentScene >= 0 && view.state.exploration.exitSceneMusicNum >= 0)
+                    const auto& pos = view.state.exploration;
+                    if (pos.currentScene >= 0 && pos.exitSceneMusicNum >= 0)
                     {
                         audio.stopMusic();
-                        audio.playMusic(view.state.exploration.exitSceneMusicNum, -1);
+                        audio.playMusic(pos.exitSceneMusicNum, -1);
                     }
-                    render.requestFrame();
-                    co_return 0;
                 }
                 break;
-            case UiActionKind::Interact: co_await interactGuiGame(); break;
-            case UiActionKind::Point:
-                if (preferences.touchWalk)
+            case UiActionKind::PointerMove:
+                // A hover must not redirect a keyboard step queued in the same poll.
+                if (world && movement.idle() && !preferences.phoneMode)
                 {
-                    if (movement.idle())
-                    {
-                        movement.followPath();
-                        auto [axp, ayp] = action->fromTouch() ? sceneTouch(action->x, action->y) :
-                                                                render.mapTileAt(action->x, action->y);
-                        if (scene::valid(axp, ayp))
-                        {
-                            const auto& pos = view.state.exploration;
-                            const int id = view.state.campaign.sceneTiles[pos.currentScene][scene::Event][axp][ayp];
-                            const bool event = unsigned(id) < scene::eventSlots;
-                            const bool approach = event
-                                && (!canWalkInScene(view, axp, ayp)
-                                    || (action->fromTouch()
-                                        && view.state.campaign.sceneEvents[pos.currentScene][id][scene::EventTalkScript]
-                                            >= 0));
-                            if (event && abs(axp - pos.sceneX) + abs(ayp - pos.sceneY) == 1)
-                            {
-                                const int d = facing::toward(axp - pos.sceneX, ayp - pos.sceneY);
-                                owner.beginAction(FaceAction{ d });
-                                if ((co_await interactGuiGame()).interacted || approach) movement.stop();
-                            }
-                            if (!movement.idle()) planWalk(axp, ayp, approach);
-                        }
-                        else
-                        {
-                            movement.stop();
-                        }
-                    }
-                    else
-                    {
-                        movement.stop();
-                    }
-                    input.setButton(0);
+                    const int dx = int(action->x) - preferences.centerX, dy = int(action->y) - preferences.centerY;
+                    if (dx && dy) owner.beginAction(FaceAction{ facing::fromScreen(dx, dy) });
                 }
+                break;
+            case UiActionKind::Interact:
+                if (!world) co_await interactGuiGame();
+                break;
+            case UiActionKind::Point:
+                if (preferences.touchWalk) co_await pointToTile(movement, *action);
                 break;
             default: break;
             }
+            if (view.state.control.location != location) co_return;
         }
 
-        if (movement.source() == WalkInput::Source::Keyboard || movement.source() == WalkInput::Source::Steering)
-            localStillcount = 0;
+        if (!movement.idle()) idleFrames = 0;
         co_await advanceWalk(movement);
         // Return immediately after the exit fade, without another idle tick.
-        if (view.state.control.location != GameLocation::Scene) break;
+        if (view.state.control.location != location) co_return;
         co_await waitForMovement(movement);
     }
-
-    co_return 0;
 }
 
 UiTask<void> GuiExplorationInput::showSceneName(int snum)
 {
-    if (snum < 0 || snum >= 201) { co_return; }
-    std::string name
-        = cp950toutf8(view.state.campaign.scenes[snum].Name, sizeof(view.state.campaign.scenes[snum].Name));
+    if (snum < 0 || snum >= view.state.campaign.sceneAmount) co_return;
+    const auto& scene = view.state.campaign.scenes[snum];
+    const auto name = cp950toutf8(scene.Name, sizeof(scene.Name));
     const int width = drawLength(name) * 10 + 24;
     auto nameLayer = render.layer(
         [&]
@@ -550,10 +441,10 @@ UiTask<void> GuiExplorationInput::showSceneName(int snum)
             render.caption(name, preferences.centerX - width / 2, 40, width);
         });
     render.requestFrame();
-    if (view.state.campaign.scenes[snum].EntranceMusic >= 0)
+    if (scene.EntranceMusic >= 0)
     {
         audio.stopMusic();
-        audio.playMusic(view.state.campaign.scenes[snum].EntranceMusic, -1);
+        audio.playMusic(scene.EntranceMusic, -1);
     }
     co_await input.tasks().delay(std::chrono::milliseconds(500));
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "kys_map_geometry.h"
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -62,7 +63,7 @@ public:
         // Keep the current heading near the boundary of two isometric
         // directions. A few pixels of hand motion shouldn't flip the sprite.
         const float scores[] = { x - y, x + y, -x - y, y - x };
-        const int best = x >= 0 ? (y < 0 ? 0 : 1) : (y < 0 ? 2 : 3);
+        const int best = facing::fromScreen(x, y);
         if (heading < 0 || scores[best] - scores[heading] > 0.12f * scores[best]) heading = best;
         return heading;
     }

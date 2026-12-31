@@ -12,10 +12,9 @@ namespace kysppc
 class WalkPath
 {
 public:
-    static constexpr int dx[]{-1, 0, 0, 1}, dy[]{0, 1, -1, 0};
+    static constexpr int dx[]{ -1, 0, 0, 1 }, dy[]{ 0, 1, -1, 0 };
 
-    template<class Passable>
-    void plan(TPosition start, TPosition target, int size, bool approach, Passable passable)
+    template <class Passable> void plan(TPosition start, TPosition target, int size, bool approach, Passable passable)
     {
         steps.clear();
         finish = -1;
@@ -23,9 +22,10 @@ public:
         // Clear only the previous search footprint, even on the world map.
         for (const auto& node : queue) index[node.x][node.y] = 0;
         queue.clear();
-        if (size <= 0 || size > 480 || start.x < 0 || start.y < 0 || start.x >= size || start.y >= size ||
-            target.x < 0 || target.y < 0 || target.x >= size || target.y >= size) return;
-        queue.push_back({start.x, start.y, 0});
+        if (size <= 0 || size > 480 || start.x < 0 || start.y < 0 || start.x >= size || start.y >= size || target.x < 0
+            || target.y < 0 || target.x >= size || target.y >= size)
+            return;
+        queue.push_back({ start.x, start.y, 0 });
         index[start.x][start.y] = 1;
         for (auto& arrival : queue.front().arrival) arrival.turns = 0;
 
@@ -36,21 +36,23 @@ public:
             {
                 // All predecessors at the previous distance have now run.
                 int heading = 1;
-                for (int d : {0, 3, 2})
+                for (int d : { 0, 3, 2 })
                     if (here.arrival[d].turns < here.arrival[heading].turns) heading = d;
                 auto node = here;
                 while (node.distance > 0)
                 {
                     // Face a door or NPC from next door, never step onto it.
-                    if (approach && node.distance == here.distance) finish = heading;
-                    else steps.push_back(heading);
+                    if (approach && node.distance == here.distance)
+                        finish = heading;
+                    else
+                        steps.push_back(heading);
                     const int previous = node.arrival[heading].previous;
                     node = queue[index[node.x - dx[heading]][node.y - dy[heading]] - 1];
                     heading = previous;
                 }
                 return;
             }
-            for (int d : {2, 3, 0, 1})
+            for (int d : { 2, 3, 0, 1 })
             {
                 const int x = here.x + dx[d], y = here.y + dy[d];
                 if (x < 0 || x >= size || y < 0 || y >= size) continue;
@@ -62,21 +64,23 @@ public:
                     // Bound the search as before, but finish relaxing all
                     // equal-distance edges of the tiles already discovered.
                     if (queue.size() >= maxNodes) continue;
-                    queue.push_back({x, y, here.distance + 1});
+                    queue.push_back({ x, y, here.distance + 1 });
                     id = static_cast<uint16_t>(queue.size());
                 }
                 auto& arrival = queue[id - 1].arrival[d];
-                for (int previous : {1, 0, 3, 2})
+                for (int previous : { 1, 0, 3, 2 })
                 {
                     const int turns = here.arrival[previous].turns + (previous != d);
-                    if (turns < arrival.turns) arrival = {turns, previous};
+                    if (turns < arrival.turns) arrival = { turns, previous };
                 }
             }
         }
     }
 
     bool empty() const { return steps.empty(); }
+
     int finishDirection() const { return finish; }
+
     int next(int x, int y)
     {
         if (empty() || x != expected.x || y != expected.y) return -1;
@@ -86,15 +90,22 @@ public:
         expected.y += dy[d];
         return d;
     }
+
 private:
     static constexpr int maxNodes = 4097;
-    struct Arrival { int turns = maxNodes, previous = -1; };
+
+    struct Arrival
+    {
+        int turns = maxNodes, previous = -1;
+    };
+
     struct Node
     {
         int x, y, distance;
-        std::array<Arrival, 4> arrival{};
+        std::array<Arrival, 4> arrival{ };
     };
-    uint16_t index[480][480]{};
+
+    uint16_t index[480][480]{ };
     std::vector<Node> queue;
     std::vector<int> steps;
     TPosition expected;

@@ -8,4 +8,4 @@ struct ActionResult;
 // 云
 bool isCave(int snum);
 
-} // namespace kysppc
+}    // namespace kysppc

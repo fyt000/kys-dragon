@@ -5,6 +5,7 @@
 #include "kys_script.h"
 #include "kys_presentation_events.h"
 #include <memory>
+
 namespace kysppc
 {
 struct BattleStateView;
@@ -17,12 +18,43 @@ class GameplayRandom;
 struct GameContent;
 
 class ScriptBattleAccess;
-namespace rules { class RemakeCombatRules; class DragonCombat; }
-struct AttackSearch { BattleActorIndex actor; int magicId; int level; };
-struct AttackSearchResult { BattlePosition move, target; int damage = -1; };
-enum class TargetTeam { Enemy, Ally };
-enum class PropertyPreference { Lowest = -1, Nearest = 0, Highest = 1 };
-enum class TargetCondition { Any, NeedsHealing, NeedsDetox };
+
+namespace rules
+{
+class RemakeCombatRules;
+class DragonCombat;
+}
+
+struct AttackSearch
+{
+    BattleActorIndex actor;
+    int magicId;
+    int level;
+};
+
+struct AttackSearchResult
+{
+    BattlePosition move, target;
+    int damage = -1;
+};
+enum class TargetTeam
+{
+    Enemy,
+    Ally
+};
+enum class PropertyPreference
+{
+    Lowest = -1,
+    Nearest = 0,
+    Highest = 1
+};
+enum class TargetCondition
+{
+    Any,
+    NeedsHealing,
+    NeedsDetox
+};
+
 struct MovementSearch
 {
     BattleActorIndex actor;
@@ -32,11 +64,16 @@ struct MovementSearch
     PropertyPreference preference;
     TargetCondition condition;
 };
-struct MovementSearchResult { BattlePosition move, target; };
+
+struct MovementSearchResult
+{
+    BattlePosition move, target;
+};
+
 struct BattleData
 {
-    int16_t battleField[8][64][64]{};
-    TWarData battleRecord{};
+    int16_t battleField[8][64][64]{ };
+    TWarData battleRecord{ };
     int currentBattle = 0;
     TBattleRole battleRoles[200] = { };
     int battleRoleCount = 0;
@@ -51,21 +88,33 @@ struct BattleData
     std::optional<BattleAttackContinuation> battleAttack;
     uint64_t nextBattleDecision = 1;
 };
-struct BattleScriptReturn { size_t depth; bool victory; int winJump, lossJump; };
+
+struct BattleScriptReturn
+{
+    size_t depth;
+    bool victory;
+    int winJump, lossJump;
+};
+
 struct BattleTransfer
 {
     std::optional<int> location, item, actor;
     std::optional<ScriptInvocation> script;
     std::optional<BattleScriptReturn> returned;
 };
+
 class BattleSystem
 {
 public:
     BattleSystem(Campaign& campaign, GameplayRandom& random, std::vector<PresentationEvent>& events);
-    BattleTransfer takeTransfer() { return std::exchange(transfer_, {}); }
+
+    BattleTransfer takeTransfer() { return std::exchange(transfer_, { }); }
+
     bool blocksScript(size_t scriptDepth) const;
     ~BattleSystem();
+
     const BattleData& view() const { return *data_; }
+
     void reset();
     void setScriptAim(int x, int y);
     void setAnimationPosition(int mode, int step, int range = 0);
@@ -80,9 +129,12 @@ public:
     void beginBattleOperation(int battle, int getexp, bool returnToScript = false, int winJump = 0, int lossJump = 0);
     bool advanceBattleOperation();
     ActionResult submitBattleRoster(const AnswerBattleRoster& answer);
+
 private:
     std::unique_ptr<BattleView> view_;
+
     const BattleView& inputs() const { return *view_; }
+
     RuleExecution policy() const;
     void bind(BattleView view, ScriptMachine& scripts);
     size_t scriptDepth() const;
@@ -92,7 +144,9 @@ private:
     GameplayRandom& random_;
     std::vector<PresentationEvent>& events_;
     std::unique_ptr<BattleData> data_;
+
     TBattleRole& policyActor(int index) { return data_->battleRoles[index]; }
+
     bool initialBField();
     void initialBRole(BattleActorIndex actor, RoleId role, int team, BattlePosition position);
     void calMoveAbility();
@@ -120,7 +174,7 @@ private:
     void useHiddenWeapon(int bnum, int inum, bool targeted = false);
     void rest(int bnum);
     void autoBattle(int bnum);
-    void autoUseItem(int bnum, int16_t TItem::*field);
+    void autoUseItem(int bnum, int16_t TItem::* field);
     AttackSearchResult tryMoveAttack(const AttackSearch& search);
     MovementSearchResult nearestMoveByPro(const MovementSearch& search);
     void beginBattleControl();
@@ -130,5 +184,6 @@ private:
     friend class rules::RemakeCombatRules;
     friend class rules::DragonCombat;
 };
+
 int calRNum(BattleStateView state, int team);
-} // namespace kysppc
+}    // namespace kysppc

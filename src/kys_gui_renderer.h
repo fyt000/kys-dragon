@@ -12,10 +12,12 @@
 #include "kys_view.h"
 #include <optional>
 #include <span>
+
 namespace kysppc
 {
 enum class GroundMode;
 struct SurfaceResources;
+
 struct GuiAnimationState
 {
     int mainMapStep = 0, mainMapStill = 0, mainMapStillCount = 0;
@@ -23,34 +25,44 @@ struct GuiAnimationState
     unsigned ambientFrame = 0;
     TravelCamera camera;
 };
+
 class GuiRenderer
 {
 public:
-    GuiRenderer(GameView view, GuiDisplayState& display, GuiAnimationState& animation, GuiPreferences& preferences, AudioPlayer& audio);
+    GuiRenderer(GameView view, GuiDisplayState& display, GuiAnimationState& animation, GuiPreferences& preferences,
+        AudioPlayer& audio);
     ~GuiRenderer();
     SceneImage sceneImage() const;
     void drawTitleMenu(const ui::List& layout, int active);
-    void drawHeadPic(int num, int px, int py, std::string_view variant = {});
+    void drawHeadPic(int num, int px, int py, std::string_view variant = { });
     void drawRolePortrait(int id, const TRole& role, int px, int py);
-    void portrait(int num, SDL_Rect box, std::string_view variant = {});
+    void portrait(int num, SDL_Rect box, std::string_view variant = { });
     void rolePortrait(int id, const TRole& role, SDL_Rect box);
     void drawIPic(int num, int px, int py, Uint64* decodeDeadline = nullptr);
     void drawEPic(int num, int px, int py, int depth);
-    int drawFighter(const BattleActorImage& image, int num, TPosition pos, int alpha, int depth,
-                    uint32_t mixColor, int mixAlpha);
+    int drawFighter(
+        const BattleActorImage& image, int num, TPosition pos, int alpha, int depth, uint32_t mixColor, int mixAlpha);
     void redraw();
+
     GuiLayer layer(std::function<void()> paint) { return GuiLayer(display, std::move(paint)); }
+
     GuiLayer floorLayer(std::function<void()> paint) { return GuiLayer(display, std::move(paint), true); }
+
     GuiBackground background(std::function<void()> paint) { return GuiBackground(display, std::move(paint)); }
+
     void repaint();
     void paintScriptOverlays();
     int worldActorPicture() const;
     WorldView worldView() const;
     void zoomWorld(int direction);
-    bool onWorldMap() const { return view.state.control.location==0; }
+
+    bool onWorldMap() const { return view.state.control.location == 0; }
+
     TPosition mapTileAt(float px, float py) const;
     void drawMapCursor(TPosition tile);
+
     TPosition cameraShift() const { return animation.camera.shift(); }
+
     void drawMMap();
     void drawScene();
     void drawScene(const SceneImage& image);
@@ -72,8 +84,8 @@ public:
     void drawBField(int needProgress = 1);
     void drawBfieldWithoutRole();
     void drawRoleOnBfield(int x, int y, uint32_t mixColor = 0, int mixAlpha = 0, int alpha_ = 75);
-    void drawBattleActorImage(const BattleActorImage& image, int x, int y, int cameraX, int cameraY,
-        int face, uint32_t mixColor = 0, int mixAlpha = 0, int alpha = 75, bool marked = false);
+    void drawBattleActorImage(const BattleActorImage& image, int x, int y, int cameraX, int cameraY, int face,
+        uint32_t mixColor = 0, int mixAlpha = 0, int alpha = 75, bool marked = false);
     void initialBFieldImage();
     void initialBFieldImage(const BattleMapImage& map);
     void initialBFieldPosition(const BattleMapImage& map, int x, int y);
@@ -96,19 +108,23 @@ public:
     void panel(SDL_Rect box, ui::Panel style = ui::Panel::Window);
     void fill(SDL_Rect box, Uint32 color, int opacity = 100);
     void label(const std::string& text, SDL_Rect box, Uint32 color = ui::ivory, int size = 19,
-               ui::Align align = ui::Align::Left);
+        ui::Align align = ui::Align::Left);
     void list(const ui::List& layout, std::span<const std::string> options, int active, int size = 20,
-              std::span<const Uint32> colors = {});
+        std::span<const Uint32> colors = { });
     void caption(const std::string& text, int x, int y, int width);
-    void drawRectangleWithoutFrame(SDL_Surface* sur, int x, int y, int w, int h,
-    uint32_t colorin, int alpha);
+    void drawRectangleWithoutFrame(SDL_Surface* sur, int x, int y, int w, int h, uint32_t colorin, int alpha);
     TPosition getPositionOnScreen(int x, int y, int centerX, int centerY);
     void drawText(const std::string& word, int xPos, int yPos, uint32_t color);
     void drawEngText(const std::string& word, int xPos, int yPos, uint32_t color);
     void drawShadowText(const std::string& word, int xPos, int yPos, uint32_t color1, uint32_t color2);
     void resizeWindow(int w, int h);
     void switchFullscreen();
-    void requestFrame() { if (!display.painting) display.frameRequested = true; }
+
+    void requestFrame()
+    {
+        if (!display.painting) display.frameRequested = true;
+    }
+
     void presentFrame();
     bool beginMapTransition();
     bool mapTransitionActive() const;
@@ -121,7 +137,7 @@ public:
     void initializeWindow();
     void initializeSurfaces();
     void captureFrame(SDL_Surface* output);
-    void updateEnvironment(std::string notice = {});
+    void updateEnvironment(std::string notice = { });
     Weather currentWeather() const;
     void loadInterfaceAssets();
     void prepareBattleMap(const BattleSceneImage& scene);
@@ -139,16 +155,17 @@ public:
     bool blit(SDL_Surface* from, const SDL_Rect* source, SDL_Surface* to, SDL_Rect* destination);
     void startTextInput(const SDL_Rect& area);
     void stopTextInput();
+
 private:
     struct SpriteOptions;
     // Classic sprites and HD poses with a zero pivot both draw successfully at height zero.
     std::optional<int> drawSprite(const SpriteGroup& pictures, int num, int px, int py, const SpriteOptions& options);
     void drawMPic(int num, int px, int py);
     void drawSceneActor(int num, int px, int py, int alpha, int depth);
-    int drawStandingFighter(const BattleActorImage& image, int face, TPosition pos, int alpha, int depth,
-                            uint32_t mixColor, int mixAlpha);
-    void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int depth,
-                     int layer = 0, int shiftedCell = -1);
+    int drawStandingFighter(
+        const BattleActorImage& image, int face, TPosition pos, int alpha, int depth, uint32_t mixColor, int mixAlpha);
+    void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int depth, int layer = 0,
+        int shiftedCell = -1);
     void initialBPic(int num, int px, int py, SDL_Surface* img, bool useDepth, int depth);
     bool environmentPending = false;
     void ensureEnvironment();
@@ -159,7 +176,7 @@ private:
     void drawWorldTiles();
     void paintFloor();
     void drawWorldLabels();
-    TPosition battleCamera{};
+    TPosition battleCamera{ };
     void blitTerrain(int x, int y, bool battle, bool buildings = false);
     void ensureTerrainResolution();
     GuiDisplayState& display;

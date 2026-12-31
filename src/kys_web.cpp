@@ -31,10 +31,7 @@ EM_JS(int, BrowserPollText, (char* buffer, int capacity), {
 });
 // clang-format on
 
-void webBeginString(const std::string& text)
-{
-    BrowserBeginText(text.c_str());
-}
+void webBeginString(const std::string& text) { BrowserBeginText(text.c_str()); }
 
 int webPollString(std::string& text)
 {
@@ -65,10 +62,7 @@ EMSCRIPTEN_KEEPALIVE void web_back()
     SDL_PushEvent(&key);
 }
 
-EMSCRIPTEN_KEEPALIVE void web_clear_keys()
-{
-    SDL_ResetKeyboard();
-}
+EMSCRIPTEN_KEEPALIVE void web_clear_keys() { SDL_ResetKeyboard(); }
 }
 
-} // namespace kysppc
+}    // namespace kysppc

@@ -8,6 +8,7 @@ namespace kysppc
 {
 struct GameContent;
 struct GameView;
+
 // Original packed header words, in on-disk order. Runtime RNG and suspended
 // operations have no representation in these files.
 struct PackedPosition
@@ -15,17 +16,21 @@ struct PackedPosition
     int16_t inShip, savedSceneIndex, worldY, worldX, sceneY, sceneX, worldFacing;
     // The last word stores scene facing inside a scene, ship facing on the world map.
     int16_t shipX, shipY, shipX1, shipY1, shipFace;
+
     static constexpr int16_t direction(int value) { return value >= 0 && value <= 3 ? int16_t(value) : 0; }
 };
+
 static_assert(sizeof(PackedPosition) == 24);
+
 struct PackedCampaign
 {
-    PackedPosition position{};
+    PackedPosition position{ };
     std::unique_ptr<CampaignData> records = std::make_unique<CampaignData>();
 };
+
 std::array<int, 6> readPackedRecordLayout(const GameContent& content);
 std::array<std::filesystem::path, 3> packedSlotPaths(const std::filesystem::path& directory, int slot);
-PackedCampaign readPackedCampaign(const GameContent& content, const CampaignData& settings,
-    const std::filesystem::path& directory, int slot);
+PackedCampaign readPackedCampaign(
+    const GameContent& content, const CampaignData& settings, const std::filesystem::path& directory, int slot);
 void writePackedCampaign(const GameView& game, const std::filesystem::path& directory, int slot);
-} // namespace kysppc
+}    // namespace kysppc

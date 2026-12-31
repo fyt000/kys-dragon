@@ -6,10 +6,12 @@
 
 #include "kys_presentation_events.h"
 #include <memory>
+
 namespace kysppc
 {
 class Campaign;
 struct GameContent;
+
 // Applied by Game at the operation boundary; producing a transfer costs no work.
 struct ExplorationTransfer
 {
@@ -17,6 +19,7 @@ struct ExplorationTransfer
     std::optional<ScriptInvocation> script;
     std::optional<UseItemAction> item;
 };
+
 struct ExplorationData
 {
     int16_t inShip = 0;
@@ -40,16 +43,21 @@ struct ExplorationData
     int sceneJumpGuardX = -1;
     int sceneJumpGuardY = -1;
     std::optional<SceneEntryContinuation> sceneEntry;
-    short entrance[480][480]{};
+    short entrance[480][480]{ };
 };
+
 class Exploration
 {
 public:
     explicit Exploration(const GameContent& content, Campaign& campaign);
     ~Exploration();
+
     const ExplorationData& view() const { return *data_; }
+
     const auto& entrances() const { return data_->entrance; }
-    ExplorationTransfer takeTransfer() { return std::exchange(transfer_, {}); }
+
+    ExplorationTransfer takeTransfer() { return std::exchange(transfer_, { }); }
+
     void rebuildEntrances();
     bool resolveTransition();
     void beginEntry(bool opening = false);
@@ -73,9 +81,12 @@ public:
     void resetEntry();
     void resetJumpGuard();
     void prepareScript();
+
 private:
     std::unique_ptr<ExplorationView> view_;
+
     const ExplorationView& inputs() const { return *view_; }
+
     void bind(ExplorationView view, std::vector<PresentationEvent>& events);
     std::vector<PresentationEvent>* events_ = nullptr;
     ExplorationTransfer transfer_;
@@ -88,4 +99,4 @@ private:
     NavigationResult navigateWorld(int x, int y, int destinationScene = -1);
     friend class Game;
 };
-} // namespace kysppc
+}    // namespace kysppc

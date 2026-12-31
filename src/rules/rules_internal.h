@@ -37,4 +37,4 @@ public:
 
 }    //namespace rules
 
-} // namespace kysppc
+}    // namespace kysppc

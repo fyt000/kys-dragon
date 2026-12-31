@@ -9,8 +9,8 @@ Game createGame(bool& phoneMode, const char* data, GameplayInputs* inputs, const
     phoneMode = true;
     if (!data) data = SDL_GetAndroidExternalStoragePath();
 #endif
-    return Game(data ? data : ".", {}, inputs, saves ? saves : "");
+    return Game(data ? data : ".", { }, inputs, saves ? saves : "");
 }
 
-[[noreturn]] void requestQuit() { throw GuiExit{}; }
-} // namespace kysppc
+[[noreturn]] void requestQuit() { throw GuiExit{ }; }
+}    // namespace kysppc

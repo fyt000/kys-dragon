@@ -23,6 +23,7 @@ struct Interiors
 
         bool room() const { return !blocked && floor >= Finish::Stone && floor <= Finish::Hearth; }
     };
+
     std::array<Cell, 64 * 64> cells{ };
     std::vector<Opening> openings;
     bool cavern{ }, underground{ }, rockVoid{ };
@@ -34,6 +35,7 @@ struct Interiors
         int reach{ };
         uint8_t power{ };
     };
+
     WindowLight window(int i, int j, const Binding* panel) const;
     void connect();
 

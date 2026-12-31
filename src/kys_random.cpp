@@ -17,13 +17,16 @@ uint32_t systemRandomSeed()
 {
 #ifdef __EMSCRIPTEN__
     return EM_ASM_INT({
-        try { return globalThis.crypto.getRandomValues(new Uint32Array(1))[0]; }
-        catch (error) {
+        try
+        {
+            return globalThis.crypto.getRandomValues(new Uint32Array(1))[0];
+        } catch (error)
+        {
             // No cryptographic source (for example an older, insecure browser).
             // Mix wall time, high-resolution time and a per-process serial.
             Module.kysSeedSerial = ((Module.kysSeedSerial || 0) + 1) >>> 0;
-            return (Date.now() ^ Math.floor(performance.now() * 1000000) ^
-                Math.imul(Module.kysSeedSerial, 0x9e3779b9)) >>> 0;
+            return (Date.now() ^ Math.floor(performance.now() * 1000000) ^ Math.imul(Module.kysSeedSerial, 0x9e3779b9))
+                >>> 0;
         }
     });
 #else
@@ -31,10 +34,9 @@ uint32_t systemRandomSeed()
     {
         std::random_device source;
         return (uint32_t(source()) << 16) ^ uint32_t(source());
-    }
-    catch (...)
+    } catch (...)
     {
-        static std::atomic<uint32_t> serial{0};
+        static std::atomic<uint32_t> serial{ 0 };
         const auto ticks = std::chrono::high_resolution_clock::now().time_since_epoch().count();
         return uint32_t(ticks) ^ uint32_t(uint64_t(ticks) >> 32) ^ (++serial * 0x9e3779b9u);
     }
@@ -45,7 +47,7 @@ uint32_t parseSeed(std::string_view text)
 {
     uint32_t seed;
     const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), seed);
-    if (error != std::errc{} || end != text.data() + text.size())
+    if (error != std::errc{ } || end != text.data() + text.size())
         throw std::runtime_error("--seed requires a decimal integer in 0..4294967295");
     return seed;
 }
@@ -70,4 +72,4 @@ int GameplayRandom::next()
     return static_cast<int>(state_ >> 1);
 }
 
-} // namespace kysppc
+}    // namespace kysppc

@@ -2,6 +2,7 @@
 #include "kys_gui_style.h"
 #include "kys_sprite.h"
 #include <memory>
+
 namespace kysppc
 {
 class Environment;
@@ -9,6 +10,7 @@ struct EnvironmentOptions;
 struct RainLayer;
 struct NightLights;
 struct CaveLayer;
+
 class Presenter
 {
 public:
@@ -19,20 +21,20 @@ public:
     void bindTarget(const SurfaceHandle& screen);
     bool blit(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_Surface* target, SDL_Rect* targetRect);
     bool blitScaled(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_Surface* target, const SDL_Rect* targetRect,
-                    bool filterArt = false, uint64_t cacheKey = 0);
+        bool filterArt = false, uint64_t cacheKey = 0);
     bool fill(SDL_Surface* target, const SDL_Rect* rect, Uint32 color);
     void rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed);
     void panel(SDL_Rect rect, ui::Panel style, Uint8 edges = ui::AllEdges);
-    void mapCursor(SDL_Point center, SDL_Point viewport = {});
+    void mapCursor(SDL_Point center, SDL_Point viewport = { });
     void picture(const HdSample& art, SDL_Rect rect, Uint32 color = 0xffffff);
     void titleCover(const std::shared_ptr<SDL_Surface>& image, SDL_Rect rect, uint64_t timeMs);
-    void sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport = {});
-    void environment(Environment& effect, SDL_Point viewport = {});
+    void sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport = { });
+    void environment(Environment& effect, SDL_Point viewport = { });
     // A nonzero revision identifies immutable lit pixels, even when the
     // same surface is reused after a page swap. Zero always refreshes.
     void mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination,
-               uint64_t revision = 0, SDL_Color sky = {}, uint64_t patchRevision = 0,const RainLayer* rain=nullptr,
-               const NightLights* lights=nullptr,SDL_Rect lightView={},const CaveLayer* cave=nullptr);
+        uint64_t revision = 0, SDL_Color sky = { }, uint64_t patchRevision = 0, const RainLayer* rain = nullptr,
+        const NightLights* lights = nullptr, SDL_Rect lightView = { }, const CaveLayer* cave = nullptr);
     // Optional battle contact shadow/reflection overlay rendered over the
     // resident map page before dynamic fighter sprites.
     void setBattleContacts(Environment* light, const EnvironmentOptions& settings, int scale);
@@ -57,9 +59,11 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
 struct SurfaceDeleter
 {
     void operator()(SDL_Surface* surface) const { SDL_DestroySurface(surface); }
 };
+
 using SurfacePtr = std::unique_ptr<SDL_Surface, SurfaceDeleter>;
 }    //namespace kysppc

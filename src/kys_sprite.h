@@ -7,17 +7,19 @@
 namespace kysppc
 {
 struct HdRecord;
+
 // Optional, per-picture presentation metadata. Positions are relative to
 // the original cell anchor in logical pixels, time is the local clip frame.
 struct EffectAccent
 {
-    int x{}, y{}, radius{}, strength{}, motes{}, age{}, duration{};
-    uint32_t color{}, seed{};
+    int x{ }, y{ }, radius{ }, strength{ }, motes{ }, age{ }, duration{ };
+    uint32_t color{ }, seed{ };
 };
+
 struct HdSample
 {
     std::shared_ptr<SDL_Surface> image, occlusion;
-    SDL_Rect source{};
+    SDL_Rect source{ };
     int x = 0, y = 0, scale = 1;
 };
 
@@ -30,8 +32,10 @@ struct CachedSprite
     const HdRecord* hd = nullptr;
     uint64_t id = 0;
 };
+
 using SpriteGroup = std::vector<CachedSprite>;
-SpriteGroup decodeSprites(std::span<const int> offsets, std::span<const uint8_t> bytes, SDL_Palette* palette, SDL_Surface* (*loadRaster)(const char*, int) = nullptr);
+SpriteGroup decodeSprites(std::span<const int> offsets, std::span<const uint8_t> bytes, SDL_Palette* palette,
+    SDL_Surface* (*loadRaster)(const char*, int) = nullptr);
 
 struct HdDraw
 {
@@ -49,6 +53,7 @@ struct HdDraw
     int blockScale = 1;
     bool terrain = false, depthOnly = false;
 };
+
 struct SpriteDraw : HdDraw
 {
     std::array<uint8_t, 768> palette{ };
@@ -58,6 +63,7 @@ struct SpriteDraw : HdDraw
 // Rasterize consecutive HD draws in their original order. Independent bands
 // write disjoint rows of both color and depth, without changing SDL clip state.
 struct FilteredTile;
+
 class TileBatch
 {
 public:
@@ -67,8 +73,10 @@ public:
     void flush(float sx, float sy);
     // Consecutive row ranges of one batch preserve the full draw order.
     // A cancelled map job can drop its remaining rows without painting.
-    void flushRows(float sx,float sy,int first,int end);
+    void flushRows(float sx, float sy, int first, int end);
+
     void discard() { tiles.clear(); }
+
 private:
     struct Tile
     {
@@ -81,9 +89,10 @@ private:
     std::unique_ptr<Cache> cache;
     std::vector<Tile> tiles;
 };
+
 void accentGeometry(const SpriteDraw& draw, bool sparks, SDL_Rect frame, float sx, float sy,
-                    std::vector<SDL_Vertex>& vertices, std::vector<int>& indices);
-void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float scaleX = 1, float scaleY = 1,
-                   bool transparentTarget = false);
+    std::vector<SDL_Vertex>& vertices, std::vector<int>& indices);
+void executeSprite(
+    const SpriteDraw& draw, SDL_Surface* target, float scaleX = 1, float scaleY = 1, bool transparentTarget = false);
 std::shared_ptr<SDL_Surface> halfSizeArgb(SDL_Surface* image);
 }    //namespace kysppc

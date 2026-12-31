@@ -13,38 +13,44 @@ namespace kysppc
 
 std::vector<BattleTile> reachableBattleTiles(const BattleView& game, int actor)
 {
-    if (actor < 0 || actor >= game.state.battle.battleRoleCount || game.state.battle.battleRoles[actor].Dead) return {};
-    const auto selection = buildBattleSelection(game.state, actor, BattleSelectionMode::Movement, game.state.battle.battleRoles[actor].Step);
+    if (actor < 0 || actor >= game.state.battle.battleRoleCount || game.state.battle.battleRoles[actor].Dead)
+        return { };
+    const auto selection = buildBattleSelection(
+        game.state, actor, BattleSelectionMode::Movement, game.state.battle.battleRoles[actor].Step);
     std::vector<BattleTile> out;
     for (int x = 0; x < 64; ++x)
         for (int y = 0; y < 64; ++y)
-            if (selection.distance[x][y] > 0 && game.state.battle.battleField[2][x][y] < 0) out.push_back({x, y, selection.distance[x][y]});
+            if (selection.distance[x][y] > 0 && game.state.battle.battleField[2][x][y] < 0)
+                out.push_back({ x, y, selection.distance[x][y] });
     return out;
 }
 
-BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const BattleCommand &c, bool validateTarget)
+BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const BattleCommand& c, bool validateTarget)
 {
     BattleActionInfo info;
-    auto reject = [&](const char *reason) {
+    auto reject = [&](const char* reason)
+    {
         info.available = false;
         info.reason = reason;
         return info;
     };
     if (c.action < BattleAction::Move || c.action > BattleAction::None) return reject("Unknown battle action");
-    if (actor < 0 || actor >= game.state.battle.battleRoleCount || game.state.battle.battleRoles[actor].Dead) return reject("Choose a living battle actor");
+    if (actor < 0 || actor >= game.state.battle.battleRoleCount || game.state.battle.battleRoles[actor].Dead)
+        return reject("Choose a living battle actor");
     if (c.x < -1 || c.x >= 64 || c.y < -1 || c.y >= 64) return reject("Battle coordinates must be 0..63");
     if (c.action != BattleAction::Auto && !c.autoModes.empty()) return reject("Auto modes require an auto command");
     std::vector<int> modeActors;
     for (const auto& choice : c.autoModes)
     {
-        if (choice.actor < 0 || choice.actor >= game.state.battle.battleRoleCount || game.state.battle.battleRoles[choice.actor].Dead ||
-            game.state.battle.battleRoles[choice.actor].Team != 0 || choice.mode < 0 || choice.mode > 3 ||
-            std::find(modeActors.begin(), modeActors.end(), choice.actor) != modeActors.end())
+        if (choice.actor < 0 || choice.actor >= game.state.battle.battleRoleCount
+            || game.state.battle.battleRoles[choice.actor].Dead || game.state.battle.battleRoles[choice.actor].Team != 0
+            || choice.mode < 0 || choice.mode > 3
+            || std::find(modeActors.begin(), modeActors.end(), choice.actor) != modeActors.end())
             return reject("Choose one valid auto mode per living party actor");
         modeActors.push_back(choice.actor);
     }
-    const auto &b = game.state.battle.battleRoles[actor];
-    const auto &r = game.state.campaign.roles[b.rnum];
+    const auto& b = game.state.battle.battleRoles[actor];
+    const auto& r = game.state.campaign.roles[b.rnum];
     switch (c.action)
     {
     case BattleAction::Move:
@@ -52,7 +58,8 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
         info.range = b.Step;
         info.needsTarget = true;
         break;
-    case BattleAction::Attack: {
+    case BattleAction::Attack:
+    {
         info.minimumStamina = 10;
         int slot = c.magicSlot;
         if (!validateTarget && slot < 0)
@@ -62,9 +69,10 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
                     slot = i;
                     break;
                 }
-        if (slot < 0 || slot >= 10 || r.Magic[slot] <= 0 || r.Magic[slot] >= game.state.campaign.magicCount) return reject("Magic slot is unavailable");
+        if (slot < 0 || slot >= 10 || r.Magic[slot] <= 0 || r.Magic[slot] >= game.state.campaign.magicCount)
+            return reject("Magic slot is unavailable");
         int level = std::clamp<int>(r.MagLevel[slot] / 100, 0, 9);
-        const auto &m = game.state.campaign.magics[r.Magic[slot]];
+        const auto& m = game.state.campaign.magics[r.Magic[slot]];
         info.range = m.MoveDistance[level];
         info.area = m.AttAreaType;
         info.radius = m.AttDistance[level];
@@ -80,7 +88,8 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
         info.needsTarget = true;
         break;
     case BattleAction::Medicine:
-    case BattleAction::Detox: {
+    case BattleAction::Detox:
+    {
         info.minimumStamina = 50;
         int skill = c.action == BattleAction::Medicine ? r.Medicine : r.MedPoi;
         if (skill <= 0) return reject("Medicine/detox needs skill > 0");
@@ -88,13 +97,15 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
         info.needsTarget = true;
         break;
     }
-    case BattleAction::Item: {
+    case BattleAction::Item:
+    {
         if (!validateTarget && c.item < 0) break;
         if (c.item < 0 || c.item >= game.state.campaign.itemCount) return reject("Invalid item");
         bool owned = game.campaign.itemQuantity(c.item) > 0;
         if (!owned) return reject("Item is not owned");
         auto type = static_cast<BattleItemCategory>(game.state.campaign.items[c.item].ItemType);
-        if (type != BattleItemCategory::MedicineOrFood && type != BattleItemCategory::HiddenWeapon) return reject("Battle items must be medicine/food or hidden weapons");
+        if (type != BattleItemCategory::MedicineOrFood && type != BattleItemCategory::HiddenWeapon)
+            return reject("Battle items must be medicine/food or hidden weapons");
         if (type == BattleItemCategory::HiddenWeapon)
         {
             info.range = r.HidWeapon / 15 + 1;
@@ -109,8 +120,7 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
     case BattleAction::Special:
         if (mods::active(game).battleSpecialEvent() < 0) return reject("This mod has no special battle event");
         break;
-    default:
-        break;
+    default: break;
     }
     if (r.PhyPower < info.minimumStamina) return reject("Stamina below action minimum");
     if (!validateTarget || !info.needsTarget) return info;
@@ -119,7 +129,11 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
     if (c.action == BattleAction::Move)
     {
         auto tiles = reachableBattleTiles(game, actor);
-        if (std::none_of(tiles.begin(), tiles.end(), [&](const auto &t) { return t.x == c.x && t.y == c.y; }))
+        if (std::none_of(tiles.begin(), tiles.end(),
+                [&](const auto& t)
+                {
+                    return t.x == c.x && t.y == c.y;
+                }))
             return reject("Unreachable/occupied battle destination");
     }
     else if (c.action == BattleAction::Attack)
@@ -139,7 +153,9 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
 
 bool validAimTarget(const BattleView& game, int x, int y, int range)
 {
-    return x >= 0 && x < 64 && y >= 0 && y < 64 && std::abs(x - game.state.battle.battleCursorX) + std::abs(y - game.state.battle.battleCursorY) <= range && game.state.battle.battleField[3][x][y] >= 0;
+    return x >= 0 && x < 64 && y >= 0 && y < 64
+        && std::abs(x - game.state.battle.battleCursorX) + std::abs(y - game.state.battle.battleCursorY) <= range
+        && game.state.battle.battleField[3][x][y] >= 0;
 }
 
-} // namespace kysppc
+}    // namespace kysppc

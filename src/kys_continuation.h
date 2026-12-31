@@ -15,9 +15,20 @@ namespace kysppc
 {
 struct ScriptStateView;
 
+enum class TournamentStage
+{
+    Challenge,
+    Result,
+    Recover,
+    Reward
+};
 
-enum class TournamentStage { Challenge, Result, Recover, Reward };
-struct TournamentContinuation { TournamentStage stage = TournamentStage::Challenge; int round = 0, rewardLine = 0; };
+struct TournamentContinuation
+{
+    TournamentStage stage = TournamentStage::Challenge;
+    int round = 0, rewardLine = 0;
+};
+
 struct ScriptFrame
 {
     int script = -1;
@@ -29,7 +40,15 @@ struct ScriptFrame
     std::optional<int> returnEvent;
     bool checkSceneTransition = false;
 };
-enum class ScriptChoiceEffect { Branch, StoreIndex, StoreKey, YesNoFlag, Shop };
+enum class ScriptChoiceEffect
+{
+    Branch,
+    StoreIndex,
+    StoreKey,
+    YesNoFlag,
+    Shop
+};
+
 struct ScriptChoiceDecision
 {
     uint64_t id = 0;
@@ -41,31 +60,46 @@ struct ScriptChoiceDecision
     int destination = 0;
     std::vector<int> values;
 };
+
 struct ScriptNumberDecision
 {
     uint64_t id = 0;
     int minimum = 0, maximum = 32767, initial = 0, destination = 0;
     bool clearResultFlag = false;
 };
+
 struct ScriptTextDecision
 {
     uint64_t id = 0;
     std::string title, initial;
     int recordKind = 0, record = 0, maximumBytes = 9;
 };
+
 struct ScriptAimDecision
 {
     uint64_t id = 0;
     int actor = 0, range = 0, destination = 0, originX = 0, originY = 0;
 };
-using ScriptDecision = std::variant<std::monostate, ScriptChoiceDecision, ScriptNumberDecision, ScriptTextDecision, ScriptAimDecision>;
+
+using ScriptDecision
+    = std::variant<std::monostate, ScriptChoiceDecision, ScriptNumberDecision, ScriptTextDecision, ScriptAimDecision>;
+
 struct ScriptContinuation
 {
     std::deque<ScriptFrame> frames;
     ScriptDecision decision;
     uint64_t nextDecision = 1;
 };
-enum class CharacterCreationStage { Name, Roll, Stats, Finish, EnterScene, Opening };
+enum class CharacterCreationStage
+{
+    Name,
+    Roll,
+    Stats,
+    Finish,
+    EnterScene,
+    Opening
+};
+
 struct CharacterCreationContinuation
 {
     CharacterCreationStage stage = CharacterCreationStage::Name;
@@ -73,28 +107,64 @@ struct CharacterCreationContinuation
     std::string name;
     bool fixedStats = false;
 };
-enum class SceneEntryStage { Opening, StandingEvent, Complete };
-struct SceneEntryContinuation { SceneEntryStage stage = SceneEntryStage::Opening; };
-enum class BattleControlStage { Cycle, Progress, Actor, Command, AfterAction, RoundEnd };
+enum class SceneEntryStage
+{
+    Opening,
+    StandingEvent,
+    Complete
+};
+
+struct SceneEntryContinuation
+{
+    SceneEntryStage stage = SceneEntryStage::Opening;
+};
+enum class BattleControlStage
+{
+    Cycle,
+    Progress,
+    Actor,
+    Command,
+    AfterAction,
+    RoundEnd
+};
+
 struct BattleControlContinuation
 {
     BattleControlStage stage = BattleControlStage::Cycle;
     int actor = 0;
-    TBattleRole turnStart{};
+    TBattleRole turnStart{ };
     uint64_t decision = 0;
     bool interruptAuto = false;
     bool restoreAutoAfterAction = false;
     std::optional<BattleCommand> command;
     std::vector<BattleActorImage> before;
 };
-enum class BattleAttackStage { Strike, Return, Finish };
+enum class BattleAttackStage
+{
+    Strike,
+    Return,
+    Finish
+};
+
 struct BattleAttackContinuation
 {
     int actor = 0, slot = 0, magic = 0, level = 1, strike = 0;
     size_t scriptDepth = 0;
     BattleAttackStage stage = BattleAttackStage::Strike;
 };
-enum class BattleOperationStage { Initialize, Roster, Enter, Combat, Restore, Experience, Levels, Books, Finish };
+enum class BattleOperationStage
+{
+    Initialize,
+    Roster,
+    Enter,
+    Combat,
+    Restore,
+    Experience,
+    Levels,
+    Books,
+    Finish
+};
+
 struct BattleOperationContinuation
 {
     BattleOperationStage stage = BattleOperationStage::Initialize;
@@ -104,14 +174,40 @@ struct BattleOperationContinuation
     bool returnToScript = false;
     int winJump = 0, lossJump = 0;
 };
-struct BattleRosterEntry { int slot, role; std::string name; };
-struct BattleRosterDecision { uint64_t id; std::vector<BattleRosterEntry> entries; };
-struct CharacterNameDecision { uint64_t id; std::string initial; };
-struct StartingStatsDecision { uint64_t id; bool fixedStats; };
-struct BattleCommandDecision { uint64_t id; int actor; };
+
+struct BattleRosterEntry
+{
+    int slot, role;
+    std::string name;
+};
+
+struct BattleRosterDecision
+{
+    uint64_t id;
+    std::vector<BattleRosterEntry> entries;
+};
+
+struct CharacterNameDecision
+{
+    uint64_t id;
+    std::string initial;
+};
+
+struct StartingStatsDecision
+{
+    uint64_t id;
+    bool fixedStats;
+};
+
+struct BattleCommandDecision
+{
+    uint64_t id;
+    int actor;
+};
+
 using PendingDecision = std::variant<std::monostate, ScriptChoiceDecision, ScriptNumberDecision, ScriptTextDecision,
     ScriptAimDecision, CharacterNameDecision, StartingStatsDecision, BattleRosterDecision, BattleCommandDecision>;
 bool hasAutomaticWork(ScriptStateView state);
 bool needsGameInput(ScriptStateView state);
 
-} // namespace kysppc
+}    // namespace kysppc

@@ -4,113 +4,130 @@
 
 namespace kysppc
 {
-enum class GroundMode { Disabled, Open, Ceiling, Cellar };
+enum class GroundMode
+{
+    Disabled,
+    Open,
+    Ceiling,
+    Cellar
+};
 
 // Work exclusively on the visual layer. Each flood enqueues a cell at most once.
 inline GroundMode expandGroundTiles(const int16_t (*tiles)[64][64], int16_t (&out)[64][64], bool blackBase)
 {
-    const auto& floor=tiles[0];
-    const auto& wall=tiles[1];
-    constexpr int area=64*64;
-    std::array<int,area> queue;
-    int count=0, covered=0, empty=0;
-    std::array<int,252> rim;
-    int rimCount=0;
-    bool touchesEdge=false;
-    auto border=[](int x,int y){ return x==0 || x==63 || y==0 || y==63; };
-    auto neighbors=[](int x,int y,auto visit) {
-        if (x) visit(x-1,y);
-        if (x<63) visit(x+1,y);
-        if (y) visit(x,y-1);
-        if (y<63) visit(x,y+1);
+    const auto& floor = tiles[0];
+    const auto& wall = tiles[1];
+    constexpr int area = 64 * 64;
+    std::array<int, area> queue;
+    int count = 0, covered = 0, empty = 0;
+    std::array<int, 252> rim;
+    int rimCount = 0;
+    bool touchesEdge = false;
+    auto border = [](int x, int y)
+    {
+        return x == 0 || x == 63 || y == 0 || y == 63;
     };
-    for (int x=0;x<64;++x)
-        for (int y=0;y<64;++y)
+    auto neighbors = [](int x, int y, auto visit)
+    {
+        if (x) visit(x - 1, y);
+        if (x < 63) visit(x + 1, y);
+        if (y) visit(x, y - 1);
+        if (y < 63) visit(x, y + 1);
+    };
+    for (int x = 0; x < 64; ++x)
+        for (int y = 0; y < 64; ++y)
         {
-            out[x][y]=floor[x][y];
-            if (floor[x][y]>0)
+            out[x][y] = floor[x][y];
+            if (floor[x][y] > 0)
             {
-                touchesEdge |= border(x,y);
-                if (wall[x][y]>1) continue;
+                touchesEdge |= border(x, y);
+                if (wall[x][y] > 1) continue;
                 // Prefer an equally near inland seed over a shoreline
                 // running along the map edge (also repeated by the apron).
-                if (border(x,y)) rim[rimCount++]=64*x+y;
-                else queue[count++]=64*x+y;
+                if (border(x, y))
+                    rim[rimCount++] = 64 * x + y;
+                else
+                    queue[count++] = 64 * x + y;
             }
             else
             {
                 ++empty;
-                if (wall[x][y]>1) ++covered;
+                if (wall[x][y] > 1) ++covered;
             }
         }
     if (!empty) return GroundMode::Open;
-    for (int i=0;i<rimCount;++i) queue[count++]=rim[i];
-    GroundMode mode=GroundMode::Open;
-    if (blackBase && covered>area/2) mode=GroundMode::Ceiling;
-    else if (blackBase && empty>area/2 && !touchesEdge && count)
-        mode=GroundMode::Cellar;
+    for (int i = 0; i < rimCount; ++i) queue[count++] = rim[i];
+    GroundMode mode = GroundMode::Open;
+    if (blackBase && covered > area / 2)
+        mode = GroundMode::Ceiling;
+    else if (blackBase && empty > area / 2 && !touchesEdge && count)
+        mode = GroundMode::Cellar;
 
-    bool exterior[64][64]{};
-    if (mode!=GroundMode::Open)
+    bool exterior[64][64]{ };
+    if (mode != GroundMode::Open)
     {
         // Walk the void from outside. Cellar walls enclose even floorless
         // corridors. In caves, ceiling cells belong to the exterior void.
-        std::array<int,area> outside;
-        int end=0;
-        auto mark=[&](int x,int y) {
-            if (floor[x][y]>0 || exterior[x][y] ||
-                (mode==GroundMode::Cellar && wall[x][y]>1)) return;
-            exterior[x][y]=true;
-            outside[end++]=64*x+y;
-        };
-        for (int i=0;i<64;++i)
+        std::array<int, area> outside;
+        int end = 0;
+        auto mark = [&](int x, int y)
         {
-            mark(i,0);
-            mark(i,63);
-            mark(0,i);
-            mark(63,i);
+            if (floor[x][y] > 0 || exterior[x][y] || (mode == GroundMode::Cellar && wall[x][y] > 1)) return;
+            exterior[x][y] = true;
+            outside[end++] = 64 * x + y;
+        };
+        for (int i = 0; i < 64; ++i)
+        {
+            mark(i, 0);
+            mark(i, 63);
+            mark(0, i);
+            mark(63, i);
         }
-        for (int n=0;n<end;++n) neighbors(outside[n]/64,outside[n]%64,mark);
+        for (int n = 0; n < end; ++n) neighbors(outside[n] / 64, outside[n] % 64, mark);
     }
 
-    if (mode==GroundMode::Cellar)
+    if (mode == GroundMode::Cellar)
     {
         // A cellar has walls on either side of almost every outer floor
         // edge. Ignore enclosed holes when measuring exposed perimeter.
-        int edges=0, exposed=0;
-        for (int x=1;x<63;++x)
-            for (int y=1;y<63;++y)
-                if (floor[x][y]>0)
-                    neighbors(x,y,[&](int i,int j) {
-                        if (floor[i][j]>0 || (!exterior[i][j] && wall[i][j]<=1)) return;
-                        ++edges;
-                        if (wall[x][y]<=1 && wall[i][j]<=1) ++exposed;
-                    });
-        if (!edges || exposed*10>edges) mode=GroundMode::Open;
+        int edges = 0, exposed = 0;
+        for (int x = 1; x < 63; ++x)
+            for (int y = 1; y < 63; ++y)
+                if (floor[x][y] > 0)
+                    neighbors(x, y,
+                        [&](int i, int j)
+                        {
+                            if (floor[i][j] > 0 || (!exterior[i][j] && wall[i][j] <= 1)) return;
+                            ++edges;
+                            if (wall[x][y] <= 1 && wall[i][j] <= 1) ++exposed;
+                        });
+        if (!edges || exposed * 10 > edges) mode = GroundMode::Open;
     }
 
     // First propagate only between unobstructed neighbors. Then restart
     // simultaneously from all painted cells to cover footings and pockets.
-    for (int pass=0;pass<2;++pass)
+    for (int pass = 0; pass < 2; ++pass)
     {
         if (pass)
         {
             if (!empty) break;
-            count=0;
-            for (int x=0;x<64;++x)
-                for (int y=0;y<64;++y)
-                    if (out[x][y]>0) queue[count++]=64*x+y;
+            count = 0;
+            for (int x = 0; x < 64; ++x)
+                for (int y = 0; y < 64; ++y)
+                    if (out[x][y] > 0) queue[count++] = 64 * x + y;
         }
-        for (int n=0;n<count;++n)
+        for (int n = 0; n < count; ++n)
         {
-            const int x=queue[n]/64, y=queue[n]%64;
-            neighbors(x,y,[&](int i,int j) {
-                if (out[i][j]>0 || (mode!=GroundMode::Open && exterior[i][j])) return;
-                if (wall[i][j]>1 && (!pass || mode!=GroundMode::Open)) return;
-                out[i][j]=out[x][y];
-                --empty;
-                queue[count++]=64*i+j;
-            });
+            const int x = queue[n] / 64, y = queue[n] % 64;
+            neighbors(x, y,
+                [&](int i, int j)
+                {
+                    if (out[i][j] > 0 || (mode != GroundMode::Open && exterior[i][j])) return;
+                    if (wall[i][j] > 1 && (!pass || mode != GroundMode::Open)) return;
+                    out[i][j] = out[x][y];
+                    --empty;
+                    queue[count++] = 64 * i + j;
+                });
         }
     }
     return mode;

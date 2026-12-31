@@ -6,6 +6,7 @@
 namespace kysppc
 {
 class Game;
+
 // Optional desktop observer. The command interpreter, headless CLI and MCP
 // never need SDL, a device, or graphics assets to execute a journal.
 struct CommandObserver
@@ -16,6 +17,10 @@ struct CommandObserver
     virtual void afterStep(Game&, int step, std::string_view tool, std::span<const PresentationEvent>) = 0;
     virtual void finish() = 0;
 };
-enum class CommandProtocol { Cli, Mcp };
+enum class CommandProtocol
+{
+    Cli,
+    Mcp
+};
 int runCommands(CommandProtocol protocol, int argc, char** argv, CommandObserver* observer = nullptr);
 }

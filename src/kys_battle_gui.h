@@ -23,6 +23,11 @@ struct GuiBattleAim
         return distance <= range && selection.distance[x][y] >= 0;
     }
 };
-struct GuiBattleAimResult { bool accepted = false; int x = 0, y = 0; };
 
-} // namespace kysppc
+struct GuiBattleAimResult
+{
+    bool accepted = false;
+    int x = 0, y = 0;
+};
+
+}    // namespace kysppc

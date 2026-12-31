@@ -11,4 +11,4 @@ struct GameView;
 ActionResult validateCharacterName(const GameView& game, const AnswerCharacterName& answer);
 ActionResult validateStartingStats(const GameView& game, const AnswerStartingStats& answer);
 
-} // namespace kysppc
+}    // namespace kysppc

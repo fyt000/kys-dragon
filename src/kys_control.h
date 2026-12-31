@@ -1,5 +1,6 @@
 #pragma once
 #include "kys_continuation.h"
+
 namespace kysppc
 {
 struct GameControlData

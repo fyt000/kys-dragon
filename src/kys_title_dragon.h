@@ -17,6 +17,7 @@ private:
     {
         float x, y, head, chest, spine, tail, tuft, whisker, mane, ink;
     };
+
     std::vector<Point> points;
     std::vector<SDL_Vertex> vertices;
     std::vector<int> indices;

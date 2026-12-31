@@ -8,12 +8,14 @@
 
 namespace kysppc
 {
-enum class WorldZoom { Wide, Standard, Close };
-
-inline constexpr WorldZoom defaultWorldZoom(bool hd)
+enum class WorldZoom
 {
-    return hd ? WorldZoom::Standard : WorldZoom::Wide;
-}
+    Wide,
+    Standard,
+    Close
+};
+
+inline constexpr WorldZoom defaultWorldZoom(bool hd) { return hd ? WorldZoom::Standard : WorldZoom::Wide; }
 
 inline WorldZoom adjustWorldZoom(WorldZoom current, int direction, WorldZoom initial)
 {
@@ -23,40 +25,40 @@ inline WorldZoom adjustWorldZoom(WorldZoom current, int direction, WorldZoom ini
 
 inline WorldZoom parseWorldZoom(std::string_view name)
 {
-    if (name=="wide") return WorldZoom::Wide;
-    if (name=="standard") return WorldZoom::Standard;
-    if (name=="close") return WorldZoom::Close;
+    if (name == "wide") return WorldZoom::Wide;
+    if (name == "standard") return WorldZoom::Standard;
+    if (name == "close") return WorldZoom::Close;
     throw std::runtime_error("Use --world-view wide|standard|close");
 }
 
 // The 36 x 18 ground sprite starts 17 pixels left and 16 above the
 // projection pivot. Use its painted centre for both the pointer and ink.
-inline constexpr TPosition groundCenter{1,-7};
+inline constexpr TPosition groundCenter{ 1, -7 };
 
 inline TPosition groundTileAt(double dx, double dy, int x, int y)
 {
     // Keep fractional coordinates through the inverse projection. Signed
     // integer division would hold the previous tile for an extra negative step.
-    return {x+int(std::floor((2*dy-dx+18)/36)),y+int(std::floor((2*dy+dx+18)/36))};
+    return { x + int(std::floor((2 * dy - dx + 18) / 36)), y + int(std::floor((2 * dy + dx + 18) / 36)) };
 }
 
-inline TPosition sceneTileAt(float px, float py, TPosition center, TPosition pan,
-                             int x, int y, const int16_t (&height)[64][64])
+inline TPosition sceneTileAt(
+    float px, float py, TPosition center, TPosition pan, int x, int y, const int16_t (&height)[64][64])
 {
-    const double dx=px-center.x-pan.x-groundCenter.x;
-    const double dy=py-center.y-pan.y-groundCenter.y;
+    const double dx = px - center.x - pan.x - groundCenter.x;
+    const double dy = py - center.y - pan.y - groundCenter.y;
     // Elevation only moves a diamond vertically. At most two diagonals
     // cross the pointer. Test their visible floors from front to back.
-    const int diagonal=y-x+int(std::floor(dx/18));
-    for (int i=63; i>=0; --i)
-        for (int j=i+diagonal+1; j>=i+diagonal; --j)
+    const int diagonal = y - x + int(std::floor(dx / 18));
+    for (int i = 63; i >= 0; --i)
+        for (int j = i + diagonal + 1; j >= i + diagonal; --j)
         {
-            if (unsigned(j)>=64) continue;
-            const auto tile=groundTileAt(dx,dy+height[i][j],x,y);
-            if (tile.x==i && tile.y==j) return tile;
+            if (unsigned(j) >= 64) continue;
+            const auto tile = groundTileAt(dx, dy + height[i][j], x, y);
+            if (tile.x == i && tile.y == j) return tile;
         }
     // A vertical riser or a point beyond the map has no floor under it.
-    return groundTileAt(dx,dy+height[x][y],x,y);
+    return groundTileAt(dx, dy + height[x][y], x, y);
 }
 
 // Shrink the visible map by 4/5 at each step. Keep the UI, saved tile
@@ -66,24 +68,24 @@ struct WorldView
     int width, height;
     TPosition center;
 
-    WorldView(WorldZoom zoom, int centerX, int centerY) : center{centerX,centerY}
+    WorldView(WorldZoom zoom, int centerX, int centerY) : center{ centerX, centerY }
     {
-        const int units=zoom==WorldZoom::Wide ? 25 : zoom==WorldZoom::Standard ? 20 : 16;
-        width=2*(centerX*units/25);
-        height=2*(centerY*units/25);
+        const int units = zoom == WorldZoom::Wide ? 25 : zoom == WorldZoom::Standard ? 20 : 16;
+        width = 2 * (centerX * units / 25);
+        height = 2 * (centerY * units / 25);
     }
 
     TPosition onScreen(TPosition p) const
     {
-        return {center.x+int(std::lround((p.x-center.x)*2.*center.x/width)),
-                center.y+int(std::lround((p.y-center.y)*2.*center.y/height))};
+        return { center.x + int(std::lround((p.x - center.x) * 2. * center.x / width)),
+            center.y + int(std::lround((p.y - center.y) * 2. * center.y / height)) };
     }
 
     TPosition tileAt(float px, float py, TPosition pan, int x, int y) const
     {
-        const double dx=(px-center.x)*width/(2.*center.x)-pan.x-groundCenter.x;
-        const double dy=(py-center.y)*height/(2.*center.y)-pan.y-groundCenter.y;
-        return groundTileAt(dx,dy,x,y);
+        const double dx = (px - center.x) * width / (2. * center.x) - pan.x - groundCenter.x;
+        const double dy = (py - center.y) * height / (2. * center.y) - pan.y - groundCenter.y;
+        return groundTileAt(dx, dy, x, y);
     }
 };
 
@@ -97,15 +99,19 @@ public:
 
     void step(int dx, int dy, int rise, int speed, bool first, bool steering = false)
     {
-        if (std::abs(dx)+std::abs(dy)!=1) { reset(); return; }
-        fromX = offset.x + (dy-dx)*18;
-        fromY = offset.y + (dx+dy)*9;
+        if (std::abs(dx) + std::abs(dy) != 1)
+        {
+            reset();
+            return;
+        }
+        fromX = offset.x + (dy - dx) * 18;
+        fromY = offset.y + (dx + dy) * 9;
         fromHeight = elevation + rise;
         // Both held keys and click paths give the first stride four ticks.
-        const int frames = std::clamp(int(std::ceil(speed*.06)),1,12);
+        const int frames = std::clamp(int(std::ceil(speed * .06)), 1, 12);
         // At the fastest settings, retain part of a steering stride so a
         // change of direction blends from the last displayed position.
-        duration = first ? std::min(frames*firstStepTicks,8) : std::max(frames, steering ? 2 : 1);
+        duration = first ? std::min(frames * firstStepTicks, 8) : std::max(frames, steering ? 2 : 1);
         newStep = true;
         panning = true;
     }
@@ -118,22 +124,29 @@ public:
         // long movements. Skip ahead after a stall rather than queuing pans.
         // Interpolate continuously from elapsed ms so high-refresh displays
         // glide smoothly across the exact same total duration as 60 Hz.
-        if (newStep) { started = now; newStep = false; }
+        if (newStep)
+        {
+            started = now;
+            newStep = false;
+        }
         const double elapsed = std::min<double>(duration, 1.0 + double(now - started) * 0.06);
         const double remaining = 1.0 - elapsed / duration;
-        offset = {int(std::lround(fromX*remaining)),int(std::lround(fromY*remaining))};
-        elevation = int(std::lround(fromHeight*remaining));
+        offset = { int(std::lround(fromX * remaining)), int(std::lround(fromY * remaining)) };
+        elevation = int(std::lround(fromHeight * remaining));
         panning = offset.x || offset.y || elevation;
-        return true; // Present the exact end point even on a late frame.
+        return true;    // Present the exact end point even on a late frame.
     }
 
-    void reset() { *this = {}; }
+    void reset() { *this = { }; }
+
     TPosition shift() const { return offset; }
+
     int heightOffset() const { return elevation; }
+
 private:
-    TPosition offset{};
-    int elevation{}, fromX{}, fromY{}, fromHeight{}, duration{};
-    uint64_t started{};
-    bool panning{}, newStep{};
+    TPosition offset{ };
+    int elevation{ }, fromX{ }, fromY{ }, fromHeight{ }, duration{ };
+    uint64_t started{ };
+    bool panning{ }, newStep{ };
 };
 }

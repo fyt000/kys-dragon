@@ -26,14 +26,43 @@ inline constexpr Uint32 technique = 0xbbd9ee;
 inline constexpr Uint32 equipment = 0x99ddd8;
 
 inline constexpr Uint32 energy(int type) { return type == 0 ? yin : type == 1 ? yang : balanced; }
+
 inline constexpr Uint32 change(int delta) { return delta > 0 ? recovery : delta < 0 ? wounded : ivory; }
 
-enum class Align { Left, Center, Right };
-enum class Panel { Window, Caption, Portrait, Focus, Cursor, Advance, Aim, Hit, Reach, Effect, Trace, SkillMark, Count };
+enum class Align
+{
+    Left,
+    Center,
+    Right
+};
+enum class Panel
+{
+    Window,
+    Caption,
+    Portrait,
+    Focus,
+    Cursor,
+    Advance,
+    Aim,
+    Hit,
+    Reach,
+    Effect,
+    Trace,
+    SkillMark,
+    Count
+};
 
 // Isometric edges in screen space. Two neighbouring battle cells share
 // their wash, with an ink line only along the outside of the entire area.
-enum Edge : Uint8 { NW = 1, NE = 2, SE = 4, SW = 8, AllEdges = NW | NE | SE | SW };
+enum Edge : Uint8
+{
+    NW = 1,
+    NE = 2,
+    SE = 4,
+    SW = 8,
+    AllEdges = NW | NE | SE | SW
+};
+
 struct PanelDraw
 {
     Panel style;
@@ -45,12 +74,15 @@ struct List
 {
     int x, y, w, rows;
     int step = 28, pad = 9;
-    SDL_Rect bounds() const { return {x, y, w, 2 * pad + step * rows}; }
-    SDL_Rect row(int index) const { return {x + 5, y + pad + index * step, w - 10, step}; }
+
+    SDL_Rect bounds() const { return { x, y, w, 2 * pad + step * rows }; }
+
+    SDL_Rect row(int index) const { return { x + 5, y + pad + index * step, w - 10, step }; }
+
     int hit(float px, float py) const
     {
         if (px < x || px >= x + w || py < y + pad || py >= y + pad + rows * step) return -1;
         return (int(py) - y - pad) / step;
     }
 };
-} // namespace kysppc::ui
+}    // namespace kysppc::ui

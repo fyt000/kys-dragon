@@ -17,17 +17,13 @@ WorldMapOverview::WorldMapOverview(int width, int height)
 }
 
 TPosition WorldMapOverview::screenPosition(int x, int y) const
-{
-    return { (int)std::lround(originX + (y - x) * scale),
-        (int)std::lround(originY + (x + y) * scale / 2) };
-}
+{ return { (int)std::lround(originX + (y - x) * scale), (int)std::lround(originY + (x + y) * scale / 2) }; }
 
 TPosition WorldMapOverview::mapPosition(float x, float y) const
 {
     float difference = (x - originX) / scale;
     float sum = (y - originY) * 2 / scale;
-    return { (int)std::lround((sum - difference) / 2),
-        (int)std::lround((sum + difference) / 2) };
+    return { (int)std::lround((sum - difference) / 2), (int)std::lround((sum + difference) / 2) };
 }
 
 void WorldMapOverview::draw(GuiRenderer& renderer) const
@@ -35,8 +31,11 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
     // Only the markers change as the player moves. Keep the static terrain
     // in one reusable texture, with transparent margins over the glass.
     auto& image = renderer.gui->surfaces().overview;
-    const SDL_Rect bounds{50, 44, renderer.screenWidth() - 100, renderer.screenHeight() - 88};
-    auto draw = [&] { renderer.gui->presenter.picture({image, {}, {0, 0, bounds.w, bounds.h}}, bounds); };
+    const SDL_Rect bounds{ 50, 44, renderer.screenWidth() - 100, renderer.screenHeight() - 88 };
+    auto draw = [&]
+    {
+        renderer.gui->presenter.picture({ image, { }, { 0, 0, bounds.w, bounds.h } }, bounds);
+    };
     if (image && image->w == bounds.w && image->h == bounds.h) return draw();
     image.reset(SDL_CreateSurface(bounds.w, bounds.h, SDL_PIXELFORMAT_ARGB8888), SDL_DestroySurface);
     if (!image) return;
@@ -46,15 +45,9 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
     std::vector<uint32_t> colors(renderer.gui->mSprites.size(), 0);
     auto terrainColor = [&](int num)
     {
-        if (num < 0 || num >= int(colors.size()))
-        {
-            return uint32_t{ 0xff000000 };
-        }
+        if (num < 0 || num >= int(colors.size())) { return uint32_t{ 0xff000000 }; }
         auto& color = colors[num];
-        if (color)
-        {
-            return color;
-        }
+        if (color) { return color; }
         color = 0xff000000;
         const auto& sprite = renderer.gui->mSprites[num];
         int index = sprite.hd && sprite.hd->world ? sprite.hd->world->overviewIndex : -1;
@@ -64,7 +57,8 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
             if (first != sprite.coverage.end())
             {
                 const auto i = first - sprite.coverage.begin();
-                auto* row = static_cast<uint8_t*>(sprite.surface->pixels) + (i / sprite.surface->w) * sprite.surface->pitch;
+                auto* row
+                    = static_cast<uint8_t*>(sprite.surface->pixels) + (i / sprite.surface->w) * sprite.surface->pitch;
                 index = row[i % sprite.surface->w];
             }
         }
@@ -93,9 +87,6 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
     draw();
 }
 
-int calBlock(int x, int y)
-{
-    return 128 * (x + y) + y;
-}
+int calBlock(int x, int y) { return 128 * (x + y) + y; }
 
-} // namespace kysppc
+}    // namespace kysppc

@@ -12,11 +12,17 @@ namespace kysppc
 class ScriptMemoryView
 {
 public:
-    ScriptMemoryView(ScriptMachine& scripts, Campaign& campaign, BattleSystem& battle)
-        : scripts_(*scripts.data_), campaign_(campaign), battle_(battle) {}
+    ScriptMemoryView(ScriptMachine& scripts, Campaign& campaign, BattleSystem& battle) :
+        scripts_(*scripts.data_), campaign_(campaign), battle_(battle)
+    {
+    }
+
     int16_t& word(int index) const { return scripts_.x50[index]; }
+
     char* bytes(int wordIndex) const { return reinterpret_cast<char*>(&word(wordIndex)); }
+
     void clear() const { std::memset(scripts_.x50, 0, sizeof(scripts_.x50)); }
+
     int16_t* recordWord(int kind, int record, int byteOffset) const
     {
         switch (kind)
@@ -29,7 +35,9 @@ public:
         default: return nullptr;
         }
     }
+
     int16_t& battleWord(int record, int byteOffset) const { return battle_.actor(record).Data[byteOffset / 2]; }
+
     const char* recordName(int kind, int record) const
     {
         switch (kind)
@@ -41,6 +49,7 @@ public:
         default: return "";
         }
     }
+
 private:
     ScriptData& scripts_;
     ScriptBattleAccess battle_;

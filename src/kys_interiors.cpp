@@ -172,11 +172,13 @@ void Interiors::connectCaves()
             space[n] = 1 + std::min(n % 64 ? space[n - 1] : 0, n >= 64 ? space[n - 64] : 0);
         }
     }
+
     struct Candidate
     {
         int n;
         uint32_t score;
     };
+
     std::vector<Candidate> candidates;
     for (int n = 4095; n >= 0; --n)
     {

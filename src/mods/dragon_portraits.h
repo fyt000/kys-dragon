@@ -6,6 +6,7 @@
 namespace kysppc
 {
 struct DialogueEvent;
+
 namespace mods
 {
 std::string dragonSpeakerPortrait(RuleView view, const DialogueEvent& cue);

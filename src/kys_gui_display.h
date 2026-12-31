@@ -17,6 +17,7 @@ struct GuiDisplayState
         std::function<void()> paint;
         bool floor = false;
     };
+
     std::vector<Layer> layers;
     std::function<void()> background;
     using ScriptOverlay = std::variant<ScriptTextEvent, ScriptRectangleEvent, ScriptPictureEvent>;
@@ -31,9 +32,14 @@ struct GuiDisplayState
     // visit. Only an interface above the map should slow its animation.
     bool hasOverlay() const
     {
-        return std::ranges::any_of(layers, [](const Layer& layer) { return !layer.floor; });
+        return std::ranges::any_of(layers,
+            [](const Layer& layer)
+            {
+                return !layer.floor;
+            });
     }
 };
+
 class GuiLayer
 {
     GuiDisplayState& state;
@@ -41,34 +47,54 @@ class GuiLayer
     bool floor;
 
 public:
-    GuiLayer(GuiDisplayState& state, std::function<void()> paint, bool floor = false)
-        : state(state), id(++state.nextId), floor(floor)
-    { state.layers.push_back({ id, std::move(paint), floor }); state.frameRequested = true; }
+    GuiLayer(GuiDisplayState& state, std::function<void()> paint, bool floor = false) :
+        state(state), id(++state.nextId), floor(floor)
+    {
+        state.layers.push_back({ id, std::move(paint), floor });
+        state.frameRequested = true;
+    }
+
     void hide()
     {
         state.frameRequested = true;
-        std::erase_if(state.layers, [this](const auto& layer)
+        std::erase_if(state.layers,
+            [this](const auto& layer)
             {
                 return layer.id == id;
             });
     }
+
     void show(std::function<void()> paint)
     {
         hide();
         state.layers.push_back({ id, std::move(paint), floor });
     }
+
     ~GuiLayer() { hide(); }
+
     GuiLayer(const GuiLayer&) = delete;
     GuiLayer& operator=(const GuiLayer&) = delete;
 };
+
 class GuiBackground
 {
     GuiDisplayState& state;
     std::function<void()> previous;
 
 public:
-    GuiBackground(GuiDisplayState& state, std::function<void()> paint) : state(state), previous(std::move(state.background)) { state.background = std::move(paint); state.frameRequested = true; }
-    ~GuiBackground() { state.background = std::move(previous); state.frameRequested = true; }
+    GuiBackground(GuiDisplayState& state, std::function<void()> paint) :
+        state(state), previous(std::move(state.background))
+    {
+        state.background = std::move(paint);
+        state.frameRequested = true;
+    }
+
+    ~GuiBackground()
+    {
+        state.background = std::move(previous);
+        state.frameRequested = true;
+    }
+
     GuiBackground(const GuiBackground&) = delete;
 };
 

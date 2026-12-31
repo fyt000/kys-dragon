@@ -7,4 +7,4 @@ namespace kysppc
 
 int visualRandom() { return std::rand(); }
 
-} // namespace kysppc
+}    // namespace kysppc

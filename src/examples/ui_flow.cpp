@@ -11,7 +11,7 @@ using namespace std::chrono_literals;
 UiTask<void> shopFlow(GuiSession& ui)
 {
     co_await ui.dialogue("Would you like to buy something?");
-    const auto choice = co_await ui.menu({"Buy", "Leave"});
+    const auto choice = co_await ui.menu({ "Buy", "Leave" });
     if (choice == 0)
     {
         co_await ui.dialogue("Thank you! The next pause uses an Asio timer.");
@@ -25,14 +25,15 @@ UiTask<void> shopFlow(GuiSession& ui)
 struct Demo
 {
     Game game;
-    GuiSession ui{game};
+    GuiSession ui{ game };
 };
 
-template<class Operation> SDL_AppResult checked(Operation operation)
+template <class Operation> SDL_AppResult checked(Operation operation)
 {
-    try { return operation(); }
-    catch (const GuiExit&) { return SDL_APP_SUCCESS; }
-    catch (const std::exception& error)
+    try
+    {
+        return operation();
+    } catch (const GuiExit&) { return SDL_APP_SUCCESS; } catch (const std::exception& error)
     {
         std::cerr << error.what() << '\n';
         return SDL_APP_FAILURE;
@@ -41,13 +42,15 @@ template<class Operation> SDL_AppResult checked(Operation operation)
 
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
 {
-    return checked([&] {
-        auto* demo = new Demo{Game(argc > 1 ? argv[1] : ".")};
-        *appstate = demo;
-        demo->ui.initialize();
-        demo->ui.startFlow(shopFlow(demo->ui));
-        return SDL_APP_CONTINUE;
-    });
+    return checked(
+        [&]
+        {
+            auto* demo = new Demo{ Game(argc > 1 ? argv[1] : ".") };
+            *appstate = demo;
+            demo->ui.initialize();
+            demo->ui.startFlow(shopFlow(demo->ui));
+            return SDL_APP_CONTINUE;
+        });
 }
 
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
@@ -58,12 +61,11 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
 
 SDL_AppResult SDL_AppIterate(void* appstate)
 {
-    return checked([&] {
-        return static_cast<Demo*>(appstate)->ui.iterate() ? SDL_APP_CONTINUE : SDL_APP_SUCCESS;
-    });
+    return checked(
+        [&]
+        {
+            return static_cast<Demo*>(appstate)->ui.iterate() ? SDL_APP_CONTINUE : SDL_APP_SUCCESS;
+        });
 }
 
-void SDL_AppQuit(void* appstate, SDL_AppResult)
-{
-    delete static_cast<Demo*>(appstate);
-}
+void SDL_AppQuit(void* appstate, SDL_AppResult) { delete static_cast<Demo*>(appstate); }

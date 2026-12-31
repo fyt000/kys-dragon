@@ -66,8 +66,18 @@ struct LevelGrowth
     int hp = 3, mp = 4, attack = 1, speed = 1, defence = 1;
 };
 
-enum class GrowthMode { Original, FixedRandom, Average, Maximum };
-enum class GrowthMaxPriority { Stats, Mp };
+enum class GrowthMode
+{
+    Original,
+    FixedRandom,
+    Average,
+    Maximum
+};
+enum class GrowthMaxPriority
+{
+    Stats,
+    Mp
+};
 
 bool hasConfigurableGrowth(RuleView inputs);
 GrowthMode getGrowthMode(RuleView inputs);
@@ -88,9 +98,9 @@ struct GameRuleDescription
 GameRuleDescription describeGameRules(RuleView inputs);
 void loadGameRules(GameContent& content, const std::string& iniPath);
 int nextLevelExperience(RuleView inputs, const TRole& role);    // -1 at cap
-int advanceRoleLevels(RuleExecution inputs, TRole& role);            // one settlement; zero when no level is due
+int advanceRoleLevels(RuleExecution inputs, TRole& role);       // one settlement; zero when no level is due
 
 using RulesRandom = std::function<int(int)>;
 int rulesRandomDraw(RuleExecution inputs, int bound);
 
-} // namespace kysppc
+}    // namespace kysppc

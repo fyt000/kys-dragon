@@ -17,23 +17,19 @@ const Definition& find(int version)
 }
 
 bool Definition::worldPathTilePassable(int terrain, bool) const
-{
-    return terrain == 0 || terrain == 4 || terrain == 5 || terrain == 7;
-}
+{ return terrain == 0 || terrain == 4 || terrain == 5 || terrain == 7; }
 
 bool Definition::attackRequirementMet(int attack, int minimum, int maximum) const
-{
-    return attack >= minimum && attack <= maximum;
-}
+{ return attack >= minimum && attack <= maximum; }
 
 void loadDefinition(GameContent& content, const std::string& iniPath)
 {
     INIReaderNormal ini;
     ini.loadFile(iniPath);
     const auto version = ini.getString("system", "MODVersion", "12");
-    int id{};
+    int id{ };
     const auto [end, error] = std::from_chars(version.data(), version.data() + version.size(), id);
-    if (error != std::errc{} || end != version.data() + version.size())
+    if (error != std::errc{ } || end != version.data() + version.size())
         throw std::runtime_error("Invalid [system] MODVersion");
     content.modVersion = find(id).version();
     content.roleNameOverrides.clear();
@@ -42,8 +38,13 @@ void loadDefinition(GameContent& content, const std::string& iniPath)
         const auto key = "R" + std::to_string(entry.id);
         entry.display = ini.getString("dragon_role_names", key, entry.display);
         if (entry.display == "original") continue;
-        if (entry.display.empty() || std::ranges::any_of(entry.display, [](unsigned char c) { return c < 32 || c == 127; }) ||
-            PotConv::conv(entry.display, "utf-8", "utf-8") != entry.display)
+        if (entry.display.empty()
+            || std::ranges::any_of(entry.display,
+                [](unsigned char c)
+                {
+                    return c < 32 || c == 127;
+                })
+            || PotConv::conv(entry.display, "utf-8", "utf-8") != entry.display)
             throw std::runtime_error("Invalid [dragon_role_names] " + key + " (use a UTF-8 name or original)");
         content.roleNameOverrides.push_back(std::move(entry));
     }
@@ -57,13 +58,13 @@ void loadDefinition(GameContent& content, const std::string& iniPath)
         const auto key = "R" + std::to_string(role);
         auto& variant = entry.variant;
         variant = ini.getString("dragon_role_portraits", key, variant);
-        if (variant.empty() || variant.size() > 48 ||
-            variant.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
+        if (variant.empty() || variant.size() > 48
+            || variant.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
             throw std::runtime_error("Invalid [dragon_role_portraits] " + key + " (use a portrait key or original)");
         if (variant == "original") variant.clear();
     }
-    for (const char* key : {"profile", "progression", "combat"})
+    for (const char* key : { "profile", "progression", "combat" })
         if (ini.hasKey("rules", key) && ini.getString("rules", key) != dragon().ruleProfile())
             throw std::runtime_error(std::string("Dragon uses DOS 1.2 rules only. Remove [rules] ") + key);
 }
-} // namespace kysppc::mods
+}    // namespace kysppc::mods

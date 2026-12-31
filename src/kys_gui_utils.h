@@ -25,4 +25,4 @@ void kyslog(const char* fmt, ...);
 
 bool inRegion(int x1, int y1, int x, int y, int w, int h);
 
-} // namespace kysppc
+}    // namespace kysppc

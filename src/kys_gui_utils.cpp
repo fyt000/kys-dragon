@@ -35,8 +35,7 @@ Uint32 itemEffectColor(const ItemEffectDescriptor& effect, int delta)
 {
     if (effect.kind == ItemEffectKind::MPType) return ui::balanced;
     // Less injury or poison is a benefit, even though the number falls.
-    if (effect.role == &TRole::Poison || effect.role == &TRole::Hurt)
-        return ui::change(-delta);
+    if (effect.role == &TRole::Poison || effect.role == &TRole::Hurt) return ui::change(-delta);
     return ui::change(delta);
 }
 
@@ -56,10 +55,7 @@ int drawLength(const std::string& str)
 
 int drawLength(const char* p)
 {
-    if (!p)
-    {
-        return 0;
-    }
+    if (!p) { return 0; }
     return drawLength(std::string(p));
 }
 
@@ -72,36 +68,21 @@ void swap(uint32_t& x, uint32_t& y)
 
 int regionParameter(int x, int x1, int x2)
 {
-    if (x < x1)
-    {
-        return x1;
-    }
-    if (x > x2)
-    {
-        return x2;
-    }
+    if (x < x1) { return x1; }
+    if (x > x2) { return x2; }
     return x;
 }
 
 // Equal-depth entries are swapped by this partition; their order affects overlap.
 void quickSortB(TBuildInfo* a, int l, int r)
 {
-    if (l >= r)
-    {
-        return;
-    }
+    if (l >= r) { return; }
     int i = l, j = r;
     TBuildInfo pivot = a[(l + r) / 2];
     while (i <= j)
     {
-        while (a[i].c < pivot.c)
-        {
-            i++;
-        }
-        while (a[j].c > pivot.c)
-        {
-            j--;
-        }
+        while (a[i].c < pivot.c) { i++; }
+        while (a[j].c > pivot.c) { j--; }
         if (i <= j)
         {
             TBuildInfo tmp = a[i];
@@ -111,14 +92,8 @@ void quickSortB(TBuildInfo* a, int l, int r)
             j--;
         }
     }
-    if (l < j)
-    {
-        quickSortB(a, l, j);
-    }
-    if (i < r)
-    {
-        quickSortB(a, i, r);
-    }
+    if (l < j) { quickSortB(a, l, j); }
+    if (i < r) { quickSortB(a, i, r); }
 }
 
 // ---- 简繁转换 ----
@@ -135,9 +110,6 @@ void kyslog(const char* fmt, ...)
     fflush(stderr);
 }
 
-bool inRegion(int x1, int y1, int x, int y, int w, int h)
-{
-    return x1 >= x && x1 < x + w && y1 >= y && y1 < y + h;
-}
+bool inRegion(int x1, int y1, int x, int y, int w, int h) { return x1 >= x && x1 < x + w && y1 >= y && y1 < y + h; }
 
-} // namespace kysppc
+}    // namespace kysppc

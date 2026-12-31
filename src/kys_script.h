@@ -18,34 +18,47 @@ class GameplayInputs;
 class Exploration;
 class BattleSystem;
 // Instruction lengths in int16 words, shared by execution and inspection.
-inline constexpr std::array eventWidths = { 1, 4, 3, 14, 4, 3, 5, 1, 2, 3, 2, 3, 1, 1, 1, 1, 4, 6, 4, 3, 3, 2, 1, 3, 1, 5, 6, 4, 6, 6, 5, 4, 3, 4, 3, 5, 4, 2, 5, 2, 2, 4, 3, 4, 7, 3, 3, 3, 3, 3, 8, 1, 1, 1, 1, 5, 2, 1, 1, 1, 6, 3, 7, 3, 1, 1, 2, 2 };
+inline constexpr std::array eventWidths
+    = { 1, 4, 3, 14, 4, 3, 5, 1, 2, 3, 2, 3, 1, 1, 1, 1, 4, 6, 4, 3, 3, 2, 1, 3, 1, 5, 6, 4, 6, 6, 5, 4, 3, 4, 3, 5, 4,
+          2, 5, 2, 2, 4, 3, 4, 7, 3, 3, 3, 3, 3, 8, 1, 1, 1, 1, 5, 2, 1, 1, 1, 6, 3, 7, 3, 1, 1, 2, 2 };
 
 struct GameContent;
 class ScriptMemoryView;
+
 struct ScriptInvocation
 {
     int script = -1;
     std::optional<int> returnEvent;
     bool checkSceneTransition = false;
 };
+
 struct ScriptBattleRequest
 {
     int battle = 0, getexp = 0;
     bool returnToScript = false;
     int winJump = 0, lossJump = 0;
 };
+
 struct ScriptReturned
 {
     std::optional<int> returnEvent;
     bool checkSceneTransition = false;
 };
+
 using ScriptControl = std::variant<std::monostate, ScriptBattleRequest, ScriptReturned>;
-struct ScriptAdvanceResult { bool advanced = false; ScriptControl control; };
+
+struct ScriptAdvanceResult
+{
+    bool advanced = false;
+    ScriptControl control;
+};
+
 struct ScriptData
 {
-    int16_t x50[0x8000]{};
+    int16_t x50[0x8000]{ };
     ScriptContinuation scriptContinuation;
 };
+
 struct ScriptTransfer
 {
     std::optional<int> location;
@@ -57,8 +70,11 @@ class ScriptMachine
 public:
     explicit ScriptMachine(const GameContent& content);
     ~ScriptMachine();
+
     const ScriptData& view() const { return *data_; }
-    ScriptTransfer takeTransfer() { return std::exchange(transfer_, {}); }
+
+    ScriptTransfer takeTransfer() { return std::exchange(transfer_, { }); }
+
     void invoke(ScriptInvocation request);
     void instruct_0();
     void instruct_1(int talknum, int headnum, int dismode);
@@ -114,7 +130,8 @@ public:
     void instruct_67(int soundNumber);
     int instruct_50e(int code, int e1, int e2, int e3, int e4, int e5, int e6);
     void studyMagic(int rnum, int magicnum, int newmagicnum, int level, int dismode);
-    void newTalk(int headnum, int talknum, int namenum, int place, int showhead, int color, int frame, const std::string& content = "", const std::string& disname = "");
+    void newTalk(int headnum, int talknum, int namenum, int place, int showhead, int color, int frame,
+        const std::string& content = "", const std::string& disname = "");
 
     ScriptAdvanceResult advance();
     void resumeBattle(size_t depth, bool victory, int winJump, int lossJump);
@@ -129,12 +146,14 @@ public:
     ActionResult answer(const AnswerScriptText& reply);
     ActionResult validate(const AnswerScriptAim& reply) const;
     ActionResult answer(const AnswerScriptAim& reply);
+
 private:
     std::unique_ptr<ScriptView> view_;
+
     const ScriptView& inputs() const { return *view_; }
-    void bind(ScriptView view, Campaign& campaign, GameplayRandom& random,
-        std::vector<PresentationEvent>& events, Exploration& exploration, BattleSystem& battle,
-        GameplayInputs& inputs);
+
+    void bind(ScriptView view, Campaign& campaign, GameplayRandom& random, std::vector<PresentationEvent>& events,
+        Exploration& exploration, BattleSystem& battle, GameplayInputs& inputs);
     Campaign* campaign_ = nullptr;
     GameplayRandom* random_ = nullptr;
     std::vector<PresentationEvent>* events_ = nullptr;
@@ -151,6 +170,7 @@ private:
     friend class Game;
     friend class ScriptMemoryView;
 };
+
 bool validScriptAimTarget(const ScriptView& game, const ScriptAimDecision& decision, int x, int y);
 
-} // namespace kysppc
+}    // namespace kysppc

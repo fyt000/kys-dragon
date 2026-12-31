@@ -11,7 +11,6 @@ namespace kysppc
 struct ScriptView;
 struct ScriptStateView;
 
-
 // 事件指令
 std::string readTalk(const ScriptView& game, int talknum);
 int instruct_4(ScriptStateView state, int inum, int jump1, int jump2);
@@ -31,4 +30,4 @@ void divideName(const std::string& fullname, std::string& surname, std::string& 
 std::string replaceStr(const std::string& s, const std::string& srch, const std::string& replace);
 void setAttribute(int rnum, int selecttype, int modlevel, int minlevel, int maxlevel);
 
-} // namespace kysppc
+}    // namespace kysppc

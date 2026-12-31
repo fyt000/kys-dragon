@@ -24,6 +24,7 @@ public:
         return requested;
 #endif
     }
+
     ~RasterJob()
     {
 #ifndef KYS_SINGLE_THREADED
@@ -31,7 +32,7 @@ public:
         {
             {
                 std::lock_guard lock(mutex);
-                closing=true;
+                closing = true;
             }
             wake.notify_one();
             worker.join();
@@ -39,21 +40,27 @@ public:
 #endif
     }
 
-    template<class F>
-    void start(bool background,F work)
+    template <class F> void start(bool background, F work)
     {
-        complete=false;
+        complete = false;
 #ifndef KYS_SINGLE_THREADED
         if (threaded(background))
         {
-            if (!worker.joinable()) worker=std::thread([this] { run(); });
+            if (!worker.joinable())
+                worker = std::thread(
+                    [this]
+                    {
+                        run();
+                    });
             {
                 std::lock_guard lock(mutex);
-                task=std::packaged_task<void()>([work] {
-                    BackgroundRaster budget;
-                    work(true);
-                });
-                pending=task.get_future();
+                task = std::packaged_task<void()>(
+                    [work]
+                    {
+                        BackgroundRaster budget;
+                        work(true);
+                    });
+                pending = task.get_future();
             }
             wake.notify_one();
             return;
@@ -61,33 +68,31 @@ public:
 #endif
         // Use the rest of the submission frame as well. This gives slow
         // hosts a full extra slice before the old viewport runs out.
-        complete=work(false);
+        complete = work(false);
     }
 
-    template<class F>
-    bool advance(bool urgent,bool obsolete,F work)
+    template <class F> bool advance(bool urgent, bool obsolete, F work)
     {
         if (complete) return true;
 #ifndef KYS_SINGLE_THREADED
         if (pending.valid())
         {
-            if (!urgent && pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
-                return false;
+            if (!urgent && pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
             pending.get();
-            complete=true;
+            complete = true;
             return true;
         }
 #endif
-        complete=obsolete || work(urgent);
+        complete = obsolete || work(urgent);
         return complete;
     }
 
 private:
-    bool complete{};
+    bool complete{ };
 #ifndef KYS_SINGLE_THREADED
     std::mutex mutex;
     std::condition_variable wake;
-    bool closing{};
+    bool closing{ };
     std::thread worker;
     std::packaged_task<void()> task;
     std::future<void> pending;
@@ -97,9 +102,13 @@ private:
         for (;;)
         {
             std::unique_lock lock(mutex);
-            wake.wait(lock,[this] { return closing || task.valid(); });
+            wake.wait(lock,
+                [this]
+                {
+                    return closing || task.valid();
+                });
             if (closing) return;
-            auto work=std::move(task);
+            auto work = std::move(task);
             lock.unlock();
             work();
         }

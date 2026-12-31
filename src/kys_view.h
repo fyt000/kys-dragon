@@ -27,6 +27,7 @@ struct SceneStateView
     const CampaignData& campaign;
     const ExplorationData& exploration;
 };
+
 // Script-visible owners also provide the continuation blockers for exploration.
 struct ScriptStateView
 {
@@ -35,8 +36,10 @@ struct ScriptStateView
     const ScriptData& scripts;
     const ExplorationData& exploration;
     const BattleData& battle;
-    operator SceneStateView() const { return {control, campaign, exploration}; }
+
+    operator SceneStateView() const { return { control, campaign, exploration }; }
 };
+
 struct BattleStateView
 {
     const CampaignData& campaign;
@@ -54,9 +57,12 @@ struct GameStateView
     const ExplorationData& exploration;
     const BattleData& battle;
     const uint32_t& random;
-    operator SceneStateView() const { return {control, campaign, exploration}; }
-    operator ScriptStateView() const { return {control, campaign, scripts, exploration, battle}; }
-    operator BattleStateView() const { return {campaign, exploration, battle, random}; }
+
+    operator SceneStateView() const { return { control, campaign, exploration }; }
+
+    operator ScriptStateView() const { return { control, campaign, scripts, exploration, battle }; }
+
+    operator BattleStateView() const { return { campaign, exploration, battle, random }; }
 };
 
 // Rebuilt or cached from campaign state; excluded from content and saves.
@@ -69,22 +75,27 @@ struct ScriptView
 {
     ScriptStateView state;
     const GameContent& content;
-    operator RuleView() const { return {state.campaign, content}; }
+
+    operator RuleView() const { return { state.campaign, content }; }
 };
+
 struct BattleView
 {
     BattleStateView state;
     const Campaign& campaign;
     const GameContent& content;
-    operator RuleView() const { return {state.campaign, content}; }
+
+    operator RuleView() const { return { state.campaign, content }; }
 };
+
 struct ExplorationView
 {
     ScriptStateView state;
     const Campaign& campaign;
     const GameContent& content;
     const CampaignDerivedData& derived;
-    operator RuleView() const { return {state.campaign, content}; }
+
+    operator RuleView() const { return { state.campaign, content }; }
 };
 
 // A borrowed, read-only view of the live owner. Queries do not need mutation
@@ -95,10 +106,14 @@ struct GameView
     const Campaign& campaign;
     const GameContent& content;
     const CampaignDerivedData& derived;
-    operator RuleView() const { return {state.campaign, content}; }
-    operator ScriptView() const { return {state, content}; }
-    operator BattleView() const { return {state, campaign, content}; }
-    operator ExplorationView() const { return {state, campaign, content, derived}; }
+
+    operator RuleView() const { return { state.campaign, content }; }
+
+    operator ScriptView() const { return { state, content }; }
+
+    operator BattleView() const { return { state, campaign, content }; }
+
+    operator ExplorationView() const { return { state, campaign, content, derived }; }
 };
 
-} // namespace kysppc
+}    // namespace kysppc

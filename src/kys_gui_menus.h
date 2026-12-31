@@ -6,6 +6,7 @@
 #include "mods/dragon_guide.h"
 #include <functional>
 #include <optional>
+
 namespace kysppc
 {
 struct GuiSessionCallbacks
@@ -18,23 +19,37 @@ struct GuiSessionCallbacks
     std::function<UiTask<ActionResult>(int)> useGuiItem;
     std::function<UiTask<ActionResult>(PartySkill)> useGuiPartySkill;
 };
+
 // Menus retain frontend collaborators; callbacks coordinate Game/presentation transfers.
 class GuiMenus
 {
 public:
-    GuiMenus(Game& game, GuiRenderer& renderer, GuiInput& events, GuiPreferences& settings,
-        AudioPlayer& player, const GuiSessionCallbacks& callbacks)
-        : view(game.view()), owner(game), render(renderer), input(events), preferences(settings), audio(player), session(callbacks) {}
+    GuiMenus(Game& game, GuiRenderer& renderer, GuiInput& events, GuiPreferences& settings, AudioPlayer& player,
+        const GuiSessionCallbacks& callbacks) :
+        view(game.view()),
+        owner(game),
+        render(renderer),
+        input(events),
+        preferences(settings),
+        audio(player),
+        session(callbacks)
+    {
+    }
+
     GuiMenus(const GuiMenus&) = delete;
     GuiMenus& operator=(const GuiMenus&) = delete;
-    UiTask<int> commonMenu(int x, int y, int w, std::span<const std::string> menuString, int default_ = 0, std::function<void(int)> fn = {});
+    UiTask<int> commonMenu(int x, int y, int w, std::span<const std::string> menuString, int default_ = 0,
+        std::function<void(int)> fn = { });
     UiTask<int> menu(int x, int y, int w, std::vector<std::string> options, int default_ = 0,
-                     std::function<void(int)> fn = {}, std::span<const Uint32> colors = {});
+        std::function<void(int)> fn = { }, std::span<const Uint32> colors = { });
     UiTask<int> commonMenu2(int x, int y, int w, std::span<const std::string, 2> menuString);
-    UiTask<int> commonGridMenu(int x, int y, int cols, int cellW, int maxShowRows, std::span<const std::string> menuString, std::span<const bool> disabled = {});
+    UiTask<int> commonGridMenu(int x, int y, int cols, int cellW, int maxShowRows,
+        std::span<const std::string> menuString, std::span<const bool> disabled = { });
     UiTask<int> selectOneTeamMember(int x, int y, const std::string& str, int list1, int list2, int list3 = -1);
     UiTask<void> menuEsc();
+
     void enableGuide(const std::string& file) { guide.emplace(view, file); }
+
     UiTask<int> selectGuiItem();
     UiTask<void> menuSettings();
     UiTask<void> menuStatus();
@@ -60,6 +75,7 @@ public:
     void setModVersion();
     void readFiles();
     UiTask<void> quitConfirm();
+
 private:
     UiTask<void> menuGuide();
     std::optional<mods::DragonGuide> guide;

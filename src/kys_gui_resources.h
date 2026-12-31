@@ -51,16 +51,22 @@ public:
     void initializeVideo();
     void initializeFonts();
     void releaseSurfaces();
+
 private:
     // Declaration order keeps SDL and the presenter alive until their dependants die.
     SdlSubsystems subsystems_;
+
 public:
     Presenter presenter;
+
 private:
     std::unique_ptr<SurfaceResources> surfaces_;
+
 public:
     SurfaceResources& surfaces() { return *surfaces_; }
+
     const SurfaceResources& surfaces() const { return *surfaces_; }
+
     MutexHandle mutex;
     WindowHandle window;
     RendererHandle renderer;
@@ -70,8 +76,8 @@ public:
     FpsCounter fps;
     int displayedBattleMap = -1;
     int activeScene = -1;
-    decltype(SceneImage::tiles) sceneTiles{};
-    int sceneExpansion{}, sceneAnimationMode{};
+    decltype(SceneImage::tiles) sceneTiles{ };
+    int sceneExpansion{ }, sceneAnimationMode{ };
     bool mapDirty = true;
     bool sceneAnimationDirty = false;
     bool battleSnapshotPrepared = false;
@@ -92,8 +98,8 @@ public:
     // Release pending terrain work before its bound sprite groups.
     MapScroll map;
     bool scrolling = false;
-    size_t travelLayer{};
-    bool waitingForWorld{};
+    size_t travelLayer{ };
+    bool waitingForWorld{ };
     std::optional<uint64_t> travelStart;
 
     bool packedNinja = false, looseYouJu = false, packedInnkeeper = false;
@@ -103,7 +109,7 @@ public:
     std::vector<uint8_t> headBytes;
     std::vector<std::pair<int, std::string>> progressHeads;
 
-    int16_t extendedGround[64][64]{};    // 用来使场景边缘的显示效果改善
+    int16_t extendedGround[64][64]{ };    // 用来使场景边缘的显示效果改善
     int imageWidth = 0, imageHeight = 0;
 };
 
@@ -111,4 +117,4 @@ constexpr uint32 rMask = 0xFF0000;
 constexpr uint32 gMask = 0xFF00;
 constexpr uint32 bMask = 0xFF;
 constexpr uint32 aMask = 0xFF000000;
-} // namespace kysppc
+}    // namespace kysppc

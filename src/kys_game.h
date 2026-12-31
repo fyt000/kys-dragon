@@ -13,8 +13,6 @@ namespace kysppc
 struct BattleView;
 struct ExplorationView;
 
-
-
 // Gameplay commands and outcomes shared by GUI input and MCP.
 enum class ActionStatus
 {
@@ -33,10 +31,7 @@ struct ActionResult
     std::string reason;
 };
 
-inline ActionResult rejectAction(std::string reason)
-{
-    return {false, ActionStatus::Rejected, std::move(reason)};
-}
+inline ActionResult rejectAction(std::string reason) { return { false, ActionStatus::Rejected, std::move(reason) }; }
 
 enum class BattleAction
 {
@@ -57,7 +52,11 @@ enum class BattleAction
     None
 };
 
-struct BattleAutoMode { int actor = 0, mode = 0; };
+struct BattleAutoMode
+{
+    int actor = 0, mode = 0;
+};
+
 struct BattleCommand
 {
     BattleAction action = BattleAction::Cancel;
@@ -79,7 +78,8 @@ struct BattleTile
     int x, y, cost;
 };
 
-BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const BattleCommand &command, bool validateTarget = true);
+BattleActionInfo evaluateBattleAction(
+    const BattleView& game, int actor, const BattleCommand& command, bool validateTarget = true);
 std::vector<BattleTile> reachableBattleTiles(const BattleView& game, int actor);
 
 enum class StepMode
@@ -87,20 +87,54 @@ enum class StepMode
     Keyboard,
     Path
 };
+
 struct StepResult
 {
     bool moved = false, event = false, transition = false;
     ActionResult outcome;
 };
-struct StepAction { int direction; StepMode mode = StepMode::Keyboard; };
-enum class GameSetting { ExperienceRate, ProgressBattle, MaximumGrowth, GrowthMode, GrowthPriority };
-struct ChangeGameSettingAction { GameSetting setting; int value; };
-struct TeleportAction { int x = -1, y = -1, scene = -1; };
-struct ReturnToTitleAction {};
+
+struct StepAction
+{
+    int direction;
+    StepMode mode = StepMode::Keyboard;
+};
+enum class GameSetting
+{
+    ExperienceRate,
+    ProgressBattle,
+    MaximumGrowth,
+    GrowthMode,
+    GrowthPriority
+};
+
+struct ChangeGameSettingAction
+{
+    GameSetting setting;
+    int value;
+};
+
+struct TeleportAction
+{
+    int x = -1, y = -1, scene = -1;
+};
+
+struct ReturnToTitleAction
+{
+};
+
 ActionResult evaluateTeleport(const ExplorationView& game, const TeleportAction& action);
 ActionResult evaluateGameSetting(const ExplorationView& game, const ChangeGameSettingAction& action);
-struct FaceAction { int direction; };
-struct InteractAction { int item = -1; };
+
+struct FaceAction
+{
+    int direction;
+};
+
+struct InteractAction
+{
+    int item = -1;
+};
 
 ActionResult evaluateExplorationAction(const ExplorationView& game);
 ActionResult evaluateFacing(const ExplorationView& game, int direction);
@@ -118,17 +152,20 @@ struct NavigationResult
     std::optional<std::string> mode;
     ActionResult outcome;
 };
+
 struct StepReport
 {
     int moved, requested_steps;
     std::string mode = "native keyboard steps";
     ActionResult outcome;
 };
+
 struct FacingResult
 {
     int face;
     ActionResult outcome;
 };
+
 struct InteractionReport
 {
     bool interacted = false;
@@ -136,6 +173,7 @@ struct InteractionReport
     std::string mode = "current position and facing";
     ActionResult outcome;
 };
+
 struct ItemResult
 {
     int used_item;
@@ -146,19 +184,32 @@ enum class PartySkill
     Medicine,
     Detox
 };
+
 struct UseItemAction
 {
     int item = -1, recipient = -1;
     bool replaceExisting = false, acceptTransformation = false;
 };
-struct UsePartySkillAction { PartySkill skill = PartySkill::Medicine; int actor = -1, recipient = -1; };
-struct PartyMemberChoice { int slot, role; std::string name; };
+
+struct UsePartySkillAction
+{
+    PartySkill skill = PartySkill::Medicine;
+    int actor = -1, recipient = -1;
+};
+
+struct PartyMemberChoice
+{
+    int slot, role;
+    std::string name;
+};
+
 struct ItemRecipientChoice
 {
     PartyMemberChoice member;
     ActionResult eligibility;
     bool requiresTransformation = false;
 };
+
 struct ItemUseChoices
 {
     int item = -1, type = -1, script = -1, event = -1;
@@ -166,11 +217,13 @@ struct ItemUseChoices
     bool needsRecipient = false, requiresReplacement = false;
     std::vector<ItemRecipientChoice> recipients;
 };
+
 struct PartySkillChoices
 {
     ActionResult availability;
     std::vector<PartyMemberChoice> members;
 };
+
 ItemUseChoices queryItemUse(const ExplorationView& game, int item);
 PartySkillChoices queryPartySkill(const ExplorationView& game, PartySkill skill);
 ActionResult evaluateItemUse(const ExplorationView& game, const UseItemAction& action);
@@ -181,15 +234,18 @@ struct PartyActionResult
     std::string party_skill, mode = "shared complete party command";
     ActionResult outcome;
 };
+
 struct DismissResult
 {
     int dismissed;
     ActionResult outcome;
 };
+
 struct DebugCommand
 {
     int scene = -1, x = -1, y = -1, role = 0, field = -1, value = 0, script = -1;
 };
+
 struct DebugResult
 {
     std::string shortcut = "DEBUG state mutation / script invocation; excludes normal progression evidence";
@@ -200,4 +256,4 @@ struct DebugResult
 ActionResult evaluateItemUse(const ExplorationView& game, int item);
 bool validAimTarget(const BattleView& game, int x, int y, int range);
 
-} // namespace kysppc
+}    // namespace kysppc

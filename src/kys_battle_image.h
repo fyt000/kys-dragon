@@ -4,5 +4,9 @@
 
 namespace kysppc
 {
-struct BattleActorImage { TBattleRole actor; TRole role; };
-} // namespace kysppc
+struct BattleActorImage
+{
+    TBattleRole actor;
+    TRole role;
+};
+}    // namespace kysppc

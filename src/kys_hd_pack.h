@@ -13,17 +13,25 @@ namespace kysppc
 {
 class Environment;
 struct TBuildInfo;
+
 struct CombatArtwork
 {
-    enum class VfxExtras { Auto, Required, Disabled };
+    enum class VfxExtras
+    {
+        Auto,
+        Required,
+        Disabled
+    };
     std::string fighters, vfx;
     VfxExtras extras = VfxExtras::Auto;
     bool noFighters = false, noVfx = false;
     std::string portraits;
     bool parse(int& index, int argc, char** argv);
     void validate(const std::optional<std::string>& base) const;
-    static constexpr const char* usage = "[--fighters DIRECTORY | --no-fighters] [--vfx DIRECTORY | --no-vfx] [--vfx-extras | --no-vfx-extras] [--portraits DIRECTORY]";
+    static constexpr const char* usage
+        = "[--fighters DIRECTORY | --no-fighters] [--vfx DIRECTORY | --no-vfx] [--vfx-extras | --no-vfx-extras] [--portraits DIRECTORY]";
 };
+
 // Only world records need these samples after removing the indexed artwork.
 struct WorldTileInfo
 {
@@ -40,9 +48,9 @@ struct HdRecord
     int x = INT32_MIN, y = INT32_MIN, scale = 0;
     std::string image, grid, occlusion;
     int period = 1;
-    int width = 0, height = 0; // optional physical size, for culling before decoding
-    unsigned packIndex = 0; // assigned by the loader, never taken from disk
-    std::optional<std::vector<std::array<float,2>>> feet;
+    int width = 0, height = 0;    // optional physical size, for culling before decoding
+    unsigned packIndex = 0;       // assigned by the loader, never taken from disk
+    std::optional<std::vector<std::array<float, 2>>> feet;
     std::optional<EffectAccent> accent;
     // Only shared head IDs have alternate images. All inherit the base
     // registration, archive signature and pack root.
@@ -60,6 +68,7 @@ struct HdRegion
 {
     int id = -1, layer = 0, dx = 0, dy = 0, w = 1, h = 1;
 };
+
 struct HdRule
 {
     std::vector<HdRegion> match;
@@ -78,19 +87,27 @@ struct HdTileset
 class HdPack
 {
 public:
-    void open(const std::string& mod, const std::optional<std::string>& path,
-              const CombatArtwork& combat = {}, int firstStance = 2553, int stanceEnd = 3501);
-    bool enabled() const { return hasBase() || !packs[Fighters].root.empty() || !packs[Vfx].root.empty() || !packs[Portraits].root.empty(); }
+    void open(const std::string& mod, const std::optional<std::string>& path, const CombatArtwork& combat = { },
+        int firstStance = 2553, int stanceEnd = 3501);
+
+    bool enabled() const
+    { return hasBase() || !packs[Fighters].root.empty() || !packs[Vfx].root.empty() || !packs[Portraits].root.empty(); }
+
     bool hasBase() const { return !packs[Base].root.empty(); }
+
     void setDensity(int density) { outputDensity = density > 0 ? density : 1; }
+
     int density() const { return outputDensity; }
-    void bind(const std::string& bank, const std::vector<int>& ends, const std::vector<uint8_t>& bytes, SpriteGroup& group);
-    void prefetchWorld(const SpriteGroup& sprites,std::span<const TBuildInfo> tiles) const;
-    ArtworkStatus prepareUiImage(const HdRecord& record, std::string_view portrait = {},
-                                 Uint64* iconDeadline = nullptr) const;
+
+    void bind(
+        const std::string& bank, const std::vector<int>& ends, const std::vector<uint8_t>& bytes, SpriteGroup& group);
+    void prefetchWorld(const SpriteGroup& sprites, std::span<const TBuildInfo> tiles) const;
+    ArtworkStatus prepareUiImage(
+        const HdRecord& record, std::string_view portrait = { }, Uint64* iconDeadline = nullptr) const;
     void prefetchGroup(const SpriteGroup& sprites) const;
     void prefetchPoses(std::span<const HdRecord* const> poses) const;
     void prefetchPortrait(int id);
+
     // Optional work beyond the next page. The main thread alone owns the
     // file cache. A decoder can run on the compressed bytes in isolation.
     class Lookahead
@@ -98,38 +115,52 @@ public:
     public:
         Lookahead();
         ~Lookahead();
-        void plan(const HdPack& pack,const SpriteGroup& sprites,std::span<const TBuildInfo> tiles);
-        void advance(HdPack& pack,bool background,bool spare);
+        void plan(const HdPack& pack, const SpriteGroup& sprites, std::span<const TBuildInfo> tiles);
+        void advance(HdPack& pack, bool background, bool spare);
+
     private:
         struct Impl;
         std::unique_ptr<Impl> impl;
     };
+
     HdSample sample(const CachedSprite& sprite, int mapX = 0, int mapY = 0, bool variants = false);
-    HdSample sample(const HdRecord& record, int mapX = 0, int mapY = 0, bool variants = false,
-                    std::string_view portrait = {});
+    HdSample sample(
+        const HdRecord& record, int mapX = 0, int mapY = 0, bool variants = false, std::string_view portrait = { });
     std::span<const HdTileset> tilesets(const std::string& bank) const;
     void trim();
+
 private:
     friend class HdMapCache;
-    template<class Range, class Select>
-    void prefetch(Range&& placements, Select select) const;
+    template <class Range, class Select> void prefetch(Range&& placements, Select select) const;
+
     struct Page
     {
         std::shared_ptr<SDL_Surface> image;
         uint64_t access = 0;
         int divisor = 1;
     };
-    enum Slot { Base, Fighters, Vfx, Portraits, SlotCount };
+
+    enum Slot
+    {
+        Base,
+        Fighters,
+        Vfx,
+        Portraits,
+        SlotCount
+    };
+
     std::span<const HdRecord> bank(Slot slot, const std::string& name);
+
     struct Source
     {
         std::string root;
         std::map<std::string, int> counts;
         std::map<std::string, std::vector<HdRecord>> indexes;
     };
+
     std::array<Source, SlotCount> packs;
-    int firstStance{}, stanceEnd{};
-    bool disableFighters{}, disableVfx{};
+    int firstStance{ }, stanceEnd{ };
+    bool disableFighters{ }, disableVfx{ };
     std::map<std::string, std::vector<HdTileset>> sheets;
     std::unordered_map<std::string, Page> pages;
     static constexpr size_t budget = 96 * 1024 * 1024;
@@ -146,35 +177,38 @@ struct MapPlan
 {
     struct Tile
     {
-        const CachedSprite* sprite{};
+        const CachedSprite* sprite{ };
         HdSample hd;
-        int x{}, y{}, depth{};
-        bool building{}, blocks{};
-        int layer=-1;
-        int order=-1; // Original traversal key before viewport culling.
-        int shiftedCell=-1; // Original 64x64 cell for raised walls and mounted art.
+        int x{ }, y{ }, depth{ };
+        bool building{ }, blocks{ };
+        int layer = -1;
+        int order = -1;          // Original traversal key before viewport culling.
+        int shiftedCell = -1;    // Original 64x64 cell for raised walls and mounted art.
+
         SDL_Point cell() const
         {
-            if (shiftedCell>=0) return {shiftedCell/64,shiftedCell%64};
-            return {(2*y-x)/36,(2*y+x)/36};
+            if (shiftedCell >= 0) return { shiftedCell / 64, shiftedCell % 64 };
+            return { (2 * y - x) / 36, (2 * y + x) / 36 };
         }
+
         bool touchesWorldPatch(SDL_Rect area) const;
     };
+
     struct Target
     {
         SDL_Surface* ground;
         SDL_Rect area;
         int scale;
         std::span<const SDL_Rect> clips;
-        int16_t* blocks=nullptr;
-        SDL_Surface* buildings=nullptr;
-        int16_t emptyBlock=0;
+        int16_t* blocks = nullptr;
+        SDL_Surface* buildings = nullptr;
+        int16_t emptyBlock = 0;
     };
+
     std::vector<Tile> draws;
-    std::array<uint8_t,768> palette{};
-    bool usesPalette{}, usesLegacy{};
-    void queue(TileBatch& batch, const Target& target, Environment* environment,
-               const HdDraw* actor=nullptr) const;
+    std::array<uint8_t, 768> palette{ };
+    bool usesPalette{ }, usesLegacy{ };
+    void queue(TileBatch& batch, const Target& target, Environment* environment, const HdDraw* actor = nullptr) const;
 };
 
 // The map is authored in a much larger logical space than the display. Keep
@@ -190,35 +224,47 @@ public:
         int layer = 0;
         const HdTileset* sheet = nullptr;
         int col = 0, row = 0;
-        int shiftedCell=-1;
+        int shiftedCell = -1;
         bool operator==(const Placement&) const = default;
     };
+
     int density = 1;
     bool usesPalette = false;
-    int width{}, height{};
+    int width{ }, height{ };
     void configure(int w, int h, int outputWidth);
     void begin(bool animated);
+
     void add(Placement p) { placements.push_back(p); }
-    void addEvent(int event,int x,int y,int depth);
-    void updateEvents(const SpriteGroup& sprites,const int16_t (&objects)[200][11]);
-    void selectTiles(std::span<const HdTileset> tilesets, const SpriteGroup& group,
-                  const int16_t (*tiles)[64][64], int originX, int originY, bool scene);
+
+    void addEvent(int event, int x, int y, int depth);
+    void updateEvents(const SpriteGroup& sprites, const int16_t (&objects)[200][11]);
+    void selectTiles(std::span<const HdTileset> tilesets, const SpriteGroup& group, const int16_t (*tiles)[64][64],
+        int originX, int originY, bool scene);
     void finish();
+
     uint64_t revision() const { return generation; }
+
     uint64_t layoutRevision() const { return layout; }
+
     uint64_t surfaceRevision() const { return surfaceRev; }
-    void resolve(MapPlan& plan, HdPack& hd, SDL_Rect area, int originX, int originY,
-                 const uint8_t* palette, bool decorated);
-    SDL_Rect render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildings, int16_t* blocks,
-                    const uint8_t* palette, SDL_Rect view, int originX, int originY,
-                    Environment* environment = nullptr);
+
+    void resolve(
+        MapPlan& plan, HdPack& hd, SDL_Rect area, int originX, int originY, const uint8_t* palette, bool decorated);
+    SDL_Rect render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildings, int16_t* blocks, const uint8_t* palette,
+        SDL_Rect view, int originX, int originY, Environment* environment = nullptr);
+
 private:
-    struct EventSlot { size_t index; int event,y; };
+    struct EventSlot
+    {
+        size_t index;
+        int event, y;
+    };
+
     std::vector<EventSlot> events;
     std::vector<Placement> placements, previous;
-    uint64_t generation{}, layout{}, surfaceRev{};
+    uint64_t generation{ }, layout{ }, surfaceRev{ };
     TileBatch batch;
-    SDL_Rect viewport{};
+    SDL_Rect viewport{ };
     bool decorated = false;
 };
-} // namespace kysppc
+}    // namespace kysppc

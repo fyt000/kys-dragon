@@ -23,4 +23,4 @@ int fixedDraw(uint32_t seed, int roleIndex, int targetLevel, int group, int boun
 void checkPersonalItemWrite(const GameContent& content, const TRole& role, int roleIndex);
 }
 
-} // namespace kysppc
+}    // namespace kysppc

@@ -24,11 +24,20 @@ public:
     std::optional<JsonValue> next();
     void finishStep(const GameView& game, const std::string& tool, const JsonValue& args, const JsonValue& response);
     void finish();
+
     bool verifying() const { return input_.is_open(); }
+
     const std::filesystem::path& scratch() const { return scratch_; }
+
     int count() const { return count_; }
+
 private:
-    struct Samples { std::vector<uint32_t> seeds; std::vector<int16_t> ticks; };
+    struct Samples
+    {
+        std::vector<uint32_t> seeds;
+        std::vector<int16_t> ticks;
+    };
+
     std::ifstream input_;
     std::ofstream output_;
     std::filesystem::path scratch_;
@@ -41,4 +50,4 @@ private:
     void read();
     void check(const JsonValue& record);
 };
-} // namespace kysppc
+}    // namespace kysppc

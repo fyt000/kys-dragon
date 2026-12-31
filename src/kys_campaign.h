@@ -10,15 +10,48 @@ namespace kysppc
 {
 struct RuleExecution;
 class ScriptCampaignAccess;
-namespace rules { class RemakeCombatRules; class DragonCombat; }
+
+namespace rules
+{
+class RemakeCombatRules;
+class DragonCombat;
+}
 
 // Scalar role mechanics exclude inventory, equipment, books and magic identities.
 enum class RoleStat
 {
-    IncLife, Sexual, Level, Exp, CurrentHP, MaxHP, Hurt, Poison, PhyPower,
-    ExpForMakeItem, MPType, CurrentMP, MaxMP, Attack, Speed, Defence, Medicine,
-    UsePoi, MedPoi, DefPoi, Fist, Sword, Knife, Unusual, HidWeapon, Knowledge,
-    Ethics, AttPoi, AttTwice, Repute, Aptitude, ExpForBook
+    IncLife,
+    Sexual,
+    Level,
+    Exp,
+    CurrentHP,
+    MaxHP,
+    Hurt,
+    Poison,
+    PhyPower,
+    ExpForMakeItem,
+    MPType,
+    CurrentMP,
+    MaxMP,
+    Attack,
+    Speed,
+    Defence,
+    Medicine,
+    UsePoi,
+    MedPoi,
+    DefPoi,
+    Fist,
+    Sword,
+    Knife,
+    Unusual,
+    HidWeapon,
+    Knowledge,
+    Ethics,
+    AttPoi,
+    AttTwice,
+    Repute,
+    Aptitude,
+    ExpForBook
 };
 
 class Campaign
@@ -28,7 +61,9 @@ public:
     ~Campaign();
     Campaign(const Campaign&) = delete;
     Campaign& operator=(const Campaign&) = delete;
+
     const CampaignData& view() const { return *state_; }
+
     void initialize();
     ActionResult changeSetting(const ChangeGameSettingAction& action);
     ActionResult usePartySkill(const UsePartySkillAction& action);
@@ -77,6 +112,7 @@ public:
     bool rollStartingStats(const std::string& name);
     void finishCharacterCreation(const std::string& name);
     void startGrowthCampaign(uint32_t seed);
+
 private:
     RuleExecution policy() const;
     void bind(GameplayRandom& random, std::vector<PresentationEvent>& events);
@@ -86,10 +122,11 @@ private:
     std::unique_ptr<CampaignData> state_;
     void rearrangeInventory(int sort);
     void assignEquipment(int role, int item);
+
     TRole& policyRole(int role) { return state_->roles[role]; }
     friend class Game;
     friend class ScriptCampaignAccess;
     friend class rules::RemakeCombatRules;
     friend class rules::DragonCombat;
 };
-} // namespace kysppc
+}    // namespace kysppc

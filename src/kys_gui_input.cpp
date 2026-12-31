@@ -15,8 +15,9 @@ namespace kysppc
 // any stale capture after focus loss, but is never swallowed.
 static bool consumeSteeringRelease(MouseSteering& steering, const SDL_Event& event)
 {
-    if ((event.type != SDL_EVENT_MOUSE_BUTTON_DOWN && event.type != SDL_EVENT_MOUSE_BUTTON_UP) ||
-        event.button.button != SDL_BUTTON_LEFT || event.button.which == SDL_TOUCH_MOUSEID) return false;
+    if ((event.type != SDL_EVENT_MOUSE_BUTTON_DOWN && event.type != SDL_EVENT_MOUSE_BUTTON_UP)
+        || event.button.button != SDL_BUTTON_LEFT || event.button.which == SDL_TOUCH_MOUSEID)
+        return false;
     return steering.release(SDL_NS_TO_MS(event.button.timestamp)) && event.type == SDL_EVENT_MOUSE_BUTTON_UP;
 }
 
@@ -27,7 +28,7 @@ UiTask<void> GuiInput::confirmQuit()
     quitRequested = false;
     pendingInput.clear();
     if (quitHandler) co_await quitHandler();
-    event_ = {};
+    event_ = { };
 }
 
 UiTask<bool> GuiInput::nextEvent(std::chrono::milliseconds timeout)
@@ -43,17 +44,23 @@ UiTask<bool> GuiInput::nextEvent(std::chrono::milliseconds timeout)
             event = std::move(pendingInput.front());
             pendingInput.pop_front();
         }
-        else event = co_await ui.nextEvent(timeout);
+        else
+            event = co_await ui.nextEvent(timeout);
         if (quitRequested)
         {
             co_await confirmQuit();
             continue;
         }
-        if (!event) { event_ = {}; co_return false; }
+        if (!event)
+        {
+            event_ = { };
+            co_return false;
+        }
         if (consumeSteeringRelease(steering, event->value))
         {
-            if (timed) timeout = std::max(std::chrono::milliseconds::zero(),
-                std::chrono::ceil<std::chrono::milliseconds>(end - std::chrono::steady_clock::now()));
+            if (timed)
+                timeout = std::max(std::chrono::milliseconds::zero(),
+                    std::chrono::ceil<std::chrono::milliseconds>(end - std::chrono::steady_clock::now()));
             continue;
         }
         event_ = event->value;
@@ -69,8 +76,10 @@ UiTask<std::optional<UiAction>> GuiInput::nextAction(UiBindings bindings, std::c
     const auto end = timed ? std::chrono::steady_clock::now() + timeout : std::chrono::steady_clock::time_point::max();
     for (;;)
     {
-        const auto remaining = timed ? std::max(std::chrono::milliseconds::zero(),
-            std::chrono::duration_cast<std::chrono::milliseconds>(end - std::chrono::steady_clock::now())) : timeout;
+        const auto remaining = timed ?
+            std::max(std::chrono::milliseconds::zero(),
+                std::chrono::duration_cast<std::chrono::milliseconds>(end - std::chrono::steady_clock::now())) :
+            timeout;
         if (!co_await nextEvent(remaining)) co_return std::nullopt;
         auto translated = action(bindings);
         if (translated.kind != UiActionKind::None) co_return translated;
@@ -92,15 +101,15 @@ std::optional<SDL_Keycode> GuiInput::releasedKey() const
     if (event_.type == SDL_EVENT_KEY_UP) return event_.key.key;
     if (event_.type != SDL_EVENT_MOUSE_BUTTON_UP) return std::nullopt;
     if (event_.button.button == SDL_BUTTON_RIGHT) return SDLK_ESCAPE;
-    if (event_.button.button != SDL_BUTTON_LEFT) return SDL_Keycode{0};
+    if (event_.button.button != SDL_BUTTON_LEFT) return SDL_Keycode{ 0 };
     return SDLK_SPACE;
 }
 
 bool GuiInput::confirmationHeld() const
 {
     const bool* keys = SDL_GetKeyboardState(nullptr);
-    return touch.confirming() || keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER] || keys[SDL_SCANCODE_SPACE] ||
-        (!steering.captured() && (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK));
+    return touch.confirming() || keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER] || keys[SDL_SCANCODE_SPACE]
+        || (!steering.captured() && (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK));
 }
 
 UiTask<void> GuiInput::delay(std::chrono::milliseconds duration)
@@ -129,7 +138,8 @@ UiTask<void> GuiInput::waitUntil(std::chrono::steady_clock::time_point deadline,
     for (;;)
     {
         co_await confirmQuit();
-        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+        const auto remaining
+            = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
         if (remaining <= std::chrono::milliseconds::zero()) co_return;
         auto event = co_await ui.nextEvent(remaining);
         if (mode == Wait::Presentation && event) consumeSteeringRelease(steering, event->value);
@@ -152,10 +162,10 @@ UiTask<void> GuiInput::waitUntil(std::chrono::steady_clock::time_point deadline,
             // A first step or click should not wait for the idle repaint.
             // Keep held movement paced by its normal walking deadline.
             const auto& e = pendingInput.back().value;
-            if (mode == Wait::Idle && ((e.type == SDL_EVENT_KEY_DOWN &&
-                translateUiAction(e).kind == UiActionKind::Navigate) ||
-                ((e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) &&
-                 e.button.button == SDL_BUTTON_LEFT)))
+            if (mode == Wait::Idle
+                && ((e.type == SDL_EVENT_KEY_DOWN && translateUiAction(e).kind == UiActionKind::Navigate)
+                    || ((e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+                        && e.button.button == SDL_BUTTON_LEFT)))
                 co_return;
         }
     }
@@ -174,13 +184,14 @@ TPosition GuiInput::mouseTile() const
     float px, py;
     SDL_GetMouseState(&px, &py);
     return render.mapTileAt(px * (float(render.screenWidth()) / preferences.resolutionX),
-                            py * (float(render.screenHeight()) / preferences.resolutionY));
+        py * (float(render.screenHeight()) / preferences.resolutionY));
 }
 
 bool GuiInput::movementHeld() const
 {
     const bool* keys = SDL_GetKeyboardState(nullptr);
-    return touch.moving() || keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_RIGHT] || keys[SDL_SCANCODE_UP] || keys[SDL_SCANCODE_DOWN];
+    return touch.moving() || keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_RIGHT] || keys[SDL_SCANCODE_UP]
+        || keys[SDL_SCANCODE_DOWN];
 }
 
 bool GuiInput::mouseInRegion(int x, int y, int w, int h)
@@ -216,21 +227,17 @@ bool GuiInput::handleLifecycleEvent(uint32_t type)
 {
     switch (type)
     {
-    case SDL_EVENT_DID_ENTER_FOREGROUND:
-        audio.playMusic(audio.currentMusic(), -1, 0);
-        return true;
-    case SDL_EVENT_DID_ENTER_BACKGROUND:
-        audio.stopMusic(0);
-        return true;
-    default:
-        return false;
+    case SDL_EVENT_DID_ENTER_FOREGROUND: audio.playMusic(audio.currentMusic(), -1, 0); return true;
+    case SDL_EVENT_DID_ENTER_BACKGROUND: audio.stopMusic(0); return true;
+    default: return false;
     }
 }
 
 uint32_t GuiInput::checkBasicEvent()
 {
-    if ((event_.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event_.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
-        !event_.button.timestamp) event_.button.timestamp = SDL_GetTicksNS();
+    if ((event_.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event_.type == SDL_EVENT_MOUSE_BUTTON_UP)
+        && !event_.button.timestamp)
+        event_.button.timestamp = SDL_GetTicksNS();
     // Handle presentation keys on the UI executor, including events posted
     // by another thread. Never forward their releases to a waiting dialogue.
     auto& env = preferences.environment;
@@ -239,8 +246,8 @@ uint32_t GuiInput::checkBasicEvent()
     {
         if (event_.type == SDL_EVENT_KEY_DOWN && !event_.key.repeat)
         {
-            constexpr std::array weather{"自動", "晴", "雨", "雷雨", "雪", "霧", "風沙"};
-            constexpr std::array light{"夕照", "白晝", "月夜", "晝夜循環"};
+            constexpr std::array weather{ "自動", "晴", "雨", "雷雨", "雪", "霧", "風沙" };
+            constexpr std::array light{ "夕照", "白晝", "月夜", "晝夜循環" };
             std::string notice;
             switch (event_.key.key)
             {
@@ -249,11 +256,11 @@ uint32_t GuiInput::checkBasicEvent()
                 notice = env.enabled ? "F6  環境效果 開" : "F6  環境效果 關";
                 break;
             case SDLK_F7:
-                env.weather = Weather((size_t(env.weather)+1)%weather.size());
+                env.weather = Weather((size_t(env.weather) + 1) % weather.size());
                 notice = std::string("F7  天氣 ") + weather[size_t(env.weather)];
                 break;
             case SDLK_F8:
-                env.light = Sunlight((size_t(env.light)+1)%light.size());
+                env.light = Sunlight((size_t(env.light) + 1) % light.size());
                 notice = std::string("F8  光照 ") + light[size_t(env.light)];
                 break;
             case SDLK_F9:
@@ -268,7 +275,7 @@ uint32_t GuiInput::checkBasicEvent()
             if (!env.enabled && event_.key.key != SDLK_F6) notice += "  (F6 開啟環境效果)";
             render.updateEnvironment(std::move(notice));
         }
-        event_ = {};
+        event_ = { };
         return 0;
     }
 
@@ -276,11 +283,11 @@ uint32_t GuiInput::checkBasicEvent()
     {
         const bool repaint = touch.stickVisible();
         event_ = touch.finger(event_.tfinger, preferences.resolutionX, preferences.resolutionY,
-                              event_.type == SDL_EVENT_FINGER_DOWN && floatingStickEnabled());
+            event_.type == SDL_EVENT_FINGER_DOWN && floatingStickEnabled());
         if (repaint || touch.stickVisible()) render.requestFrame();
     }
-    if (event_.type == SDL_EVENT_WINDOW_FOCUS_LOST || event_.type == SDL_EVENT_WINDOW_RESIZED ||
-        event_.type == SDL_EVENT_WILL_ENTER_BACKGROUND)
+    if (event_.type == SDL_EVENT_WINDOW_FOCUS_LOST || event_.type == SDL_EVENT_WINDOW_RESIZED
+        || event_.type == SDL_EVENT_WILL_ENTER_BACKGROUND)
     {
         if (touch.moving()) steering.cancel();
         touch.cancel();
@@ -288,83 +295,41 @@ uint32_t GuiInput::checkBasicEvent()
     }
 
     // 检测ESC键抬起，设置全局标志（防止自动战斗动画消耗事件后被后续事件覆盖）
-    if (event_.type == SDL_EVENT_KEY_UP && event_.key.key == SDLK_ESCAPE)
-    {
-        battleAutoEscapePressed = true;
-    }
+    if (event_.type == SDL_EVENT_KEY_UP && event_.key.key == SDLK_ESCAPE) { battleAutoEscapePressed = true; }
 
     uint32_t result = event_.type;
     switch (event_.type)
     {
     case SDL_EVENT_JOYSTICK_BUTTON_UP:
         event_.type = SDL_EVENT_KEY_UP;
-        if (event_.jbutton.button == joyEscape)
-        {
-            event_.key.key = SDLK_ESCAPE;
-        }
-        else if (event_.jbutton.button == joyReturn)
-        {
-            event_.key.key = SDLK_RETURN;
-        }
-        else if (event_.jbutton.button == joyUp)
-        {
-            event_.key.key = SDLK_UP;
-        }
-        else if (event_.jbutton.button == joyDown)
-        {
-            event_.key.key = SDLK_DOWN;
-        }
-        else if (event_.jbutton.button == joyLeft)
-        {
-            event_.key.key = SDLK_LEFT;
-        }
-        else if (event_.jbutton.button == joyRight)
-        {
-            event_.key.key = SDLK_RIGHT;
-        }
+        if (event_.jbutton.button == joyEscape) { event_.key.key = SDLK_ESCAPE; }
+        else if (event_.jbutton.button == joyReturn) { event_.key.key = SDLK_RETURN; }
+        else if (event_.jbutton.button == joyUp) { event_.key.key = SDLK_UP; }
+        else if (event_.jbutton.button == joyDown) { event_.key.key = SDLK_DOWN; }
+        else if (event_.jbutton.button == joyLeft) { event_.key.key = SDLK_LEFT; }
+        else if (event_.jbutton.button == joyRight) { event_.key.key = SDLK_RIGHT; }
         break;
     case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
         event_.type = SDL_EVENT_KEY_DOWN;
         event_.key.repeat = false;
-        if (event_.jbutton.button == joyUp)
-        {
-            event_.key.key = SDLK_UP;
-        }
-        else if (event_.jbutton.button == joyDown)
-        {
-            event_.key.key = SDLK_DOWN;
-        }
-        else if (event_.jbutton.button == joyLeft)
-        {
-            event_.key.key = SDLK_LEFT;
-        }
-        else if (event_.jbutton.button == joyRight)
-        {
-            event_.key.key = SDLK_RIGHT;
-        }
+        if (event_.jbutton.button == joyUp) { event_.key.key = SDLK_UP; }
+        else if (event_.jbutton.button == joyDown) { event_.key.key = SDLK_DOWN; }
+        else if (event_.jbutton.button == joyLeft) { event_.key.key = SDLK_LEFT; }
+        else if (event_.jbutton.button == joyRight) { event_.key.key = SDLK_RIGHT; }
         break;
-    case SDL_EVENT_QUIT:
-        quitRequested = true;
-        break;
+    case SDL_EVENT_QUIT: quitRequested = true; break;
     case SDL_EVENT_WINDOW_RESIZED:
         render.resizeWindow(event_.window.data1, event_.window.data2);
         render.requestFrame();
         break;
-    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-        render.requestFrame();
-        break;
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: render.requestFrame(); break;
     case SDL_EVENT_DID_ENTER_FOREGROUND:
-    case SDL_EVENT_DID_ENTER_BACKGROUND:
-        handleLifecycleEvent(event_.type);
-        break;
+    case SDL_EVENT_DID_ENTER_BACKGROUND: handleLifecycleEvent(event_.type); break;
     case SDL_EVENT_KEY_UP:
-        if (event_.key.key == SDLK_KP_ENTER)
-        {
-            event_.key.key = SDLK_RETURN;
-        }
+        if (event_.key.key == SDLK_KP_ENTER) { event_.key.key = SDLK_RETURN; }
         break;
     }
     return result;
 }
 
-} // namespace kysppc
+}    // namespace kysppc

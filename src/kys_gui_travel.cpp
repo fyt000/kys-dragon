@@ -3,9 +3,6 @@
 namespace kysppc
 {
 
-bool isCave(int snum)
-{
-    return false;
-}
+bool isCave(int snum) { return false; }
 
-} // namespace kysppc
+}    // namespace kysppc

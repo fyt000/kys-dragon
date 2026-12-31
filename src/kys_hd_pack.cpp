@@ -17,13 +17,14 @@ namespace kysppc
 {
 struct HdManifest
 {
-    int version{};
-    std::array<int, 2> logicalTile{};
+    int version{ };
+    std::array<int, 2> logicalTile{ };
     std::map<std::string, int> banks;
 };
+
 struct HdBank
 {
-    int version{};
+    int version{ };
     std::string bank;
     std::vector<HdRecord> sprites;
     std::vector<HdTileset> tilesets;
@@ -31,7 +32,7 @@ struct HdBank
 
 namespace
 {
-template<class T> bool readIndex(const std::string& file, T& output)
+template <class T> bool readIndex(const std::string& file, T& output)
 {
     std::ifstream data(file, std::ios::binary | std::ios::ate);
     if (!data) return false;
@@ -40,16 +41,17 @@ template<class T> bool readIndex(const std::string& file, T& output)
     std::string json(static_cast<size_t>(size), '\0');
     if (!data.seekg(0).read(json.data(), size)) return false;
     // Additional animation metadata can be ignored by a basic image reader.
-    return !glz::read<glz::opts{.error_on_unknown_keys = false}>(output, json);
+    return !glz::read<glz::opts{ .error_on_unknown_keys = false }>(output, json);
 }
 
 bool imagePath(std::string_view path)
 {
-    if (!path.starts_with("art/") || path.size() > 256 ||
-        !(path.ends_with(".webp") || path.ends_with(".png"))) return false;
+    if (!path.starts_with("art/") || path.size() > 256 || !(path.ends_with(".webp") || path.ends_with(".png")))
+        return false;
     const auto slash = path.find('/', 4);
     if (slash == path.npos || slash == 4 || slash + 1 >= path.size()) return false;
-    if (path.substr(4, slash - 4).find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != path.npos) return false;
+    if (path.substr(4, slash - 4).find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != path.npos)
+        return false;
     const auto name = path.substr(slash + 1);
     return name.size() > (name.ends_with(".png") ? 4u : 5u)
         && name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == name.npos;
@@ -67,10 +69,13 @@ bool validArt(const HdRecord& r)
 {
     return r.x >= -8192 && r.x <= 8192 && r.y >= -8192 && r.y <= 8192
         && (r.scale == 1 || r.scale == 2 || r.scale == 4 || r.scale == 8)
-        && ((r.width == 0 && r.height == 0) || (r.width > 0 && r.width <= 8192 && r.height > 0
-            && r.height <= 8192 && r.width % r.scale == 0 && r.height % r.scale == 0))
+        && ((r.width == 0 && r.height == 0)
+            || (r.width > 0 && r.width <= 8192 && r.height > 0 && r.height <= 8192 && r.width % r.scale == 0
+                && r.height % r.scale == 0))
         && imagePath(r.image) && (r.occlusion.empty() || imagePath(r.occlusion))
-        && ((r.grid.empty() && r.period == 1) || (imagePath(r.grid) && (r.period == 2 || r.period == 4 || r.period == 8 || r.period == 16 || r.period == 32)));
+        && ((r.grid.empty() && r.period == 1)
+            || (imagePath(r.grid)
+                && (r.period == 2 || r.period == 4 || r.period == 8 || r.period == 16 || r.period == 32)));
 }
 }
 
@@ -86,8 +91,7 @@ bool CombatArtwork::parse(int& i, int argc, char** argv)
     const std::string_view option(argv[i]);
     if (option == "--vfx-extras" || option == "--no-vfx-extras")
     {
-        if (extras != VfxExtras::Auto)
-            throw std::runtime_error("Specify only one of --vfx-extras and --no-vfx-extras");
+        if (extras != VfxExtras::Auto) throw std::runtime_error("Specify only one of --vfx-extras and --no-vfx-extras");
         extras = option == "--vfx-extras" ? VfxExtras::Required : VfxExtras::Disabled;
         return true;
     }
@@ -100,8 +104,7 @@ bool CombatArtwork::parse(int& i, int argc, char** argv)
     }
     if (option == "--no-vfx")
     {
-        if (noVfx || !vfx.empty())
-            throw std::runtime_error("--no-vfx cannot be combined with --vfx");
+        if (noVfx || !vfx.empty()) throw std::runtime_error("--no-vfx cannot be combined with --vfx");
         noVfx = true;
         return true;
     }
@@ -109,7 +112,7 @@ bool CombatArtwork::parse(int& i, int argc, char** argv)
     if ((option == "--fighters" && noFighters) || (option == "--vfx" && noVfx))
         throw std::runtime_error(std::string(option) + " conflicts with its --no-* switch");
     auto& dir = option == "--fighters" ? fighters : option == "--portraits" ? portraits : vfx;
-    if (!dir.empty() || i+1 >= argc || !*argv[i+1] || std::string_view(argv[i+1]).starts_with("--"))
+    if (!dir.empty() || i + 1 >= argc || !*argv[i + 1] || std::string_view(argv[i + 1]).starts_with("--"))
         throw std::runtime_error(std::string(option) + " requires one pack directory");
     dir = argv[++i];
     return true;
@@ -117,29 +120,33 @@ bool CombatArtwork::parse(int& i, int argc, char** argv)
 
 void CombatArtwork::validate(const std::optional<std::string>& base) const
 {
-    if (base && base->empty() && (!fighters.empty() || !vfx.empty() || !portraits.empty() || extras != VfxExtras::Auto || noFighters || noVfx))
+    if (base && base->empty()
+        && (!fighters.empty() || !vfx.empty() || !portraits.empty() || extras != VfxExtras::Auto || noFighters
+            || noVfx))
         throw std::runtime_error("--classic cannot be combined with combat artwork");
     if (noVfx && extras == VfxExtras::Required)
         throw std::runtime_error("--vfx-extras cannot be combined with --no-vfx");
 }
 
-void HdPack::open(const std::string& mod, const std::optional<std::string>& path,
-                  const CombatArtwork& combat, int begin, int end)
+void HdPack::open(
+    const std::string& mod, const std::optional<std::string>& path, const CombatArtwork& combat, int begin, int end)
 {
     combat.validate(path);
     if (enabled() || (path && path->empty())) return;
     firstStance = begin;
     stanceEnd = end;
-    auto isFightBank = [](const auto& entry) {
+    auto isFightBank = [](const auto& entry)
+    {
         return entry.first.starts_with("fight/") && entry.second > 0;
     };
     disableFighters = combat.noFighters;
     disableVfx = combat.noVfx;
-    auto mount = [&](Slot slot, std::string dir, bool required) {
+    auto mount = [&](Slot slot, std::string dir, bool required)
+    {
         if (!dir.ends_with('/') && !dir.ends_with('\\')) dir += '/';
         HdManifest manifest;
         if (!readIndex(dir + "pack.json", manifest) || manifest.version != 1
-            || manifest.logicalTile != std::array{36, 18} || manifest.banks.empty())
+            || manifest.logicalTile != std::array{ 36, 18 } || manifest.banks.empty())
         {
             if (required) throw std::runtime_error("Missing or unsupported HD pack: " + dir);
             return;
@@ -149,10 +156,13 @@ void HdPack::open(const std::string& mod, const std::optional<std::string>& path
             // A mod can use a standing pose pack before any attack is ready.
             // Reject a terrain-only WMP pack passed to the wrong switch.
             HdBank wmp;
-            if (!manifest.banks.contains("battle") || !readIndex(dir + "battle/index.json", wmp)
-                || wmp.version!=1 || wmp.bank!="battle" || int(wmp.sprites.size())!=manifest.banks.at("battle")
-                || std::ranges::none_of(wmp.sprites,[&](const auto& r) {
-                    return r.id>=firstStance && r.id<stanceEnd && validArt(r); }))
+            if (!manifest.banks.contains("battle") || !readIndex(dir + "battle/index.json", wmp) || wmp.version != 1
+                || wmp.bank != "battle" || int(wmp.sprites.size()) != manifest.banks.at("battle")
+                || std::ranges::none_of(wmp.sprites,
+                    [&](const auto& r)
+                    {
+                        return r.id >= firstStance && r.id < stanceEnd && validArt(r);
+                    }))
             {
                 if (required) throw std::runtime_error("No fighter poses in " + dir);
                 return;
@@ -172,28 +182,36 @@ void HdPack::open(const std::string& mod, const std::optional<std::string>& path
         packs[slot].counts = std::move(manifest.banks);
     };
     mount(Base, path.value_or(mod + "hd"), path.has_value());
-    if (!combat.fighters.empty()) mount(Fighters, combat.fighters, true);
-    else if (!combat.noFighters && !path) mount(Fighters, mod + "fighters", false);
-    if (!combat.vfx.empty()) mount(Vfx, combat.vfx, true);
-    else if (!combat.noVfx && !path) mount(Vfx, mod + "vfx", false);
-    if (!combat.portraits.empty()) mount(Portraits, combat.portraits, true);
-    else if (!path && !packs[Base].counts.contains("head")) mount(Portraits, mod + "portraits", false);
-    if (combat.extras == CombatArtwork::VfxExtras::Required && !packs[Vfx].counts.contains("eft") && !packs[Base].counts.contains("eft"))
+    if (!combat.fighters.empty())
+        mount(Fighters, combat.fighters, true);
+    else if (!combat.noFighters && !path)
+        mount(Fighters, mod + "fighters", false);
+    if (!combat.vfx.empty())
+        mount(Vfx, combat.vfx, true);
+    else if (!combat.noVfx && !path)
+        mount(Vfx, mod + "vfx", false);
+    if (!combat.portraits.empty())
+        mount(Portraits, combat.portraits, true);
+    else if (!path && !packs[Base].counts.contains("head"))
+        mount(Portraits, mod + "portraits", false);
+    if (combat.extras == CombatArtwork::VfxExtras::Required && !packs[Vfx].counts.contains("eft")
+        && !packs[Base].counts.contains("eft"))
         throw std::runtime_error("--vfx-extras requires an EFT pack");
 }
 
 std::span<const HdRecord> HdPack::bank(Slot slot, const std::string& name)
 {
     auto& pack = packs[slot];
-    if (!pack.counts.contains(name)) return {};
+    if (!pack.counts.contains(name)) return { };
     auto [it, fresh] = pack.indexes.try_emplace(name);
     if (fresh)
     {
         HdBank index;
-        if (!readIndex(pack.root + name + "/index.json", index) || index.version != 1
-            || index.bank != name || int(index.sprites.size()) != pack.counts.at(name)) return {};
-        std::ranges::sort(index.sprites, {}, &HdRecord::id);
-        if (std::ranges::adjacent_find(index.sprites, {}, &HdRecord::id) != index.sprites.end()) return {};
+        if (!readIndex(pack.root + name + "/index.json", index) || index.version != 1 || index.bank != name
+            || int(index.sprites.size()) != pack.counts.at(name))
+            return { };
+        std::ranges::sort(index.sprites, { }, &HdRecord::id);
+        if (std::ranges::adjacent_find(index.sprites, { }, &HdRecord::id) != index.sprites.end()) return { };
         for (auto& record : index.sprites)
         {
             record.packIndex = slot;
@@ -225,20 +243,22 @@ void HdPack::prefetchPortrait(int id)
     const auto& pack = packs[slot];
     if (!pack.counts.contains("head") || !assetReady(pack.root + "head/index.json")) return;
     const auto heads = bank(slot, "head");
-    const auto it = std::ranges::lower_bound(heads, id, {}, &HdRecord::id);
-    if (it != heads.end() && it->id == id && validArt(*it))
-        requestAssetFiles(pack.root + it->image);
+    const auto it = std::ranges::lower_bound(heads, id, { }, &HdRecord::id);
+    if (it != heads.end() && it->id == id && validArt(*it)) requestAssetFiles(pack.root + it->image);
 }
 
-void HdPack::bind(const std::string& name, const std::vector<int>& ends, const std::vector<uint8_t>& bytes, SpriteGroup& group)
+void HdPack::bind(
+    const std::string& name, const std::vector<int>& ends, const std::vector<uint8_t>& bytes, SpriteGroup& group)
 {
     if (ends.size() != group.size()) return;
-    auto attach = [&](Slot slot) {
+    auto attach = [&](Slot slot)
+    {
         for (const auto& record : bank(slot, name))
         {
             if (slot == Fighters && name == "battle" && (record.id < firstStance || record.id >= stanceEnd)) continue;
             if (disableFighters && name == "battle" && record.id >= firstStance && record.id < stanceEnd) continue;
-            if (record.id < 0 || record.source > UINT32_MAX || !validArt(record) || size_t(record.id) >= ends.size()) continue;
+            if (record.id < 0 || record.source > UINT32_MAX || !validArt(record) || size_t(record.id) >= ends.size())
+                continue;
             const auto start = record.id ? ends[record.id - 1] : 0;
             const auto finish = ends[record.id];
             if (start < 0 || finish <= start || size_t(finish) > bytes.size()) continue;
@@ -261,8 +281,7 @@ void HdPack::bind(const std::string& name, const std::vector<int>& ends, const s
     if (name == "head") attach(Portraits);
 }
 
-template<class Range, class Select>
-void HdPack::prefetch(Range&& placements, Select select) const
+template <class Range, class Select> void HdPack::prefetch(Range&& placements, Select select) const
 {
     if (!usesAssetBundles()) return;
     // File scheduling only. Keep decode, drawing and fallback in their
@@ -271,54 +290,64 @@ void HdPack::prefetch(Range&& placements, Select select) const
     std::string paths;
     for (const auto& tile : placements)
     {
-        const auto* record=select(tile);
-        if (!record || record->packIndex>=packs.size() || !seen.insert(record).second) continue;
-        for (const auto* path : {&record->image,&record->grid,&record->occlusion})
+        const auto* record = select(tile);
+        if (!record || record->packIndex >= packs.size() || !seen.insert(record).second) continue;
+        for (const auto* path : { &record->image, &record->grid, &record->occlusion })
         {
-            if (path->empty() || (record->packIndex==Base && pages.contains(*path))) continue;
-            paths+=packs[record->packIndex].root+*path+'\n';
+            if (path->empty() || (record->packIndex == Base && pages.contains(*path))) continue;
+            paths += packs[record->packIndex].root + *path + '\n';
         }
     }
     if (!paths.empty()) requestAssetFiles(paths, true);
 }
 
-void HdPack::prefetchWorld(const SpriteGroup& sprites,std::span<const TBuildInfo> tiles) const
+void HdPack::prefetchWorld(const SpriteGroup& sprites, std::span<const TBuildInfo> tiles) const
 {
     if (!hasBase()) return;
-    prefetch(tiles,[&](const auto& tile) {
-        return size_t(tile.b)<sprites.size() ? sprites[tile.b].hd : nullptr;
-    });
+    prefetch(tiles,
+        [&](const auto& tile)
+        {
+            return size_t(tile.b) < sprites.size() ? sprites[tile.b].hd : nullptr;
+        });
 }
 
 void HdPack::prefetchGroup(const SpriteGroup& sprites) const
 {
     if (!enabled()) return;
-    prefetch(sprites,[](const CachedSprite& sprite) { return sprite.hd; });
+    prefetch(sprites,
+        [](const CachedSprite& sprite)
+        {
+            return sprite.hd;
+        });
 }
 
 void HdPack::prefetchPoses(std::span<const HdRecord* const> poses) const
 {
-    prefetch(poses, [](const HdRecord* pose) { return pose; });
+    prefetch(poses,
+        [](const HdRecord* pose)
+        {
+            return pose;
+        });
 }
 
 namespace
 {
-int divisorFor(int scale,int density)
+int divisorFor(int scale, int density)
 {
-    int divisor=1;
-    while (scale/(2*divisor)>=density) divisor*=2;
+    int divisor = 1;
+    while (scale / (2 * divisor) >= density) divisor *= 2;
     return divisor;
 }
 
-std::shared_ptr<SDL_Surface> prepareImage(SDL_Surface* original,int divisor)
+std::shared_ptr<SDL_Surface> prepareImage(SDL_Surface* original, int divisor)
 {
     SurfaceHandle input;
-    input=original;
-    if (!input || input->w>8192 || input->h>8192) return {};
-    std::shared_ptr<SDL_Surface> result(SDL_ConvertSurface(input, SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+    input = original;
+    if (!input || input->w > 8192 || input->h > 8192) return { };
+    std::shared_ptr<SDL_Surface> result(SDL_ConvertSurface(input, SDL_PIXELFORMAT_ARGB8888), SDL_DestroySurface);
     // Filter every 2x2 footprint before applying a fractional scale.
     // Mip levels always end on whole tile boundaries.
-    for (int n=1;n<divisor && result;n*=2) result=halfSizeArgb(result.get());
+    for (int n = 1; n < divisor && result; n *= 2) result = halfSizeArgb(result.get());
     return result;
 }
 }
@@ -346,83 +375,92 @@ ArtworkStatus HdPack::prepareUiImage(const HdRecord& record, std::string_view po
     if (status == ArtworkStatus::Ready && iconDeadline)
     {
         const auto now = SDL_GetTicksNS();
-        if (!*iconDeadline) *iconDeadline = now + 3'000'000;
-        else if (now >= *iconDeadline) return ArtworkStatus::Loading;
+        if (!*iconDeadline)
+            *iconDeadline = now + 3'000'000;
+        else if (now >= *iconDeadline)
+            return ArtworkStatus::Loading;
     }
     return status;
 }
 
 struct HdPack::Lookahead::Impl
 {
-    struct Request { std::string file; int divisor; };
+    struct Request
+    {
+        std::string file;
+        int divisor;
+    };
+
     std::vector<Request> queue;
     Request current;
     std::vector<char> bytes;
     std::shared_ptr<SDL_Surface> image;
-    RasterJob job; // Join before releasing the input and output.
+    RasterJob job;    // Join before releasing the input and output.
 };
 
-HdPack::Lookahead::Lookahead() : impl(std::make_unique<Impl>()) {}
-HdPack::Lookahead::~Lookahead()=default;
+HdPack::Lookahead::Lookahead() : impl(std::make_unique<Impl>()) { }
 
-void HdPack::Lookahead::plan(const HdPack& pack,const SpriteGroup& sprites,std::span<const TBuildInfo> tiles)
+HdPack::Lookahead::~Lookahead() = default;
+
+void HdPack::Lookahead::plan(const HdPack& pack, const SpriteGroup& sprites, std::span<const TBuildInfo> tiles)
 {
     impl->queue.clear();
-    if (pack.resident>=budget || !canReadAhead()) return;
+    if (pack.resident >= budget || !canReadAhead()) return;
     std::unordered_set<const HdRecord*> seen;
     for (const auto& tile : tiles)
     {
-        if (size_t(tile.b)>=sprites.size()) continue;
-        const auto* r=sprites[tile.b].hd;
-        if (!r || r->packIndex!=Base || !seen.insert(r).second) continue;
-        for (const auto* file : {&r->image,&r->grid,&r->occlusion})
-            if (!file->empty() && *file!=impl->current.file && !pack.pages.contains(*file))
-                impl->queue.push_back({*file,divisorFor(r->scale,pack.outputDensity)});
+        if (size_t(tile.b) >= sprites.size()) continue;
+        const auto* r = sprites[tile.b].hd;
+        if (!r || r->packIndex != Base || !seen.insert(r).second) continue;
+        for (const auto* file : { &r->image, &r->grid, &r->occlusion })
+            if (!file->empty() && *file != impl->current.file && !pack.pages.contains(*file))
+                impl->queue.push_back({ *file, divisorFor(r->scale, pack.outputDensity) });
     }
-    if (!impl->queue.empty()) pack.prefetchWorld(sprites,tiles);
+    if (!impl->queue.empty()) pack.prefetchWorld(sprites, tiles);
 }
 
-void HdPack::Lookahead::advance(HdPack& pack,bool background,bool spare)
+void HdPack::Lookahead::advance(HdPack& pack, bool background, bool spare)
 {
-    auto& p=*impl;
-    const auto decode=[&p](bool) {
-        p.image=prepareImage(loadSurfaceFromMem(p.bytes.data(),int(p.bytes.size())),p.current.divisor);
+    auto& p = *impl;
+    const auto decode = [&p](bool)
+    {
+        p.image = prepareImage(loadSurfaceFromMem(p.bytes.data(), int(p.bytes.size())), p.current.divisor);
         return true;
     };
     if (!p.current.file.empty())
     {
-        if (!p.job.advance(false,false,decode)) return;
+        if (!p.job.advance(false, false, decode)) return;
         // A foreground open can win. Never replace or evict its result.
         if (p.image && !pack.pages.contains(p.current.file))
         {
-            const size_t size=size_t(p.image->pitch)*p.image->h;
-            if (pack.resident+size<=budget)
+            const size_t size = size_t(p.image->pitch) * p.image->h;
+            if (pack.resident + size <= budget)
             {
-                pack.pages.emplace(p.current.file,Page{std::move(p.image),++pack.tick,p.current.divisor});
-                pack.resident+=size;
+                pack.pages.emplace(p.current.file, Page{ std::move(p.image), ++pack.tick, p.current.divisor });
+                pack.resident += size;
             }
         }
         p.image.reset();
-        p.current={};
+        p.current = { };
     }
-    if (p.queue.empty() || pack.resident>=budget || (!spare && !RasterJob::threaded(background))) return;
+    if (p.queue.empty() || pack.resident >= budget || (!spare && !RasterJob::threaded(background))) return;
     while (!p.queue.empty())
     {
-        const auto& r=p.queue.back();
+        const auto& r = p.queue.back();
         if (!pack.pages.contains(r.file))
         {
-            const auto file=pack.packs[Base].root+r.file;
+            const auto file = pack.packs[Base].root + r.file;
             if (!assetReady(file)) return;
-            std::ifstream data(file,std::ios::binary|std::ios::ate);
-            const auto length=data.tellg();
-            if (length>0 && length<=4*1024*1024)
+            std::ifstream data(file, std::ios::binary | std::ios::ate);
+            const auto length = data.tellg();
+            if (length > 0 && length <= 4 * 1024 * 1024)
             {
                 p.bytes.resize(size_t(length));
-                if (data.seekg(0).read(p.bytes.data(),length))
+                if (data.seekg(0).read(p.bytes.data(), length))
                 {
-                    p.current=std::move(p.queue.back());
+                    p.current = std::move(p.queue.back());
                     p.queue.pop_back();
-                    p.job.start(background,decode);
+                    p.job.start(background, decode);
                     return;
                 }
             }
@@ -433,10 +471,10 @@ void HdPack::Lookahead::advance(HdPack& pack,bool background,bool spare)
 
 std::shared_ptr<SDL_Surface> HdPack::load(unsigned slot, const std::string& relative, int divisor)
 {
-    if (slot >= packs.size()) return {};
+    if (slot >= packs.size()) return { };
     // A mod may use the same relative filename in independent packs.
-    auto [it, fresh] = slot == Base ? pages.try_emplace(relative)
-                                    : pages.try_emplace(std::to_string(slot) + "/" + relative);
+    auto [it, fresh]
+        = slot == Base ? pages.try_emplace(relative) : pages.try_emplace(std::to_string(slot) + "/" + relative);
     auto& page = it->second;
     page.access = ++tick;
     if (fresh || page.divisor != divisor)
@@ -444,34 +482,33 @@ std::shared_ptr<SDL_Surface> HdPack::load(unsigned slot, const std::string& rela
         if (page.image) resident -= size_t(page.image->pitch) * page.image->h;
         page.image.reset();
         page.divisor = divisor;
-        page.image=prepareImage(loadSurfaceFromFile(packs[slot].root+relative),divisor);
-        if (page.image) resident+=size_t(page.image->pitch)*page.image->h;
+        page.image = prepareImage(loadSurfaceFromFile(packs[slot].root + relative), divisor);
+        if (page.image) resident += size_t(page.image->pitch) * page.image->h;
     }
     return page.image;
 }
 
 HdSample HdPack::sample(const CachedSprite& sprite, int mapX, int mapY, bool variants)
-{
-    return sprite.hd ? sample(*sprite.hd, mapX, mapY, variants) : HdSample{};
-}
+{ return sprite.hd ? sample(*sprite.hd, mapX, mapY, variants) : HdSample{ }; }
 
 std::span<const HdTileset> HdPack::tilesets(const std::string& bank) const
 {
     auto it = sheets.find(bank);
-    if (it == sheets.end()) return {};
+    if (it == sheets.end()) return { };
     return it->second;
 }
 
 HdSample HdPack::sample(const HdRecord& r, int mapX, int mapY, bool variants, std::string_view portrait)
 {
     const auto* path = imageFor(r, portrait);
-    if (!path) return {};
-    const int divisor=divisorFor(r.scale,outputDensity);
+    if (!path) return { };
+    const int divisor = divisorFor(r.scale, outputDensity);
     const int scale = r.scale / divisor;
     auto image = load(r.packIndex, *path, divisor);
-    if (!image || image->w % scale || image->h % scale ||
-        (r.width && (image->w * divisor != r.width || image->h * divisor != r.height))) return {};
-    SDL_Rect rect{0, 0, image->w, image->h};
+    if (!image || image->w % scale || image->h % scale
+        || (r.width && (image->w * divisor != r.width || image->h * divisor != r.height)))
+        return { };
+    SDL_Rect rect{ 0, 0, image->w, image->h };
     if (variants && !r.grid.empty())
     {
         auto grid = load(r.packIndex, r.grid, divisor);
@@ -484,7 +521,7 @@ HdSample HdPack::sample(const HdRecord& r, int mapX, int mapY, bool variants, st
     }
     auto mask = r.occlusion.empty() ? nullptr : load(r.packIndex, r.occlusion, divisor);
     if (mask && (mask->w != rect.w || mask->h != rect.h)) mask.reset();
-    return {std::move(image), std::move(mask), rect, r.x, r.y, scale};
+    return { std::move(image), std::move(mask), rect, r.x, r.y, scale };
 }
 
 void HdPack::trim()
@@ -494,7 +531,11 @@ void HdPack::trim()
     std::vector<decltype(pages)::iterator> order;
     for (auto it = pages.begin(); it != pages.end(); ++it)
         if (it->second.image.use_count() == 1) order.push_back(it);
-    std::ranges::sort(order, {}, [](auto it) { return it->second.access; });
+    std::ranges::sort(order, { },
+        [](auto it)
+        {
+            return it->second.access;
+        });
     for (auto it : order)
     {
         const auto& image = it->second.image;
@@ -503,62 +544,66 @@ void HdPack::trim()
         if (resident <= budget * 3 / 4) break;
     }
 }
+
 void HdMapCache::configure(int w, int h, int outputWidth)
 {
     density = std::clamp((outputWidth + w - 1) / w, 2, 4);
     width = w + 144;
     height = h + 72;
-    viewport = {};
+    viewport = { };
 }
 
 void HdMapCache::begin(bool animated)
 {
     events.clear();
-    if (animated) placements.swap(previous);
+    if (animated)
+        placements.swap(previous);
     else
     {
         ++layout;
-        viewport = {};
+        viewport = { };
     }
     placements.clear();
 }
 
-void HdMapCache::addEvent(int event,int x,int y,int depth)
+void HdMapCache::addEvent(int event, int x, int y, int depth)
 {
     // Even an invisible frame keeps its place in the diagonal traversal.
-    events.push_back({placements.size(),event,y});
-    placements.push_back({nullptr,x,y,depth,false,true,-1});
+    events.push_back({ placements.size(), event, y });
+    placements.push_back({ nullptr, x, y, depth, false, true, -1 });
 }
 
-void HdMapCache::updateEvents(const SpriteGroup& sprites,const int16_t (&objects)[200][11])
+void HdMapCache::updateEvents(const SpriteGroup& sprites, const int16_t (&objects)[200][11])
 {
-    bool changed=false;
+    bool changed = false;
     for (const auto& slot : events)
     {
-        const int id=objects[slot.event][5]/2;
-        auto& p=placements[slot.index];
-        const auto* sprite=id>0 && size_t(id)<sprites.size() ? &sprites[id==1941 ? 0 : id] : nullptr;
-        if (sprite==p.sprite) continue;
-        p.sprite=sprite;
-        p.y=slot.y-(id==1941 ? 50 : 0);
-        changed=true;
+        const int id = objects[slot.event][5] / 2;
+        auto& p = placements[slot.index];
+        const auto* sprite = id > 0 && size_t(id) < sprites.size() ? &sprites[id == 1941 ? 0 : id] : nullptr;
+        if (sprite == p.sprite) continue;
+        p.sprite = sprite;
+        p.y = slot.y - (id == 1941 ? 50 : 0);
+        changed = true;
     }
     if (changed)
     {
         ++generation;
-        viewport={};
+        viewport = { };
     }
 }
 
 void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGroup& group,
-                             const int16_t (*tiles)[64][64], int originX, int originY, bool scene)
+    const int16_t (*tiles)[64][64], int originX, int originY, bool scene)
 {
     if (tilesets.empty()) return;
+
     struct Choice
     {
         const HdTileset* sheet;
         int col, row;
     };
+
     // Collect choices before mutating any placements. Later matches are more
     // specific, e.g. a complete connected pond can replace a generic shore.
     std::map<std::array<int, 3>, Choice> choices;
@@ -570,29 +615,28 @@ void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGr
             for (int j = 0; j < 64; ++j)
             {
                 const int word = tiles[layer][i][j];
-                if (word >= 0 && (!scene || !tiles[4][i][j]))
-                    origins[2 * (word / 2) + layer].emplace_back(i, j);
+                if (word >= 0 && (!scene || !tiles[4][i][j])) origins[2 * (word / 2) + layer].emplace_back(i, j);
             }
     for (const auto& set : tilesets)
     {
         const auto& art = set.art;
-        if (!validArt(art) || !art.width || !art.occlusion.empty() || !art.grid.empty()
-            || set.layer < 0 || set.layer > 1 || set.cols < 1 || set.cols > 128 || set.rows < 1 || set.rows > 128
+        if (!validArt(art) || !art.width || !art.occlusion.empty() || !art.grid.empty() || set.layer < 0
+            || set.layer > 1 || set.cols < 1 || set.cols > 128 || set.rows < 1 || set.rows > 128
             || art.width % (set.cols * art.scale) || art.height % (set.rows * art.scale)
-            || size_t(set.id) >= group.size() || !group[set.id].hd) continue;
+            || size_t(set.id) >= group.size() || !group[set.id].hd)
+            continue;
         for (const auto& rule : set.rules)
         {
-            if (rule.match.empty() || rule.dx < -63 || rule.dx > 63 || rule.dy < -63 || rule.dy > 63
-                || rule.w < 1 || rule.h < 1 || rule.w > 128 || rule.h > 128
-                || rule.row < 0 || rule.row > 127 || rule.col < 0 || rule.col > 127
-                || (!rule.phaseY && rule.row > set.rows - rule.h)
-                || (!rule.phaseX && rule.col > set.cols - rule.w)) continue;
+            if (rule.match.empty() || rule.dx < -63 || rule.dx > 63 || rule.dy < -63 || rule.dy > 63 || rule.w < 1
+                || rule.h < 1 || rule.w > 128 || rule.h > 128 || rule.row < 0 || rule.row > 127 || rule.col < 0
+                || rule.col > 127 || (!rule.phaseY && rule.row > set.rows - rule.h)
+                || (!rule.phaseX && rule.col > set.cols - rule.w))
+                continue;
             int x0 = 0, y0 = 0, x1 = 63, y1 = 63;
             for (const auto& r : rule.match)
             {
-                if (r.layer < 0 || r.layer > 1 || r.dx < -63 || r.dx > 63 || r.dy < -63 || r.dy > 63
-                    || r.w < 1 || r.w > 64 || r.h < 1 || r.h > 64
-                    || size_t(r.id) >= group.size() || !group[r.id].hd)
+                if (r.layer < 0 || r.layer > 1 || r.dx < -63 || r.dx > 63 || r.dy < -63 || r.dy > 63 || r.w < 1
+                    || r.w > 64 || r.h < 1 || r.h > 64 || size_t(r.id) >= group.size() || !group[r.id].hd)
                 {
                     x1 = -1;
                     break;
@@ -607,41 +651,44 @@ void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGr
             const auto candidates = origins.find(2 * first.id + first.layer);
             if (candidates == origins.end()) continue;
             for (auto [cx, cy] : candidates->second)
-                {
-                    const int i = cx - first.dx, j = cy - first.dy;
-                    if (i < x0 || j < y0 || i > x1 || j > y1) continue;
-                    if (!std::ranges::all_of(rule.match, [&](const HdRegion& r) {
-                        for (int x = i+r.dx; x < i+r.dx+r.w; ++x)
-                            for (int y = j+r.dy; y < j+r.dy+r.h; ++y)
-                            {
-                                const auto word = tiles[r.layer][x][y];
-                                if (word < 0 || word/2 != r.id || (scene && tiles[4][x][y])) return false;
-                            }
-                        return true;
-                    })) continue;
-                    for (int u = 0; u < rule.w; ++u)
-                        for (int v = 0; v < rule.h; ++v)
+            {
+                const int i = cx - first.dx, j = cy - first.dy;
+                if (i < x0 || j < y0 || i > x1 || j > y1) continue;
+                if (!std::ranges::all_of(rule.match,
+                        [&](const HdRegion& r)
                         {
-                            const int x = i+rule.dx+u, y = j+rule.dy+v;
-                            const int a = std::clamp(x, 0, 63), b = std::clamp(y, 0, 63);
-                            if (set.layer && (x != a || y != b)) continue;
-                            const auto word = tiles[set.layer][a][b];
-                            if (word < 0 || word/2 != set.id || (scene && tiles[4][a][b])) continue;
-                            const int col = rule.col + (rule.phaseX ? x : u);
-                            const int row = rule.row + (rule.phaseY ? y : v);
-                            choices[{x,y,set.layer}] = {&set, (col % set.cols + set.cols) % set.cols,
-                                                       (row % set.rows + set.rows) % set.rows};
-                        }
-                }
+                            for (int x = i + r.dx; x < i + r.dx + r.w; ++x)
+                                for (int y = j + r.dy; y < j + r.dy + r.h; ++y)
+                                {
+                                    const auto word = tiles[r.layer][x][y];
+                                    if (word < 0 || word / 2 != r.id || (scene && tiles[4][x][y])) return false;
+                                }
+                            return true;
+                        }))
+                    continue;
+                for (int u = 0; u < rule.w; ++u)
+                    for (int v = 0; v < rule.h; ++v)
+                    {
+                        const int x = i + rule.dx + u, y = j + rule.dy + v;
+                        const int a = std::clamp(x, 0, 63), b = std::clamp(y, 0, 63);
+                        if (set.layer && (x != a || y != b)) continue;
+                        const auto word = tiles[set.layer][a][b];
+                        if (word < 0 || word / 2 != set.id || (scene && tiles[4][a][b])) continue;
+                        const int col = rule.col + (rule.phaseX ? x : u);
+                        const int row = rule.row + (rule.phaseY ? y : v);
+                        choices[{ x, y, set.layer }]
+                            = { &set, (col % set.cols + set.cols) % set.cols, (row % set.rows + set.rows) % set.rows };
+                    }
+            }
         }
     }
     if (choices.empty()) return;
     for (auto& p : placements)
     {
-        if (p.layer < 0 || p.shiftedCell>=0 || !p.sprite->hd) continue;
+        if (p.layer < 0 || p.shiftedCell >= 0 || !p.sprite->hd) continue;
         const int x = (2 * (p.y - originY) - (p.x - originX)) / 36;
         const int y = (2 * (p.y - originY) + (p.x - originX)) / 36;
-        auto it = choices.find({x,y,p.layer});
+        auto it = choices.find({ x, y, p.layer });
         if (it == choices.end() || it->second.sheet->id != p.sprite->hd->id) continue;
         const auto& c = it->second;
         p.sheet = c.sheet;
@@ -652,53 +699,60 @@ void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGr
 
 void HdMapCache::finish()
 {
-    if (placements!=previous)
+    if (placements != previous)
     {
         ++generation;
-        viewport={};
+        viewport = { };
     }
     previous.clear();
 }
 
-void HdMapCache::resolve(MapPlan& plan,HdPack& hd,SDL_Rect area,int originX,int originY,
-                         const uint8_t* palette,bool withEnvironment)
+void HdMapCache::resolve(
+    MapPlan& plan, HdPack& hd, SDL_Rect area, int originX, int originY, const uint8_t* palette, bool withEnvironment)
 {
     plan.draws.clear();
-    plan.usesPalette=plan.usesLegacy=false;
-    std::memcpy(plan.palette.data(),palette,plan.palette.size());
-    const auto onPage = [&](const Placement& p) {
-        if (!p.sprite) return false; // Hidden event frame.
+    plan.usesPalette = plan.usesLegacy = false;
+    std::memcpy(plan.palette.data(), palette, plan.palette.size());
+    const auto onPage = [&](const Placement& p)
+    {
+        if (!p.sprite) return false;    // Hidden event frame.
         const auto* record = p.sprite->hd;
         const auto* base = p.sprite->surface.get();
-        const auto visible = [&](int x, int y, int w, int h) {
-            const int left = p.x-originX-area.x-x, top=p.y-originY-area.y-y;
+        const auto visible = [&](int x, int y, int w, int h)
+        {
+            const int left = p.x - originX - area.x - x, top = p.y - originY - area.y - y;
             return left < area.w && top < area.h && left + w > 0 && top + h > 0;
         };
         // Include both bounding boxes. A missing replacement still has
         // to show the correctly positioned legacy image at the viewport edge.
         const int adjust = base && base->format == SDL_PIXELFORMAT_INDEX8 ? 1 : 0;
-        const bool caster = withEnvironment && record && record->height &&
-            visible(record->x + record->height / record->scale,record->y,
-                    (record->width+2*record->height)/record->scale,3*record->height/record->scale);
+        const bool caster = withEnvironment && record && record->height
+            && visible(record->x + record->height / record->scale, record->y,
+                (record->width + 2 * record->height) / record->scale, 3 * record->height / record->scale);
         return caster || (base && visible(p.sprite->anchorX - adjust, p.sprite->anchorY - adjust, base->w, base->h))
-            || (record && (!record->width || visible(record->x, record->y,
-                record->width / record->scale, record->height / record->scale)))
-            || (p.sheet && visible(p.sheet->art.x, p.sheet->art.y,
-                p.sheet->art.width / p.sheet->cols / p.sheet->art.scale,
-                p.sheet->art.height / p.sheet->rows / p.sheet->art.scale));
+            || (record
+                && (!record->width
+                    || visible(record->x, record->y, record->width / record->scale, record->height / record->scale)))
+            || (p.sheet
+                && visible(p.sheet->art.x, p.sheet->art.y, p.sheet->art.width / p.sheet->cols / p.sheet->art.scale,
+                    p.sheet->art.height / p.sheet->rows / p.sheet->art.scale));
     };
     auto visible = placements | std::views::filter(onPage);
-    hd.prefetch(visible, [](const Placement& p) { return p.sheet ? &p.sheet->art : p.sprite->hd; });
+    hd.prefetch(visible,
+        [](const Placement& p)
+        {
+            return p.sheet ? &p.sheet->art : p.sprite->hd;
+        });
     for (const auto& p : visible)
     {
         MapPlan::Tile draw;
-        draw.x=p.x-originX;
-        draw.y=p.y-originY;
+        draw.x = p.x - originX;
+        draw.y = p.y - originY;
         const auto* record = p.sprite->hd;
         const auto* base = p.sprite->surface.get();
         const int adjust = base && base->format == SDL_PIXELFORMAT_INDEX8 ? 1 : 0;
-        draw.shiftedCell=p.shiftedCell;
-        const auto [x,y]=draw.cell();
+        draw.shiftedCell = p.shiftedCell;
+        const auto [x, y] = draw.cell();
         if (p.sheet)
         {
             draw.hd = hd.sample(p.sheet->art);
@@ -711,84 +765,86 @@ void HdMapCache::resolve(MapPlan& plan,HdPack& hd,SDL_Rect area,int originX,int 
         if (!draw.hd.image && record) draw.hd = hd.sample(*record, x, y, true);
         if (!draw.hd.image)
         {
-            if (!base || (adjust && base->w<=1 && base->h<=1)) continue;
-            plan.usesPalette |= adjust!=0;
-            plan.usesLegacy=true;
+            if (!base || (adjust && base->w <= 1 && base->h <= 1)) continue;
+            plan.usesPalette |= adjust != 0;
+            plan.usesLegacy = true;
         }
-        draw.sprite=p.sprite;
-        draw.depth=p.depth;
-        draw.building=p.building;
-        draw.blocks=p.blocks;
-        draw.layer=p.layer;
-        draw.order=int(&p-placements.data());
+        draw.sprite = p.sprite;
+        draw.depth = p.depth;
+        draw.building = p.building;
+        draw.blocks = p.blocks;
+        draw.layer = p.layer;
+        draw.order = int(&p - placements.data());
         plan.draws.push_back(std::move(draw));
     }
-    usesPalette=plan.usesPalette;
+    usesPalette = plan.usesPalette;
 }
 
 bool MapPlan::Tile::touchesWorldPatch(SDL_Rect area) const
 {
-    const int left=x-hd.x, top=y-hd.y;
-    const int w=hd.source.w/hd.scale, height=hd.source.h/hd.scale;
-    const int halo=depth==INT_MIN ? 8 : std::max(height,80);
-    return left-halo<=area.x+area.w && left+w+halo>=area.x &&
-           top-halo<=area.y+area.h && top+height+2*halo>=area.y;
+    const int left = x - hd.x, top = y - hd.y;
+    const int w = hd.source.w / hd.scale, height = hd.source.h / hd.scale;
+    const int halo = depth == INT_MIN ? 8 : std::max(height, 80);
+    return left - halo <= area.x + area.w && left + w + halo >= area.x && top - halo <= area.y + area.h
+        && top + height + 2 * halo >= area.y;
 }
 
-void MapPlan::queue(TileBatch& batch,const Target& target,Environment* environment,const HdDraw* actor) const
+void MapPlan::queue(TileBatch& batch, const Target& target, Environment* environment, const HdDraw* actor) const
 {
-    const auto& [ground,area,density,clips,blocks,buildings,emptyBlock]=target;
+    const auto& [ground, area, density, clips, blocks, buildings, emptyBlock] = target;
     for (const auto& clip : clips)
     {
         if (!clip.w || !clip.h) continue;
-        SDL_FillSurfaceRect(ground,&clip,blocks ? 0xff000000 : 0);
+        SDL_FillSurfaceRect(ground, &clip, blocks ? 0xff000000 : 0);
         if (blocks)
-            for (int y=clip.y;y<clip.y+clip.h;++y)
-                std::fill_n(blocks+y*ground->w+clip.x,clip.w,buildings ? -1 : emptyBlock);
+            for (int y = clip.y; y < clip.y + clip.h; ++y)
+                std::fill_n(blocks + y * ground->w + clip.x, clip.w, buildings ? -1 : emptyBlock);
     }
-    if (buildings) SDL_FillSurfaceRect(buildings,nullptr,0);
+    if (buildings) SDL_FillSurfaceRect(buildings, nullptr, 0);
     SpriteDraw draw;
-    draw.terrain=true;
-    draw.blockScale=density;
-    draw.blockWidth=ground->w;
-    draw.blockHeight=ground->h;
-    draw.clip={0,0,area.w,area.h};
-    draw.palette=palette;
-    const float scale=float(density);
-    const auto paint=[&](SDL_Surface* surface) {
+    draw.terrain = true;
+    draw.blockScale = density;
+    draw.blockWidth = ground->w;
+    draw.blockHeight = ground->h;
+    draw.clip = { 0, 0, area.w, area.h };
+    draw.palette = palette;
+    const float scale = float(density);
+    const auto paint = [&](SDL_Surface* surface)
+    {
         if (draw.hd.image)
         {
             for (const auto& clip : clips)
-                if (clip.w && clip.h) batch.add(draw,surface,clip,scale,scale);
+                if (clip.w && clip.h) batch.add(draw, surface, clip, scale, scale);
         }
         else
         {
-            batch.flush(scale,scale);
-            executeSprite(draw,surface,scale,scale);
+            batch.flush(scale, scale);
+            executeSprite(draw, surface, scale, scale);
         }
     };
-    const auto stamp=[&](const Tile& tile) {
-        draw.x=tile.x-area.x;
-        draw.y=tile.y-area.y;
-        draw.hd=tile.hd;
-        draw.sprite=tile.sprite;
-        draw.blocks=tile.blocks ? blocks : nullptr;
-        draw.depth=tile.depth;
+    const auto stamp = [&](const Tile& tile)
+    {
+        draw.x = tile.x - area.x;
+        draw.y = tile.y - area.y;
+        draw.hd = tile.hd;
+        draw.sprite = tile.sprite;
+        draw.blocks = tile.blocks ? blocks : nullptr;
+        draw.depth = tile.depth;
         if (environment)
         {
-            const auto [x,y]=tile.cell();
-            if (auto replacement=environment->place(draw,x,y,tile.layer,tile.order); replacement.image)
+            const auto [x, y] = tile.cell();
+            if (auto replacement = environment->place(draw, x, y, tile.layer, tile.order); replacement.image)
             {
                 // The replacement owns color only. Preserve the original
                 // tile's coverage and depth, even below a lotus variant.
                 if (draw.blocks)
                 {
-                    draw.depthOnly=true;
+                    draw.depthOnly = true;
                     paint(ground);
-                    draw.depthOnly=false;
-                    draw.blocks=nullptr;
+                    draw.depthOnly = false;
+                    draw.blocks = nullptr;
                 }
-                draw.hd=std::move(replacement);
+                draw.hd = std::move(replacement);
             }
         }
         paint(tile.building && buildings ? buildings : ground);
@@ -806,16 +862,17 @@ void MapPlan::queue(TileBatch& batch,const Target& target,Environment* environme
             if (tile.building) stamp(tile);
         return;
     }
-    bool inserted=false;
-    const auto insert=[&] {
-        stamp({actor->sprite,actor->hd,actor->x,actor->y,actor->depth});
-        inserted=true;
+    bool inserted = false;
+    const auto insert = [&]
+    {
+        stamp({ actor->sprite, actor->hd, actor->x, actor->y, actor->depth });
+        inserted = true;
     };
     for (const auto& tile : draws)
     {
         if (actor)
         {
-            if (!inserted && tile.depth>actor->depth) insert();
+            if (!inserted && tile.depth > actor->depth) insert();
             if (!tile.touchesWorldPatch(area)) continue;
         }
         stamp(tile);
@@ -828,22 +885,22 @@ SDL_Rect HdMapCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildi
 {
     // A cached color layer may include the optional aquatic variants even
     // when the original placements and the camera have not changed.
-    if (decorated != bool(environment) || (environment && !environment->hasScene())) viewport = {};
-    if (!viewport.w || view.x < viewport.x || view.y < viewport.y
-        || view.x + view.w > viewport.x + width || view.y + view.h > viewport.y + height)
+    if (decorated != bool(environment) || (environment && !environment->hasScene())) viewport = { };
+    if (!viewport.w || view.x < viewport.x || view.y < viewport.y || view.x + view.w > viewport.x + width
+        || view.y + view.h > viewport.y + height)
     {
-        viewport = {view.x - (width - view.w) / 2, view.y - (height - view.h) / 2, width, height};
+        viewport = { view.x - (width - view.w) / 2, view.y - (height - view.h) / 2, width, height };
         decorated = environment != nullptr;
-        const SDL_Rect area{viewport.x-originX,viewport.y-originY,width,height};
+        const SDL_Rect area{ viewport.x - originX, viewport.y - originY, width, height };
         MapPlan plan;
-        resolve(plan,hd,area,originX,originY,palette,decorated);
-        if (environment) environment->beginScene(width,height,area.x,area.y);
-        const SDL_Rect full{0,0,ground->w,ground->h};
-        plan.queue(batch,{ground,area,density,{&full,1},blocks,buildings},environment);
-        batch.flush(float(density),float(density));
+        resolve(plan, hd, area, originX, originY, palette, decorated);
+        if (environment) environment->beginScene(width, height, area.x, area.y);
+        const SDL_Rect full{ 0, 0, ground->w, ground->h };
+        plan.queue(batch, { ground, area, density, { &full, 1 }, blocks, buildings }, environment);
+        batch.flush(float(density), float(density));
         ++surfaceRev;
     }
-    if (environment) environment->beginView(view.x-viewport.x,view.y-viewport.y);
-    return {(view.x - viewport.x) * density, (view.y - viewport.y) * density, view.w * density, view.h * density};
+    if (environment) environment->beginView(view.x - viewport.x, view.y - viewport.y);
+    return { (view.x - viewport.x) * density, (view.y - viewport.y) * density, view.w * density, view.h * density };
 }
-} // namespace kysppc
+}    // namespace kysppc

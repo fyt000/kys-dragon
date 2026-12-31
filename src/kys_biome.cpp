@@ -19,6 +19,7 @@ struct KitIndex
     std::vector<int> rims;
     std::vector<Material> world, scene, battle;
 };
+
 struct Interior
 {
     int id = -1;
@@ -26,6 +27,7 @@ struct Interior
     std::string finish;
     int slope{ };
 };
+
 struct InteriorIndex
 {
     int version{ };
@@ -73,6 +75,7 @@ Image readImage(const std::string& file, int width, int height)
 
 constexpr std::array<std::string_view, 11> finishes{ "", "stone", "wood", "carpet", "hearth", "ochre", "slate",
     "ochreFace", "slateFace", "paper", "grille" };
+
 void addFinishes(const std::vector<Interior>& input, std::vector<Binding>& bank)
 {
     for (const auto& item : input)
@@ -130,6 +133,7 @@ const Binding* Kit::get(const HdRecord* record, bool worldMap, bool combat) cons
     }
     return &b;
 }
+
 void Kit::bind(const std::vector<Material>& input, std::vector<Binding>& output, bool worldMap)
 {
     for (const auto& item : input)

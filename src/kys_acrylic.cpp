@@ -10,7 +10,7 @@ using ui::Panel;
 constexpr int density = 4, side = 56, bleed = 4;
 constexpr int pixels = side * density;
 // Limit spill from bright grass without desaturating the map outside the glass.
-constexpr SDL_Color transmission{248, 187, 223, 255};
+constexpr SDL_Color transmission{ 248, 187, 223, 255 };
 
 bool glass(Panel style) { return style == Panel::Window || style == Panel::Caption || style == Panel::Portrait; }
 
@@ -34,8 +34,7 @@ Uint32 aimInk(float x, float y)
     if (tip < 4.f) return rgba(0x542919, 161);
     const float front = std::clamp(.5f + y / 15.f, 0.f, 1.f);
     const float width = .72f + .48f * front;
-    if (d < width)
-        return rgba(0xff0000 | (int(192 + 55 * front) << 8) | int(95 + 104 * front), 250);
+    if (d < width) return rgba(0xff0000 | (int(192 + 55 * front) << 8) | int(95 + 104 * front), 250);
     if (d < width + .7f) return rgba(0x512619, 137);
     const float halo = falloff(d, 6.f);
     return rgba(0xffa029, int(144 * halo + (r < 15 ? 14 : 0)));
@@ -84,8 +83,8 @@ Uint32 fieldInk(ui::PanelDraw draw, float x, float y)
     const bool endV = mask & (v < 0 ? ui::SW : ui::NE);
     const float edge = std::min(endU ? du : 36.f, endV ? dv : 36.f) / std::sqrt(5.f);
     if (edge < 0) return 0;
-    const float coverage = (endU ? 1.f : std::min(1.f, .5f + du * .25f)) *
-                           (endV ? 1.f : std::min(1.f, .5f + dv * .25f));
+    const float coverage
+        = (endU ? 1.f : std::min(1.f, .5f + du * .25f)) * (endV ? 1.f : std::min(1.f, .5f + dv * .25f));
     const bool attack = draw.style == Panel::Effect;
     if (draw.style == Panel::Trace)
     {
@@ -103,8 +102,8 @@ Uint32 fieldInk(ui::PanelDraw draw, float x, float y)
         if (point < 5.f) return rgba(ui::coal, int(95 * falloff(point - 1.2f, 5.f)));
     }
     const float feather = falloff(edge, 6.f);
-    return attack ? rgba(0xff8346, int((42 + 104 * feather) * coverage))
-                  : rgba(0xc3d6ed, int((26 + 66 * feather) * coverage));
+    return attack ? rgba(0xff8346, int((42 + 104 * feather) * coverage)) :
+                    rgba(0xc3d6ed, int((26 + 66 * feather) * coverage));
 }
 
 // Bilinear filtering alone can miss entire strokes when a small marker is
@@ -122,8 +121,8 @@ Uint32 battlePixel(ui::PanelDraw draw, int x, int y, int w, int h)
         const float distance = std::abs(px) + 2 * std::abs(py);
         const float halfPixel = 18.f / w + 18.f / h;
         if (distance - halfPixel >= 20) return 0;
-        if (draw.style != Panel::Trace && distance + halfPixel < 15 &&
-            (draw.style == Panel::Effect || distance - halfPixel > 5))
+        if (draw.style != Panel::Trace && distance + halfPixel < 15
+            && (draw.style == Panel::Effect || distance - halfPixel > 5))
             return fieldInk(draw, px, py);
     }
     constexpr int samples = 4;
@@ -134,8 +133,9 @@ Uint32 battlePixel(ui::PanelDraw draw, int x, int y, int w, int h)
         for (int i = 0; i < samples; ++i)
         {
             const float u = (x + (i + .5f) / samples) * 2 / w - 1;
-            const Uint32 color = field ? fieldInk(draw, u * 18, v * 9) :
-                                 draw.style == Panel::Aim ? aimInk(u * 22, v * 11) : diamondInk(draw.style, u, v);
+            const Uint32 color = field   ? fieldInk(draw, u * 18, v * 9) :
+                draw.style == Panel::Aim ? aimInk(u * 22, v * 11) :
+                                           diamondInk(draw.style, u, v);
             const int alpha = color >> 24;
             a += alpha;
             r += alpha * ((color >> 16) & 255);
@@ -154,8 +154,7 @@ Uint32 ink(Panel style, float x, float y)
     const float edge = std::min(dx, dy);
     const float t = y / side;
 
-    if (style == Panel::Advance)
-        return std::abs(x - side / 2) <= (side - y) * .5f ? rgba(ui::light, 240) : 0;
+    if (style == Panel::Advance) return std::abs(x - side / 2) <= (side - y) * .5f ? rgba(ui::light, 240) : 0;
     if (style == Panel::Focus)
     {
         // A brush of amber, with a hairline that tapers into the margins.
@@ -167,7 +166,7 @@ Uint32 ink(Panel style, float x, float y)
     {
         if (edge < .8f) return 0xff342225;
         if (edge < 2.f) return 0xffffda90;
-        if (edge < 3.f && std::max(dx,dy) < 8) return 0xffffedbe;
+        if (edge < 3.f && std::max(dx, dy) < 8) return 0xffffedbe;
         return 0;
     }
     if (edge < bleed)
@@ -186,11 +185,10 @@ Uint32 ink(Panel style, float x, float y)
     if (!caption)
     {
         // Inlaid, interlocking corners echo the square fret on the DOS frames.
-        const bool key = (u < 8 && v < 8 && (u < 2.8f || v < 2.8f || u > 7.2f || v > 7.2f)) ||
-                         (u >= 4 && u < 6 && v >= 4 && v < 6);
+        const bool key = (u < 8 && v < 8 && (u < 2.8f || v < 2.8f || u > 7.2f || v > 7.2f))
+            || (u >= 4 && u < 6 && v >= 4 && v < 6);
         if (key) return rgba(0xe1c08b, 223);
-        if (d >= 3.5f && d < 4.1f && std::max(u,v) >= 8)
-            return rgba(0xd5b789, portrait ? 155 : 110);
+        if (d >= 3.5f && d < 4.1f && std::max(u, v) >= 8) return rgba(0xd5b789, portrait ? 155 : 110);
     }
     if (portrait)
     {
@@ -218,13 +216,13 @@ Slice layout(SDL_Rect dst, float scale, Panel style)
     const bool framed = glass(style);
     const int margin = framed ? std::lround(bleed * scale) : 0;
     const int border = framed ? (style == Panel::Caption ? 7 : 14) : style == Panel::Cursor ? 8 : 0;
-    const SDL_Rect area{dst.x - margin, dst.y - margin, dst.w + 2 * margin, dst.h + 2 * margin};
+    const SDL_Rect area{ dst.x - margin, dst.y - margin, dst.w + 2 * margin, dst.h + 2 * margin };
     if (border) scale = std::min(scale, (std::min(area.w, area.h) - 1) / (2.f * border));
-    return {area, border * density, scale / density};
+    return { area, border * density, scale / density };
 }
 
-SDL_FRect asFloat(SDL_Rect r) { return {float(r.x), float(r.y), float(r.w), float(r.h)}; }
-} // namespace
+SDL_FRect asFloat(SDL_Rect r) { return { float(r.x), float(r.y), float(r.w), float(r.h) }; }
+}    // namespace
 
 Acrylic::Layer& Acrylic::skin(ui::PanelDraw draw, SDL_Rect dst)
 {
@@ -254,8 +252,7 @@ Acrylic::Layer& Acrylic::skin(ui::PanelDraw draw, SDL_Rect dst)
             auto* row = static_cast<Uint32*>(layer.pixels->pixels) + y * (layer.pixels->pitch / 4);
             for (int x = 0; x < w; ++x)
             {
-                row[x] = battle ? battlePixel(draw, x, y, w, h) :
-                                  ink(style, (x + .5f) / density, (y + .5f) / density);
+                row[x] = battle ? battlePixel(draw, x, y, w, h) : ink(style, (x + .5f) / density, (y + .5f) / density);
             }
         }
         SDL_SetSurfaceBlendMode(layer.pixels, SDL_BLENDMODE_BLEND);
@@ -347,7 +344,8 @@ void Acrylic::sample(SDL_Surface* target, SDL_Rect frame)
             if (surface)
             {
                 SDL_SetSurfaceBlendMode(surface, SDL_BLENDMODE_NONE);
-                if (&level == &blur.back()) SDL_SetSurfaceColorMod(surface, transmission.r, transmission.g, transmission.b);
+                if (&level == &blur.back())
+                    SDL_SetSurfaceColorMod(surface, transmission.r, transmission.g, transmission.b);
             }
         }
         if (!surface || !SDL_BlitSurfaceScaled(source, nullptr, surface, nullptr, SDL_SCALEMODE_LINEAR))
@@ -380,8 +378,10 @@ void Acrylic::draw(SDL_Surface* target, SDL_Rect frame, SDL_Rect dst, SDL_Rect c
     {
         const auto slice = layout(dst, float(target->h) / frame.h, style);
         const int b = slice.border;
-        if (b) SDL_BlitSurface9Grid(image, nullptr, b, b, b, b, slice.scale, SDL_SCALEMODE_LINEAR, target, &slice.area);
-        else SDL_BlitSurfaceScaled(image, nullptr, target, &slice.area, SDL_SCALEMODE_LINEAR);
+        if (b)
+            SDL_BlitSurface9Grid(image, nullptr, b, b, b, b, slice.scale, SDL_SCALEMODE_LINEAR, target, &slice.area);
+        else
+            SDL_BlitSurfaceScaled(image, nullptr, target, &slice.area, SDL_SCALEMODE_LINEAR);
     }
 }
-} // namespace kysppc
+}    // namespace kysppc

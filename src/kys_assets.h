@@ -1,9 +1,15 @@
 #pragma once
 #include <SDL3/SDL.h>
 #include <string>
+
 namespace kysppc
 {
-enum class MapTiles { World, Scene, Battle };
+enum class MapTiles
+{
+    World,
+    Scene,
+    Battle
+};
 SDL_Surface* loadSurfaceFromFile(const std::string& filename);
 SDL_Surface* loadSurfaceFromMem(const char* bytes, int length);
 // Scheduling hints only. A normal open remains authoritative and retries
@@ -11,6 +17,11 @@ SDL_Surface* loadSurfaceFromMem(const char* bytes, int length);
 bool usesAssetBundles();
 bool canReadAhead();
 bool assetReady(const std::string& path);
-enum class ArtworkStatus { Ready, Loading, Failed };
+enum class ArtworkStatus
+{
+    Ready,
+    Loading,
+    Failed
+};
 ArtworkStatus requestAssetFiles(const std::string& paths, bool speculative = false);
 }

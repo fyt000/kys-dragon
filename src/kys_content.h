@@ -28,7 +28,7 @@ struct RolePortraitOverride
 // Scripts mutate records owned by Campaign.
 struct GameContent
 {
-    std::string appPath, appPathCommon{};
+    std::string appPath, appPathCommon{ };
     std::string saveDirectory;
     std::vector<RoleNameOverride> roleNameOverrides;
     std::map<int, RolePortraitOverride> rolePortraitOverrides;
@@ -63,11 +63,11 @@ struct GameContent
     int novelBook = 144;
     int maxHeadNum = 189;
     int beginWalkPic = 2501;
-    int16_t earth[480][480]{};
-    int16_t surface[480][480]{};
-    int16_t building[480][480]{};
-    int16_t buildX[480][480]{};
-    int16_t buildY[480][480]{};
+    int16_t earth[480][480]{ };
+    int16_t surface[480][480]{ };
+    int16_t building[480][480]{ };
+    int16_t buildX[480][480]{ };
+    int16_t buildY[480][480]{ };
     int16_t leaveList[100] = { };
     int16_t effectList[200] = { };
     int16_t levelUpList[100] = { };
@@ -79,4 +79,4 @@ struct GameContent
     std::vector<int16_t> battleFields;
 };
 
-} // namespace kysppc
+}    // namespace kysppc

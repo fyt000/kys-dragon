@@ -27,25 +27,32 @@ struct Bank
     std::string_view name;
     std::span<const FootPivot> frames;
 
-    constexpr Bank(int head, std::string_view name)
-        : head(head), name(name), frames(std::ranges::equal_range(poses, head, {}, &FootPivot::head))
-    {}
+    constexpr Bank(int head, std::string_view name) :
+        head(head), name(name), frames(std::ranges::equal_range(poses, head, { }, &FootPivot::head))
+    {
+    }
 };
 
 constexpr Bank banks[] = {
-    {93, "fight/93"}, {217, "fight/217"}, {218, "fight/218"}, {219, "fight/219"},
+    { 93, "fight/93" },
+    { 217, "fight/217" },
+    { 218, "fight/218" },
+    { 219, "fight/219" },
 };
 
-static_assert([] {
-    size_t count = 0;
-    for (const auto& bank : banks)
+static_assert(
+    []
     {
-        if (bank.frames.empty() || bank.frames.size() % 4) return false;
-        for (size_t i = 0; i < bank.frames.size(); ++i)
-            if (bank.frames[i].frame != int(i) || &bank.frames[i] != &poses[count++]) return false;
-    }
-    return count == std::size(poses);
-}(), "Dragon pivot rows must cover four complete facings per bank in ID order");
+        size_t count = 0;
+        for (const auto& bank : banks)
+        {
+            if (bank.frames.empty() || bank.frames.size() % 4) return false;
+            for (size_t i = 0; i < bank.frames.size(); ++i)
+                if (bank.frames[i].frame != int(i) || &bank.frames[i] != &poses[count++]) return false;
+        }
+        return count == std::size(poses);
+    }(),
+    "Dragon pivot rows must cover four complete facings per bank in ID order");
 }
 
 std::string_view dragonFighterVariant(const BattleActorImage& image)
@@ -54,23 +61,25 @@ std::string_view dragonFighterVariant(const BattleActorImage& image)
     // the packed Big5 name and padding, independently of portrait preferences.
     const auto& role = image.role;
     constexpr char feng[] = "\xad\xb7\xb2\x4d\xb4\xad\0\0\0";
-    constexpr int16_t sword[] = {0, 0, 10, 0, 0};
-    if (image.actor.rnum == 140 && role.HeadNum == 140 &&
-        std::string_view(role.Name, sizeof role.Name) == std::string_view(feng, sizeof feng) &&
-        std::ranges::equal(role.AmiFrameNum, sword))
+    constexpr int16_t sword[] = { 0, 0, 10, 0, 0 };
+    if (image.actor.rnum == 140 && role.HeadNum == 140
+        && std::string_view(role.Name, sizeof role.Name) == std::string_view(feng, sizeof feng)
+        && std::ranges::equal(role.AmiFrameNum, sword))
         return "feng-qingyang";
-    return {};
+    return { };
 }
 
 void alignDragonFighters(std::string_view bank, std::span<const int> ends, std::span<const uint8_t> bytes,
-                         SpriteGroup& sprites, int firstStance, int stanceEnd)
+    SpriteGroup& sprites, int firstStance, int stanceEnd)
 {
     if (ends.size() != sprites.size()) return;
-    auto place = [&](size_t id, const FootPivot& pivot) {
+    auto place = [&](size_t id, const FootPivot& pivot)
+    {
         if (id >= ends.size()) return;
-        const int start = id ? ends[id-1] : 0, end = ends[id];
-        if (start < 0 || end <= start || size_t(end) > bytes.size() ||
-            SDL_crc32(0, bytes.data()+start, end-start) != pivot.source) return;
+        const int start = id ? ends[id - 1] : 0, end = ends[id];
+        if (start < 0 || end <= start || size_t(end) > bytes.size()
+            || SDL_crc32(0, bytes.data() + start, end - start) != pivot.source)
+            return;
         // The indexed rasterizer subtracts a one-based anchor. Its HD path
         // uses the independent pack coordinates and the unmodified CRC.
         sprites[id].anchorX = pivot.x + 1;
@@ -80,17 +89,15 @@ void alignDragonFighters(std::string_view bank, std::span<const int> ends, std::
     {
         if (bank == set.name && ends.size() == set.frames.size())
         {
-            for (size_t i = 0; i < set.frames.size(); ++i)
-                place(i, set.frames[i]);
+            for (size_t i = 0; i < set.frames.size(); ++i) place(i, set.frames[i]);
         }
         else if (bank == "battle" && firstStance >= 0)
         {
             // WMP entries here are exact copies of the four opening poses.
             const auto base = size_t(firstStance) + 4 * set.head;
             if (stanceEnd < 0 || base + 4 > size_t(stanceEnd)) continue;
-            for (size_t face = 0; face < 4; ++face)
-                place(base + face, set.frames[face * (set.frames.size()/4)]);
+            for (size_t face = 0; face < 4; ++face) place(base + face, set.frames[face * (set.frames.size() / 4)]);
         }
     }
 }
-} // namespace kysppc::mods
+}    // namespace kysppc::mods

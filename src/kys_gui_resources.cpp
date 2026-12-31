@@ -5,10 +5,7 @@
 namespace kysppc
 {
 
-GuiRenderer::Data::Data() : surfaces_(std::make_unique<SurfaceResources>())
-{
-    presenter.bindTarget(surfaces_->screen);
-}
+GuiRenderer::Data::Data() : surfaces_(std::make_unique<SurfaceResources>()) { presenter.bindTarget(surfaces_->screen); }
 
 void GuiRenderer::Data::initializeVideo()
 {
@@ -31,10 +28,7 @@ void GuiRenderer::Data::releaseSurfaces()
     presenter.bindTarget(surfaces_->screen);
 }
 
-GuiRenderer::Data::~Data()
-{
-    presenter.shutdown();
-}
+GuiRenderer::Data::~Data() { presenter.shutdown(); }
 
 SdlSubsystems::~SdlSubsystems()
 {
@@ -42,4 +36,4 @@ SdlSubsystems::~SdlSubsystems()
     if (video) SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
-} // namespace kysppc
+}    // namespace kysppc

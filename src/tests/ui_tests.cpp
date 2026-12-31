@@ -27,16 +27,19 @@ void check(bool condition, const char* message)
 {
     if (!condition) throw std::runtime_error(message);
 }
+
 void key(SDL_Keycode code)
 {
-    SDL_Event event{};
+    SDL_Event event{ };
     event.type = SDL_EVENT_KEY_UP;
     event.key.key = code;
     check(SDL_PushEvent(&event), "queue test input");
 }
+
 struct Lifetime
 {
     bool& destroyed;
+
     ~Lifetime() { destroyed = true; }
 };
 
@@ -55,7 +58,7 @@ void runUi(UiLoop& ui, UiTask<void> task)
 
 void actionTranslation()
 {
-    SDL_Event event{};
+    SDL_Event event{ };
     event.type = SDL_EVENT_KEY_DOWN;
     event.key.key = SDLK_RETURN;
     check(translateUiAction(event).kind == UiActionKind::None, "confirm waits for release");
@@ -67,29 +70,35 @@ void actionTranslation()
     check(translateUiAction(event).kind == UiActionKind::Confirm, "keypad Enter confirms");
     event.key.key = SDLK_UP;
     check(translateUiAction(event).kind == UiActionKind::None, "menu navigation ignores arrow release");
-    check(translateUiAction(event, {.navigation = UiNavigation::Release}).dy == -1, "release navigation retains direction");
-    check(translateUiAction(event, {.navigation = UiNavigation::Movement}).kind == UiActionKind::StopMoving, "exploration gets movement release");
+    check(translateUiAction(event, { .navigation = UiNavigation::Release }).dy == -1,
+        "release navigation retains direction");
+    check(translateUiAction(event, { .navigation = UiNavigation::Movement }).kind == UiActionKind::StopMoving,
+        "exploration gets movement release");
     event.type = SDL_EVENT_KEY_DOWN;
     event.key.repeat = true;
     const auto move = translateUiAction(event);
     check(move.kind == UiActionKind::Navigate && move.dy == -1 && move.repeat, "menu navigation retains key repeat");
-    check(translateUiAction(event, {.navigation = UiNavigation::Movement}).kind == UiActionKind::None,
-          "OS key repeat must not start a second walk after a map change");
+    check(translateUiAction(event, { .navigation = UiNavigation::Movement }).kind == UiActionKind::None,
+        "OS key repeat must not start a second walk after a map change");
     event.type = SDL_EVENT_KEY_UP;
     event.key.key = SDLK_RETURN;
-    check(translateUiAction(event, {.enter = UiActionKind::Interact}).kind == UiActionKind::Interact, "exploration binds activation to interaction");
+    check(translateUiAction(event, { .enter = UiActionKind::Interact }).kind == UiActionKind::Interact,
+        "exploration binds activation to interaction");
     event.key.key = SDLK_ESCAPE;
     check(translateUiAction(event).kind == UiActionKind::Cancel, "Escape cancels");
-    event = {};
+    event = { };
     event.type = SDL_EVENT_MOUSE_BUTTON_UP;
     event.button.button = SDL_BUTTON_RIGHT;
     check(translateUiAction(event).kind == UiActionKind::Cancel, "right click shares cancellation");
     event.button.button = SDL_BUTTON_LEFT;
-    event.button.x = 600; event.button.y = 240;
-    const auto point = translateUiAction(event, {}, 0.5f, 0.5f);
-    check(point.kind == UiActionKind::Confirm && point.fromPointer() && point.x == 300 && point.y == 120, "pointer confirmation retains scaled event coordinates");
-    check(translateUiAction(event, {.primary = UiActionKind::Point}).kind == UiActionKind::Point, "exploration keeps pointer targeting distinct");
-    const UiBindings walk{.navigation = UiNavigation::Movement, .primary = UiActionKind::Point};
+    event.button.x = 600;
+    event.button.y = 240;
+    const auto point = translateUiAction(event, { }, 0.5f, 0.5f);
+    check(point.kind == UiActionKind::Confirm && point.fromPointer() && point.x == 300 && point.y == 120,
+        "pointer confirmation retains scaled event coordinates");
+    check(translateUiAction(event, { .primary = UiActionKind::Point }).kind == UiActionKind::Point,
+        "exploration keeps pointer targeting distinct");
+    const UiBindings walk{ .navigation = UiNavigation::Movement, .primary = UiActionKind::Point };
     event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
     auto down = translateUiAction(event, walk, 0.5f, 0.5f);
     check(down.kind == UiActionKind::PointerDown && down.x == 300 && down.y == 120, "scaled steering press");
@@ -97,34 +106,36 @@ void actionTranslation()
     event.button.which = SDL_TOUCH_MOUSEID;
     check(translateUiAction(event, walk).kind == UiActionKind::None, "a touchscreen tap cannot start mouse steering");
     event.type = SDL_EVENT_MOUSE_MOTION;
-    event.motion.x = 600; event.motion.y = 240;
-    check(translateUiAction(event, {}, 0.5f, 0.5f).x == 300, "pointer motion uses the same UI space");
-    event = {}; event.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+    event.motion.x = 600;
+    event.motion.y = 240;
+    check(translateUiAction(event, { }, 0.5f, 0.5f).x == 300, "pointer motion uses the same UI space");
+    event = { };
+    event.type = SDL_EVENT_WINDOW_FOCUS_LOST;
     check(translateUiAction(event).kind == UiActionKind::FocusLost, "focus loss reaches movement controls");
 
-    const UiBindings map{.navigation=UiNavigation::Movement,.worldZoom=true};
-    event = {};
+    const UiBindings map{ .navigation = UiNavigation::Movement, .worldZoom = true };
+    event = { };
     event.type = SDL_EVENT_KEY_DOWN;
-    for (auto key : {SDLK_EQUALS,SDLK_PLUS,SDLK_KP_PLUS,SDLK_MINUS,SDLK_KP_MINUS,SDLK_0,SDLK_KP_0})
+    for (auto key : { SDLK_EQUALS, SDLK_PLUS, SDLK_KP_PLUS, SDLK_MINUS, SDLK_KP_MINUS, SDLK_0, SDLK_KP_0 })
     {
-        event.key.key=key;
-        const auto zoom=translateUiAction(event,map);
-        const int step=key==SDLK_0 || key==SDLK_KP_0 ? 0 : key==SDLK_MINUS || key==SDLK_KP_MINUS ? -1 : 1;
-        check(zoom.kind==UiActionKind::Zoom && zoom.dy==step, "Zoom in, zoom out and reset are distinct");
-        check(translateUiAction(event).kind==UiActionKind::None, "Zoom keys are scoped to world travel");
+        event.key.key = key;
+        const auto zoom = translateUiAction(event, map);
+        const int step = key == SDLK_0 || key == SDLK_KP_0 ? 0 : key == SDLK_MINUS || key == SDLK_KP_MINUS ? -1 : 1;
+        check(zoom.kind == UiActionKind::Zoom && zoom.dy == step, "Zoom in, zoom out and reset are distinct");
+        check(translateUiAction(event).kind == UiActionKind::None, "Zoom keys are scoped to world travel");
     }
-    event.key.repeat=true;
-    check(translateUiAction(event,map).kind==UiActionKind::None, "Holding a key cannot skip a zoom level");
-    event = {};
-    event.type=SDL_EVENT_MOUSE_WHEEL;
-    event.wheel.integer_y=1;
-    check(translateUiAction(event,map).kind==UiActionKind::Zoom && translateUiAction(event,map).dy==1,
-          "Mouse wheel zooms in");
-    check(translateUiAction(event).kind==UiActionKind::None,"Menus ignore wheel zoom");
-    event.wheel.direction=SDL_MOUSEWHEEL_FLIPPED;
-    check(translateUiAction(event,map).dy==-1,"Respect reversed wheel direction");
-    event.wheel.integer_y=0;
-    check(translateUiAction(event,map).kind==UiActionKind::None,"An incomplete wheel tick cannot reset the view");
+    event.key.repeat = true;
+    check(translateUiAction(event, map).kind == UiActionKind::None, "Holding a key cannot skip a zoom level");
+    event = { };
+    event.type = SDL_EVENT_MOUSE_WHEEL;
+    event.wheel.integer_y = 1;
+    check(translateUiAction(event, map).kind == UiActionKind::Zoom && translateUiAction(event, map).dy == 1,
+        "Mouse wheel zooms in");
+    check(translateUiAction(event).kind == UiActionKind::None, "Menus ignore wheel zoom");
+    event.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
+    check(translateUiAction(event, map).dy == -1, "Respect reversed wheel direction");
+    event.wheel.integer_y = 0;
+    check(translateUiAction(event, map).kind == UiActionKind::None, "An incomplete wheel tick cannot reset the view");
 }
 
 UiTask<int> sequentialFlow(UiLoop& ui, bool& backgroundFinished, std::thread::id main)
@@ -137,30 +148,35 @@ UiTask<int> sequentialFlow(UiLoop& ui, bool& backgroundFinished, std::thread::id
     co_await ui.delay(1ms);
     co_return 7;
 }
+
 UiTask<void> producer(UiLoop& ui, bool& finished)
 {
     co_await ui.delay(12ms);
     finished = true;
     key(SDLK_RETURN);
 }
+
 UiTask<void> concurrentFlow(UiLoop& ui)
 {
     bool finished = false;
     const auto result = co_await (sequentialFlow(ui, finished, std::this_thread::get_id()) && producer(ui, finished));
     check(result == 7, "nested awaitable returns a result");
 }
+
 UiTask<void> waiting(UiLoop& ui, bool& destroyed)
 {
-    Lifetime lifetime{destroyed};
+    Lifetime lifetime{ destroyed };
     co_await ui.nextEvent();
     throw std::runtime_error("cancelled UI must not continue");
 }
+
 UiTask<void> delayed(UiLoop& ui, bool& destroyed)
 {
-    Lifetime lifetime{destroyed};
+    Lifetime lifetime{ destroyed };
     co_await ui.delay(5s);
     throw std::runtime_error("cancelled timer must not continue");
 }
+
 UiTask<void> timeoutFlow(UiLoop& ui)
 {
     auto event = co_await ui.nextEvent(1ms);
@@ -169,27 +185,31 @@ UiTask<void> timeoutFlow(UiLoop& ui)
     event = co_await ui.nextEvent();
     check(event && event->value.key.key == SDLK_SPACE, "timed-out waiter does not steal later input");
 }
+
 UiTask<void> workerFlow(UiLoop& ui)
 {
     auto main = std::this_thread::get_id();
-    std::jthread worker([&ui]
-    {
-        std::this_thread::sleep_for(12ms);
-        SDL_Event event{};
-        event.type = SDL_EVENT_KEY_UP;
-        event.key.key = SDLK_SPACE;
-        ui.enqueueEvent(event);
-    });
+    std::jthread worker(
+        [&ui]
+        {
+            std::this_thread::sleep_for(12ms);
+            SDL_Event event{ };
+            event.type = SDL_EVENT_KEY_UP;
+            event.key.key = SDLK_SPACE;
+            ui.enqueueEvent(event);
+        });
     auto event = co_await ui.nextEvent();
     check(event && event->value.key.key == SDLK_SPACE, "an off-thread SDL callback posts input to the UI executor");
     check(main == std::this_thread::get_id(), "worker completion does not move the UI to a worker");
 }
+
 UiTask<void> modalChild(UiLoop& ui)
 {
     key(SDLK_SPACE);
     auto event = co_await ui.nextEvent();
     check(event && event->value.key.key == SDLK_SPACE, "modal screen owns its input");
 }
+
 UiTask<void> modalParent(UiLoop& ui)
 {
     co_await modalChild(ui);
@@ -197,6 +217,7 @@ UiTask<void> modalParent(UiLoop& ui)
     auto event = co_await ui.nextEvent();
     check(event && event->value.key.key == SDLK_RETURN, "modal input does not leak to its parent");
 }
+
 UiTask<void> frameFlow(UiLoop& ui, int& frames)
 {
     const int before = frames;
@@ -207,13 +228,19 @@ UiTask<void> frameFlow(UiLoop& ui, int& frames)
     check(frames > waiting && event, "session frames continue while a modal waits for input");
     co_await ui.nextFrame();
 }
+
 void sdlPacedFrames()
 {
     UiLoop ui;
     ui.setRefreshRate(0);
     int frames = 0, resumed = 0;
-    ui.setFrameHandler([&] { ++frames; });
-    auto flow = [&]() -> UiTask<void> {
+    ui.setFrameHandler(
+        [&]
+        {
+            ++frames;
+        });
+    auto flow = [&]() -> UiTask<void>
+    {
         for (int i = 0; i < 4; ++i)
         {
             co_await ui.nextFrame();
@@ -229,17 +256,20 @@ void sdlPacedFrames()
         check(frames == i + 1 && resumed == i, "one frame per SDL callback, including fast refreshes");
     }
 }
+
 UiTask<void> ignoreAnimationInput(UiLoop& ui)
 {
     key(SDLK_SPACE);
     co_await ui.delay(12ms);
     check(!(co_await ui.nextEvent(1ms)), "animation input cannot dismiss a later dialogue");
 }
+
 UiTask<void> immediateAnimationInput(UiLoop& ui)
 {
     key(SDLK_SPACE);
     co_await ui.nextFrame();
-    check(!(co_await ui.nextEvent(1ms)), "presenting a frame yields to queued animation input before opening the next dialogue");
+    check(!(co_await ui.nextEvent(1ms)),
+        "presenting a frame yields to queued animation input before opening the next dialogue");
 }
 
 UiTask<void> queuedInput(UiLoop& ui, bool& started)
@@ -253,7 +283,7 @@ UiTask<void> queuedInput(UiLoop& ui, bool& started)
 
 UiTask<void> busyFlow(int& steps, bool& destroyed)
 {
-    Lifetime lifetime{destroyed};
+    Lifetime lifetime{ destroyed };
     const auto executor = co_await asio::this_coro::executor;
     for (;;)
     {
@@ -270,17 +300,17 @@ void callbackLifecycle()
     bool started = false;
     ui.start(queuedInput(ui, started));
     check(!started, "starting returns before the platform begins iterating");
-    SDL_Event event{};
+    SDL_Event event{ };
     event.type = SDL_EVENT_KEY_UP;
     event.key.key = SDLK_RETURN;
     ui.enqueueEvent(event);
     char text[] = "copied";
-    event = {};
+    event = { };
     event.type = SDL_EVENT_TEXT_INPUT;
     event.text.text = text;
     ui.enqueueEvent(event);
     text[0] = 'X';
-    while (ui.iterate()) {}
+    while (ui.iterate()) { }
     check(started, "platform iteration starts the root flow");
 
     bool destroyed = false;
@@ -291,10 +321,13 @@ void callbackLifecycle()
 
     int steps = 0, frames = 0;
     destroyed = false;
-    ui.setFrameHandler([&] { ++frames; });
+    ui.setFrameHandler(
+        [&]
+        {
+            ++frames;
+        });
     ui.start(busyFlow(steps, destroyed));
-    check(ui.iterate() && steps > 0 && frames > 0,
-        "continuously ready work cannot prevent a frame or return to SDL");
+    check(ui.iterate() && steps > 0 && frames > 0, "continuously ready work cannot prevent a frame or return to SDL");
     ui.stop();
     check(destroyed, "busy work is cancelled during platform shutdown");
 }
@@ -306,15 +339,15 @@ struct InputFixture
     AudioPlayer audio;
     GuiAnimationState animation;
     GuiDisplayState display;
-    GuiRenderer render{game.view(), display, animation, preferences, audio};
-    GuiInput input{render, preferences, audio};
+    GuiRenderer render{ game.view(), display, animation, preferences, audio };
+    GuiInput input{ render, preferences, audio };
     GuiSessionCallbacks callbacks;
-    GuiMenus menus{game, render, input, preferences, audio, callbacks};
+    GuiMenus menus{ game, render, input, preferences, audio, callbacks };
 };
 
 void enqueue(UiLoop& ui, uint32_t type, SDL_Keycode key = SDLK_ESCAPE)
 {
-    SDL_Event event{};
+    SDL_Event event{ };
     event.type = type;
     event.key.key = key;
     ui.enqueueEvent(event);
@@ -327,10 +360,9 @@ UiTask<void> quitPrompt(GuiInput& input, bool& prompted)
     check(input.event().key.key == SDLK_ESCAPE, "quit confirmation can be declined");
 }
 
-UiTask<void> presentationDelay(GuiInput& input, std::chrono::milliseconds duration,
-    bool& completed, bool& destroyed)
+UiTask<void> presentationDelay(GuiInput& input, std::chrono::milliseconds duration, bool& completed, bool& destroyed)
 {
-    Lifetime guard{destroyed};
+    Lifetime guard{ destroyed };
     co_await input.delay(duration);
     completed = true;
 }
@@ -361,14 +393,14 @@ UiTask<void> idleMove(GuiInput& input, uint32_t type)
 UiTask<void> idleHover(GuiInput& input)
 {
     co_await input.waitWhileIdle(1h);
-    check(co_await input.nextEvent(1ms) && input.event().type == SDL_EVENT_MOUSE_MOTION &&
-          input.event().motion.x == 20, "exploration retains only the latest consecutive hover");
+    check(co_await input.nextEvent(1ms) && input.event().type == SDL_EVENT_MOUSE_MOTION && input.event().motion.x == 20,
+        "exploration retains only the latest consecutive hover");
     check(co_await input.nextEvent(1ms) && input.event().type == SDL_EVENT_KEY_UP,
-          "motion must not displace a key release");
-    check(co_await input.nextEvent(1ms) && input.event().type == SDL_EVENT_MOUSE_MOTION &&
-          input.event().motion.x == 30, "hover after a key stays after it");
+        "motion must not displace a key release");
+    check(co_await input.nextEvent(1ms) && input.event().type == SDL_EVENT_MOUSE_MOTION && input.event().motion.x == 30,
+        "hover after a key stays after it");
     check(co_await input.nextEvent(1ms) && input.event().type == SDL_EVENT_MOUSE_BUTTON_UP,
-          "a click follows the last hover");
+        "a click follows the last hover");
 }
 
 void idleMovement()
@@ -376,18 +408,20 @@ void idleMovement()
     InputFixture fixture;
     auto& input = fixture.input;
     auto& ui = input.tasks();
-    for (auto type : {SDL_EVENT_KEY_DOWN, SDL_EVENT_MOUSE_BUTTON_UP})
+    for (auto type : { SDL_EVENT_KEY_DOWN, SDL_EVENT_MOUSE_BUTTON_UP })
     {
         ui.start(idleMove(input, type));
         check(ui.iterate(), "idle exploration suspends");
-        SDL_Event event{};
+        SDL_Event event{ };
         event.type = type;
-        if (type == SDL_EVENT_KEY_DOWN) event.key.key = SDLK_DOWN;
-        else event.button.button = SDL_BUTTON_LEFT;
+        if (type == SDL_EVENT_KEY_DOWN)
+            event.key.key = SDLK_DOWN;
+        else
+            event.button.button = SDL_BUTTON_LEFT;
         input.enqueueEvent(event);
         check(!ui.iterate(), "first step or click wakes exploration on the next SDL iteration");
     }
-    SDL_Event pointer{};
+    SDL_Event pointer{ };
     pointer.type = SDL_EVENT_MOUSE_MOTION;
     pointer.motion.x = 10;
     ui.start(idleHover(input));
@@ -400,7 +434,7 @@ void idleMovement()
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RIGHT);
     pointer.motion.x = 30;
     input.enqueueEvent(pointer);
-    SDL_Event click{};
+    SDL_Event click{ };
     click.type = SDL_EVENT_MOUSE_BUTTON_UP;
     click.button.button = SDL_BUTTON_LEFT;
     input.enqueueEvent(click);
@@ -417,7 +451,7 @@ UiTask<void> queuedSteeringRelease(GuiInput& input)
 {
     // All three events arrive before the walk loop consumes any of them.
     // The release belongs to the cancelled walk, even inside the new menu.
-    SDL_Event button{};
+    SDL_Event button{ };
     button.button.button = SDL_BUTTON_LEFT;
     button.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
     input.enqueueEvent(button);
@@ -426,22 +460,22 @@ UiTask<void> queuedSteeringRelease(GuiInput& input)
     input.enqueueEvent(button);
     enqueue(input.tasks(), SDL_EVENT_KEY_DOWN, SDLK_DOWN);
     co_await input.waitForInput(15ms);
-    const UiBindings walk{.navigation = UiNavigation::Movement, .primary = UiActionKind::Point};
+    const UiBindings walk{ .navigation = UiNavigation::Movement, .primary = UiActionKind::Point };
     auto press = co_await input.nextAction(walk, 100ms);
     check(press && press->kind == UiActionKind::PointerDown, "queued mouse press starts the gesture");
     input.steering.press(press->x, press->y, SDL_NS_TO_MS(input.event().button.timestamp));
     auto cancel = co_await input.nextAction(walk, 100ms);
     check(cancel && cancel->kind == UiActionKind::Cancel, "escape enters a menu during a pending press");
     input.steering.cancel();
-    auto menu = co_await input.nextAction({}, 100ms);
+    auto menu = co_await input.nextAction({ }, 100ms);
     check(menu && menu->kind == UiActionKind::Navigate && !input.steering.captured(),
-          "a queued steering release cannot confirm the menu");
+        "a queued steering release cannot confirm the menu");
 
     input.steering.press(80, 30, SDL_GetTicks());
     input.steering.cancel();
     input.enqueueEvent(button);
     check(!co_await input.nextEvent(10ms) && !input.steering.captured(),
-          "a release after an interaction cannot advance dialogue");
+        "a release after an interaction cannot advance dialogue");
 }
 
 void inputWaits()
@@ -450,8 +484,12 @@ void inputWaits()
     auto& input = fixture.input;
     auto& ui = input.tasks();
     bool prompted = false, completed = false, destroyed = false;
-    input.setQuitHandler([&] { return quitPrompt(input, prompted); });
-    for (const auto duration : {std::chrono::duration_cast<std::chrono::milliseconds>(1h), 200ms})
+    input.setQuitHandler(
+        [&]
+        {
+            return quitPrompt(input, prompted);
+        });
+    for (const auto duration : { std::chrono::duration_cast<std::chrono::milliseconds>(1h), 200ms })
     {
         prompted = completed = destroyed = false;
         ui.start(presentationDelay(input, duration, completed, destroyed));
@@ -489,68 +527,71 @@ void inputWaits()
 
 UiTask<void> environmentKeys(InputFixture& fixture)
 {
-    auto& env=fixture.preferences.environment;
-    auto& input=fixture.input;
-    auto press=[&](SDL_Keycode key) {
-        SDL_Event e{};
-        e.type=SDL_EVENT_KEY_DOWN;
-        e.key.key=key;
+    auto& env = fixture.preferences.environment;
+    auto& input = fixture.input;
+    auto press = [&](SDL_Keycode key)
+    {
+        SDL_Event e{ };
+        e.type = SDL_EVENT_KEY_DOWN;
+        e.key.key = key;
         input.enqueueEvent(e);
-        e.key.repeat=true;
+        e.key.repeat = true;
         input.enqueueEvent(e);
-        e.type=SDL_EVENT_KEY_UP;
-        e.key.repeat=false;
+        e.type = SDL_EVENT_KEY_UP;
+        e.key.repeat = false;
         input.enqueueEvent(e);
     };
-    env.directory="fixture";
+    env.directory = "fixture";
     {
-        std::jthread worker([&] {
-            for (auto k : {SDLK_F6,SDLK_F7,SDLK_F8,SDLK_F9,SDLK_F10}) press(k);
-        });
+        std::jthread worker(
+            [&]
+            {
+                for (auto k : { SDLK_F6, SDLK_F7, SDLK_F8, SDLK_F9, SDLK_F10 }) press(k);
+            });
     }
-    check(env.enabled && env.weather==Weather::Auto && env.light==Sunlight::Cycle,
-          "The default day/night cycle must remain active until the UI processes the shortcut");
-    enqueue(input.tasks(),SDL_EVENT_KEY_UP,SDLK_RETURN);
-    check(co_await input.nextEvent(100ms),"expected a confirmation key");
-    check(input.releasedKey()==SDLK_RETURN,"environment shortcuts leaked to gameplay");
-    check(!env.enabled && env.weather==Weather::Clear && env.light==Sunlight::Golden &&
-          !env.reflections && !env.details,"each render setting changes once per press");
-    check(fixture.display.environmentNotice.starts_with("F10") &&
-          fixture.display.environmentNotice.contains("F6") && fixture.display.environmentNoticeUntil>SDL_GetTicks(),
-          "a disabled layer must explain how to enable the new setting");
+    check(env.enabled && env.weather == Weather::Auto && env.light == Sunlight::Cycle,
+        "The default day/night cycle must remain active until the UI processes the shortcut");
+    enqueue(input.tasks(), SDL_EVENT_KEY_UP, SDLK_RETURN);
+    check(co_await input.nextEvent(100ms), "expected a confirmation key");
+    check(input.releasedKey() == SDLK_RETURN, "environment shortcuts leaked to gameplay");
+    check(!env.enabled && env.weather == Weather::Clear && env.light == Sunlight::Golden && !env.reflections
+            && !env.details,
+        "each render setting changes once per press");
+    check(fixture.display.environmentNotice.starts_with("F10") && fixture.display.environmentNotice.contains("F6")
+            && fixture.display.environmentNoticeUntil > SDL_GetTicks(),
+        "a disabled layer must explain how to enable the new setting");
     press(SDLK_F6);
     press(SDLK_F7);
-    enqueue(input.tasks(),SDL_EVENT_KEY_UP,SDLK_RETURN);
-    check(co_await input.nextEvent(100ms),"expected a confirmation after re-enabling the kit");
-    check(env.enabled && env.weather==Weather::Rain && fixture.display.environmentNotice=="F7  天氣 雨",
-          "the next weather choice must replace the previous notice");
+    enqueue(input.tasks(), SDL_EVENT_KEY_UP, SDLK_RETURN);
+    check(co_await input.nextEvent(100ms), "expected a confirmation after re-enabling the kit");
+    check(env.enabled && env.weather == Weather::Rain && fixture.display.environmentNotice == "F7  天氣 雨",
+        "the next weather choice must replace the previous notice");
     env.directory.clear();
-    enqueue(input.tasks(),SDL_EVENT_KEY_UP,SDLK_F6);
-    check(co_await input.nextEvent(100ms),"expected ordinary input without a kit");
-    check(input.releasedKey()==SDLK_F6,"ordinary function key swallowed without a kit");
+    enqueue(input.tasks(), SDL_EVENT_KEY_UP, SDLK_F6);
+    check(co_await input.nextEvent(100ms), "expected ordinary input without a kit");
+    check(input.releasedKey() == SDLK_F6, "ordinary function key swallowed without a kit");
 }
 
-template<class T>
-UiTask<void> menuResult(UiTask<T> task, T& result)
-{
-    result = co_await std::move(task);
-}
+template <class T> UiTask<void> menuResult(UiTask<T> task, T& result) { result = co_await std::move(task); }
 
 void settingsMenu()
 {
     // A default Game reads relative paths. Keep the INI and palette in the test directory.
     namespace fs = std::filesystem;
     dragon_test::Scratch scratch;
+
     struct RestoreDirectory
     {
         fs::path original = fs::current_path();
+
         ~RestoreDirectory() { fs::current_path(original); }
     } restore;
+
     fs::current_path(scratch.dir);
     fs::create_directory("resource");
     std::ofstream("resource/mmap.col", std::ios::binary) << std::string(768, '\0');
     std::ofstream("kysmod.ini") << "[system]\nWALK_SPEED=23\n";
-    for (bool enabled : {false, true})
+    for (bool enabled : { false, true })
     {
         InputFixture fixture;
         check(!fixture.preferences.walkSlowStart, "walking starts at normal speed by default");
@@ -558,7 +599,7 @@ void settingsMenu()
         fixture.menus.readFiles();
         check(fixture.preferences.showFps == enabled, "FPS defaults off and persists when enabled");
         check(fixture.preferences.walkSlowStart == enabled && fixture.preferences.walkSpeed == 23,
-              "slow start defaults off and persists independently of walk speed");
+            "slow start defaults off and persists independently of walk speed");
         auto& ui = fixture.input.tasks();
         ui.start(fixture.menus.menuSettings());
         check(ui.iterate(), "open settings");
@@ -593,7 +634,7 @@ void settingsMenu()
     InputFixture graphics;
     graphics.menus.readFiles();
     check(graphics.preferences.expandGround == 1 && graphics.preferences.smooth == 0,
-          "ground expansion and display style persist after the scene name setting");
+        "ground expansion and display style persist after the scene name setting");
     check(graphics.preferences.showFps, "FPS follows display style");
 }
 
@@ -602,24 +643,29 @@ void walkingControls()
     auto path = std::make_unique<WalkPath>();
     // The obstruction leaves several six-step paths. Only the route down
     // the first column and along the last row needs a single turn.
-    auto road = [](int, int, int x, int y) { return x != 4 || y != 2; };
-    path->plan({1, 1}, {4, 4}, 6, false, road);
+    auto road = [](int, int, int x, int y)
+    {
+        return x != 4 || y != 2;
+    };
+    path->plan({ 1, 1 }, { 4, 4 }, 6, false, road);
     int x = 1, y = 1;
-    for (int d : {1, 1, 1, 3, 3, 3})
+    for (int d : { 1, 1, 1, 3, 3, 3 })
     {
         check(path->next(x, y) == d, "shortest route takes the fewest turns around a wall");
         x += WalkPath::dx[d];
         y += WalkPath::dy[d];
     }
     check(path->empty() && path->finishDirection() == -1, "ordinary clicks finish on the tile");
-    path->plan({2, 2}, {4, 2}, 6, true, road);
+    path->plan({ 2, 2 }, { 4, 2 }, 6, true, road);
     check(path->next(2, 2) == 3 && path->empty() && path->finishDirection() == 3,
-          "an occupied destination is approached and faced from next door");
-    path->plan({2, 2}, {4, 2}, 6, false, road);
+        "an occupied destination is approached and faced from next door");
+    path->plan({ 2, 2 }, { 4, 2 }, 6, false, road);
     check(path->empty() && path->finishDirection() == -1, "an unreachable click clears the previous approach");
-    path->plan({1, 1}, {2, 2}, 6, false, [](int fromX, int, int x, int y) {
-        return !(fromX == 2 && x == 2 && y == 2);
-    });
+    path->plan({ 1, 1 }, { 2, 2 }, 6, false,
+        [](int fromX, int, int x, int y)
+        {
+            return !(fromX == 2 && x == 2 && y == 2);
+        });
     check(path->next(1, 1) == 1 && path->next(1, 2) == 3, "reconstruction respects directional height restrictions");
 
     MouseSteering mouse;
@@ -652,18 +698,24 @@ void walkingControls()
 void playthroughMenu(const char* gamePath, const char* slots)
 {
     GameplayInputs inputs(9173);
-    InputFixture fixture{Game(gamePath, {}, &inputs, slots)};
+    InputFixture fixture{ Game(gamePath, { }, &inputs, slots) };
     auto& ui = fixture.input.tasks();
     check(std::filesystem::equivalent(gameSlotDirectory(fixture.game.view()), slots), "use isolated desktop slots");
-    fixture.callbacks.resetPresentation = [] {};
-    fixture.callbacks.playGuiGameEvents = [&]() -> UiTask<void> {
-        fixture.game.advanceAutomatic({0});
+    fixture.callbacks.resetPresentation = []
+    {
+    };
+    fixture.callbacks.playGuiGameEvents = [&]() -> UiTask<void>
+    {
+        fixture.game.advanceAutomatic({ 0 });
         co_return;
     };
-    fixture.callbacks.playScreenFade = [](bool) -> UiTask<void> { co_return; };
+    fixture.callbacks.playScreenFade = [](bool) -> UiTask<void>
+    {
+        co_return;
+    };
     for (int index = 0; index < 10; ++index)
     {
-        PackedPosition pos{};
+        PackedPosition pos{ };
         std::ifstream record(packedSlotPaths(slots, index + 1)[0], std::ios::binary);
         check(bool(record.read(reinterpret_cast<char*>(&pos), sizeof(pos))), "read expected position");
         int selected = -1;
@@ -677,10 +729,10 @@ void playthroughMenu(const char* gamePath, const char* slots)
         const auto& e = state.exploration;
         check(scene == pos.savedSceneIndex - 1 && state.random == 9173, "playthrough scene and RNG after menu load");
         check(e.worldX == pos.worldX && e.worldY == pos.worldY && e.worldFacing == pos.worldFacing,
-              "world position after menu load");
+            "world position after menu load");
         if (scene >= 0)
             check(e.sceneX == pos.sceneX && e.sceneY == pos.sceneY && e.sceneFacing == pos.shipFace,
-                  "scene position and facing after menu load");
+                "scene position and facing after menu load");
         check(inputs.scriptClock() == 0 && inputs.scriptClock() == 1, "fixed clock restarts on each load");
     }
     // The final set ends in front of the formation leader. Exercise the short
@@ -689,7 +741,7 @@ void playthroughMenu(const char* gamePath, const char* slots)
     if (game.state().exploration.currentScene != 104) return;
     dragon_test::complete(game, game.interact().outcome);
     const auto prompt = std::get<ScriptChoiceDecision>(game.pendingDecision());
-    dragon_test::complete(game, game.beginAction(AnswerScriptChoice{prompt.id, 1}));
+    dragon_test::complete(game, game.beginAction(AnswerScriptChoice{ prompt.id, 1 }));
     const auto roster = std::get<BattleRosterDecision>(game.pendingDecision());
     int mask = 0;
     ui.start(menuResult(fixture.menus.selectTeamMembers(), mask));
@@ -702,7 +754,7 @@ void playthroughMenu(const char* gamePath, const char* slots)
             enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
     }
     check(!ui.iterate() && mask == 55, "final battle roster");
-    dragon_test::complete(game, game.beginAction(AnswerBattleRoster{roster.id, mask}));
+    dragon_test::complete(game, game.beginAction(AnswerBattleRoster{ roster.id, mask }));
     const auto turn = std::get<BattleCommandDecision>(game.pendingDecision());
     BattleCommand command;
     ui.start(menuResult(fixture.menus.selectGuiBattleCommand(turn.actor), command));
@@ -711,7 +763,7 @@ void playthroughMenu(const char* gamePath, const char* slots)
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
     check(!ui.iterate() && command.action == BattleAction::Auto, "confirm default auto modes");
-    dragon_test::complete(game, game.beginAction(SubmitBattleAction{turn.id, command}));
+    dragon_test::complete(game, game.beginAction(SubmitBattleAction{ turn.id, command }));
     check(game.state().control.location == 3, "desktop auto battle reaches the ending");
 }
 
@@ -720,22 +772,31 @@ void sceneHandoff(const char* localGame)
     const auto* path = std::getenv("KYS_GAME");
     if (!path || !*path) path = localGame;
     if (!path || !std::filesystem::exists(std::filesystem::path(path) / "kysmod.ini")) return;
-    InputFixture fixture{Game(path)};
+    InputFixture fixture{ Game(path) };
     auto& game = fixture.game;
-    check(game.submitAndDrain(BeginNewGameAction{9173}).accepted, "begin Dragon campaign");
+    check(game.submitAndDrain(BeginNewGameAction{ 9173 }).accepted, "begin Dragon campaign");
     const auto name = std::get<CharacterNameDecision>(game.pendingDecision());
-    check(game.submitAndDrain(AnswerCharacterName{name.id, name.initial, false}).accepted, "accept name");
+    check(game.submitAndDrain(AnswerCharacterName{ name.id, name.initial, false }).accepted, "accept name");
     const auto stats = std::get<StartingStatsDecision>(game.pendingDecision());
-    check(game.submitAndDrain(AnswerStartingStats{stats.id, true}).accepted, "accept stats");
-    const auto events = game.advanceAutomatic({0}).events;
-    check(std::ranges::count_if(events, [](const auto& e) { return std::holds_alternative<SceneEnteredEvent>(e); }) == 1,
+    check(game.submitAndDrain(AnswerStartingStats{ stats.id, true }).accepted, "accept stats");
+    const auto events = game.advanceAutomatic({ 0 }).events;
+    check(std::ranges::count_if(events,
+              [](const auto& e)
+              {
+                  return std::holds_alternative<SceneEnteredEvent>(e);
+              })
+            == 1,
         "the opening already supplies a scene caption");
     check(game.navigate(31, 40).reached, "stand at the village gate");
     // Leave the fade out of this test so a pending wait after the exit
     // unambiguously belongs to the input loop. No wall-clock threshold.
-    fixture.callbacks.driveGuiGameOperation = []() -> UiTask<void> { co_return; };
+    fixture.callbacks.driveGuiGameOperation = []() -> UiTask<void>
+    {
+        co_return;
+    };
     int transitions = 0;
-    fixture.callbacks.playGuiGameEvents = [&]() -> UiTask<void> {
+    fixture.callbacks.playGuiGameEvents = [&]() -> UiTask<void>
+    {
         const auto step = game.advanceAutomatic();
         for (const auto& cue : step.events)
             if (const auto* fade = std::get_if<ScreenFadeEvent>(&cue))
@@ -745,14 +806,15 @@ void sceneHandoff(const char* localGame)
             }
         co_return;
     };
-    GuiExplorationInput exploration{game, fixture.render, fixture.input, fixture.menus,
-        fixture.preferences, fixture.animation, fixture.audio, fixture.callbacks};
+    GuiExplorationInput exploration{ game, fixture.render, fixture.input, fixture.menus, fixture.preferences,
+        fixture.animation, fixture.audio, fixture.callbacks };
     auto& ui = fixture.input.tasks();
     int result = -1;
     const auto& pos = game.state().exploration;
     fixture.preferences.walkSpeed = 20;
     fixture.preferences.walkSpeed2 = 10;
-    auto clickTwoTiles = [&](bool world) {
+    auto clickTwoTiles = [&](bool world)
+    {
         const int speed = world ? fixture.preferences.walkSpeed : fixture.preferences.walkSpeed2;
         const int x = world ? pos.worldX : pos.sceneX;
         const auto& y = world ? pos.worldY : pos.sceneY;
@@ -765,7 +827,7 @@ void sceneHandoff(const char* localGame)
         point.x += groundCenter.x;
         point.y += groundCenter.y - height;
         if (world) point = fixture.render.worldView().onScreen(point);
-        SDL_Event click{};
+        SDL_Event click{ };
         click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
         click.button.button = SDL_BUTTON_LEFT;
         click.button.x = float(point.x) * fixture.preferences.resolutionX / fixture.render.screenWidth();
@@ -790,7 +852,7 @@ void sceneHandoff(const char* localGame)
             keyboard.step(0, -1, 0, speed, fixture.preferences.walkSlowStart && i == 1);
             keyboard.advance(frameTime);
             check(camera.shift().x == keyboard.shift().x && camera.shift().y == keyboard.shift().y,
-                  "click and keyboard pans agree on both opening and repeated strides");
+                "click and keyboard pans agree on both opening and repeated strides");
             camera.advance(frameTime + 150);
         }
         const auto elapsed = std::chrono::steady_clock::now() - clicked;
@@ -799,27 +861,39 @@ void sceneHandoff(const char* localGame)
             check(elapsed >= opening, "second step must wait for the opening stride");
         else
             check(elapsed >= std::chrono::milliseconds(speed) && elapsed < opening,
-                  "opting out uses normal timing from the first step");
+                "opting out uses normal timing from the first step");
         ui.stop();
     };
-    auto steer = [&](bool world) {
+    auto steer = [&](bool world)
+    {
         const auto& y = world ? pos.worldY : pos.sceneY;
         const int start = y;
         exploration.reset();
         ui.start(world ? exploration.walk() : menuResult(exploration.walkInScene(), result));
         check(ui.iterate(), "ready to steer");
-        auto point = [&](uint32_t type, int tiles) {
-            SDL_Event e{};
+        auto point = [&](uint32_t type, int tiles)
+        {
+            SDL_Event e{ };
             e.type = type;
-            const float px = float(fixture.preferences.centerX + 18 * tiles) *
-                fixture.preferences.resolutionX / fixture.render.screenWidth();
-            const float py = float(fixture.preferences.centerY + 9 * tiles) *
-                fixture.preferences.resolutionY / fixture.render.screenHeight();
-            if (type == SDL_EVENT_MOUSE_MOTION) { e.motion.x = px; e.motion.y = py; }
-            else { e.button.x = px; e.button.y = py; e.button.button = SDL_BUTTON_LEFT; }
+            const float px = float(fixture.preferences.centerX + 18 * tiles) * fixture.preferences.resolutionX
+                / fixture.render.screenWidth();
+            const float py = float(fixture.preferences.centerY + 9 * tiles) * fixture.preferences.resolutionY
+                / fixture.render.screenHeight();
+            if (type == SDL_EVENT_MOUSE_MOTION)
+            {
+                e.motion.x = px;
+                e.motion.y = py;
+            }
+            else
+            {
+                e.button.x = px;
+                e.button.y = py;
+                e.button.button = SDL_BUTTON_LEFT;
+            }
             fixture.input.enqueueEvent(e);
         };
-        auto walkUntil = [&](int target) {
+        auto walkUntil = [&](int target)
+        {
             const auto limit = std::chrono::steady_clock::now() + 2s;
             while (y != target && std::chrono::steady_clock::now() < limit)
             {
@@ -857,15 +931,17 @@ void sceneHandoff(const char* localGame)
     const auto layers = fixture.display.layers.size();
     check(!fixture.display.hasOverlay(), "the scene cursor must not throttle live map lighting");
     {
-        GuiLayer menu(fixture.display, [] {});
+        GuiLayer menu(fixture.display,
+            []
+            {
+            });
         check(fixture.display.hasOverlay(), "a menu over the cursor must still slow map animation");
     }
     enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_RIGHT);
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RIGHT);
     bool running = started;
     const auto deadline = std::chrono::steady_clock::now() + 2s;
-    while (running && layers == 1 && game.state().control.location == 1 &&
-        std::chrono::steady_clock::now() < deadline)
+    while (running && layers == 1 && game.state().control.location == 1 && std::chrono::steady_clock::now() < deadline)
     {
         running = ui.iterate();
         if (game.state().control.location == 1) SDL_Delay(1);
@@ -876,7 +952,7 @@ void sceneHandoff(const char* localGame)
         "the world receives control as soon as the scene exit finishes");
     check(fixture.display.layers.empty(), "scene cursor removed on exit");
     check(transitions == 1, "walking out should request a single map transition");
-    check(!ScreenFadeEvent{true}.travel && !ScreenFadeEvent{false}.travel, "script fades still use black");
+    check(!ScreenFadeEvent{ true }.travel && !ScreenFadeEvent{ false }.travel, "script fades still use black");
 
     check(game.navigate(235, 360).reached, "walk away from the village");
     clickTwoTiles(true);
@@ -894,22 +970,21 @@ void sceneHandoff(const char* localGame)
     ui.start(exploration.walk());
     check(ui.iterate(), "ready for world input");
     enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_LEFT);
-    SDL_Event pointer{};
+    SDL_Event pointer{ };
     pointer.type = SDL_EVENT_MOUSE_MOTION;
     pointer.motion.x = float(fixture.preferences.resolutionX - 1);
     pointer.motion.y = float(fixture.preferences.resolutionY - 1);
     fixture.input.enqueueEvent(pointer);
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_LEFT);
     const auto until = std::chrono::steady_clock::now() + 2s;
-    while (game.state().control.location == 0 && pos.worldY == 358 &&
-           std::chrono::steady_clock::now() < until)
+    while (game.state().control.location == 0 && pos.worldY == 358 && std::chrono::steady_clock::now() < until)
     {
         check(ui.iterate(), "world input loop must remain active");
         SDL_Delay(1);
     }
     ui.stop();
     check(game.state().control.location == 1 && pos.currentScene == 70 && transitions == 2,
-          "pointer motion redirected a keyboard step away from the village entrance");
+        "pointer motion redirected a keyboard step away from the village entrance");
 
     // Unlock the yurt with the introduction letter. Its north approach and
     // the tile immediately inside its exit both use the Down arrow.
@@ -920,13 +995,13 @@ void sceneHandoff(const char* localGame)
     game.advanceAutomatic();
     game.navigate(45, 29);
     check(game.navigate(106, 50).reached, "approach the yurt from the north");
-    game.advanceAutomatic(); // Discard the fades from setting up the route.
+    game.advanceAutomatic();    // Discard the fades from setting up the route.
     transitions = 0;
     ui.start(exploration.walk());
     check(ui.iterate(), "ready to approach the yurt");
     auto down = [&](bool repeat)
     {
-        SDL_Event arrow{};
+        SDL_Event arrow{ };
         arrow.type = SDL_EVENT_KEY_DOWN;
         arrow.key.key = SDLK_DOWN;
         arrow.key.repeat = repeat;
@@ -936,8 +1011,8 @@ void sceneHandoff(const char* localGame)
         // remaining steps. Give queued repeats and releases a poll as well.
         const int before = transitions;
         const auto end = std::chrono::steady_clock::now() + 2s;
-        for (int poll = 0; (poll < 8 || (!repeat && before == transitions)) &&
-             std::chrono::steady_clock::now() < end; ++poll)
+        for (int poll = 0; (poll < 8 || (!repeat && before == transitions)) && std::chrono::steady_clock::now() < end;
+            ++poll)
         {
             ui.iterate();
             SDL_Delay(1);
@@ -946,12 +1021,14 @@ void sceneHandoff(const char* localGame)
     down(false);
     const bool entered = game.state().control.location == 1 && pos.currentScene == 6 && transitions == 1;
     down(true);
-    const bool stayedInside = game.state().control.location == 1 && pos.sceneX == 38 && pos.sceneY == 20 && transitions == 1;
+    const bool stayedInside
+        = game.state().control.location == 1 && pos.sceneX == 38 && pos.sceneY == 20 && transitions == 1;
     down(false);
     const bool exited = game.state().control.location == 0 && transitions == 2;
     down(true);
-    const bool stayedOutside = game.state().control.location == 0 && pos.worldX == 108 && pos.worldY == 50 && transitions == 2;
-    SDL_Event hold{};
+    const bool stayedOutside
+        = game.state().control.location == 0 && pos.worldX == 108 && pos.worldY == 50 && transitions == 2;
+    SDL_Event hold{ };
     hold.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
     hold.button.button = SDL_BUTTON_LEFT;
     hold.button.x = fixture.preferences.resolutionX * 0.3f;
@@ -966,8 +1043,10 @@ void sceneHandoff(const char* localGame)
     check(transitions == 3 && game.state().control.location == 1, "steering can enter a world entrance");
     hold.type = SDL_EVENT_MOUSE_BUTTON_UP;
     const int exitHeight = game.state().campaign.sceneTiles[pos.currentScene][4][39][20];
-    hold.button.x = float(fixture.preferences.centerX - 18 + groundCenter.x) * fixture.preferences.resolutionX / fixture.render.screenWidth();
-    hold.button.y = float(fixture.preferences.centerY + 9 + groundCenter.y - exitHeight) * fixture.preferences.resolutionY / fixture.render.screenHeight();
+    hold.button.x = float(fixture.preferences.centerX - 18 + groundCenter.x) * fixture.preferences.resolutionX
+        / fixture.render.screenWidth();
+    hold.button.y = float(fixture.preferences.centerY + 9 + groundCenter.y - exitHeight)
+        * fixture.preferences.resolutionY / fixture.render.screenHeight();
     fixture.input.enqueueEvent(hold);
     const auto settle = std::chrono::steady_clock::now() + 100ms;
     while (std::chrono::steady_clock::now() < settle)
@@ -988,19 +1067,21 @@ void sceneHandoff(const char* localGame)
     fixture.preferences.resolutionX = fixture.render.screenWidth();
     fixture.preferences.resolutionY = fixture.render.screenHeight();
     bool presenting = false;
-    fixture.callbacks.driveGuiGameOperation = [&]() -> UiTask<void> {
+    fixture.callbacks.driveGuiGameOperation = [&]() -> UiTask<void>
+    {
         presenting = true;
         co_await fixture.input.nextEvent();
     };
-    for (bool byList : {false, true})
+    for (bool byList : { false, true })
     {
         presenting = false;
         ui.start(menuResult(byList ? fixture.menus.teleportByList() : fixture.menus.teleport(), result));
         check(ui.iterate() && !fixture.display.layers.empty(), "teleport picker opens");
-        if (byList) enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+        if (byList)
+            enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
         else
         {
-            SDL_Event click{};
+            SDL_Event click{ };
             click.type = SDL_EVENT_MOUSE_BUTTON_UP;
             click.button.button = SDL_BUTTON_LEFT;
             click.button.x = fixture.render.screenWidth() / 2.f;
@@ -1020,8 +1101,8 @@ void menuInput()
     fixture.preferences.resolutionY = fixture.render.screenHeight();
     auto& ui = fixture.input.tasks();
     auto& menus = fixture.menus;
-    const std::string options[] = {"First", "Second", "Third", "Fourth", "Fifth"};
-    const bool disabled[] = {false, true, false, false, false};
+    const std::string options[] = { "First", "Second", "Third", "Fourth", "Fifth" };
+    const bool disabled[] = { false, true, false, false, false };
     int result = -2;
     auto open = [&](UiTask<int> task)
     {
@@ -1031,10 +1112,19 @@ void menuInput()
     };
     auto pointer = [&](float x, float y, uint32_t type = SDL_EVENT_MOUSE_BUTTON_UP)
     {
-        SDL_Event event{};
+        SDL_Event event{ };
         event.type = type;
-        if (type == SDL_EVENT_MOUSE_MOTION) { event.motion.x = x; event.motion.y = y; }
-        else { event.button.button = SDL_BUTTON_LEFT; event.button.x = x; event.button.y = y; }
+        if (type == SDL_EVENT_MOUSE_MOTION)
+        {
+            event.motion.x = x;
+            event.motion.y = y;
+        }
+        else
+        {
+            event.button.button = SDL_BUTTON_LEFT;
+            event.button.x = x;
+            event.button.y = y;
+        }
         fixture.input.enqueueEvent(event);
     };
 
@@ -1079,8 +1169,9 @@ void menuInput()
     pointer(175, 110);
     check(!ui.iterate() && result == 3, "grid click selection includes the current scroll offset");
 
-    auto finger = [](Uint32 type, float x, float y, SDL_FingerID id = 1, Uint64 time = 1) {
-        SDL_Event event{};
+    auto finger = [](Uint32 type, float x, float y, SDL_FingerID id = 1, Uint64 time = 1)
+    {
+        SDL_Event event{ };
         event.type = type;
         event.tfinger.timestamp = time;
         event.tfinger.fingerID = id;
@@ -1088,30 +1179,32 @@ void menuInput()
         event.tfinger.y = y / 450;
         return event;
     };
-    auto tap = [&](float x, float y, Uint64 duration = 0) {
+    auto tap = [&](float x, float y, Uint64 duration = 0)
+    {
         fixture.input.enqueueEvent(finger(SDL_EVENT_FINGER_DOWN, x, y));
         fixture.input.enqueueEvent(finger(SDL_EVENT_FINGER_UP, x, y, 1, 1 + duration));
     };
     TouchInput gestures;
-    auto send = [&](Uint32 type, float x, float y, SDL_FingerID id = 1) {
+    auto send = [&](Uint32 type, float x, float y, SDL_FingerID id = 1)
+    {
         return gestures.finger(finger(type, x, y, id).tfinger, 800, 450, true);
     };
     {
         auto world = gestures.enter(TouchMode::World);
         send(SDL_EVENT_FINGER_DOWN, 100, 100);
         check(send(SDL_EVENT_FINGER_MOTION, 150, 100).key.key == SDLK_RIGHT && gestures.moving(),
-              "left-side drag steers continuously");
+            "left-side drag steers continuously");
         check(send(SDL_EVENT_FINGER_DOWN, 300, 100, 2).type == SDL_EVENT_KEY_UP && !gestures.moving(),
-              "pinch releases stick movement");
-        auto pinch = translateUiAction(send(SDL_EVENT_FINGER_MOTION, 390, 100, 2), {.worldZoom = true});
+            "pinch releases stick movement");
+        auto pinch = translateUiAction(send(SDL_EVENT_FINGER_MOTION, 390, 100, 2), { .worldZoom = true });
         check(pinch.kind == UiActionKind::Zoom && pinch.dy == 1, "pinch out zooms the world");
         check(!send(SDL_EVENT_FINGER_UP, 150, 100).type && !send(SDL_EVENT_FINGER_UP, 390, 100, 2).type,
-              "pinch never becomes a walk command");
+            "pinch never becomes a walk command");
         auto dialogue = gestures.enter(TouchMode::Dialogue);
         send(SDL_EVENT_FINGER_DOWN, 300, 100);
         check(gestures.confirming(), "dialogue accepts sustained touch");
         check(!send(SDL_EVENT_FINGER_CANCELED, 300, 100).type && !gestures.confirming(),
-              "cancelled touch does not advance dialogue");
+            "cancelled touch does not advance dialogue");
     }
     check(gestures.mode == TouchMode::Title, "nested controls restore the parent screen");
     fixture.preferences.cellPhone = 1;
@@ -1142,16 +1235,19 @@ void menuInput()
     enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
     check(!ui.iterate() && result == 26, "wrapped keyboard selection reaches the last row");
 
-    GuiBattleAim request{0, 32, 32, 3};
+    GuiBattleAim request{ 0, 32, 32, 3 };
     GuiBattleAimResult aim;
-    auto chooseTile = [&]() -> UiTask<void> { aim = co_await menus.selectGuiBattleAim(request); };
+    auto chooseTile = [&]() -> UiTask<void>
+    {
+        aim = co_await menus.selectGuiBattleAim(request);
+    };
     ui.start(chooseTile());
     check(ui.iterate(), "waiting for a target");
     pointer(600, 280);
     check(ui.iterate(), "a tap outside the range does not commit the old target");
     pointer(382, 216);
     check(!ui.iterate() && aim.accepted && aim.x == 32 && aim.y == 31,
-          "upper left tile accepts a direct click without prior motion");
+        "upper left tile accepts a direct click without prior motion");
     check(!fixture.display.background, "targeting releases the battle background");
 
     ui.start(chooseTile());
@@ -1168,30 +1264,39 @@ void menuInput()
     check(!ui.iterate() && aim.accepted && aim.x == 32 && aim.y == 33, "second tap confirms the same tile");
 
     request.selection.distance[31][32] = -1;
-    check(!request.selectable(31,32) && request.selectable(32,29) && !request.selectable(32,28),
-          "Both the range and blocked cells constrain the movement preview");
+    check(!request.selectable(31, 32) && request.selectable(32, 29) && !request.selectable(32, 28),
+        "Both the range and blocked cells constrain the movement preview");
     request.area = 1;
-    check(request.selectable(31,32) && !request.selectable(32,32) && !request.selectable(31,31),
-          "Directional attacks select one of four adjacent tiles");
+    check(request.selectable(31, 32) && !request.selectable(32, 32) && !request.selectable(31, 31),
+        "Directional attacks select one of four adjacent tiles");
     request.area = 2;
-    check(request.selectable(63,63) && !request.selectable(-1,32) && !request.selectable(32,64),
-          "A fixed cross allows inspection anywhere on the field");
-    const auto effect = [](ItemEffect id, int delta) { return itemEffectColor(ItemEffects[itemEffectIndex(id)],delta); };
-    check(effect(ItemEffect::Poison,-1)==ui::recovery && effect(ItemEffect::Injury,1)==ui::wounded &&
-          effect(ItemEffect::Attack,1)==ui::recovery && effect(ItemEffect::Speed,-1)==ui::wounded,
-          "Use the same benefit and penalty colours for status and item changes");
+    check(request.selectable(63, 63) && !request.selectable(-1, 32) && !request.selectable(32, 64),
+        "A fixed cross allows inspection anywhere on the field");
+    const auto effect = [](ItemEffect id, int delta)
+    {
+        return itemEffectColor(ItemEffects[itemEffectIndex(id)], delta);
+    };
+    check(effect(ItemEffect::Poison, -1) == ui::recovery && effect(ItemEffect::Injury, 1) == ui::wounded
+            && effect(ItemEffect::Attack, 1) == ui::recovery && effect(ItemEffect::Speed, -1) == ui::wounded,
+        "Use the same benefit and penalty colours for status and item changes");
 }
 
 void frameOwnership()
 {
     UiLoop owner, other;
-    for (const bool active : {false, true})
+    for (const bool active : { false, true })
     {
-        if (active) { owner.start(owner.nextFrame()); owner.iterate(); }
+        if (active)
+        {
+            owner.start(owner.nextFrame());
+            owner.iterate();
+        }
         other.start(owner.nextFrame());
         bool rejected = false;
-        try { other.iterate(); }
-        catch (const std::logic_error&) { rejected = true; }
+        try
+        {
+            other.iterate();
+        } catch (const std::logic_error&) { rejected = true; }
         check(rejected, "frame waits reject a foreign executor, including while the owning loop is running");
         other.stop();
         owner.stop();
@@ -1206,15 +1311,19 @@ void inputLifecycle()
     bool destroyed = false;
     ui.start(waiting(ui, destroyed));
     check(ui.iterate(), "lifecycle test keeps a root suspended");
-    for (const auto type : {SDL_EVENT_DID_ENTER_BACKGROUND, SDL_EVENT_DID_ENTER_FOREGROUND})
+    for (const auto type : { SDL_EVENT_DID_ENTER_BACKGROUND, SDL_EVENT_DID_ENTER_FOREGROUND })
     {
-        SDL_Event event{};
+        SDL_Event event{ };
         event.type = type;
         input.setEventType(SDL_EVENT_USER);
         input.enqueueEvent(event);
         check(ui.iterate() && input.event().type == SDL_EVENT_USER,
             "SDL-thread lifecycle handling is immediate and is not replayed through the UI queue");
-        std::jthread worker([&] { input.enqueueEvent(event); });
+        std::jthread worker(
+            [&]
+            {
+                input.enqueueEvent(event);
+            });
         worker.join();
         check(input.event().type == SDL_EVENT_USER, "worker lifecycle delivery leaves UI-owned state untouched");
         check(ui.iterate() && input.event().type == type, "worker lifecycle delivery runs through the UI executor");
@@ -1225,7 +1334,7 @@ void inputLifecycle()
 
 UiTask<void> closeFlow(GuiInput& input, bool& destroyed)
 {
-    Lifetime lifetime{destroyed};
+    Lifetime lifetime{ destroyed };
     co_await input.nextEvent();
 }
 
@@ -1234,7 +1343,11 @@ void repeatedClose()
     InputFixture fixture;
     auto& input = fixture.input;
     auto& ui = input.tasks();
-    input.setQuitHandler([&] { return fixture.menus.quitConfirm(); });
+    input.setQuitHandler(
+        [&]
+        {
+            return fixture.menus.quitConfirm();
+        });
     bool destroyed = false;
     ui.start(closeFlow(input, destroyed));
     check(ui.iterate(), "close test keeps a root suspended");
@@ -1246,8 +1359,10 @@ void repeatedClose()
     check(ui.iterate(), "close confirmation can be reopened");
     enqueue(ui, SDL_EVENT_QUIT);
     bool exited = false;
-    try { ui.iterate(); }
-    catch (const GuiExit&) { exited = true; }
+    try
+    {
+        ui.iterate();
+    } catch (const GuiExit&) { exited = true; }
     check(exited && destroyed && fixture.display.layers.empty(), "a second close exits and unwinds modal layers");
 }
 
@@ -1272,7 +1387,7 @@ int main(int argc, char** argv)
         sceneHandoff(argc > 1 ? argv[1] : nullptr);
         {
             InputFixture fixture;
-            runUi(fixture.input.tasks(),environmentKeys(fixture));
+            runUi(fixture.input.tasks(), environmentKeys(fixture));
         }
         menuInput();
         frameOwnership();
@@ -1287,19 +1402,23 @@ int main(int argc, char** argv)
             runUi(ui, ignoreAnimationInput(ui));
             runUi(ui, immediateAnimationInput(ui));
         }
-        for (bool timer : {false, true})
+        for (bool timer : { false, true })
         {
             bool destroyed = false;
             UiLoop* active = nullptr;
-            UiLoop ui([&](SDL_Event event) { active->cancel(); return event; });
+            UiLoop ui(
+                [&](SDL_Event event)
+                {
+                    active->cancel();
+                    return event;
+                });
             active = &ui;
             key(SDLK_ESCAPE);
             try
             {
                 runUi(ui, timer ? delayed(ui, destroyed) : waiting(ui, destroyed));
                 throw std::runtime_error("cancellation must be reported");
-            }
-            catch (const asio::system_error& error)
+            } catch (const asio::system_error& error)
             {
                 check(error.code() == asio::error::operation_aborted, "cancellation reports operation_aborted");
             }
@@ -1308,10 +1427,16 @@ int main(int argc, char** argv)
         }
         {
             bool destroyed = false;
-            UiLoop ui([](SDL_Event) -> SDL_Event { throw std::runtime_error("window failure"); });
+            UiLoop ui(
+                [](SDL_Event) -> SDL_Event
+                {
+                    throw std::runtime_error("window failure");
+                });
             key(SDLK_ESCAPE);
-            try { runUi(ui, waiting(ui, destroyed)); }
-            catch (const std::runtime_error& error)
+            try
+            {
+                runUi(ui, waiting(ui, destroyed));
+            } catch (const std::runtime_error& error)
             {
                 check(std::string(error.what()) == "window failure", "event-handler failure is preserved");
             }
@@ -1322,7 +1447,11 @@ int main(int argc, char** argv)
             UiLoop ui;
             runUi(ui, modalParent(ui));
             int frames = 0;
-            ui.setFrameHandler([&] { if (++frames == 5) key(SDLK_RETURN); });
+            ui.setFrameHandler(
+                [&]
+                {
+                    if (++frames == 5) key(SDLK_RETURN);
+                });
             runUi(ui, frameFlow(ui, frames));
             runUi(ui, ui.nextFrame());
             check(frames > 5, "the session executor can enter another root flow");
@@ -1330,8 +1459,7 @@ int main(int argc, char** argv)
         SDL_Quit();
         std::cout << "UI coroutine regressions passed\n";
         return 0;
-    }
-    catch (const std::exception& error)
+    } catch (const std::exception& error)
     {
         std::cerr << error.what() << '\n';
         SDL_Quit();

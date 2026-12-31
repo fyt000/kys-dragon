@@ -15,4 +15,4 @@ struct BattleCommandResolvedEvent;
 
 int visualRandom();
 
-} // namespace kysppc
+}    // namespace kysppc

@@ -33,6 +33,7 @@ public:
     bool available() const;
     size_t musicCount() const;
     size_t soundCount() const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -40,4 +41,4 @@ private:
     MIX_Audio* loadMusicAudio(int number);
     std::string resolveResource(const char* name) const;
 };
-} // namespace kysppc
+}    // namespace kysppc

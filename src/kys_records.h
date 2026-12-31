@@ -81,7 +81,8 @@ struct TItem
             int16_t Magic, AmiNum, User, EquipType, ShowIntro, ItemType, Unknown5, Unknown6, Unknown7;
             int16_t AddCurrentHP, AddMaxHP, AddPoi, AddPhyPower, ChangeMPType, AddCurrentMP, AddMaxMP;
             int16_t AddAttack, AddSpeed, AddDefence, AddMedicine, AddUsePoi, AddMedPoi, AddDefPoi;
-            int16_t AddFist, AddSword, AddKnife, AddUnusual, AddHidWeapon, AddKnowledge, AddEthics, AddAttTwice, AddAttPoi;
+            int16_t AddFist, AddSword, AddKnife, AddUnusual, AddHidWeapon, AddKnowledge, AddEthics, AddAttTwice,
+                AddAttPoi;
             int16_t OnlyPracRole, NeedMPType, NeedMP, NeedAttack, NeedSpeed, NeedUsePoi, NeedMedicine, NeedMedPoi;
             int16_t NeedFist, NeedSword, NeedKnife, NeedUnusual, NeedHidWeapon, NeedAptitude;
             int16_t NeedExp, NeedExpForItem, NeedMaterial;
@@ -177,50 +178,102 @@ struct TWarData
 #pragma pack(pop)
 
 // Item effects retain their packed record order; consumers use named fields.
-enum class ItemEffect { CurrentHP, MaxHP, Poison, PhysicalPower, MPType, CurrentMP, MaxMP,
-    Attack, Speed, Defence, Medicine, UsePoison, Detox, PoisonResistance, Fist, Sword,
-    Knife, Unusual, HiddenWeapon, Knowledge, Ethics, DoubleAttack, AttackPoison, Injury };
-enum class ItemEffectKind { Additive, MPType, DoubleAttack, DerivedInjury };
-enum class ItemEffectLimit { CurrentHP, MaxHP, Nonnegative, PhysicalPower, None, CurrentMP, MaxMP, Property, Injury };
+enum class ItemEffect
+{
+    CurrentHP,
+    MaxHP,
+    Poison,
+    PhysicalPower,
+    MPType,
+    CurrentMP,
+    MaxMP,
+    Attack,
+    Speed,
+    Defence,
+    Medicine,
+    UsePoison,
+    Detox,
+    PoisonResistance,
+    Fist,
+    Sword,
+    Knife,
+    Unusual,
+    HiddenWeapon,
+    Knowledge,
+    Ethics,
+    DoubleAttack,
+    AttackPoison,
+    Injury
+};
+enum class ItemEffectKind
+{
+    Additive,
+    MPType,
+    DoubleAttack,
+    DerivedInjury
+};
+enum class ItemEffectLimit
+{
+    CurrentHP,
+    MaxHP,
+    Nonnegative,
+    PhysicalPower,
+    None,
+    CurrentMP,
+    MaxMP,
+    Property,
+    Injury
+};
+
 struct ItemEffectDescriptor
 {
-    int16_t TRole::*role;
-    int16_t TItem::*item; // nullptr for injury, which is derived from healing
+    int16_t TRole::* role;
+    int16_t TItem::* item;    // nullptr for injury, which is derived from healing
     const char* name;
     const char* label;
     ItemEffectLimit limit;
-    int propertyLimit; // index into maxProList for Property effects
+    int propertyLimit;    // index into maxProList for Property effects
     ItemEffectKind kind;
 };
+
 inline constexpr ItemEffectDescriptor ItemEffects[] = {
-    {&TRole::CurrentHP, &TItem::AddCurrentHP, "hp", "生命", ItemEffectLimit::CurrentHP, -1, ItemEffectKind::Additive},
-    {&TRole::MaxHP, &TItem::AddMaxHP, "max_hp", "生命最大值", ItemEffectLimit::MaxHP, -1, ItemEffectKind::Additive},
-    {&TRole::Poison, &TItem::AddPoi, "poison", "中毒", ItemEffectLimit::Nonnegative, -1, ItemEffectKind::Additive},
-    {&TRole::PhyPower, &TItem::AddPhyPower, "stamina", "體力", ItemEffectLimit::PhysicalPower, -1, ItemEffectKind::Additive},
-    {&TRole::MPType, &TItem::ChangeMPType, "mp_type", "內力門路", ItemEffectLimit::None, -1, ItemEffectKind::MPType},
-    {&TRole::CurrentMP, &TItem::AddCurrentMP, "mp", "內力", ItemEffectLimit::CurrentMP, -1, ItemEffectKind::Additive},
-    {&TRole::MaxMP, &TItem::AddMaxMP, "max_mp", "內力最大值", ItemEffectLimit::MaxMP, -1, ItemEffectKind::Additive},
-    {&TRole::Attack, &TItem::AddAttack, "attack", "攻擊", ItemEffectLimit::Property, 0, ItemEffectKind::Additive},
-    {&TRole::Speed, &TItem::AddSpeed, "speed", "輕功", ItemEffectLimit::Property, 1, ItemEffectKind::Additive},
-    {&TRole::Defence, &TItem::AddDefence, "defence", "防禦", ItemEffectLimit::Property, 2, ItemEffectKind::Additive},
-    {&TRole::Medicine, &TItem::AddMedicine, "medicine", "醫療", ItemEffectLimit::Property, 3, ItemEffectKind::Additive},
-    {&TRole::UsePoi, &TItem::AddUsePoi, "use_poison", "用毒", ItemEffectLimit::Property, 4, ItemEffectKind::Additive},
-    {&TRole::MedPoi, &TItem::AddMedPoi, "detox", "解毒", ItemEffectLimit::Property, 5, ItemEffectKind::Additive},
-    {&TRole::DefPoi, &TItem::AddDefPoi, "poison_resistance", "抗毒", ItemEffectLimit::Property, 6, ItemEffectKind::Additive},
-    {&TRole::Fist, &TItem::AddFist, "fist", "拳掌", ItemEffectLimit::Property, 7, ItemEffectKind::Additive},
-    {&TRole::Sword, &TItem::AddSword, "sword", "御劍", ItemEffectLimit::Property, 8, ItemEffectKind::Additive},
-    {&TRole::Knife, &TItem::AddKnife, "knife", "耍刀", ItemEffectLimit::Property, 9, ItemEffectKind::Additive},
-    {&TRole::Unusual, &TItem::AddUnusual, "unusual", "特殊", ItemEffectLimit::Property, 10, ItemEffectKind::Additive},
-    {&TRole::HidWeapon, &TItem::AddHidWeapon, "hidden_weapon", "暗器", ItemEffectLimit::Property, 11, ItemEffectKind::Additive},
-    {&TRole::Knowledge, &TItem::AddKnowledge, "knowledge", "武學", ItemEffectLimit::Property, 12, ItemEffectKind::Additive},
-    {&TRole::Ethics, &TItem::AddEthics, "ethics", "品德", ItemEffectLimit::Property, 13, ItemEffectKind::Additive},
-    {&TRole::AttTwice, &TItem::AddAttTwice, "attack_twice", "左右互搏", ItemEffectLimit::Property, 15, ItemEffectKind::DoubleAttack},
-    {&TRole::AttPoi, &TItem::AddAttPoi, "attack_poison", "帶毒", ItemEffectLimit::Property, 14, ItemEffectKind::Additive},
-    {&TRole::Hurt, nullptr, "injury", "受傷", ItemEffectLimit::Injury, -1, ItemEffectKind::DerivedInjury},
+    { &TRole::CurrentHP, &TItem::AddCurrentHP, "hp", "生命", ItemEffectLimit::CurrentHP, -1, ItemEffectKind::Additive },
+    { &TRole::MaxHP, &TItem::AddMaxHP, "max_hp", "生命最大值", ItemEffectLimit::MaxHP, -1, ItemEffectKind::Additive },
+    { &TRole::Poison, &TItem::AddPoi, "poison", "中毒", ItemEffectLimit::Nonnegative, -1, ItemEffectKind::Additive },
+    { &TRole::PhyPower, &TItem::AddPhyPower, "stamina", "體力", ItemEffectLimit::PhysicalPower, -1,
+        ItemEffectKind::Additive },
+    { &TRole::MPType, &TItem::ChangeMPType, "mp_type", "內力門路", ItemEffectLimit::None, -1, ItemEffectKind::MPType },
+    { &TRole::CurrentMP, &TItem::AddCurrentMP, "mp", "內力", ItemEffectLimit::CurrentMP, -1, ItemEffectKind::Additive },
+    { &TRole::MaxMP, &TItem::AddMaxMP, "max_mp", "內力最大值", ItemEffectLimit::MaxMP, -1, ItemEffectKind::Additive },
+    { &TRole::Attack, &TItem::AddAttack, "attack", "攻擊", ItemEffectLimit::Property, 0, ItemEffectKind::Additive },
+    { &TRole::Speed, &TItem::AddSpeed, "speed", "輕功", ItemEffectLimit::Property, 1, ItemEffectKind::Additive },
+    { &TRole::Defence, &TItem::AddDefence, "defence", "防禦", ItemEffectLimit::Property, 2, ItemEffectKind::Additive },
+    { &TRole::Medicine, &TItem::AddMedicine, "medicine", "醫療", ItemEffectLimit::Property, 3,
+        ItemEffectKind::Additive },
+    { &TRole::UsePoi, &TItem::AddUsePoi, "use_poison", "用毒", ItemEffectLimit::Property, 4, ItemEffectKind::Additive },
+    { &TRole::MedPoi, &TItem::AddMedPoi, "detox", "解毒", ItemEffectLimit::Property, 5, ItemEffectKind::Additive },
+    { &TRole::DefPoi, &TItem::AddDefPoi, "poison_resistance", "抗毒", ItemEffectLimit::Property, 6,
+        ItemEffectKind::Additive },
+    { &TRole::Fist, &TItem::AddFist, "fist", "拳掌", ItemEffectLimit::Property, 7, ItemEffectKind::Additive },
+    { &TRole::Sword, &TItem::AddSword, "sword", "御劍", ItemEffectLimit::Property, 8, ItemEffectKind::Additive },
+    { &TRole::Knife, &TItem::AddKnife, "knife", "耍刀", ItemEffectLimit::Property, 9, ItemEffectKind::Additive },
+    { &TRole::Unusual, &TItem::AddUnusual, "unusual", "特殊", ItemEffectLimit::Property, 10, ItemEffectKind::Additive },
+    { &TRole::HidWeapon, &TItem::AddHidWeapon, "hidden_weapon", "暗器", ItemEffectLimit::Property, 11,
+        ItemEffectKind::Additive },
+    { &TRole::Knowledge, &TItem::AddKnowledge, "knowledge", "武學", ItemEffectLimit::Property, 12,
+        ItemEffectKind::Additive },
+    { &TRole::Ethics, &TItem::AddEthics, "ethics", "品德", ItemEffectLimit::Property, 13, ItemEffectKind::Additive },
+    { &TRole::AttTwice, &TItem::AddAttTwice, "attack_twice", "左右互搏", ItemEffectLimit::Property, 15,
+        ItemEffectKind::DoubleAttack },
+    { &TRole::AttPoi, &TItem::AddAttPoi, "attack_poison", "帶毒", ItemEffectLimit::Property, 14,
+        ItemEffectKind::Additive },
+    { &TRole::Hurt, nullptr, "injury", "受傷", ItemEffectLimit::Injury, -1, ItemEffectKind::DerivedInjury },
 };
+
 inline constexpr size_t itemEffectIndex(ItemEffect effect) { return static_cast<size_t>(effect); }
 
-inline constexpr size_t RecordStrides[] = { sizeof(TRole), sizeof(TItem), sizeof(TScene), sizeof(TMagic), sizeof(TShop) };
-inline constexpr size_t RecordCapacities[] = {2032, 725, 201, 999, 11};
+inline constexpr size_t RecordStrides[]
+    = { sizeof(TRole), sizeof(TItem), sizeof(TScene), sizeof(TMagic), sizeof(TShop) };
+inline constexpr size_t RecordCapacities[] = { 2032, 725, 201, 999, 11 };
 
-} // namespace kysppc
+}    // namespace kysppc

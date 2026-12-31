@@ -11,6 +11,7 @@ class Acrylic
 {
 public:
     void beginFrame() { sampled = false; }
+
     bool draw(SDL_Renderer* renderer, SDL_Rect frame, SDL_Rect dst, SDL_Rect clip, ui::PanelDraw draw);
     void draw(SDL_Surface* target, SDL_Rect frame, SDL_Rect dst, SDL_Rect clip, ui::PanelDraw draw);
 
@@ -20,6 +21,7 @@ private:
         SurfaceHandle pixels;
         TextureHandle texture;
     };
+
     bool sampled = false;
     std::array<Layer, 4> blur;
     std::array<Layer, static_cast<size_t>(ui::Panel::Count)> skins;
@@ -31,4 +33,4 @@ private:
     bool sample(SDL_Renderer* renderer, SDL_Rect frame);
     void sample(SDL_Surface* target, SDL_Rect frame);
 };
-} // namespace kysppc
+}    // namespace kysppc

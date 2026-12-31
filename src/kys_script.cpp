@@ -33,14 +33,14 @@ ScriptAdvanceResult ScriptMachine::advanceTournament(ScriptFrame& frame)
     {
     case TournamentStage::Challenge:
     {
-        static constexpr int heads[]{8, 21, 23, 31, 32, 43, 7, 11, 14, 20, 33, 34, 10, 12, 19, 22,
-            56, 68, 13, 55, 62, 67, 70, 71, 26, 57, 60, 64, 3, 69};
+        static constexpr int heads[]{ 8, 21, 23, 31, 32, 43, 7, 11, 14, 20, 33, 34, 10, 12, 19, 22, 56, 68, 13, 55, 62,
+            67, 70, 71, 26, 57, 60, 64, 3, 69 };
         const int opponent = random_->next() % 2;
         const int side = random_->next() % 2;
         const int box = random_->next() % 2;
         instruct_1(2854 + tournament.round * 2 + opponent, heads[tournament.round * 2 + opponent], side * 4 + box);
         tournament.stage = TournamentStage::Result;
-        return {true, ScriptBattleRequest{102 + tournament.round * 2 + opponent, 0}};
+        return { true, ScriptBattleRequest{ 102 + tournament.round * 2 + opponent, 0 } };
     }
     case TournamentStage::Result:
         if (inputs().state.battle.battleResult != 1)
@@ -48,8 +48,9 @@ ScriptAdvanceResult ScriptMachine::advanceTournament(ScriptFrame& frame)
             instruct_15();
             tournament.stage = TournamentStage::Reward;
         }
-        else tournament.stage = TournamentStage::Recover;
-        return {true, {}};
+        else
+            tournament.stage = TournamentStage::Recover;
+        return { true, { } };
     case TournamentStage::Recover:
         instruct_14();
         instruct_13();
@@ -61,7 +62,7 @@ ScriptAdvanceResult ScriptMachine::advanceTournament(ScriptFrame& frame)
             instruct_13();
         }
         tournament.stage = ++tournament.round < 15 ? TournamentStage::Challenge : TournamentStage::Reward;
-        return {true, {}};
+        return { true, { } };
     case TournamentStage::Reward:
         // Preserve the original Where != 3 check, including defeat's Where=4.
         if (inputs().state.control.location != 3 && tournament.rewardLine < 6)
@@ -75,9 +76,9 @@ ScriptAdvanceResult ScriptMachine::advanceTournament(ScriptFrame& frame)
             frame.tournament.reset();
             ++frame.pc;
         }
-        return {true, {}};
+        return { true, { } };
     }
-    return {};
+    return { };
 }
 
 void ScriptMachine::beginScriptShop()
@@ -96,18 +97,21 @@ void ScriptMachine::beginScriptShop()
             const int item = inputs().state.campaign.shops[shop].Item[slot];
             if (item < 0 || item >= inputs().state.campaign.itemCount) throw std::runtime_error("Invalid shop item");
             decision.options.push_back(std::format("{:<20s}{:5d}",
-                cp950toutf8(inputs().state.campaign.items[item].Name, sizeof(inputs().state.campaign.items[item].Name)), inputs().state.campaign.shops[shop].Price[slot]));
+                cp950toutf8(inputs().state.campaign.items[item].Name, sizeof(inputs().state.campaign.items[item].Name)),
+                inputs().state.campaign.shops[shop].Price[slot]));
             decision.values.push_back(slot);
         }
     instruct_1(0xB9E, 0x6F, 0);
-    if (decision.options.empty()) ++continuation.frames.back().pc;
-    else continuation.decision = std::move(decision);
+    if (decision.options.empty())
+        ++continuation.frames.back().pc;
+    else
+        continuation.decision = std::move(decision);
 }
 
 ScriptReturned ScriptMachine::finishScriptFrame()
 {
     const auto& frame = data_->scriptContinuation.frames.back();
-    ScriptReturned result{frame.returnEvent, frame.checkSceneTransition};
+    ScriptReturned result{ frame.returnEvent, frame.checkSceneTransition };
     data_->scriptContinuation.frames.pop_back();
     return result;
 }
@@ -123,15 +127,20 @@ char* scriptName(Campaign& campaign, int kind, int record)
     default: throw std::runtime_error("Invalid script name record kind");
     }
 }
+
 void requireVariable(int index)
 {
     if (index < 0 || index >= 0x8000) throw std::runtime_error("Script variable is out of bounds");
 }
+
 bool ScriptMachine::yieldExtendedScriptInput(const std::vector<int>& args)
 {
     if (mods::active(inputs()).instruction50UsesItemCheck(args[0])) return false;
     auto& continuation = data_->scriptContinuation;
-    auto value = [&](int argument, int bit) { return scriptValue(inputs().state, bit, args[1], args[argument]); };
+    auto value = [&](int argument, int bit)
+    {
+        return scriptValue(inputs().state, bit, args[1], args[argument]);
+    };
     switch (args[0])
     {
     case 29:
@@ -139,17 +148,19 @@ bool ScriptMachine::yieldExtendedScriptInput(const std::vector<int>& args)
         if (args[5] != 0) return false;
         const int actor = value(2, 0), range = value(3, 1);
         requireVariable(args[4]);
-        if (actor < 0 || actor >= inputs().state.battle.battleRoleCount || range < 0 ||
-            inputs().state.battle.battleCursorX < 0 || inputs().state.battle.battleCursorX >= 64 || inputs().state.battle.battleCursorY < 0 || inputs().state.battle.battleCursorY >= 64)
+        if (actor < 0 || actor >= inputs().state.battle.battleRoleCount || range < 0
+            || inputs().state.battle.battleCursorX < 0 || inputs().state.battle.battleCursorX >= 64
+            || inputs().state.battle.battleCursorY < 0 || inputs().state.battle.battleCursorY >= 64)
             throw std::runtime_error("Invalid script aim request");
-        continuation.decision = ScriptAimDecision{continuation.nextDecision++, actor, range, args[4], inputs().state.battle.battleCursorX, inputs().state.battle.battleCursorY};
+        continuation.decision = ScriptAimDecision{ continuation.nextDecision++, actor, range, args[4],
+            inputs().state.battle.battleCursorX, inputs().state.battle.battleCursorY };
         return true;
     }
     case 35:
         requireVariable(args[1]);
-        continuation.decision = ScriptChoiceDecision{continuation.nextDecision++, "Script key input",
-            {"Enter", "Escape", "Left", "Right", "Up", "Down", "Y", "N"}, true,
-            0, 0, 8, ScriptChoiceEffect::StoreKey, args[1]};
+        continuation.decision = ScriptChoiceDecision{ continuation.nextDecision++, "Script key input",
+            { "Enter", "Escape", "Left", "Right", "Up", "Down", "Y", "N" }, true, 0, 0, 8, ScriptChoiceEffect::StoreKey,
+            args[1] };
         return true;
     case 36:
     {
@@ -161,19 +172,25 @@ bool ScriptMachine::yieldExtendedScriptInput(const std::vector<int>& args)
         std::string content;
         for (size_t i = 0; i < capacity && text[i]; ++i)
         {
-            if (text[i] == '*') { text[i] = '\0'; content += '\n'; }
-            else content += text[i];
+            if (text[i] == '*')
+            {
+                text[i] = '\0';
+                content += '\n';
+            }
+            else
+                content += text[i];
         }
-        events_->emplace_back(DialogueEvent{cp950toutf8(content.c_str()), -1, 0});
-        continuation.decision = ScriptChoiceDecision{continuation.nextDecision++, "Script yes/no", {"No", "Yes"}, true,
-            0, 0, 8, ScriptChoiceEffect::YesNoFlag, 0x7000};
+        events_->emplace_back(DialogueEvent{ cp950toutf8(content.c_str()), -1, 0 });
+        continuation.decision = ScriptChoiceDecision{ continuation.nextDecision++, "Script yes/no", { "No", "Yes" },
+            true, 0, 0, 8, ScriptChoiceEffect::YesNoFlag, 0x7000 };
         return true;
     }
     case 39:
     case 40:
     {
         const int count = value(2, 0);
-        requireVariable(args[3]); requireVariable(args[4]);
+        requireVariable(args[3]);
+        requireVariable(args[4]);
         if (count < 1 || args[3] + count > 0x8000) throw std::runtime_error("Invalid script menu size");
         std::vector<std::string> options;
         for (int index = 0; index < count; ++index)
@@ -182,34 +199,36 @@ bool ScriptMachine::yieldExtendedScriptInput(const std::vector<int>& args)
             requireVariable(start);
             options.push_back(cp950toutf8(reinterpret_cast<const char*>(&data_->x50[start]), (0x8000 - start) * 2));
         }
-        continuation.decision = ScriptChoiceDecision{continuation.nextDecision++, "menu", std::move(options), true,
-            0, 0, 8, ScriptChoiceEffect::StoreIndex, args[4]};
+        continuation.decision = ScriptChoiceDecision{ continuation.nextDecision++, "menu", std::move(options), true, 0,
+            0, 8, ScriptChoiceEffect::StoreIndex, args[4] };
         return true;
     }
     case 43:
         if (mods::active(inputs()).eventRequestsNumber(value(2, 0)))
         {
-            for (int argument = 0; argument < 4; ++argument) data_->x50[0x7100 + argument] = value(argument + 3, argument + 1);
-            continuation.decision = ScriptNumberDecision{continuation.nextDecision++, 0, 32767, 0, 10032, true};
+            for (int argument = 0; argument < 4; ++argument)
+                data_->x50[0x7100 + argument] = value(argument + 3, argument + 1);
+            continuation.decision = ScriptNumberDecision{ continuation.nextDecision++, 0, 32767, 0, 10032, true };
             return true;
         }
         return false;
     case 50:
     {
         const int kind = value(2, 0), record = value(3, 1);
-        const int counts[] = {inputs().state.campaign.roleCount, inputs().state.campaign.itemCount, inputs().state.campaign.magicCount, inputs().state.campaign.sceneAmount};
+        const int counts[] = { inputs().state.campaign.roleCount, inputs().state.campaign.itemCount,
+            inputs().state.campaign.magicCount, inputs().state.campaign.sceneAmount };
         if (kind < 0 || kind > 3) return false;
         if (record < 0 || record >= counts[kind]) throw std::runtime_error("Invalid script name record");
         const int maximum = value(5, 3);
         const int capacity = kind == 1 ? 20 : 10;
         if (maximum < 0 || maximum > capacity) throw std::runtime_error("Invalid script name length");
-        continuation.decision = ScriptTextDecision{continuation.nextDecision++, "請輸入名字：",
-            cp950toutf8(scriptName((*campaign_), kind, record), capacity), kind, record, maximum};
+        continuation.decision = ScriptTextDecision{ continuation.nextDecision++, "請輸入名字：",
+            cp950toutf8(scriptName((*campaign_), kind, record), capacity), kind, record, maximum };
         return true;
     }
     case 51:
         requireVariable(args[1]);
-        continuation.decision = ScriptNumberDecision{continuation.nextDecision++, 0, 32767, 0, args[1], false};
+        continuation.decision = ScriptNumberDecision{ continuation.nextDecision++, 0, 32767, 0, args[1], false };
         return true;
     default: return false;
     }
@@ -224,7 +243,7 @@ void ScriptMachine::invoke(ScriptInvocation request)
     const int len = content_.scriptOffsets[num] - offset;
     if (offset < 0 || len < 0 || len % 2 || static_cast<size_t>(offset) + len > content_.scriptBytes.size())
         throw std::runtime_error("Invalid event byte range: script " + std::to_string(num));
-    ScriptFrame frame{num, 0, std::vector<int16_t>(len / 2 + 1, 0)};
+    ScriptFrame frame{ num, 0, std::vector<int16_t>(len / 2 + 1, 0) };
     frame.returnEvent = request.returnEvent;
     frame.checkSceneTransition = request.checkSceneTransition;
     if (len) std::memcpy(frame.words.data(), content_.scriptBytes.data() + offset, len);
@@ -235,10 +254,12 @@ ActionResult ScriptMachine::validate(const AnswerScriptChoice& reply) const
 {
     const auto* decision = std::get_if<ScriptChoiceDecision>(&data_->scriptContinuation.decision);
     if (!decision || decision->id != reply.decision) return rejectAction("No matching pending script decision");
-    if (reply.index == -1 && decision->cancelAllowed) return {};
-    if (reply.index < 0 || reply.index >= static_cast<int>(decision->options.size())) return rejectAction("Choice is outside the available options");
-    return {};
+    if (reply.index == -1 && decision->cancelAllowed) return { };
+    if (reply.index < 0 || reply.index >= static_cast<int>(decision->options.size()))
+        return rejectAction("Choice is outside the available options");
+    return { };
 }
+
 ActionResult ScriptMachine::answer(const AnswerScriptChoice& reply)
 {
     auto validation = validate(reply);
@@ -255,7 +276,7 @@ ActionResult ScriptMachine::answer(const AnswerScriptChoice& reply)
     case ScriptChoiceEffect::StoreKey:
     {
         // Pascal-compatible key values, independent of SDL's key constants.
-        static constexpr int keys[]{13, 27, 154, 156, 158, 152, 'y', 'n'};
+        static constexpr int keys[]{ 13, 27, 154, 156, 158, 152, 'y', 'n' };
         data_->x50[decision.destination] = keys[reply.index < 0 ? 1 : reply.index];
         break;
     }
@@ -271,36 +292,43 @@ ActionResult ScriptMachine::answer(const AnswerScriptChoice& reply)
                 campaign_->consumeShopStock(shop, slot);
                 instruct_1(0xBA0, 0x6F, 0);
             }
-            else instruct_1(0xB9F, 0x6F, 0);
+            else
+                instruct_1(0xB9F, 0x6F, 0);
         }
         break;
     }
     continuation.frames.back().pc += decision.width;
-    continuation.decision = std::monostate{};
-    return {};
+    continuation.decision = std::monostate{ };
+    return { };
 }
+
 ActionResult ScriptMachine::validate(const AnswerScriptNumber& reply) const
 {
     const auto* decision = std::get_if<ScriptNumberDecision>(&data_->scriptContinuation.decision);
     if (!decision || decision->id != reply.decision) return rejectAction("No matching script number decision");
-    if (reply.value < decision->minimum || reply.value > decision->maximum) return rejectAction("Number is outside the allowed range");
-    return {};
+    if (reply.value < decision->minimum || reply.value > decision->maximum)
+        return rejectAction("Number is outside the allowed range");
+    return { };
 }
+
 ActionResult ScriptMachine::validate(const AnswerScriptKey& reply) const
 {
     const auto* decision = std::get_if<ScriptChoiceDecision>(&data_->scriptContinuation.decision);
     if (!decision || decision->id != reply.decision || decision->effect != ScriptChoiceEffect::StoreKey)
         return rejectAction("No matching script key decision");
-    if (reply.value < -32768 || reply.value > 32767) return rejectAction("Script key is outside the signed 16-bit range");
-    return {};
+    if (reply.value < -32768 || reply.value > 32767)
+        return rejectAction("Script key is outside the signed 16-bit range");
+    return { };
 }
+
 ActionResult ScriptMachine::validate(const AnswerScriptText& reply) const
 {
     const auto* decision = std::get_if<ScriptTextDecision>(&data_->scriptContinuation.decision);
     if (!decision || decision->id != reply.decision) return rejectAction("No matching script text decision");
     if (reply.text.size() > 1024) return rejectAction("Script text exceeds the input limit");
-    return {};
+    return { };
 }
+
 ActionResult ScriptMachine::answer(const AnswerScriptNumber& reply)
 {
     auto validation = validate(reply);
@@ -309,9 +337,10 @@ ActionResult ScriptMachine::answer(const AnswerScriptNumber& reply)
     data_->x50[decision.destination] = reply.value;
     if (decision.clearResultFlag) data_->x50[0x7000] = 0;
     data_->scriptContinuation.frames.back().pc += 8;
-    data_->scriptContinuation.decision = std::monostate{};
-    return {};
+    data_->scriptContinuation.decision = std::monostate{ };
+    return { };
 }
+
 ActionResult ScriptMachine::answer(const AnswerScriptKey& reply)
 {
     auto validation = validate(reply);
@@ -319,9 +348,10 @@ ActionResult ScriptMachine::answer(const AnswerScriptKey& reply)
     const auto& decision = std::get<ScriptChoiceDecision>(data_->scriptContinuation.decision);
     data_->x50[decision.destination] = reply.value;
     data_->scriptContinuation.frames.back().pc += decision.width;
-    data_->scriptContinuation.decision = std::monostate{};
-    return {};
+    data_->scriptContinuation.decision = std::monostate{ };
+    return { };
 }
+
 ActionResult ScriptMachine::answer(const AnswerScriptText& reply)
 {
     auto validation = validate(reply);
@@ -336,23 +366,28 @@ ActionResult ScriptMachine::answer(const AnswerScriptText& reply)
         if (count < 10) destination[count] = '\0';
     }
     data_->scriptContinuation.frames.back().pc += 8;
-    data_->scriptContinuation.decision = std::monostate{};
-    return {};
+    data_->scriptContinuation.decision = std::monostate{ };
+    return { };
 }
 
 bool validScriptAimTarget(const ScriptView& game, const ScriptAimDecision& decision, int x, int y)
 {
-    return x >= 0 && x < 64 && y >= 0 && y < 64 &&
-        std::abs(x - decision.originX) + std::abs(y - decision.originY) <= decision.range && game.state.battle.battleField[3][x][y] >= 0;
+    return x >= 0 && x < 64 && y >= 0 && y < 64
+        && std::abs(x - decision.originX) + std::abs(y - decision.originY) <= decision.range
+        && game.state.battle.battleField[3][x][y] >= 0;
 }
+
 ActionResult ScriptMachine::validate(const AnswerScriptAim& reply) const
 {
     const auto* decision = std::get_if<ScriptAimDecision>(&data_->scriptContinuation.decision);
     if (!decision || decision->id != reply.decision) return rejectAction("No matching script aim decision");
-    if (reply.cancel && ((reply.x == -1 && reply.y == -1) ||
-        (reply.x == decision->originX && reply.y == decision->originY))) return {};
-    return validScriptAimTarget(inputs(), *decision, reply.x, reply.y) ? ActionResult{} : rejectAction("Invalid script aim target");
+    if (reply.cancel
+        && ((reply.x == -1 && reply.y == -1) || (reply.x == decision->originX && reply.y == decision->originY)))
+        return { };
+    return validScriptAimTarget(inputs(), *decision, reply.x, reply.y) ? ActionResult{ } :
+                                                                         rejectAction("Invalid script aim target");
 }
+
 ActionResult ScriptMachine::answer(const AnswerScriptAim& reply)
 {
     const auto validation = validate(reply);
@@ -361,25 +396,27 @@ ActionResult ScriptMachine::answer(const AnswerScriptAim& reply)
     battle_->setScriptAim(reply.x < 0 ? decision.originX : reply.x, reply.y < 0 ? decision.originY : reply.y);
     data_->x50[28927] = reply.cancel ? 0 : 1;
     battle_->setAnimationPosition(0, decision.range);
-    data_->x50[decision.destination] = inputs().state.battle.battleField[2][inputs().state.battle.battleAimX][inputs().state.battle.battleAimY];
+    data_->x50[decision.destination]
+        = inputs().state.battle.battleField[2][inputs().state.battle.battleAimX][inputs().state.battle.battleAimY];
     data_->scriptContinuation.frames.back().pc += 8;
-    data_->scriptContinuation.decision = std::monostate{};
-    return {true, reply.cancel ? ActionStatus::Canceled : ActionStatus::Completed, {}};
+    data_->scriptContinuation.decision = std::monostate{ };
+    return { true, reply.cancel ? ActionStatus::Canceled : ActionStatus::Completed, { } };
 }
 
 ScriptAdvanceResult ScriptMachine::advance()
 {
     auto& continuation = data_->scriptContinuation;
-    if (continuation.frames.empty() || !std::holds_alternative<std::monostate>(continuation.decision)) return {};
+    if (continuation.frames.empty() || !std::holds_alternative<std::monostate>(continuation.decision)) return { };
     auto& frame = continuation.frames.back();
     if (frame.tournament) return advanceTournament(frame);
     auto& e = frame.words;
     auto& i = frame.pc;
     const int num = frame.script, len = static_cast<int>(e.size() - 1) * 2;
-    if (i < 0 || i >= len / 2 || e[i] < 0) { return {true, finishScriptFrame()}; }
+    if (i < 0 || i >= len / 2 || e[i] < 0) { return { true, finishScriptFrame() }; }
     if (e[i] >= eventWidths.size() || i + eventWidths[e[i]] > len / 2)
-        throw std::runtime_error("Invalid/truncated event opcode at script " + std::to_string(num) + " pc " + std::to_string(i));
-    events_->emplace_back(ScriptInstructionEvent{num, i, e[i]});
+        throw std::runtime_error(
+            "Invalid/truncated event opcode at script " + std::to_string(num) + " pc " + std::to_string(i));
+    events_->emplace_back(ScriptInstructionEvent{ num, i, e[i] });
     switch (e[i])
     {
     case 0:
@@ -387,7 +424,7 @@ ScriptAdvanceResult ScriptMachine::advance()
         i += 1;
         break;
     case 1:
-        events_->emplace_back(DialogueEvent{readTalk(inputs(), e[i + 1]), e[i + 2], e[i + 3], num, e[i + 1]});
+        events_->emplace_back(DialogueEvent{ readTalk(inputs(), e[i + 1]), e[i + 2], e[i + 3], num, e[i + 1] });
         i += 4;
         break;
     case 2:
@@ -397,10 +434,7 @@ ScriptAdvanceResult ScriptMachine::advance()
     case 3:
     {
         std::vector<int> list(13);
-        for (int j = 0; j < 13; j++)
-        {
-            list[j] = e[i + 1 + j];
-        }
+        for (int j = 0; j < 13; j++) { list[j] = e[i + 1 + j]; }
         instruct_3(list);
         i += 14;
         break;
@@ -410,34 +444,32 @@ ScriptAdvanceResult ScriptMachine::advance()
         i += 4;
         break;
     case 5:
-        continuation.decision = ScriptChoiceDecision{continuation.nextDecision++, "是否與之戰鬥？", {"取消", "戰鬥"}, true,
-            e[i + 1], e[i + 2], 3};
-        return {true, {}};
+        continuation.decision = ScriptChoiceDecision{ continuation.nextDecision++, "是否與之戰鬥？", { "取消", "戰鬥" },
+            true, e[i + 1], e[i + 2], 3 };
+        return { true, { } };
     case 6:
     {
-        const ScriptBattleRequest request{e[i + 1], e[i + 4], true, e[i + 2], e[i + 3]};
+        const ScriptBattleRequest request{ e[i + 1], e[i + 4], true, e[i + 2], e[i + 3] };
         i += 5;
-        return {true, request};
+        return { true, request };
     }
-    case 7:
-        i += 1;
-        return {true, finishScriptFrame()};
+    case 7: i += 1; return { true, finishScriptFrame() };
     case 8:
         instruct_8(e[i + 1]);
         i += 2;
         break;
     case 9:
-        continuation.decision = ScriptChoiceDecision{continuation.nextDecision++, "是否要求加入？", {"取消", "要求"}, true,
-            e[i + 1], e[i + 2], 3};
-        return {true, {}};
+        continuation.decision = ScriptChoiceDecision{ continuation.nextDecision++, "是否要求加入？", { "取消", "要求" },
+            true, e[i + 1], e[i + 2], 3 };
+        return { true, { } };
     case 10:
         instruct_10(e[i + 1]);
         i += 2;
         break;
     case 11:
-        continuation.decision = ScriptChoiceDecision{continuation.nextDecision++, mods::active(inputs()).confirmationPrompt(), {" 否", " 是"}, true,
-            e[i + 1], e[i + 2], 3};
-        return {true, {}};
+        continuation.decision = ScriptChoiceDecision{ continuation.nextDecision++,
+            mods::active(inputs()).confirmationPrompt(), { " 否", " 是" }, true, e[i + 1], e[i + 2], 3 };
+        return { true, { } };
     case 12:
         instruct_12();
         i += 1;
@@ -453,7 +485,7 @@ ScriptAdvanceResult ScriptMachine::advance()
     case 15:
         instruct_15();
         i += 1;
-        return {true, finishScriptFrame()};
+        return { true, finishScriptFrame() };
     case 16:
         i += instruct_16(inputs().state, e[i + 1], e[i + 2], e[i + 3]);
         i += 4;
@@ -461,10 +493,7 @@ ScriptAdvanceResult ScriptMachine::advance()
     case 17:
     {
         std::vector<int> list(5);
-        for (int j = 0; j < 5; j++)
-        {
-            list[j] = e[i + 1 + j];
-        }
+        for (int j = 0; j < 5; j++) { list[j] = e[i + 1 + j]; }
         instruct_17(list);
         i += 6;
         break;
@@ -600,11 +629,8 @@ ScriptAdvanceResult ScriptMachine::advance()
     case 50:
     {
         std::vector<int> list(7);
-        for (int j = 0; j < 7; j++)
-        {
-            list[j] = e[i + 1 + j];
-        }
-        if (yieldExtendedScriptInput(list)) return {true, {}};
+        for (int j = 0; j < 7; j++) { list[j] = e[i + 1 + j]; }
+        if (yieldExtendedScriptInput(list)) return { true, { } };
         if (list[0] == 43 && !mods::active(inputs()).instruction50UsesItemCheck(list[0]))
         {
             const int child = scriptValue(inputs().state, 0, list[1], list[2]);
@@ -613,22 +639,20 @@ ScriptAdvanceResult ScriptMachine::advance()
                 for (int arg = 0; arg < 4; ++arg)
                     data_->x50[0x7100 + arg] = scriptValue(inputs().state, arg + 1, list[1], list[arg + 3]);
                 i += 8;
-                transfer_.invocation = ScriptInvocation{child};
+                transfer_.invocation = ScriptInvocation{ child };
                 break;
             }
         }
         int p = instruct_50(list);
         i += 8;
-        if (p < 622592)
-        {
-            i += p;
-        }
+        if (p < 622592) { i += p; }
         else
         {
             auto target = i + ((static_cast<int64_t>(p) + 32768) / 655360) - 1;
             if (target < 0 || target >= len / 2)
             {
-                throw std::runtime_error("Invalid event mutation target at script " + std::to_string(num) + " pc " + std::to_string(i - 8));
+                throw std::runtime_error(
+                    "Invalid event mutation target at script " + std::to_string(num) + " pc " + std::to_string(i - 8));
             }
             e[target] = p % 655360;
         }
@@ -662,9 +686,7 @@ ScriptAdvanceResult ScriptMachine::advance()
         instruct_57();
         i += 1;
         break;
-    case 58:
-        frame.tournament = TournamentContinuation{};
-        break;
+    case 58: frame.tournament = TournamentContinuation{ }; break;
     case 59:
         instruct_59();
         i += 1;
@@ -680,14 +702,12 @@ ScriptAdvanceResult ScriptMachine::advance()
     case 62:
         instruct_62(e[i + 1], e[i + 2], e[i + 3], e[i + 4], e[i + 5], e[i + 6]);
         i += 7;
-        return {true, finishScriptFrame()};
+        return { true, finishScriptFrame() };
     case 63:
         instruct_63(e[i + 1], e[i + 2]);
         i += 3;
         break;
-    case 64:
-        beginScriptShop();
-        break;
+    case 64: beginScriptShop(); break;
     case 65: i += 1; break;    // NOP
     case 66:
         instruct_66(e[i + 1]);
@@ -699,17 +719,23 @@ ScriptAdvanceResult ScriptMachine::advance()
         break;
     default: i += 1; break;
     }
-    return {true, {}};
+    return { true, { } };
 }
 
-ScriptMachine::ScriptMachine(const GameContent& content) : content_(content), data_(std::make_unique<ScriptData>()) {}
+ScriptMachine::ScriptMachine(const GameContent& content) : content_(content), data_(std::make_unique<ScriptData>()) { }
+
 ScriptMachine::~ScriptMachine() = default;
+
 void ScriptMachine::bind(ScriptView view, Campaign& campaign, GameplayRandom& random,
-    std::vector<PresentationEvent>& events, Exploration& exploration, BattleSystem& battle,
-    GameplayInputs& inputs)
+    std::vector<PresentationEvent>& events, Exploration& exploration, BattleSystem& battle, GameplayInputs& inputs)
 {
-    view_ = std::make_unique<ScriptView>(view); campaign_ = &campaign; random_ = &random;
-    events_ = &events; exploration_ = &exploration; battle_ = &battle; external_ = &inputs;
+    view_ = std::make_unique<ScriptView>(view);
+    campaign_ = &campaign;
+    random_ = &random;
+    events_ = &events;
+    exploration_ = &exploration;
+    battle_ = &battle;
+    external_ = &inputs;
 }
 
 void ScriptMachine::resumeBattle(size_t depth, bool victory, int winJump, int lossJump)
@@ -718,56 +744,40 @@ void ScriptMachine::resumeBattle(size_t depth, bool victory, int winJump, int lo
         throw std::runtime_error("Battle lost its waiting script frame");
     data_->scriptContinuation.frames.back().pc += victory ? winJump : lossJump;
 }
+
 void ScriptMachine::setBattleActor(int actor) { data_->x50[28005] = actor; }
 
-void ScriptMachine::instruct_0()
-{
-    events_->emplace_back(SceneRefreshEvent{});
-}
+void ScriptMachine::instruct_0() { events_->emplace_back(SceneRefreshEvent{ }); }
 
 void ScriptMachine::instruct_1(int talknum, int headnum, int dismode)
-{
-    events_->emplace_back(DialogueEvent{readTalk(inputs(), talknum), headnum, dismode});
-}
+{ events_->emplace_back(DialogueEvent{ readTalk(inputs(), talknum), headnum, dismode }); }
 
 void ScriptMachine::instruct_2(int inum, int amount)
 {
     campaign_->changeItemQuantity(inum, amount);
-    events_->emplace_back(ItemChangeEvent{inum, amount,
-        cp950toutf8(inputs().state.campaign.items[inum].Name, sizeof(inputs().state.campaign.items[inum].Name)), inputs().state.control.location == 2});
+    events_->emplace_back(ItemChangeEvent{ inum, amount,
+        cp950toutf8(inputs().state.campaign.items[inum].Name, sizeof(inputs().state.campaign.items[inum].Name)),
+        inputs().state.control.location == 2 });
 }
 
 void ScriptMachine::instruct_3(std::vector<int> list)
 {
     const ScriptCampaignAccess records((*campaign_));
-    if (list[0] == -2)
-    {
-        list[0] = inputs().state.exploration.currentScene;
-    }
-    if (list[1] == -2)
-    {
-        list[1] = inputs().state.control.currentEvent;
-    }
-    if (list[11] == -2)
-    {
-        list[11] = records.sceneEvents(list[0])[list[1]][9];
-    }
-    if (list[12] == -2)
-    {
-        list[12] = records.sceneEvents(list[0])[list[1]][10];
-    }
+    if (list[0] == -2) { list[0] = inputs().state.exploration.currentScene; }
+    if (list[1] == -2) { list[1] = inputs().state.control.currentEvent; }
+    if (list[11] == -2) { list[11] = records.sceneEvents(list[0])[list[1]][9]; }
+    if (list[12] == -2) { list[12] = records.sceneEvents(list[0])[list[1]][10]; }
     if (mods::active(inputs()).clearPreviousEventTile(list[0], inputs().state.exploration.currentScene))
     {
-        records.sceneTiles(list[0])[3][records.sceneEvents(list[0])[list[1]][10]][records.sceneEvents(list[0])[list[1]][9]] = -1;
+        records.sceneTiles(
+            list[0])[3][records.sceneEvents(list[0])[list[1]][10]][records.sceneEvents(list[0])[list[1]][9]] = -1;
     }
     for (int i = 0; i <= 10; i++)
     {
-        if (list[2 + i] != -2)
-        {
-            records.sceneEvents(list[0])[list[1]][i] = list[2 + i];
-        }
+        if (list[2 + i] != -2) { records.sceneEvents(list[0])[list[1]][i] = list[2 + i]; }
     }
-    records.sceneTiles(list[0])[3][records.sceneEvents(list[0])[list[1]][10]][records.sceneEvents(list[0])[list[1]][9]] = list[1];
+    records.sceneTiles(list[0])[3][records.sceneEvents(list[0])[list[1]][10]][records.sceneEvents(list[0])[list[1]][9]]
+        = list[1];
 }
 
 void ScriptMachine::instruct_8(int musicnum) { exploration_->setExitMusic(musicnum); }
@@ -775,8 +785,10 @@ void ScriptMachine::instruct_8(int musicnum) { exploration_->setExitMusic(musicn
 void ScriptMachine::instruct_10(int rnum)
 {
     for (const auto& item : campaign_->addPartyMember(rnum))
-        events_->emplace_back(ItemChangeEvent{item.Number, item.Amount,
-            cp950toutf8(inputs().state.campaign.items[item.Number].Name, sizeof(inputs().state.campaign.items[item.Number].Name)), inputs().state.control.location == 2});
+        events_->emplace_back(ItemChangeEvent{ item.Number, item.Amount,
+            cp950toutf8(inputs().state.campaign.items[item.Number].Name,
+                sizeof(inputs().state.campaign.items[item.Number].Name)),
+            inputs().state.control.location == 2 });
 }
 
 void ScriptMachine::instruct_12()
@@ -790,35 +802,27 @@ void ScriptMachine::instruct_12()
             campaign_->setRoleStat(rnum, RoleStat::CurrentMP, campaign_->view().roles[rnum].MaxMP);
             campaign_->setRoleStat(rnum, RoleStat::PhyPower, inputs().content.maxPhysicalPower);
             campaign_->setRoleStat(rnum, RoleStat::Hurt, std::max(0, (int)(campaign_->view().roles[rnum].Hurt - 33)));
-            campaign_->setRoleStat(rnum, RoleStat::Poison, std::max(0, (int)(campaign_->view().roles[rnum].Poison - 33)));
+            campaign_->setRoleStat(
+                rnum, RoleStat::Poison, std::max(0, (int)(campaign_->view().roles[rnum].Poison - 33)));
         }
     }
 }
 
-void ScriptMachine::instruct_13()
-{
-    events_->emplace_back(ScreenFadeEvent{false});
-}
+void ScriptMachine::instruct_13() { events_->emplace_back(ScreenFadeEvent{ false }); }
 
-void ScriptMachine::instruct_14()
-{
-    events_->emplace_back(ScreenFadeEvent{true});
-}
+void ScriptMachine::instruct_14() { events_->emplace_back(ScreenFadeEvent{ true }); }
 
 void ScriptMachine::instruct_15()
 {
     transfer_.location = 4;
-    events_->emplace_back(GameOverEvent{});
+    events_->emplace_back(GameOverEvent{ });
 }
 
 void ScriptMachine::instruct_17(std::vector<int> list)
 {
     const ScriptCampaignAccess records((*campaign_));
     auto& state = inputs().state;
-    if (list[0] == -2)
-    {
-        list[0] = state.exploration.currentScene;
-    }
+    if (list[0] == -2) { list[0] = state.exploration.currentScene; }
     records.sceneTiles(list[0])[list[1]][list[3]][list[2]] = list[4];
 }
 
@@ -826,10 +830,7 @@ int ScriptMachine::instruct_18(int inum, int jump1, int jump2)
 {
     for (int i = 0; i < inputs().content.maxItemAmount; i++)
     {
-        if (campaign_->view().inventory[i].Number == inum)
-        {
-            return jump1;
-        }
+        if (campaign_->view().inventory[i].Number == inum) { return jump1; }
     }
     return jump2;
 }
@@ -838,14 +839,13 @@ void ScriptMachine::instruct_19(int x, int y)
 {
     exploration_->setScenePosition(y, x);
     exploration_->setCamera(y, x);
-    events_->emplace_back(SceneRefreshEvent{});
+    events_->emplace_back(SceneRefreshEvent{ });
 }
 
 void ScriptMachine::instruct_21(int rnum) { campaign_->removePartyMember(rnum); }
 
 void ScriptMachine::instruct_22()
 {
-
     for (int i = 0; i < 6; i++)
     {
         if (campaign_->view().teamList[i] >= 0)
@@ -855,53 +855,48 @@ void ScriptMachine::instruct_22()
     }
 }
 
-void ScriptMachine::instruct_23(int rnum, int poison)
-{
-    campaign_->setRoleStat(rnum, RoleStat::UsePoi, poison);
-}
+void ScriptMachine::instruct_23(int rnum, int poison) { campaign_->setRoleStat(rnum, RoleStat::UsePoi, poison); }
 
 void ScriptMachine::instruct_25(int x1, int y1, int x2, int y2)
 {
-    events_->emplace_back(SceneAnimationEvent{std::make_unique<SceneImage>(captureSceneImage(inputs().state)), SceneAnimationKind::Camera, y1, x1, y2, x2});
+    events_->emplace_back(SceneAnimationEvent{
+        std::make_unique<SceneImage>(captureSceneImage(inputs().state)), SceneAnimationKind::Camera, y1, x1, y2, x2 });
     exploration_->setCamera(y2, x2);
 }
 
 void ScriptMachine::instruct_26(int snum, int en, int add1, int add2, int add3)
 {
     const ScriptCampaignAccess records((*campaign_));
-    if (snum == -2)
-    {
-        snum = inputs().state.exploration.currentScene;
-    }
+    if (snum == -2) { snum = inputs().state.exploration.currentScene; }
     records.sceneEvents(snum)[en][2] += add1;
     records.sceneEvents(snum)[en][3] += add2;
     records.sceneEvents(snum)[en][4] += add3;
-    if (snum == inputs().state.exploration.currentScene)
-    {
-        events_->emplace_back(SceneRefreshEvent{});
-    }
+    if (snum == inputs().state.exploration.currentScene) { events_->emplace_back(SceneRefreshEvent{ }); }
 }
 
 void ScriptMachine::instruct_27(int en, int beginpic, int endpic)
 {
     const ScriptCampaignAccess records((*campaign_));
-    events_->emplace_back(SceneAnimationEvent{std::make_unique<SceneImage>(captureSceneImage(inputs().state)), SceneAnimationKind::Pictures, 0, 0, 0, 0, {{en, beginpic, endpic, true}}});
+    events_->emplace_back(SceneAnimationEvent{ std::make_unique<SceneImage>(captureSceneImage(inputs().state)),
+        SceneAnimationKind::Pictures, 0, 0, 0, 0, { { en, beginpic, endpic, true } } });
     const int finalPicture = std::max(beginpic, endpic + 1);
-    if (en == -1) exploration_->setPicture(finalPicture / 2);
-    else for (int i = 5; i <= 7; ++i) records.sceneEvents(inputs().state.exploration.currentScene)[en][i] = finalPicture;
+    if (en == -1)
+        exploration_->setPicture(finalPicture / 2);
+    else
+        for (int i = 5; i <= 7; ++i) records.sceneEvents(inputs().state.exploration.currentScene)[en][i] = finalPicture;
 }
 
 int ScriptMachine::instruct_29(int rnum, int r1, int r2, int jump1, int jump2)
-{
-    return mods::active(inputs()).attackRequirementMet(campaign_->view().roles[rnum].Attack, r1, r2) ? jump1 : jump2;
-}
+{ return mods::active(inputs()).attackRequirementMet(campaign_->view().roles[rnum].Attack, r1, r2) ? jump1 : jump2; }
 
 void ScriptMachine::instruct_30(int x1, int y1, int x2, int y2)
 {
-    events_->emplace_back(SceneAnimationEvent{std::make_unique<SceneImage>(captureSceneImage(inputs().state)), SceneAnimationKind::Walk, y1, x1, y2, x2});
+    events_->emplace_back(SceneAnimationEvent{
+        std::make_unique<SceneImage>(captureSceneImage(inputs().state)), SceneAnimationKind::Walk, y1, x1, y2, x2 });
     if (x2 != x1) exploration_->setFacing(x2 > x1 ? 1 : 2);
     if (y2 != y1) exploration_->setFacing(y2 > y1 ? 3 : 0);
-    exploration_->setScenePosition(y2, x2); exploration_->resetStep();
+    exploration_->setScenePosition(y2, x2);
+    exploration_->resetStep();
     exploration_->setCamera(y2, x2);
     exploration_->setPicture(2501 + inputs().state.exploration.sceneFacing * 7);
 }
@@ -910,7 +905,8 @@ int ScriptMachine::instruct_31(int moneynum, int jump1, int jump2)
 {
     for (int i = 0; i < inputs().content.maxItemAmount; i++)
     {
-        if (campaign_->view().inventory[i].Number == inputs().content.moneyId && campaign_->view().inventory[i].Amount >= moneynum)
+        if (campaign_->view().inventory[i].Number == inputs().content.moneyId
+            && campaign_->view().inventory[i].Amount >= moneynum)
         {
             return jump1;
         }
@@ -924,22 +920,20 @@ void ScriptMachine::instruct_33(int rnum, int magicnum, int dismode)
 {
     campaign_->learnMagic(rnum, magicnum);
     if (dismode == 0)
-        events_->emplace_back(ScriptNoticeEvent{
-            roleDisplayName(inputs(), rnum), "學會",
-            cp950toutf8(campaign_->view().magics[magicnum].Name, sizeof(campaign_->view().magics[magicnum].Name)), {}});
+        events_->emplace_back(ScriptNoticeEvent{ roleDisplayName(inputs(), rnum), "學會",
+            cp950toutf8(campaign_->view().magics[magicnum].Name, sizeof(campaign_->view().magics[magicnum].Name)),
+            { } });
 }
 
 void ScriptMachine::instruct_34(int rnum, int iq)
 {
     iq = std::min(iq, 100 - campaign_->view().roles[rnum].Aptitude);
     campaign_->changeRoleStat(rnum, RoleStat::Aptitude, iq);
-    if (iq > 0) events_->emplace_back(ScriptNoticeEvent{
-        roleDisplayName(inputs(), rnum), "資質增加", {}, iq});
+    if (iq > 0) events_->emplace_back(ScriptNoticeEvent{ roleDisplayName(inputs(), rnum), "資質增加", { }, iq });
 }
 
 void ScriptMachine::instruct_35(int rnum, int magiclistnum, int magicnum, int exp)
 {
-
     if (magiclistnum < 0 || magiclistnum > 9)
     {
         for (int i = 0; i < 10; i++)
@@ -959,25 +953,15 @@ void ScriptMachine::instruct_35(int rnum, int magiclistnum, int magicnum, int ex
 
 void ScriptMachine::instruct_37(int ethics)
 {
-
     campaign_->changeRoleStat(0, RoleStat::Ethics, ethics);
-    if (campaign_->view().roles[0].Ethics > 100)
-    {
-        campaign_->setRoleStat(0, RoleStat::Ethics, 100);
-    }
-    if (campaign_->view().roles[0].Ethics < 0)
-    {
-        campaign_->setRoleStat(0, RoleStat::Ethics, 0);
-    }
+    if (campaign_->view().roles[0].Ethics > 100) { campaign_->setRoleStat(0, RoleStat::Ethics, 100); }
+    if (campaign_->view().roles[0].Ethics < 0) { campaign_->setRoleStat(0, RoleStat::Ethics, 0); }
 }
 
 void ScriptMachine::instruct_38(int snum, int layernum, int oldpic, int newpic)
 {
     const ScriptCampaignAccess records((*campaign_));
-    if (snum == -2)
-    {
-        snum = inputs().state.exploration.currentScene;
-    }
+    if (snum == -2) { snum = inputs().state.exploration.currentScene; }
     for (int i1 = 0; i1 < 64; i1++)
     {
         for (int i2 = 0; i2 < 64; i2++)
@@ -988,54 +972,65 @@ void ScriptMachine::instruct_38(int snum, int layernum, int oldpic, int newpic)
             }
         }
     }
-    if (snum == inputs().state.exploration.currentScene)
-    {
-        events_->emplace_back(SceneRefreshEvent{});
-    }
+    if (snum == inputs().state.exploration.currentScene) { events_->emplace_back(SceneRefreshEvent{ }); }
 }
 
-void ScriptMachine::instruct_39(int snum)
-{
-    campaign_->setSceneEntryCondition(snum, 0);
-}
+void ScriptMachine::instruct_39(int snum) { campaign_->setSceneEntryCondition(snum, 0); }
 
 void ScriptMachine::instruct_40(int director)
 {
     exploration_->setFacing(director);
     exploration_->setPicture(2500 + inputs().state.exploration.sceneFacing * 7 + 1);
-    events_->emplace_back(SceneRefreshEvent{});
+    events_->emplace_back(SceneRefreshEvent{ });
 }
 
-void ScriptMachine::instruct_41(int rnum, int inum, int amount) { campaign_->changePersonalItemQuantity(rnum, inum, amount); }
+void ScriptMachine::instruct_41(int rnum, int inum, int amount)
+{ campaign_->changePersonalItemQuantity(rnum, inum, amount); }
 
 int ScriptMachine::instruct_43(int inum, int jump1, int jump2) { return instruct_18(inum, jump1, jump2); }
 
 void ScriptMachine::instruct_44(int enum1, int beginpic1, int endpic1, int enum2, int beginpic2, int endpic2)
 {
     const ScriptCampaignAccess records((*campaign_));
-    if (enum1 == -1)
-    {
-        enum1 = inputs().state.control.currentEvent;
-    }
-    if (enum2 == -1)
-    {
-        enum2 = inputs().state.control.currentEvent;
-    }
-    records.sceneTiles(inputs().state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum1][10]][records.sceneEvents(inputs().state.exploration.currentScene)[enum1][9]] = enum1;
-    records.sceneTiles(inputs().state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum2][10]][records.sceneEvents(inputs().state.exploration.currentScene)[enum2][9]] = enum2;
-    events_->emplace_back(SceneAnimationEvent{std::make_unique<SceneImage>(captureSceneImage(inputs().state)), SceneAnimationKind::Pictures, 0, 0, 0, 0, {{enum1, beginpic1, endpic1 - beginpic1 + beginpic1}, {enum2, beginpic2, endpic1 - beginpic1 + beginpic2}}});
+    if (enum1 == -1) { enum1 = inputs().state.control.currentEvent; }
+    if (enum2 == -1) { enum2 = inputs().state.control.currentEvent; }
+    records.sceneTiles(inputs()
+            .state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum1][10]]
+                                            [records.sceneEvents(inputs().state.exploration.currentScene)[enum1][9]]
+        = enum1;
+    records.sceneTiles(inputs()
+            .state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum2][10]]
+                                            [records.sceneEvents(inputs().state.exploration.currentScene)[enum2][9]]
+        = enum2;
+    events_->emplace_back(SceneAnimationEvent{ std::make_unique<SceneImage>(captureSceneImage(inputs().state)),
+        SceneAnimationKind::Pictures, 0, 0, 0, 0,
+        { { enum1, beginpic1, endpic1 - beginpic1 + beginpic1 },
+            { enum2, beginpic2, endpic1 - beginpic1 + beginpic2 } } });
     int count = std::max(0, endpic1 - beginpic1 + 1);
     records.sceneEvents(inputs().state.exploration.currentScene)[enum1][5] = beginpic1 + count;
     records.sceneEvents(inputs().state.exploration.currentScene)[enum2][5] = beginpic2 + count;
 }
 
-void ScriptMachine::instruct_44e(int enum1, int beginpic1, int endpic1, int enum2, int beginpic2, int enum3, int beginpic3)
+void ScriptMachine::instruct_44e(
+    int enum1, int beginpic1, int endpic1, int enum2, int beginpic2, int enum3, int beginpic3)
 {
     const ScriptCampaignAccess records((*campaign_));
-    records.sceneTiles(inputs().state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum1][10]][records.sceneEvents(inputs().state.exploration.currentScene)[enum1][9]] = enum1;
-    records.sceneTiles(inputs().state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum2][10]][records.sceneEvents(inputs().state.exploration.currentScene)[enum2][9]] = enum2;
-    records.sceneTiles(inputs().state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum3][10]][records.sceneEvents(inputs().state.exploration.currentScene)[enum3][9]] = enum3;
-    events_->emplace_back(SceneAnimationEvent{std::make_unique<SceneImage>(captureSceneImage(inputs().state)), SceneAnimationKind::Pictures, 0, 0, 0, 0, {{enum1, beginpic1, endpic1 - beginpic1 + beginpic1}, {enum2, beginpic2, endpic1 - beginpic1 + beginpic2}, {enum3, beginpic3, endpic1 - beginpic1 + beginpic3}}});
+    records.sceneTiles(inputs()
+            .state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum1][10]]
+                                            [records.sceneEvents(inputs().state.exploration.currentScene)[enum1][9]]
+        = enum1;
+    records.sceneTiles(inputs()
+            .state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum2][10]]
+                                            [records.sceneEvents(inputs().state.exploration.currentScene)[enum2][9]]
+        = enum2;
+    records.sceneTiles(inputs()
+            .state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum3][10]]
+                                            [records.sceneEvents(inputs().state.exploration.currentScene)[enum3][9]]
+        = enum3;
+    events_->emplace_back(SceneAnimationEvent{ std::make_unique<SceneImage>(captureSceneImage(inputs().state)),
+        SceneAnimationKind::Pictures, 0, 0, 0, 0,
+        { { enum1, beginpic1, endpic1 - beginpic1 + beginpic1 }, { enum2, beginpic2, endpic1 - beginpic1 + beginpic2 },
+            { enum3, beginpic3, endpic1 - beginpic1 + beginpic3 } } });
     int count = std::max(0, endpic1 - beginpic1 + 1);
     records.sceneEvents(inputs().state.exploration.currentScene)[enum1][5] = beginpic1 + count;
     records.sceneEvents(inputs().state.exploration.currentScene)[enum2][5] = beginpic2 + count;
@@ -1045,71 +1040,55 @@ void ScriptMachine::instruct_44e(int enum1, int beginpic1, int endpic1, int enum
 void ScriptMachine::instruct_45(int rnum, int speed)
 {
     campaign_->changeRoleStat(rnum, RoleStat::Speed, speed);
-    events_->emplace_back(ScriptNoticeEvent{
-        roleDisplayName(inputs(), rnum), "輕功增加", {}, speed});
+    events_->emplace_back(ScriptNoticeEvent{ roleDisplayName(inputs(), rnum), "輕功增加", { }, speed });
 }
 
 void ScriptMachine::instruct_46(int rnum, int mp)
 {
     campaign_->changeRoleStat(rnum, RoleStat::MaxMP, mp);
     campaign_->setRoleStat(rnum, RoleStat::CurrentMP, campaign_->view().roles[rnum].MaxMP);
-    events_->emplace_back(ScriptNoticeEvent{
-        roleDisplayName(inputs(), rnum), "內力增加", {}, mp});
+    events_->emplace_back(ScriptNoticeEvent{ roleDisplayName(inputs(), rnum), "內力增加", { }, mp });
 }
 
 void ScriptMachine::instruct_47(int rnum, int attack)
 {
     campaign_->changeRoleStat(rnum, RoleStat::Attack, attack);
-    events_->emplace_back(ScriptNoticeEvent{
-        roleDisplayName(inputs(), rnum), "武力增加", {}, attack});
+    events_->emplace_back(ScriptNoticeEvent{ roleDisplayName(inputs(), rnum), "武力增加", { }, attack });
 }
 
 void ScriptMachine::instruct_48(int rnum, int hp)
 {
     campaign_->changeRoleStat(rnum, RoleStat::MaxHP, hp);
     campaign_->setRoleStat(rnum, RoleStat::CurrentHP, campaign_->view().roles[rnum].MaxHP);
-    events_->emplace_back(ScriptNoticeEvent{
-        roleDisplayName(inputs(), rnum), "生命增加", {}, hp});
+    events_->emplace_back(ScriptNoticeEvent{ roleDisplayName(inputs(), rnum), "生命增加", { }, hp });
 }
 
 void ScriptMachine::instruct_49(int rnum, int mpProportion)
-{
-    campaign_->setRoleStat(rnum, RoleStat::MPType, mpProportion);
-}
+{ campaign_->setRoleStat(rnum, RoleStat::MPType, mpProportion); }
 
 int ScriptMachine::instruct_50(std::vector<int> list)
 {
     if (mods::active(inputs()).instruction50UsesItemCheck(list[0]))
     {
         int p = 0;
-        for (int i = 0; i < 5; i++)
-        {
-            p += instruct_18(list[i], 1, 0);
-        }
+        for (int i = 0; i < 5; i++) { p += instruct_18(list[i], 1, 0); }
         return (p == 5) ? list[5] : list[6];
     }
     return instruct_50e(list[0], list[1], list[2], list[3], list[4], list[5], list[6]);
 }
 
-void ScriptMachine::instruct_51() { instruct_1(inputs().content.softstarBeginTalk + random_->next() % inputs().content.softstarNumTalk, 0x72, 0); }
+void ScriptMachine::instruct_51()
+{ instruct_1(inputs().content.softstarBeginTalk + random_->next() % inputs().content.softstarNumTalk, 0x72, 0); }
 
 void ScriptMachine::instruct_52()
-{
-    events_->emplace_back(ScriptNoticeEvent{{}, "你的品德指數為：", {}, campaign_->view().roles[0].Ethics});
-}
+{ events_->emplace_back(ScriptNoticeEvent{ { }, "你的品德指數為：", { }, campaign_->view().roles[0].Ethics }); }
 
 void ScriptMachine::instruct_53()
-{
-    events_->emplace_back(ScriptNoticeEvent{{}, "你的聲望指數為：", {}, campaign_->view().roles[0].Repute});
-}
+{ events_->emplace_back(ScriptNoticeEvent{ { }, "你的聲望指數為：", { }, campaign_->view().roles[0].Repute }); }
 
 void ScriptMachine::instruct_54()
 {
-
-    for (int i = 0; i <= 100; i++)
-    {
-        campaign_->setSceneEntryCondition(i, 0);
-    }
+    for (int i = 0; i <= 100; i++) { campaign_->setSceneEntryCondition(i, 0); }
     campaign_->setSceneEntryCondition(2, 2);
     campaign_->setSceneEntryCondition(38, 2);
     campaign_->setSceneEntryCondition(75, 1);
@@ -1134,11 +1113,7 @@ void ScriptMachine::instruct_57()
 
 void ScriptMachine::instruct_59()
 {
-
-    for (int i = 1; i < 6; i++)
-    {
-        campaign_->clearPartySlot(i);
-    }
+    for (int i = 1; i < 6; i++) { campaign_->clearPartySlot(i); }
 }
 
 void ScriptMachine::instruct_62(int enum1, int beginpic1, int endpic1, int enum2, int beginpic2, int endpic2)
@@ -1152,23 +1127,14 @@ void ScriptMachine::instruct_62(int enum1, int beginpic1, int endpic1, int enum2
 void ScriptMachine::endAmi()
 {
     instruct_14();
-    events_->emplace_back(EndingEvent{filefunc::readFileToString(inputs().content.appPath + "list/end.txt")});
+    events_->emplace_back(EndingEvent{ filefunc::readFileToString(inputs().content.appPath + "list/end.txt") });
 }
 
-void ScriptMachine::instruct_63(int rnum, int sexual)
-{
-    campaign_->setRoleStat(rnum, RoleStat::Sexual, sexual);
-}
+void ScriptMachine::instruct_63(int rnum, int sexual) { campaign_->setRoleStat(rnum, RoleStat::Sexual, sexual); }
 
-void ScriptMachine::instruct_66(int musicnum)
-{
-    events_->emplace_back(MusicEvent{musicnum});
-}
+void ScriptMachine::instruct_66(int musicnum) { events_->emplace_back(MusicEvent{ musicnum }); }
 
-void ScriptMachine::instruct_67(int soundNumber)
-{
-    events_->emplace_back(SoundEvent{soundNumber});
-}
+void ScriptMachine::instruct_67(int soundNumber) { events_->emplace_back(SoundEvent{ soundNumber }); }
 
 int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5, int e6)
 {
@@ -1183,18 +1149,12 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
     case 1:
         t1 = cutRegion(e3 + scriptValue(inputs().state, 0, e1, e4));
         memory.word(t1) = scriptValue(inputs().state, 1, e1, e5);
-        if (e2 == 1)
-        {
-            memory.word(t1) &= 0xFF;
-        }
+        if (e2 == 1) { memory.word(t1) &= 0xFF; }
         break;
     case 2:
         t1 = cutRegion(e3 + scriptValue(inputs().state, 0, e1, e4));
         memory.word(e5) = memory.word(t1);
-        if (e2 == 1)
-        {
-            memory.word(t1) &= 0xFF;
-        }
+        if (e2 == 1) { memory.word(t1) &= 0xFF; }
         break;
     case 3:
     {
@@ -1205,22 +1165,13 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
         case 1: memory.word(e3) = memory.word(e4) - t1; break;
         case 2: memory.word(e3) = memory.word(e4) * t1; break;
         case 3:
-            if (t1)
-            {
-                memory.word(e3) = memory.word(e4) / t1;
-            }
+            if (t1) { memory.word(e3) = memory.word(e4) / t1; }
             break;
         case 4:
-            if (t1)
-            {
-                memory.word(e3) = memory.word(e4) % t1;
-            }
+            if (t1) { memory.word(e3) = memory.word(e4) % t1; }
             break;
         case 5:
-            if (t1)
-            {
-                memory.word(e3) = (uint16_t)memory.word(e4) / t1;
-            }
+            if (t1) { memory.word(e3) = (uint16_t)memory.word(e4) / t1; }
             break;
         }
     }
@@ -1241,10 +1192,7 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
         case 6: ok = true; break;
         case 7: ok = false; break;
         }
-        if (!ok)
-        {
-            memory.word(0x7000) = 1;
-        }
+        if (!ok) { memory.word(0x7000) = 1; }
     }
     break;
     case 5: memory.clear(); break;
@@ -1264,10 +1212,7 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
             len = inputs().content.talkOffsets[t1] - offset;
         }
         p = memory.bytes(e3);
-        for (i = 0; i < len - 1; i++)
-        {
-            p[i] = inputs().content.talkBytes[offset + i] ^ 0xFF;
-        }
+        for (i = 0; i < len - 1; i++) { p[i] = inputs().content.talkBytes[offset + i] ^ 0xFF; }
         p[len - 1] = 0;
     }
     break;
@@ -1416,21 +1361,14 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
         switch (i)
         {
         case scriptAddress::inventory:
-            if (e6 % 4 <= 1)
-            {
-                records.inventory()[e6 / 4].Number = e5;
-            }
+            if (e6 % 4 <= 1) { records.inventory()[e6 / 4].Number = e5; }
             else
             {
                 records.inventory()[e6 / 4].Amount = e5;
             }
             break;
-        case scriptAddress::palette:
-            events_->emplace_back(PaletteWriteEvent{e6, e5});
-            break;
-        case scriptAddress::scene:
-            exploration_->setScene(e5);
-            break;
+        case scriptAddress::palette: events_->emplace_back(PaletteWriteEvent{ e6, e5 }); break;
+        case scriptAddress::scene: exploration_->setScene(e5); break;
         }
     }
     break;
@@ -1456,10 +1394,7 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
         if (t1 - scriptAddress::inventory >= 0 && t1 - scriptAddress::inventory < 800)
         {
             i = t1 - scriptAddress::inventory;
-            if (i % 4 <= 1)
-            {
-                memory.word(e5) = records.inventory()[i / 4].Number;
-            }
+            if (i % 4 <= 1) { memory.word(e5) = records.inventory()[i / 4].Number; }
             else
             {
                 memory.word(e5) = records.inventory()[i / 4].Amount;
@@ -1496,7 +1431,8 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
     {    // Select aim
         e2 = scriptValue(inputs().state, 0, e1, e2);
         e3 = scriptValue(inputs().state, 1, e1, e3);
-        memory.word(e4) = inputs().state.battle.battleField[2][inputs().state.battle.battleAimX][inputs().state.battle.battleAimY];
+        memory.word(e4)
+            = inputs().state.battle.battleField[2][inputs().state.battle.battleAimX][inputs().state.battle.battleAimY];
     }
     break;
     case 30:
@@ -1535,23 +1471,19 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
             if ((uint8_t)*p == 0x2A)
             {
                 *p = 0;
-                events_->emplace_back(ScriptTextEvent{cp950toutf8(p1), e3 - 2, e4 + 22 * i - 3, e5 & 0xFF, (e5 & 0xFF00) << 8});
+                events_->emplace_back(
+                    ScriptTextEvent{ cp950toutf8(p1), e3 - 2, e4 + 22 * i - 3, e5 & 0xFF, (e5 & 0xFF00) << 8 });
                 i++;
                 p1 = p + 1;
                 w1 = (int)strlen(p1) * 11;
-                if (w1 > w)
-                {
-                    w = w1;
-                }
+                if (w1 > w) { w = w1; }
             }
             p++;
         }
-        events_->emplace_back(ScriptTextEvent{cp950toutf8(p1), e3 - 2, e4 + 22 * i - 3, e5 & 0xFF, (e5 & 0xFF00) << 8});
+        events_->emplace_back(
+            ScriptTextEvent{ cp950toutf8(p1), e3 - 2, e4 + 22 * i - 3, e5 & 0xFF, (e5 & 0xFF00) << 8 });
         w1 = (int)strlen(p1) * 11;
-        if (w1 > w)
-        {
-            w = w1;
-        }
+        if (w1 > w) { w = w1; }
     }
     break;
     case 34:
@@ -1560,14 +1492,14 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
         e3 = scriptValue(inputs().state, 1, e1, e3);
         e4 = scriptValue(inputs().state, 2, e1, e4);
         e5 = scriptValue(inputs().state, 3, e1, e5);
-        events_->emplace_back(ScriptRectangleEvent{e2, e3, e4, e5});
+        events_->emplace_back(ScriptRectangleEvent{ e2, e3, e4, e5 });
         //UpdateScreen(screen, e2, e3, e4 + 1, e5 + 1);
     }
     break;
     case 37:
     {
         e2 = scriptValue(inputs().state, 0, e1, e2);
-        events_->emplace_back(DelayEvent{e2});
+        events_->emplace_back(DelayEvent{ e2 });
     }
     break;
     case 38:
@@ -1581,8 +1513,9 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
         e3 = scriptValue(inputs().state, 0, e1, e3);
         e4 = scriptValue(inputs().state, 1, e1, e4);
         e5 = scriptValue(inputs().state, 2, e1, e5);
-        events_->emplace_back(ScriptPictureEvent{e2, e5, e3, e4,
-            mods::active(inputs()).eventUsesWorldPictures(inputs().state.control.location, inputs().state.control.currentEvent)});
+        events_->emplace_back(ScriptPictureEvent{ e2, e5, e3, e4,
+            mods::active(inputs()).eventUsesWorldPictures(
+                inputs().state.control.location, inputs().state.control.currentEvent) });
     }
     break;
     case 42:
@@ -1605,22 +1538,16 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
         memory.word(0x7103) = e6;
         if (e2 == 202)
         {
-            if (e5 == 0)
-            {
-                instruct_2(e3, e4);
-            }
+            if (e5 == 0) { instruct_2(e3, e4); }
             else
             {
                 instruct_32(e3, e4);
             }
         }
-        else if (e2 == 201)
-        {
-            newTalk(e3, e4, e5, e6 % 100, (e6 % 100) / 10, e6 / 100, 0);
-        }
+        else if (e2 == 201) { newTalk(e3, e4, e5, e6 % 100, (e6 % 100) / 10, e6 / 100, 0); }
         else
         {
-            transfer_.invocation = ScriptInvocation{e2};
+            transfer_.invocation = ScriptInvocation{ e2 };
         }
     }
     break;
@@ -1653,11 +1580,8 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
     case 48:
     {    // Show some parameters (debug)
         str = "";
-        for (i = e1; i < e1 + e2; i++)
-        {
-            str += "x" + std::to_string(i) + "=" + std::to_string(memory.word(i)) + "\n";
-        }
-        events_->emplace_back(DialogueEvent{std::move(str)});
+        for (i = e1; i < e1 + e2; i++) { str += "x" + std::to_string(i) + "=" + std::to_string(memory.word(i)) + "\n"; }
+        events_->emplace_back(DialogueEvent{ std::move(str) });
     }
     break;
     case 49: break;    // In PE files, you can't call any procedure as your wish
@@ -1667,10 +1591,7 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
         e3 = scriptValue(inputs().state, 1, e1, e3);
         e4 = scriptValue(inputs().state, 2, e1, e4);
         memory.word(0x7000) = 1;
-        if (haveMagic(inputs().state, e2, e3, e4))
-        {
-            memory.word(0x7000) = 0;
-        }
+        if (haveMagic(inputs().state, e2, e3, e4)) { memory.word(0x7000) = 0; }
     }
     break;
     case 60: break;
@@ -1680,17 +1601,18 @@ int ScriptMachine::instruct_50e(int code, int e1, int e2, int e3, int e4, int e5
 }
 
 void ScriptMachine::studyMagic(int rnum, int magicnum, int newmagicnum, int level, int dismode)
-{
-    instruct_33(rnum, newmagicnum, dismode);
-}
+{ instruct_33(rnum, newmagicnum, dismode); }
 
-void ScriptMachine::newTalk(int headnum, int talknum, int namenum, int place, int showhead, int color, int frame, const std::string& content, const std::string& disname)
+void ScriptMachine::newTalk(int headnum, int talknum, int namenum, int place, int showhead, int color, int frame,
+    const std::string& content, const std::string& disname)
 {
     std::string text = content;
     if (text.empty())
     {
-        if (talknum >= 0) text = readTalk(inputs(), talknum);
-        else if (talknum >= -32767) text = reinterpret_cast<const char*>(&inputs().state.scripts.x50[-talknum]);
+        if (talknum >= 0)
+            text = readTalk(inputs(), talknum);
+        else if (talknum >= -32767)
+            text = reinterpret_cast<const char*>(&inputs().state.scripts.x50[-talknum]);
     }
     std::string name = disname;
     if (name.empty())
@@ -1709,7 +1631,8 @@ void ScriptMachine::newTalk(int headnum, int talknum, int namenum, int place, in
     }
     text = replaceStr(text, "&&", roleDisplayName(inputs(), 0));
     text = replaceStr(replaceStr(text, "$$", ""), "%%", "");
-    events_->emplace_back(ExtendedDialogueEvent{std::move(text), std::move(name), headnum, place, showhead, color, frame});
+    events_->emplace_back(
+        ExtendedDialogueEvent{ std::move(text), std::move(name), headnum, place, showhead, color, frame });
 }
 
-} // namespace kysppc
+}    // namespace kysppc

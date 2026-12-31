@@ -10,13 +10,16 @@
 #include <vector>
 
 struct SDL_Surface;
+
 namespace kysppc
 {
 struct HdRecord;
+
 namespace biome
 {
 constexpr int K = 2;    // Material samples per logical pixel, independent of output density.
 constexpr int T = 512;
+
 inline uint32_t visualHash(uint32_t x)
 {
     // A local integer mixer keeps density and timing independent of draw order.
@@ -47,9 +50,12 @@ enum Kind : uint8_t
     Lily,
     Count
 };
+
 constexpr std::array<std::string_view, Count> kinds{ "none", "grass", "sand", "snow", "water", "soil", "paving",
     "floor", "cave", "wall", "tree", "object", "person", "rock", "road", "lily" };
+
 constexpr bool ground(int kind) { return (kind >= Grass && kind <= Floor) || kind == Road; }
+
 constexpr bool indoor(int kind) { return kind == Floor || kind == Cave || kind == None; }
 
 enum class Finish : uint8_t
@@ -69,9 +75,13 @@ enum class Finish : uint8_t
     Void,
     Marsh
 };
+
 constexpr bool caveFloor(Finish f) { return f == Finish::Ochre || f == Finish::Slate; }
+
 constexpr bool caveFace(Finish f) { return f == Finish::OchreFace || f == Finish::SlateFace; }
+
 constexpr bool pane(Finish f) { return f == Finish::Paper || f == Finish::Grille; }
+
 constexpr bool cloth(Finish f) { return f == Finish::Carpet || f == Finish::Hearth; }
 
 struct Material
@@ -115,6 +125,7 @@ struct Binding : Material
 };
 
 using Image = std::shared_ptr<SDL_Surface>;
+
 struct Fields
 {
     std::vector<uint32_t> meadow, dunes, powder, waves, ridges, frost;

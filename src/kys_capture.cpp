@@ -26,29 +26,29 @@ namespace fs = std::filesystem;
 
 static int positive(std::string_view value)
 {
-    int n{};
+    int n{ };
     auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), n);
-    if (error != std::errc{} || end != value.data() + value.size() || n < 1)
+    if (error != std::errc{ } || end != value.data() + value.size() || n < 1)
         throw std::runtime_error("Expected a positive integer, got " + std::string(value));
     return n;
 }
 
 static void viewIds(std::string_view option, std::set<int>& ids)
 {
-    const auto equal=option.find('=');
-    if (equal==option.npos) return;
-    auto list=option.substr(equal+1);
+    const auto equal = option.find('=');
+    if (equal == option.npos) return;
+    auto list = option.substr(equal + 1);
     for (;;)
     {
-        const auto comma=list.find(',');
-        auto value=list.substr(0,comma);
-        int id{};
-        const auto [end,error]=std::from_chars(value.data(),value.data()+value.size(),id);
-        if (error!=std::errc{} || end!=value.data()+value.size() || id<0)
+        const auto comma = list.find(',');
+        auto value = list.substr(0, comma);
+        int id{ };
+        const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), id);
+        if (error != std::errc{ } || end != value.data() + value.size() || id < 0)
             throw std::runtime_error("Expected a comma-separated list of nonnegative map IDs");
         ids.insert(id);
-        if (comma==list.npos) break;
-        list.remove_prefix(comma+1);
+        if (comma == list.npos) break;
+        list.remove_prefix(comma + 1);
     }
 }
 
@@ -61,40 +61,40 @@ static SceneImage sceneView(const CampaignData& campaign, int scene)
     std::memcpy(result.tiles, campaign.sceneTiles[scene], sizeof(result.tiles));
     std::memcpy(result.objects, campaign.sceneEvents[scene], sizeof(result.objects));
     const auto& entry = campaign.scenes[scene];
-    std::array<int,16384> frequency{};
+    std::array<int, 16384> frequency{ };
     for (const auto& column : result.tiles[1])
         for (const int word : column)
-            if (word>0) ++frequency[word/2];
+            if (word > 0) ++frequency[word / 2];
     int weights[64][64];
-    for (int x=0; x<64; ++x)
-        for (int y=0; y<64; ++y)
+    for (int x = 0; x < 64; ++x)
+        for (int y = 0; y < 64; ++y)
         {
-            const int event=result.tiles[3][x][y];
-            const bool visible=event>=0 && event<200 && result.objects[event][5]>0;
-            const int object=result.tiles[1][x][y]/2;
+            const int event = result.tiles[3][x][y];
+            const bool visible = event >= 0 && event < 200 && result.objects[event][5] > 0;
+            const int object = result.tiles[1][x][y] / 2;
             // Hundreds of identical rock or tree cells often enclose the
             // entire playable area. Prefer open paths and less common props.
-            int weight=result.tiles[0][x][y]>0 ? 2 : 0;
-            if (object>0) weight=frequency[object]>240 ? 0 : frequency[object]>70 ? 3 : 7;
-            weights[x][y]=weight+6*(result.tiles[2][x][y]>0)+64*visible;
+            int weight = result.tiles[0][x][y] > 0 ? 2 : 0;
+            if (object > 0) weight = frequency[object] > 240 ? 0 : frequency[object] > 70 ? 3 : 7;
+            weights[x][y] = weight + 6 * (result.tiles[2][x][y] > 0) + 64 * visible;
         }
     int best = -1;
     for (int x = 3; x < 64; x += 4)
         for (int y = 3; y < 64; y += 4)
         {
-            int score = std::max(0, 80-std::abs(x-entry.EntranceX)-std::abs(y-entry.EntranceY));
+            int score = std::max(0, 80 - std::abs(x - entry.EntranceX) - std::abs(y - entry.EntranceY));
             for (int i = 0; i < 64; ++i)
                 for (int j = 0; j < 64; ++j)
                 {
-                    const int u = std::abs((j-y)-(i-x)), v = std::abs((i-x)+(j-y)-3);
-                    if (u>20 || v>21) continue;
-                    score += weights[i][j] * (u<10 && v<10 ? 3 : 1);
+                    const int u = std::abs((j - y) - (i - x)), v = std::abs((i - x) + (j - y) - 3);
+                    if (u > 20 || v > 21) continue;
+                    score += weights[i][j] * (u < 10 && v < 10 ? 3 : 1);
                 }
-            if (score>best)
+            if (score > best)
             {
-                best=score;
-                result.cameraX=x;
-                result.cameraY=y;
+                best = score;
+                result.cameraX = x;
+                result.cameraY = y;
             }
         }
     return result;
@@ -104,34 +104,35 @@ static SceneImage sceneView(const CampaignData& campaign, int scene)
 // unused Dragon layouts still get a camera over the open part of the map.
 static BattleSceneImage battleView(const GameContent& content, int id)
 {
-    const int start=id ? content.battleFieldOffsets.at(id-1) : 0;
-    const int end=content.battleFieldOffsets.at(id);
-    if (start<0 || end<start || (start|end)&1 || size_t(end-start)<sizeof(BattleMapImage) ||
-        size_t(end/2)>content.battleFields.size())
-        throw std::runtime_error(std::format("Invalid WMP layout {}",id));
-    const auto* ground=content.battleFields.data()+start/2;
-    const auto* buildings=ground+4096;
-    int64_t sx=0,sy=0,n=0;
-    auto add=[&](int x,int y) {
-        if (unsigned(x)>=64 || unsigned(y)>=64 || (!x && !y)) return;
-        sx+=x;
-        sy+=y;
+    const int start = id ? content.battleFieldOffsets.at(id - 1) : 0;
+    const int end = content.battleFieldOffsets.at(id);
+    if (start < 0 || end < start || (start | end) & 1 || size_t(end - start) < sizeof(BattleMapImage)
+        || size_t(end / 2) > content.battleFields.size())
+        throw std::runtime_error(std::format("Invalid WMP layout {}", id));
+    const auto* ground = content.battleFields.data() + start / 2;
+    const auto* buildings = ground + 4096;
+    int64_t sx = 0, sy = 0, n = 0;
+    auto add = [&](int x, int y)
+    {
+        if (unsigned(x) >= 64 || unsigned(y) >= 64 || (!x && !y)) return;
+        sx += x;
+        sy += y;
         ++n;
     };
     for (const auto& war : content.battles)
-        if (war.BFieldNum==id)
+        if (war.BFieldNum == id)
         {
-            for (int i=0;i<6;++i) add(war.TeamX[i],war.TeamY[i]);
-            for (int i=0;i<20;++i)
-                if (war.Enemy[i]>=0) add(war.EnemyX[i],war.EnemyY[i]);
+            for (int i = 0; i < 6; ++i) add(war.TeamX[i], war.TeamY[i]);
+            for (int i = 0; i < 20; ++i)
+                if (war.Enemy[i] >= 0) add(war.EnemyX[i], war.EnemyY[i]);
         }
     if (!n)
-        for (int i=0;i<4096;++i)
-            if (ground[i]>0 && buildings[i]<=0) add(i/64,i%64);
+        for (int i = 0; i < 4096; ++i)
+            if (ground[i] > 0 && buildings[i] <= 0) add(i / 64, i % 64);
     BattleSceneImage scene;
-    scene.map=id;
-    scene.cameraX=n ? int((sx+n/2)/n) : 32;
-    scene.cameraY=n ? int((sy+n/2)/n) : 32;
+    scene.map = id;
+    scene.cameraX = n ? int((sx + n / 2) / n) : 32;
+    scene.cameraY = n ? int((sy + n / 2) / n) : 32;
     return scene;
 }
 
@@ -153,12 +154,14 @@ public:
     int ambientFrames = 1, interval = 80, benchmarkFrames = 0;
 
     bool selected(int n) const { return steps.empty() || steps.contains(n); }
+
     bool wantsAnimation(int n) const override { return (motion || playback) && selected(n); }
+
     bool captures(const PresentationEvent& event) const override
     {
         if (playback) return playbackEvent(event).scene != nullptr;
-        return std::holds_alternative<BattleActionAnimationEvent>(event) ||
-            std::holds_alternative<BattleEffectEvent>(event);
+        return std::holds_alternative<BattleActionAnimationEvent>(event)
+            || std::holds_alternative<BattleEffectEvent>(event);
     }
 
     void afterStep(Game& game, int step, std::string_view tool, std::span<const PresentationEvent> events) override
@@ -178,15 +181,14 @@ public:
         }
         if (!report.is_open())
         {
-            if (!fs::create_directories(output))
-                throw std::runtime_error("--capture needs a new output directory");
+            if (!fs::create_directories(output)) throw std::runtime_error("--capture needs a new output directory");
             report.open(output / "frames.jsonl", std::ios::binary);
             if (!report) throw std::runtime_error("Cannot create capture index");
         }
         if (!gui)
         {
             gui = std::make_unique<GuiSession>(game);
-            if (playback) gui->input.tasks().setFrameHandler({});
+            if (playback) gui->input.tasks().setFrameHandler({ });
             gui->setArtwork(artwork, combat);
             gui->setEnvironment(environment);
             gui->setWorldZoom(zoom);
@@ -209,52 +211,57 @@ public:
             gui->setEnvironment(sky);
             renderer.updateEnvironment();
         }
-        else if (ambientFrames > 1) throw std::runtime_error("Ambient frames require a biome kit");
-        std::srand(step); // Presentation-only flashes use visualRandom().
+        else if (ambientFrames > 1)
+            throw std::runtime_error("Ambient frames require a biome kit");
+        std::srand(step);    // Presentation-only flashes use visualRandom().
         std::string timing;
-        auto capture = [&](const std::string& suffix, const SceneImage* scene = nullptr,
-                           const BattleSceneImage* battle = nullptr)
+        auto capture =
+            [&](const std::string& suffix, const SceneImage* scene = nullptr, const BattleSceneImage* battle = nullptr)
         {
             const auto name = std::format("{:04}{}.{}", step, suffix, bmp ? "bmp" : "png");
             const auto start = std::chrono::steady_clock::now();
             renderer.captureFrame(surface.get());
-            const auto elapsed = std::chrono::steady_clock::now()-start;
+            const auto elapsed = std::chrono::steady_clock::now() - start;
             const auto file = (output / name).string();
-            const bool saved = bmp ? SDL_SaveBMP(surface.get(), file.c_str())
-                                   : IMG_SavePNG(surface.get(), file.c_str());
-            if (!saved)
-                throw std::runtime_error(std::format("Cannot save {}: {}", name, SDL_GetError()));
-            report << std::format("{{\"file\":\"{}\",\"step\":{},\"tool\":\"{}\",\"location\":{},\"rng\":{},"
-                                  "\"width\":{},\"height\":{}", name, step, tool, state.control.location,
-                                  state.random, width, height) << timing;
+            const bool saved
+                = bmp ? SDL_SaveBMP(surface.get(), file.c_str()) : IMG_SavePNG(surface.get(), file.c_str());
+            if (!saved) throw std::runtime_error(std::format("Cannot save {}: {}", name, SDL_GetError()));
+            report << std::format(
+                "{{\"file\":\"{}\",\"step\":{},\"tool\":\"{}\",\"location\":{},\"rng\":{},"
+                "\"width\":{},\"height\":{}",
+                name, step, tool, state.control.location, state.random, width, height)
+                   << timing;
             if (route)
-                report << std::format(",\"drawMs\":{:.3f}",std::chrono::duration<double,std::milli>(elapsed).count());
+                report << std::format(",\"drawMs\":{:.3f}", std::chrono::duration<double, std::milli>(elapsed).count());
             if (scene)
-                report << std::format(",\"sceneView\":{{\"id\":{},\"x\":{},\"y\":{},\"depthCrc\":{}}}",
-                                      scene->scene,scene->cameraX,scene->cameraY,renderer.sceneDepthCrc());
+                report << std::format(",\"sceneView\":{{\"id\":{},\"x\":{},\"y\":{},\"depthCrc\":{}}}", scene->scene,
+                    scene->cameraX, scene->cameraY, renderer.sceneDepthCrc());
             else if (battle)
-                report << std::format(",\"battleView\":{{\"id\":{},\"x\":{},\"y\":{},\"depthCrc\":{}}}",
-                                      battle->map,battle->cameraX,battle->cameraY,renderer.sceneDepthCrc());
+                report << std::format(",\"battleView\":{{\"id\":{},\"x\":{},\"y\":{},\"depthCrc\":{}}}", battle->map,
+                    battle->cameraX, battle->cameraY, renderer.sceneDepthCrc());
             else if (state.control.location == 0 && (suffix.empty() || suffix.starts_with("-ambient")))
             {
-                const auto viewport=renderer.worldView();
-                report << std::format(",\"world\":{{\"x\":{},\"y\":{},\"player\":{}}}",
-                                      state.exploration.worldX, state.exploration.worldY, renderer.worldActorPicture());
-                report << std::format(",\"worldView\":[{},{}]",viewport.width,viewport.height);
+                const auto viewport = renderer.worldView();
+                report << std::format(",\"world\":{{\"x\":{},\"y\":{},\"player\":{}}}", state.exploration.worldX,
+                    state.exploration.worldY, renderer.worldActorPicture());
+                report << std::format(",\"worldView\":[{},{}]", viewport.width, viewport.height);
             }
-            const bool gameplay=suffix.empty() || suffix.starts_with("-ambient");
-            const bool combat=playback || battle || (gameplay && state.control.location==2) ||
-                              suffix.contains("-fight-") || suffix.contains("-eft");
-            if (!sky.directory.empty() && (scene || (combat && sky.battles()) ||
-                (gameplay && (state.control.location==0 || state.control.location==1))))
-                report << std::format(",\"environment\":{{\"timeMs\":{},\"weather\":\"{}\",\"light\":\"{}\",\"reflections\":{},\"details\":{}}}",
-                                      *sky.fixedTime,weatherName(renderer.currentWeather()),sunlightName(sky.light),sky.reflections,sky.details);
+            const bool gameplay = suffix.empty() || suffix.starts_with("-ambient");
+            const bool combat = playback || battle || (gameplay && state.control.location == 2)
+                || suffix.contains("-fight-") || suffix.contains("-eft");
+            if (!sky.directory.empty()
+                && (scene || (combat && sky.battles())
+                    || (gameplay && (state.control.location == 0 || state.control.location == 1))))
+                report << std::format(
+                    ",\"environment\":{{\"timeMs\":{},\"weather\":\"{}\",\"light\":\"{}\",\"reflections\":{},\"details\":{}}}",
+                    *sky.fixedTime, weatherName(renderer.currentWeather()), sunlightName(sky.light), sky.reflections,
+                    sky.details);
             report << "}\n";
             if (!report) throw std::runtime_error("Cannot write capture index");
         };
         auto prepare = [&](const BattleSceneImage& scene)
         {
-            BattleStartedEvent started{};
+            BattleStartedEvent started{ };
             started.scene.actors = scene.actors;
             started.progress = scene.progress;
             renderer.prepareBattleAssets(started);
@@ -271,7 +278,8 @@ public:
                 const auto info = playbackEvent(event);
                 prepare(*info.scene);
                 int frame = 0;
-                gui->recordBattleFrame = [&](int delay) {
+                gui->recordBattleFrame = [&](int delay)
+                {
                     if (delay <= 0) delay = static_cast<int>(UiLoop::frameInterval.count());
                     if (sky.battles())
                     {
@@ -279,12 +287,14 @@ public:
                         gui->setEnvironment(sky);
                         renderer.updateEnvironment();
                     }
-                    timing = std::format(",\"timeMs\":{},\"durationMs\":{},\"kind\":\"{}\",\"event\":{},\"frame\":{},\"map\":{}",
+                    timing = std::format(
+                        ",\"timeMs\":{},\"durationMs\":{},\"kind\":\"{}\",\"event\":{},\"frame\":{},\"map\":{}",
                         elapsedMs, delay, info.kind, sequence, frame, info.scene->map);
                     if (info.actor >= 0)
                     {
                         const auto& actor = info.scene->actors.at(info.actor);
-                        timing += std::format(",\"actor\":{},\"head\":{},\"role\":{}", info.actor, actor.role.HeadNum, actor.actor.rnum);
+                        timing += std::format(
+                            ",\"actor\":{},\"head\":{},\"role\":{}", info.actor, actor.role.HeadNum, actor.actor.rnum);
                         if (!std::holds_alternative<BattleMovementEvent>(event))
                             timing += std::format(",\"facing\":{}", actor.actor.Face);
                     }
@@ -301,9 +311,9 @@ public:
                     elapsedMs += delay;
                     ++frame;
                 };
-                gui->startFlow(gui->presentEvents({&event, 1}));
+                gui->startFlow(gui->presentEvents({ &event, 1 }));
                 if (gui->iterate()) throw std::runtime_error("Unexpected interactive wait during battle capture");
-                gui->recordBattleFrame = {};
+                gui->recordBattleFrame = { };
                 continue;
             }
             renderer.beginBattlePresentation();
@@ -312,7 +322,11 @@ public:
                 prepare(action->scene);
                 for (int f = action->begin; f <= action->end; ++f)
                 {
-                    auto layer = renderer.background([&] { gui->drawBattleSnapshot(action->scene, action->actor, f); });
+                    auto layer = renderer.background(
+                        [&]
+                        {
+                            gui->drawBattleSnapshot(action->scene, action->actor, f);
+                        });
                     capture(std::format("-{:03}-fight-{:03}", sequence, f));
                 }
             }
@@ -322,7 +336,11 @@ public:
                 const auto [first, duration, minimum] = effectTimeline(view.content, *effect);
                 for (int t = 0; t < duration; ++t)
                 {
-                    auto layer = renderer.background([&] { gui->drawBattleSnapshot(effect->scene, -1, -1, effect, first + t, minimum); });
+                    auto layer = renderer.background(
+                        [&]
+                        {
+                            gui->drawBattleSnapshot(effect->scene, -1, -1, effect, first + t, minimum);
+                        });
                     capture(std::format("-{:03}-eft{:02}-{:03}", sequence, effect->effect, t));
                 }
             }
@@ -340,7 +358,7 @@ public:
             for (int i = 0; i < state.battle.battleRoleCount; ++i)
             {
                 const auto& actor = state.battle.battleRoles[i];
-                battle.actors.push_back({actor, state.campaign.roles[actor.rnum]});
+                battle.actors.push_back({ actor, state.campaign.roles[actor.rnum] });
             }
             prepare(battle);
         }
@@ -350,123 +368,138 @@ public:
         if (route && state.control.location == 1)
         {
             const auto scene = renderer.sceneImage();
-            reuse = lastLocation == 1 && lastScene.scene == scene.scene &&
-                !std::memcmp(lastScene.tiles,scene.tiles,sizeof(scene.tiles)) &&
-                !std::memcmp(lastScene.objects,scene.objects,sizeof(scene.objects));
+            reuse = lastLocation == 1 && lastScene.scene == scene.scene
+                && !std::memcmp(lastScene.tiles, scene.tiles, sizeof(scene.tiles))
+                && !std::memcmp(lastScene.objects, scene.objects, sizeof(scene.objects));
             lastScene = scene;
         }
         if (!reuse) renderer.invalidateMap();
         lastLocation = state.control.location;
         capture("");
-        if (state.control.location>=0 && state.control.location<=2)
+        if (state.control.location >= 0 && state.control.location <= 2)
         {
             if (benchmarkFrames)
             {
                 // Measure drawing separately from file encoding and I/O.
                 std::ofstream timings(output / "timings.jsonl", std::ios::app);
-                for (const bool rebuild : {false,true})
+                for (const bool rebuild : { false, true })
                 {
                     std::vector<double> samples;
-                    for (int n=0; n<benchmarkFrames; ++n)
+                    for (int n = 0; n < benchmarkFrames; ++n)
                     {
                         if (rebuild) renderer.invalidateMap();
                         const auto start = std::chrono::steady_clock::now();
                         renderer.captureFrame(surface.get());
-                        const auto elapsed = std::chrono::steady_clock::now()-start;
-                        samples.push_back(std::chrono::duration<double,std::milli>(elapsed).count());
+                        const auto elapsed = std::chrono::steady_clock::now() - start;
+                        samples.push_back(std::chrono::duration<double, std::milli>(elapsed).count());
                     }
                     std::ranges::sort(samples);
-                    timings << std::format("{{\"step\":{},\"rebuild\":{},\"frames\":{},\"medianMs\":{:.3f},\"p95Ms\":{:.3f}}}\n",
-                                           step,rebuild,benchmarkFrames,samples[samples.size()/2],
-                                           samples[(samples.size()*95-1)/100]);
+                    timings << std::format(
+                        "{{\"step\":{},\"rebuild\":{},\"frames\":{},\"medianMs\":{:.3f},\"p95Ms\":{:.3f}}}\n", step,
+                        rebuild, benchmarkFrames, samples[samples.size() / 2],
+                        samples[(samples.size() * 95 - 1) / 100]);
                 }
                 if (!timings) throw std::runtime_error("Cannot write capture timings");
             }
-            for (int n=1; (state.control.location!=2 || sky.battles()) && n<ambientFrames; ++n)
+            for (int n = 1; (state.control.location != 2 || sky.battles()) && n < ambientFrames; ++n)
             {
                 sky.fixedTime = (*sky.fixedTime + interval) % 86400000;
                 gui->setEnvironment(sky);
                 renderer.updateEnvironment();
-                capture(std::format("-ambient-{:04}",n));
+                capture(std::format("-ambient-{:04}", n));
             }
         }
         if (sceneViews && state.control.campaignStarted)
         {
-            if (!sceneIds.empty() && *sceneIds.rbegin()>=state.campaign.sceneAmount)
+            if (!sceneIds.empty() && *sceneIds.rbegin() >= state.campaign.sceneAmount)
                 throw std::runtime_error("Scene view ID outside the active campaign");
             sky.fixedTime = environment.fixedTime.value_or(0);
             gui->setEnvironment(sky);
             renderer.updateEnvironment();
-            for (int id=0; id<state.campaign.sceneAmount; ++id)
+            for (int id = 0; id < state.campaign.sceneAmount; ++id)
             {
                 if (!sceneIds.empty() && !sceneIds.contains(id)) continue;
-                auto image=sceneView(state.campaign,id);
+                auto image = sceneView(state.campaign, id);
                 if (sceneAt)
                 {
-                    image.cameraX=sceneAt->x;
-                    image.cameraY=sceneAt->y;
+                    image.cameraX = sceneAt->x;
+                    image.cameraY = sceneAt->y;
                 }
-                auto layer=renderer.background([&] { renderer.drawSceneView(image); });
-                capture(std::format("-scene-{:03}",id),&image);
+                auto layer = renderer.background(
+                    [&]
+                    {
+                        renderer.drawSceneView(image);
+                    });
+                capture(std::format("-scene-{:03}", id), &image);
             }
-            sceneViews=false;
+            sceneViews = false;
         }
         if (battleViews && state.control.campaignStarted)
         {
-            sky.fixedTime=environment.fixedTime.value_or(0);
+            sky.fixedTime = environment.fixedTime.value_or(0);
             gui->setEnvironment(sky);
             renderer.updateEnvironment();
-            if (view.content.battleFieldOffsets.empty())
-                throw std::runtime_error("No battle layouts to capture");
-            if (!battleIds.empty() && size_t(*battleIds.rbegin())>=view.content.battleFieldOffsets.size())
+            if (view.content.battleFieldOffsets.empty()) throw std::runtime_error("No battle layouts to capture");
+            if (!battleIds.empty() && size_t(*battleIds.rbegin()) >= view.content.battleFieldOffsets.size())
                 throw std::runtime_error("Battle view ID outside the active layouts");
             // Standalone battle previews have no parent visit. In particular,
             // the last --scene-views camera must not dictate their weather.
             renderer.resetMapVisit();
-            for (int id=0; id<int(view.content.battleFieldOffsets.size()); ++id)
+            for (int id = 0; id < int(view.content.battleFieldOffsets.size()); ++id)
             {
                 if (!battleIds.empty() && !battleIds.contains(id)) continue;
-                const auto image=battleView(view.content,id);
-                auto layer=renderer.background([&] {
-                    renderer.prepareBattleMap(image);
-                    renderer.loadBfieldPart(image.cameraX,image.cameraY);
-                });
-                capture(std::format("-battle-{:03}",id),nullptr,&image);
+                const auto image = battleView(view.content, id);
+                auto layer = renderer.background(
+                    [&]
+                    {
+                        renderer.prepareBattleMap(image);
+                        renderer.loadBfieldPart(image.cameraX, image.cameraY);
+                    });
+                capture(std::format("-battle-{:03}", id), nullptr, &image);
             }
-            battleViews=false;
+            battleViews = false;
         }
         if (portraitSheets && state.control.campaignStarted)
         {
             // Exercise direct numbers, live roles and the reviewed script cues.
-            constexpr int columns = 10, page = 5*columns;
-            auto sheets = [&](std::string_view bank, int count, auto draw) {
+            constexpr int columns = 10, page = 5 * columns;
+            auto sheets = [&](std::string_view bank, int count, auto draw)
+            {
                 for (int first = 0; first < count; first += page)
                 {
-                    auto layer = renderer.background([&] {
-                        for (int i = 0; i < page && first+i < count; ++i)
+                    auto layer = renderer.background(
+                        [&]
                         {
-                            const int id = first+i, x = 10+80*(i%columns), y = 62+90*(i/columns);
-                            auto label = draw(id, x, y);
-                            renderer.drawEngText(label, x+5, y+2, 0xffdddddd);
-                        }
-                    });
+                            for (int i = 0; i < page && first + i < count; ++i)
+                            {
+                                const int id = first + i, x = 10 + 80 * (i % columns), y = 62 + 90 * (i / columns);
+                                auto label = draw(id, x, y);
+                                renderer.drawEngText(label, x + 5, y + 2, 0xffdddddd);
+                            }
+                        });
                     capture(std::format("-{}-{:03}", bank, first));
                 }
             };
-            sheets("heads", renderer.ensurePortraits(), [&](int id, int x, int y) {
-                renderer.drawHeadPic(id, x, y);
-                return std::format("H{:03}", id);
-            });
-            sheets("roles", state.campaign.roleCount, [&](int id, int x, int y) {
-                renderer.drawRolePortrait(id, state.campaign.roles[id], x, y);
-                return std::format("R{:03}", id);
-            });
+            sheets("heads", renderer.ensurePortraits(),
+                [&](int id, int x, int y)
+                {
+                    renderer.drawHeadPic(id, x, y);
+                    return std::format("H{:03}", id);
+                });
+            sheets("roles", state.campaign.roleCount,
+                [&](int id, int x, int y)
+                {
+                    renderer.drawRolePortrait(id, state.campaign.roles[id], x, y);
+                    return std::format("R{:03}", id);
+                });
             const auto cues = mods::dragonPortraitCues();
-            sheets("speakers", int(cues.size()), [&](int id, int x, int y) {
-                const auto& cue = cues[id];
-                renderer.drawHeadPic(cue.head, x, y, mods::dragonSpeakerPortrait(view, cue));
-                return std::format("T{:04}", cue.talk);
-            });
+            sheets("speakers", int(cues.size()),
+                [&](int id, int x, int y)
+                {
+                    const auto& cue = cues[id];
+                    renderer.drawHeadPic(cue.head, x, y, mods::dragonSpeakerPortrait(view, cue));
+                    return std::format("T{:04}", cue.talk);
+                });
             portraitSheets = false;
         }
         if (itemSheets && !last)
@@ -476,17 +509,19 @@ public:
             constexpr int columns = 18, page = columns * 10, pitch = 42;
             for (int first = 0; first < state.campaign.itemCount; first += page)
             {
-                auto layer = renderer.background([&]
-                {
-                    for (int i = 0; i < page && first + i < state.campaign.itemCount; ++i)
-                        renderer.drawIPic(first + i, 21 + (i % columns) * pitch, 14 + (i / columns) * pitch);
-                });
+                auto layer = renderer.background(
+                    [&]
+                    {
+                        for (int i = 0; i < page && first + i < state.campaign.itemCount; ++i)
+                            renderer.drawIPic(first + i, 21 + (i % columns) * pitch, 14 + (i / columns) * pitch);
+                    });
                 capture(std::format("-items-{:03}", first));
             }
         }
         last = step;
         if (!route) gui.reset();
     }
+
     void finish() override
     {
         gui.reset();
@@ -499,6 +534,7 @@ public:
         report.close();
         if (!report) throw std::runtime_error("Cannot finish capture index");
     }
+
 private:
     struct PlaybackEvent
     {
@@ -506,22 +542,24 @@ private:
         std::string_view kind;
         int actor = -1;
     };
+
     static PlaybackEvent playbackEvent(const PresentationEvent& event)
     {
-        if (auto p = std::get_if<BattleMovementEvent>(&event)) return {&p->scene, "move", p->actor};
-        if (auto p = std::get_if<BattleActionAnimationEvent>(&event)) return {&p->scene, "fight", p->actor};
-        if (auto p = std::get_if<BattleEffectEvent>(&event)) return {&p->scene, "eft", p->actor};
-        if (auto p = std::get_if<BattleNumbersEvent>(&event)) return {&p->scene, "numbers"};
-        if (auto p = std::get_if<BattleCaptionEvent>(&event)) return {&p->scene, "caption"};
-        if (auto p = std::get_if<BattleActorReadyEvent>(&event)) return {&p->scene, "ready", p->actor};
-        if (auto p = std::get_if<BattleDeathsEvent>(&event)) return {&p->scene, "fade"};
-        if (auto p = std::get_if<BattleProgressEvent>(&event)) return {&p->scene, "progress"};
-        return {};
+        if (auto p = std::get_if<BattleMovementEvent>(&event)) return { &p->scene, "move", p->actor };
+        if (auto p = std::get_if<BattleActionAnimationEvent>(&event)) return { &p->scene, "fight", p->actor };
+        if (auto p = std::get_if<BattleEffectEvent>(&event)) return { &p->scene, "eft", p->actor };
+        if (auto p = std::get_if<BattleNumbersEvent>(&event)) return { &p->scene, "numbers" };
+        if (auto p = std::get_if<BattleCaptionEvent>(&event)) return { &p->scene, "caption" };
+        if (auto p = std::get_if<BattleActorReadyEvent>(&event)) return { &p->scene, "ready", p->actor };
+        if (auto p = std::get_if<BattleDeathsEvent>(&event)) return { &p->scene, "fade" };
+        if (auto p = std::get_if<BattleProgressEvent>(&event)) return { &p->scene, "progress" };
+        return { };
     }
+
     int64_t elapsedMs = 0;
     std::unique_ptr<GuiSession> gui;
     SurfacePtr surface;
-    SceneImage lastScene{};
+    SceneImage lastScene{ };
     int lastLocation = -1;
     std::ofstream report;
     int last = 0;
@@ -538,7 +576,8 @@ int runDesktopCli(int argc, char** argv)
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view key(argv[i]);
-            if (key == "--capture" && i + 1 < argc) observer.output = argv[++i];
+            if (key == "--capture" && i + 1 < argc)
+                observer.output = argv[++i];
             else if (key == "--hd" && i + 1 < argc && !observer.artwork)
             {
                 observer.artwork = argv[++i];
@@ -577,11 +616,16 @@ int runDesktopCli(int argc, char** argv)
                 if (observer.width > 7680 || observer.height > 4320 || observer.width * 9 != observer.height * 16)
                     throw std::runtime_error("Capture requires 16:9, up to 7680x4320");
             }
-            else if (key == "--motion") observer.motion = options = true;
-            else if (key == "--battle-playback") observer.playback = options = true;
-            else if (key == "--bmp") observer.bmp = options = true;
-            else if (observer.combat.parse(i,argc,argv)) options = true;
-            else if (observer.environment.parse(i,argc,argv)) options = true;
+            else if (key == "--motion")
+                observer.motion = options = true;
+            else if (key == "--battle-playback")
+                observer.playback = options = true;
+            else if (key == "--bmp")
+                observer.bmp = options = true;
+            else if (observer.combat.parse(i, argc, argv))
+                options = true;
+            else if (observer.environment.parse(i, argc, argv))
+                options = true;
             else if (key == "--ambient-frames" && i + 1 < argc)
             {
                 observer.ambientFrames = positive(argv[++i]);
@@ -592,60 +636,67 @@ int runDesktopCli(int argc, char** argv)
                 observer.interval = positive(argv[++i]);
                 options = true;
             }
-            else if (key == "--item-sheets") observer.itemSheets = options = true;
-            else if (key == "--portrait-sheets") observer.portraitSheets = options = true;
+            else if (key == "--item-sheets")
+                observer.itemSheets = options = true;
+            else if (key == "--portrait-sheets")
+                observer.portraitSheets = options = true;
             else if (key == "--scene-views" || key.starts_with("--scene-views="))
             {
-                viewIds(key,observer.sceneIds);
+                viewIds(key, observer.sceneIds);
                 observer.sceneViews = options = true;
             }
-            else if (key == "--scene-at" && i+1<argc)
+            else if (key == "--scene-at" && i + 1 < argc)
             {
-                const std::string_view xy=argv[++i];
-                const auto comma=xy.find(',');
-                auto coordinate=[](std::string_view value) {
-                    int n{};
-                    auto [end,error]=std::from_chars(value.data(),value.data()+value.size(),n);
-                    if (error!=std::errc{} || end!=value.data()+value.size() || n<0 || n>=64)
+                const std::string_view xy = argv[++i];
+                const auto comma = xy.find(',');
+                auto coordinate = [](std::string_view value)
+                {
+                    int n{ };
+                    auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), n);
+                    if (error != std::errc{ } || end != value.data() + value.size() || n < 0 || n >= 64)
                         throw std::runtime_error("Use --scene-at X,Y with coordinates 0 through 63");
                     return n;
                 };
-                if (comma==xy.npos) throw std::runtime_error("Use --scene-at X,Y");
-                observer.sceneAt=SDL_Point{coordinate(xy.substr(0,comma)),coordinate(xy.substr(comma+1))};
-                options=true;
+                if (comma == xy.npos) throw std::runtime_error("Use --scene-at X,Y");
+                observer.sceneAt = SDL_Point{ coordinate(xy.substr(0, comma)), coordinate(xy.substr(comma + 1)) };
+                options = true;
             }
             else if (key == "--battle-views" || key.starts_with("--battle-views="))
             {
-                viewIds(key,observer.battleIds);
+                viewIds(key, observer.battleIds);
                 observer.battleViews = options = true;
             }
-            else if (key == "--benchmark-route") observer.route = options = true;
+            else if (key == "--benchmark-route")
+                observer.route = options = true;
             else if (key == "--benchmark-frames" && i + 1 < argc)
             {
                 observer.benchmarkFrames = positive(argv[++i]);
-                if (observer.benchmarkFrames>600) throw std::runtime_error("Limit benchmarks to 600 frames");
+                if (observer.benchmarkFrames > 600) throw std::runtime_error("Limit benchmarks to 600 frames");
                 options = true;
             }
             else
             {
                 if (key == "--help")
-                    std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion | --battle-playback [--bmp]] [--item-sheets] [--portrait-sheets] [--hd DIRECTORY | --classic] "
-                              << "[--world-view wide|standard|close] " << CombatArtwork::usage << " " << EnvironmentOptions::usage
-                              << " [--ambient-frames N --interval-ms N] [--scene-views[=0,16] [--scene-at X,Y]] [--battle-views[=0,28]] [--benchmark-frames N | --benchmark-route]\n";
+                    std::cout
+                        << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion | --battle-playback [--bmp]] [--item-sheets] [--portrait-sheets] [--hd DIRECTORY | --classic] "
+                        << "[--world-view wide|standard|close] " << CombatArtwork::usage << " "
+                        << EnvironmentOptions::usage
+                        << " [--ambient-frames N --interval-ms N] [--scene-views[=0,16] [--scene-at X,Y]] [--battle-views[=0,28]] [--benchmark-frames N | --benchmark-route]\n";
                 argv[kept++] = argv[i];
             }
         }
-        if (options && observer.output.empty()) throw std::runtime_error("Capture options require --capture NEW_DIRECTORY");
-        if (observer.sceneAt && !observer.sceneViews)
-            throw std::runtime_error("--scene-at requires --scene-views");
+        if (options && observer.output.empty())
+            throw std::runtime_error("Capture options require --capture NEW_DIRECTORY");
+        if (observer.sceneAt && !observer.sceneViews) throw std::runtime_error("--scene-at requires --scene-views");
         observer.combat.validate(observer.artwork);
-        if (observer.bmp && !observer.playback)
-            throw std::runtime_error("--bmp requires --battle-playback");
-        if (observer.playback && (observer.motion || observer.itemSheets || observer.portraitSheets || observer.sceneViews || observer.battleViews ||
-            observer.route || observer.benchmarkFrames || observer.ambientFrames != 1))
+        if (observer.bmp && !observer.playback) throw std::runtime_error("--bmp requires --battle-playback");
+        if (observer.playback
+            && (observer.motion || observer.itemSheets || observer.portraitSheets || observer.sceneViews
+                || observer.battleViews || observer.route || observer.benchmarkFrames || observer.ambientFrames != 1))
             throw std::runtime_error("--battle-playback records only timed battle events. Omit other capture modes.");
-        if (observer.route && (observer.motion || observer.itemSheets || observer.portraitSheets || observer.sceneViews || observer.battleViews ||
-            observer.benchmarkFrames || observer.ambientFrames!=1))
+        if (observer.route
+            && (observer.motion || observer.itemSheets || observer.portraitSheets || observer.sceneViews
+                || observer.battleViews || observer.benchmarkFrames || observer.ambientFrames != 1))
             throw std::runtime_error("Use --benchmark-route with one gameplay frame per selected step");
         if (observer.artwork && observer.artwork->empty() && !observer.environment.directory.empty())
             throw std::runtime_error("--classic and --biomes cannot be combined");
@@ -654,11 +705,10 @@ int runDesktopCli(int argc, char** argv)
         if (!observer.output.empty() && fs::exists(observer.output))
             throw std::runtime_error("--capture needs a new output directory");
         return runCommands(CommandProtocol::Cli, kept, argv, observer.output.empty() ? nullptr : &observer);
-    }
-    catch (const std::exception& e)
+    } catch (const std::exception& e)
     {
         std::cerr << e.what() << '\n';
         return 1;
     }
 }
-} // namespace kysppc
+}    // namespace kysppc

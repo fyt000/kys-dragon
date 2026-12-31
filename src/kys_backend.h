@@ -24,8 +24,8 @@ class Game
 {
 public:
     Game();
-    explicit Game(const std::filesystem::path& contentDirectory, const std::filesystem::path& commonDirectory = {},
-        GameplayInputs* inputs = nullptr, const std::filesystem::path& saveDirectory = {});
+    explicit Game(const std::filesystem::path& contentDirectory, const std::filesystem::path& commonDirectory = { },
+        GameplayInputs* inputs = nullptr, const std::filesystem::path& saveDirectory = { });
     ~Game();
     Game(const Game&) = delete;
     Game& operator=(const Game&) = delete;
@@ -39,7 +39,7 @@ public:
     std::optional<BattleRosterDecision> battleRoster() const;
     ActionResult validateAction(const GameAction& action) const;
     ActionResult beginAction(const GameAction& action);
-    AdvanceResult advanceAutomatic(WorkBudget budget = {});
+    AdvanceResult advanceAutomatic(WorkBudget budget = { });
     ActionResult submitAndDrain(const GameAction& action);
     ActionResult saveAvailability() const;
     ActionResult saveSlot(const std::filesystem::path& directory, int slot) const;
@@ -50,6 +50,7 @@ public:
     InteractionReport interact(int slot = -1, int item = -1);
     DismissResult dismiss(int role);
     DebugResult debug(const DebugCommand& command);
+
 private:
     ActionResult useItem(const UseItemAction& action);
     bool advanceOperation();
@@ -76,4 +77,4 @@ private:
     void restorePackedCampaign(PackedCampaign loaded, bool started);
 };
 
-} // namespace kysppc
+}    // namespace kysppc

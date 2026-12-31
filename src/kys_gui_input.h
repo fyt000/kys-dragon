@@ -8,25 +8,35 @@
 #include "kys_touch.h"
 #include <functional>
 #include <deque>
+
 namespace kysppc
 {
 class GuiInput
 {
 public:
-    GuiInput(GuiRenderer& renderer, GuiPreferences& settings, AudioPlayer& player)
-        : render(renderer), preferences(settings), audio(player) {}
+    GuiInput(GuiRenderer& renderer, GuiPreferences& settings, AudioPlayer& player) :
+        render(renderer), preferences(settings), audio(player)
+    {
+    }
+
     GuiInput(const GuiInput&) = delete;
     GuiInput& operator=(const GuiInput&) = delete;
     void enqueueEvent(const SDL_Event& event);
+
     void setQuitHandler(std::function<UiTask<void>()> handler) { quitHandler = std::move(handler); }
+
     const SDL_Event& event() const { return event_; }
+
     const std::string& text() const { return inputText; }
+
     bool push() { return SDL_PushEvent(&event_); }
+
     UiLoop& tasks() { return ui; }
+
     UiTask<bool> nextEvent(std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
-    UiTask<std::optional<UiAction>> nextAction(UiBindings bindings = {},
-        std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
-    UiAction action(UiBindings bindings = {}) const;
+    UiTask<std::optional<UiAction>> nextAction(
+        UiBindings bindings = { }, std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
+    UiAction action(UiBindings bindings = { }) const;
     std::optional<SDL_Keycode> releasedKey() const;
     bool confirmationHeld() const;
     UiTask<void> delay(std::chrono::milliseconds duration);
@@ -34,14 +44,23 @@ public:
     // delays deliberately discard it so it cannot dismiss a subsequent modal.
     UiTask<void> waitForInput(std::chrono::milliseconds duration);
     UiTask<void> waitWhileIdle(std::chrono::milliseconds duration);
+
     void setEventType(uint32_t type) { event_.type = type; }
+
     void setKey(SDL_Keycode key) { event_.key.key = key; }
+
     void setButton(uint8_t button) { event_.button.button = button; }
+
     void clearAutoEscape() { battleAutoEscapePressed = false; }
+
     bool autoEscape() const { return battleAutoEscapePressed; }
+
     bool dialogueHeld(bool held, uint32_t now) { return dialogueAdvance.held(held, now); }
+
     bool dialogueRelease(bool confirm) { return dialogueAdvance.release(confirm); }
+
     void resetDialogue() { dialogueAdvance.reset(); }
+
     uint32_t checkBasicEvent();
     void getMouseState(int& x, int& y);
     void cleanKeyValue();
@@ -51,6 +70,7 @@ public:
     MouseSteering steering;
     bool mouseInRegion(int x, int y, int w, int h);
     bool mouseInRegion(int x, int y, int w, int h, int& x1, int& y1);
+
 private:
     bool handleLifecycleEvent(uint32_t type);
     GuiRenderer& render;
@@ -58,7 +78,12 @@ private:
     AudioPlayer& audio;
     std::function<UiTask<void>()> quitHandler;
     UiTask<void> confirmQuit();
-    enum class Wait { Presentation, Movement, Idle };
+    enum class Wait
+    {
+        Presentation,
+        Movement,
+        Idle
+    };
     UiTask<void> waitUntil(std::chrono::steady_clock::time_point deadline, Wait mode);
     bool quitRequested = false;
     std::deque<UiLoop::Event> pendingInput;
@@ -70,10 +95,11 @@ private:
     uint32 joyReturn = 0, joyEscape = 0;
     uint32 joyLeft = 0, joyRight = 0, joyUp = 0, joyDown = 0;
     uint32 joyMouseLeft = 0, joyAxisDelay = 0;
-    UiLoop ui{[this](SDL_Event event) {
-        event_ = event;
-        checkBasicEvent();
-        return event_;
-    }};
+    UiLoop ui{ [this](SDL_Event event)
+        {
+            event_ = event;
+            checkBasicEvent();
+            return event_;
+        } };
 };
 }

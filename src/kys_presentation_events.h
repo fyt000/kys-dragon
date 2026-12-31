@@ -210,9 +210,18 @@ struct ScriptRectangleEvent
     int x, y, width, height;
 };
 
+// DOS 50/41 packs only map pictures. Presentation receives decoded IDs.
+enum class ScriptPictureKind
+{
+    Map = 0,
+    Portrait = 1,
+    Png = 2
+};
+
 struct ScriptPictureEvent
 {
-    int kind, picture, x, y;
+    ScriptPictureKind kind;
+    int picture, x, y;
     bool world;
 };
 
@@ -249,8 +258,11 @@ enum class SceneAnimationKind
 
 struct SceneSpriteAnimation
 {
+    static constexpr int player = -1;
     int event, begin;
     bool fullRange = false;
+
+    int playerPicture(int step) const { return mapPicture::decode(begin + step); }
 
     void apply(scene::EventRecord& object, int step) const
     {

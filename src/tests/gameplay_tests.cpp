@@ -1109,6 +1109,39 @@ TEST_CASE("Script walks decode Y before X for the player, camera and animation",
     CHECK(walk.toY == 4);
 }
 
+TEST_CASE("Only map pictures use doubled IDs in the script overlay instruction", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    f->start({ 50, 41, 0, 0, 12, 40, 81, 0,    // Map, including an odd animation step.
+        50, 41, 0, 1, 12, 40, 81, 0,           // Portrait.
+        50, 41, 0, 2, 12, 40, 81, 0, 7 });     // PNG.
+    f->advance();
+    std::vector<ScriptPictureEvent> pictures;
+    for (const auto& event : f->events)
+        if (const auto* picture = std::get_if<ScriptPictureEvent>(&event)) pictures.push_back(*picture);
+    REQUIRE(pictures.size() == 3);
+    CHECK(pictures[0].kind == ScriptPictureKind::Map);
+    CHECK(pictures[0].picture == 40);
+    CHECK(pictures[1].kind == ScriptPictureKind::Portrait);
+    CHECK(pictures[1].picture == 81);
+    CHECK(pictures[2].kind == ScriptPictureKind::Png);
+    CHECK(pictures[2].picture == 81);
+}
+
+TEST_CASE("Gate animation advances three event strips together and retains the final half step", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    f->start({ 57, 7 });
+    f->advance();
+    CHECK(f->map.sceneRolePic == 3844);
+    const auto& events = f->campaign.view().sceneEvents[0];
+    CHECK(events[2][scene::EventPicture] == 7747);
+    CHECK(events[3][scene::EventPicture] == 7805);
+    CHECK(events[4][scene::EventPicture] == 7863);
+    CHECK(events[4][scene::EventFirstFrame] == 0);
+    CHECK(events[4][scene::EventLastFrame] == 0);
+}
+
 TEST_CASE("Script decisions resume at the next instruction or branch", "[gameplay][script]")
 {
     auto f = std::make_unique<ScriptFixture>();

@@ -610,7 +610,7 @@ void TerrainCache::updateEvents(const SpriteGroup& sprites, const scene::EventTa
     bool changed = false;
     for (const auto& slot : events)
     {
-        const int id = objects[slot.event][scene::EventPicture] / 2;
+        const int id = mapPicture::decode(objects[slot.event][scene::EventPicture]);
         auto& p = placements[slot.index];
         const auto* sprite
             = id > 0 && size_t(id) < sprites.size() ? &sprites[id == scene::ceilingMarker ? 0 : id] : nullptr;
@@ -644,13 +644,17 @@ void TerrainCache::selectTiles(std::span<const HdTileset> tilesets, const Sprite
     // Each rule starts with a required ID. Index its possible origins once
     // so a shoreline with 46 corner cases doesn't scan the map 46 times.
     std::unordered_map<int, std::vector<std::pair<int, int>>> origins;
+    auto originKey = [](int id, int layer)
+    {
+        return id * battle::terrainPlanes + layer;
+    };
     for (int layer : { scene::Ground, scene::Building })
         for (int i = 0; i < scene::side; ++i)
             for (int j = 0; j < scene::side; ++j)
             {
                 const int word = tiles[layer][i][j];
                 if (word >= 0 && (!hasElevation || !tiles[scene::Elevation][i][j]))
-                    origins[2 * (word / 2) + layer].emplace_back(i, j);
+                    origins[originKey(mapPicture::decode(word), layer)].emplace_back(i, j);
             }
     for (const auto& set : tilesets)
     {
@@ -684,7 +688,7 @@ void TerrainCache::selectTiles(std::span<const HdTileset> tilesets, const Sprite
             }
             if (x1 < x0 || y1 < y0) continue;
             const auto& first = rule.match.front();
-            const auto candidates = origins.find(2 * first.id + first.layer);
+            const auto candidates = origins.find(originKey(first.id, first.layer));
             if (candidates == origins.end()) continue;
             for (auto [cx, cy] : candidates->second)
             {
@@ -697,7 +701,8 @@ void TerrainCache::selectTiles(std::span<const HdTileset> tilesets, const Sprite
                                 for (int y = j + r.dy; y < j + r.dy + r.h; ++y)
                                 {
                                     const auto word = tiles[r.layer][x][y];
-                                    if (word < 0 || word / 2 != r.id || (hasElevation && tiles[scene::Elevation][x][y]))
+                                    if (word < 0 || mapPicture::decode(word) != r.id
+                                        || (hasElevation && tiles[scene::Elevation][x][y]))
                                         return false;
                                 }
                             return true;
@@ -710,7 +715,9 @@ void TerrainCache::selectTiles(std::span<const HdTileset> tilesets, const Sprite
                         const int a = std::clamp(x, 0, scene::last), b = std::clamp(y, 0, scene::last);
                         if (set.layer == scene::Building && (x != a || y != b)) continue;
                         const auto word = tiles[set.layer][a][b];
-                        if (word < 0 || word / 2 != set.id || (hasElevation && tiles[scene::Elevation][a][b])) continue;
+                        if (word < 0 || mapPicture::decode(word) != set.id
+                            || (hasElevation && tiles[scene::Elevation][a][b]))
+                            continue;
                         const int col = rule.col + (rule.phaseX ? x : u);
                         const int row = rule.row + (rule.phaseY ? y : v);
                         choices[{ x, y, set.layer }]

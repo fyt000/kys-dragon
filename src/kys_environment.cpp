@@ -2372,14 +2372,14 @@ bool Environment::active() const { return impl && impl->options.enabled; }
 
 int Environment::worldGround(const GameContent& content, const SpriteGroup& sprites, int x, int y) const
 {
-    const int id = content.earth[x][y] / 2;
+    const int id = mapPicture::decode(content.earth[x][y]);
     // MMAP 0 is also the blue filler buried under some mountains. A
     // translucent HD grass edge can expose it as a strip of moving surf.
     // Only extend dry ground under a linked, opaque original landmark.
     if (id || !active() || content.surface[x][y] > 0) return id;
     const int bx = content.buildX[x][y], by = content.buildY[x][y];
     if (bx <= 0 || bx >= world::side || unsigned(by) >= world::side) return id;
-    const int object = content.building[bx][by] / 2;
+    const int object = mapPicture::decode(content.building[bx][by]);
     if (object <= 0 || size_t(object) >= sprites.size()) return id;
     const auto& sprite = sprites[object];
     const auto* feature = impl->kit.get(sprite.hd, MapKind::World);
@@ -2403,7 +2403,7 @@ int Environment::worldGround(const GameContent& content, const SpriteGroup& spri
     for (auto [i, j] : { TPosition{ x + 1, y }, { x, y + 1 }, { x - 1, y }, { x, y - 1 } })
     {
         if (unsigned(i) >= world::side || unsigned(j) >= world::side) continue;
-        const int n = content.earth[i][j] / 2;
+        const int n = mapPicture::decode(content.earth[i][j]);
         if (n <= 0 || size_t(n) >= sprites.size()) continue;
         const auto* land = impl->kit.get(sprites[n].hd, MapKind::World);
         // A cliff at a mapped shoreline should still meet the water.
@@ -2753,8 +2753,9 @@ void Environment::layout(
     std::vector<int> water;
     auto lookup = [&](int word) -> const Binding*
     {
-        if (word < 0 || size_t(word / 2) >= sprites.size()) return nullptr;
-        return impl->kit.get(sprites[word / 2].hd, mapKind);
+        const int id = mapPicture::decode(word);
+        if (word < 0 || size_t(id) >= sprites.size()) return nullptr;
+        return impl->kit.get(sprites[id].hd, mapKind);
     };
     for (int i = 0; i < scene::side; ++i)
         for (int j = 0; j < scene::side; ++j)

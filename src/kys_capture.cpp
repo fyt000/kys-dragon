@@ -66,10 +66,10 @@ static SceneImage sceneView(const CampaignData& campaign, int id)
     std::memcpy(result.tiles, campaign.sceneTiles[id], sizeof(result.tiles));
     std::memcpy(result.objects, campaign.sceneEvents[id], sizeof(result.objects));
     const auto& entry = campaign.scenes[id];
-    std::array<int, std::numeric_limits<int16_t>::max() / 2 + 1> frequency{ };
+    std::array<int, mapPicture::decode(std::numeric_limits<int16_t>::max()) + 1> frequency{ };
     for (const auto& column : result.tiles[scene::Building])
         for (const int word : column)
-            if (word > 0) ++frequency[word / 2];
+            if (word > 0) ++frequency[mapPicture::decode(word)];
     int weights[scene::side][scene::side];
     for (int x = 0; x < scene::side; ++x)
         for (int y = 0; y < scene::side; ++y)
@@ -77,7 +77,7 @@ static SceneImage sceneView(const CampaignData& campaign, int id)
             const int event = result.tiles[scene::Event][x][y];
             const bool visible
                 = size_t(event) < std::size(result.objects) && result.objects[event][scene::EventPicture] > 0;
-            const int object = result.tiles[scene::Building][x][y] / 2;
+            const int object = mapPicture::decode(result.tiles[scene::Building][x][y]);
             // Hundreds of identical rock or tree cells often enclose the
             // entire playable area. Prefer open paths and less common props.
             int weight = result.tiles[scene::Ground][x][y] > 0 ? 2 : 0;

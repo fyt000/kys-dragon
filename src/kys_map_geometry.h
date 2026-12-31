@@ -71,6 +71,17 @@ constexpr int shipPicture(int direction, int frame)
 }
 }
 
+// DOS world, scene and battle maps store doubled sprite IDs. Animation
+// instructions can advance by one packed unit, displaying a sprite twice.
+namespace mapPicture
+{
+constexpr int unitsPerSprite = 2;
+
+constexpr int encode(int sprite) { return sprite * unitsPerSprite; }
+
+constexpr int decode(int word) { return word / unitsPerSprite; }
+}
+
 enum class MapKind
 {
     World,

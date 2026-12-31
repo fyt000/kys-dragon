@@ -112,9 +112,11 @@ std::vector<TBuildInfo> worldPlacements(const GameContent& content, const Sprite
             }
             if (visible && ground)
             {
-                const int id = biomes ? biomes->worldGround(content, sprites, x, y) : content.earth[x][y] / 2;
+                const int id
+                    = biomes ? biomes->worldGround(content, sprites, x, y) : mapPicture::decode(content.earth[x][y]);
                 result.push_back({ groundDepth, id, x, y });
-                if (content.surface[x][y] > 0) result.push_back({ groundDepth, content.surface[x][y] / 2, x, y });
+                if (content.surface[x][y] > 0)
+                    result.push_back({ groundDepth, mapPicture::decode(content.surface[x][y]), x, y });
             }
             if (actor >= 0 && x == cx && y == cy)
             {
@@ -124,7 +126,7 @@ std::vector<TBuildInfo> worldPlacements(const GameContent& content, const Sprite
                 // page, where the actor never replaces a static landmark.
                 if (!biomes) continue;
             }
-            const int id = content.building[x][y] / 2;
+            const int id = mapPicture::decode(content.building[x][y]);
             if (id <= 0 || size_t(id) >= sprites.size()) continue;
             if (const auto depth = buildingDepth(sprites[id], x, y))
                 buildings.push_back({ *depth, visible ? id : 0, x, y });

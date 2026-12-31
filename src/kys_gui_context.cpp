@@ -941,7 +941,7 @@ UiTask<void> GuiSession::playSceneAnimation(const SceneAnimationEvent& animation
             for (const auto& sprite : animation.sprites)
             {
                 if (sprite.event < 0)
-                    image.picture = (sprite.begin + frame) / 2;
+                    image.picture = sprite.playerPicture(frame);
                 else if (unsigned(sprite.event) < scene::eventSlots)
                     sprite.apply(image.objects[sprite.event], frame);
             }
@@ -955,10 +955,10 @@ UiTask<void> GuiSession::playSceneAnimation(const SceneAnimationEvent& animation
     {
         if (animation.kind == SceneAnimationKind::Walk)
         {
-            image.face = nextX != x ? (nextX > x ? 3 : 0) : (nextY > y ? 1 : 2);
+            image.face = facing::toward(nextX - x, nextY - y);
             image.x = nextX;
             image.y = nextY;
-            image.step = image.step % 6 + 1;
+            image.step = walk::nextFrame(image.step);
             image.picture = view.content.walkPicture(image.face, image.step);
         }
         image.cameraX = nextX;

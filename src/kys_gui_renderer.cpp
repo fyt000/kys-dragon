@@ -57,9 +57,9 @@ SceneImage GuiRenderer::sceneImage() const
         if (first < last)
         {
             auto& picture = object[scene::EventPicture];
-            const unsigned frames = (last - first) / 2 + 1;
-            const unsigned initial = picture >= first && picture <= last ? (picture - first) / 2 : 0;
-            picture = first + 2 * ((initial + animation.ambientFrame) % frames);
+            const unsigned frames = mapPicture::decode(last - first) + 1;
+            const unsigned initial = picture >= first && picture <= last ? mapPicture::decode(picture - first) : 0;
+            picture = first + mapPicture::encode((initial + animation.ambientFrame) % frames);
         }
     }
     return image;
@@ -1378,17 +1378,17 @@ void GuiRenderer::paintScriptOverlays()
                 }
                 else
                 {
-                    if (cue.kind == 0)
+                    if (cue.kind == ScriptPictureKind::Map)
                     {
-                        if (cue.world) { drawMPic(cue.picture / 2, cue.x, cue.y); }
+                        if (cue.world) { drawMPic(cue.picture, cue.x, cue.y); }
                         else
                         {
                             ensureMapTiles(MapKind::Scene);
-                            drawSprite(gui->sSprites, cue.picture / 2, cue.x, cue.y, { });
+                            drawSprite(gui->sSprites, cue.picture, cue.x, cue.y, { });
                         }
                     }
-                    else if (cue.kind == 1) { drawHeadPic(cue.picture, cue.x, cue.y); }
-                    else if (cue.kind == 2)
+                    else if (cue.kind == ScriptPictureKind::Portrait) { drawHeadPic(cue.picture, cue.x, cue.y); }
+                    else if (cue.kind == ScriptPictureKind::Png)
                     {
                         displayImage(
                             std::format("{}pic/{}.png", view.content.appPath, cue.picture).c_str(), cue.x, cue.y);
@@ -1725,7 +1725,7 @@ void GuiRenderer::initialScene(const SceneImage& image)
         {
             if (image.scene >= 0 && image.tiles[scene::Elevation][i1][i2] <= 0)
             {
-                int num = image.tiles[scene::Ground][i1][i2] / 2;
+                int num = mapPicture::decode(image.tiles[scene::Ground][i1][i2]);
                 if (num > 0)
                 {
                     TPosition pos = calPosOnImage(i1, i2);
@@ -1768,14 +1768,14 @@ void GuiRenderer::addSceneCell(const SceneImage& image, int x, int y)
     // 抬高的地面随建筑层绘制。
     if (image.tiles[scene::Elevation][x][y] > 0)
     {
-        int num = image.tiles[scene::Ground][x][y] / 2;
+        int num = mapPicture::decode(image.tiles[scene::Ground][x][y]);
         addSceneTile(num, pos.x, pos.y, depth, DrawLayer::RaisedGround);
     }
 
     // 建筑层1
     if (image.tiles[scene::Building][x][y] > 0)
     {
-        int num = image.tiles[scene::Building][x][y] / 2;
+        int num = mapPicture::decode(image.tiles[scene::Building][x][y]);
         const int elevation = image.tiles[scene::Elevation][x][y];
         addSceneTile(num, pos.x, pos.y - elevation, depth, DrawLayer::Building, elevation ? scene::index(x, y) : -1);
     }
@@ -1783,9 +1783,9 @@ void GuiRenderer::addSceneCell(const SceneImage& image, int x, int y)
     // 建筑层2
     if (image.tiles[scene::Upper][x][y] > 0)
     {
-        const int num = image.tiles[scene::Upper][x][y] / 2;
+        const int num = mapPicture::decode(image.tiles[scene::Upper][x][y]);
         const int elevation = image.tiles[scene::UpperElevation][x][y];
-        const int support = image.tiles[scene::Building][x][y] / 2;
+        const int support = mapPicture::decode(image.tiles[scene::Building][x][y]);
         const bool mounted = support > 0 && size_t(support) < gui->sSprites.size() && size_t(num) < gui->sSprites.size()
             && gui->environment.wallHanging(gui->sSprites[support].hd, gui->sSprites[num].hd);
         addSceneTile(
@@ -1820,7 +1820,8 @@ GroundMode GuiRenderer::addGround(const scene::Grid* tiles, MapKind kind)
         for (int y = -pad; y <= scene::last + pad; y++)
         {
             TPosition pos = calPosOnImage(x, y);
-            int num = gui->extendedGround[std::clamp(x, 0, scene::last)][std::clamp(y, 0, scene::last)] / 2;
+            int num
+                = mapPicture::decode(gui->extendedGround[std::clamp(x, 0, scene::last)][std::clamp(y, 0, scene::last)]);
             if (cutaway && num <= 0)
             {
                 if (mode != GroundMode::Ceiling) continue;
@@ -1830,7 +1831,7 @@ GroundMode GuiRenderer::addGround(const scene::Grid* tiles, MapKind kind)
                 // carpet or a ray of copies to the edge of the map.
                 for (int i = x; !num && i <= std::min(x + 3, scene::last); ++i)
                     for (int j = y; !num && j <= std::min(y + 3, scene::last); ++j)
-                        if (ground[i][j] > 1) num = ground[i][j] / 2;
+                        if (ground[i][j] > 1) num = mapPicture::decode(ground[i][j]);
                 if (num <= 0) continue;
             }
             if ((sceneMode || num > 0) && size_t(num) < group.size())
@@ -2041,11 +2042,11 @@ void GuiRenderer::initialBFieldImage(const BattleMapImage& map)
 void GuiRenderer::addBattleCell(const BattleMapImage& map, int x, int y)
 {
     const auto pos = calPosOnImage(x, y);
-    const int ground = map.tiles[scene::Ground][x][y] / 2;
+    const int ground = mapPicture::decode(map.tiles[scene::Ground][x][y]);
     if (!preferences.expandGround && ground > 0 && size_t(ground) < gui->wSprites.size())
         gui->terrain.add({ &gui->wSprites[ground], pos.x, pos.y, 0, false, false });
 
-    const int building = map.tiles[scene::Building][x][y] / 2;
+    const int building = mapPicture::decode(map.tiles[scene::Building][x][y]);
     if (building > 0 && size_t(building) < gui->wSprites.size())
         gui->terrain.add({ &gui->wSprites[building], pos.x, pos.y, calBlock(x, y), true, true, DrawLayer::Building });
 }

@@ -96,7 +96,8 @@ void Campaign::initializeSceneAnimation(int scene)
     {
         const int first = event[scene::EventFirstFrame], last = event[scene::EventLastFrame];
         if (first < last)
-            event[scene::EventPicture] = first + (event[scene::EventFrameOffset] * 2) % (last - first + 2);
+            event[scene::EventPicture] = first
+                + mapPicture::encode(event[scene::EventFrameOffset]) % (last - first + mapPicture::unitsPerSprite);
     }
 }
 

@@ -436,9 +436,14 @@ void ScriptMachine::executeExtended(std::span<const int16_t> args, int& next)
         break;
     }
     case Extended::Picture:
-        events_.emplace_back(ScriptPictureEvent{ args[2], value(5, 2), value(3, 0), value(4, 1),
+    {
+        const auto kind = static_cast<ScriptPictureKind>(args[2]);
+        const int picture = value(5, 2);
+        const int id = kind == ScriptPictureKind::Map ? mapPicture::decode(picture) : picture;
+        events_.emplace_back(ScriptPictureEvent{ kind, id, value(3, 0), value(4, 1),
             mods::active(view_).eventUsesWorldPictures(state.control.location, state.control.currentEvent) });
         break;
+    }
     case Extended::WorldPosition: exploration_.setWorldPosition(value(3, 0), value(2, 0)); break;
     case Extended::Call:
     {

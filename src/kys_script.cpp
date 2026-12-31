@@ -443,7 +443,7 @@ ScriptAdvanceResult ScriptMachine::advance()
     case event::IfBooksPlaced:
     {
         const auto& objects = ScriptCampaignAccess(campaign_).sceneEvents(state.exploration.currentScene);
-        constexpr int firstBook = 11, bookCount = 14, placedPicture = 4664;
+        constexpr int firstBook = 11, bookCount = 14, placedPicture = mapPicture::encode(2332);
         branch(std::ranges::all_of(std::span(objects).subspan<firstBook, bookCount>(),
             [](const auto& record)
             {
@@ -664,8 +664,8 @@ void ScriptMachine::animatePictures(int end, std::vector<SceneSpriteAnimation> s
     auto image = std::make_unique<SceneImage>(captureSceneImage(view_.state));
     for (const auto& sprite : sprites)
     {
-        if (sprite.event == -1)
-            exploration_.setPicture((sprite.begin + lastStep) / 2);
+        if (sprite.event == SceneSpriteAnimation::player)
+            exploration_.setPicture(sprite.playerPicture(lastStep));
         else if (unsigned(sprite.event) < scene::eventSlots)
             sprite.apply(records.sceneEvents(id)[sprite.event], lastStep);
     }
@@ -705,7 +705,8 @@ void ScriptMachine::addRepute(int repute)
     fields[scene::EventUnknown] = targetSlot;
     fields[scene::EventTalkScript] = 932;
     fields[scene::EventItemScript] = fields[scene::EventStepScript] = -1;
-    fields[scene::EventPicture] = fields[scene::EventLastFrame] = fields[scene::EventFirstFrame] = 7968;
+    fields[scene::EventPicture] = fields[scene::EventLastFrame] = fields[scene::EventFirstFrame]
+        = mapPicture::encode(3984);
     fields[scene::EventX] = 21;
     fields[scene::EventY] = 18;
     editEvent(targetScene, targetSlot, fields);
@@ -713,8 +714,16 @@ void ScriptMachine::addRepute(int repute)
 
 void ScriptMachine::animateGate()
 {
-    animatePictures(3844 * 2, { { -1, 3832 * 2, true } });
-    animatePictures(3873 * 2, { { 2, 3845 * 2 }, { 3, 3874 * 2 }, { 4, 3903 * 2 } });
+    constexpr int swingStart = 3832, swingEnd = 3844;
+    constexpr int firstPanel = 3845, panelFrames = 29, firstSlot = 2, panelCount = 3;
+    animatePictures(
+        mapPicture::encode(swingEnd), { { SceneSpriteAnimation::player, mapPicture::encode(swingStart), true } });
+    // Three consecutive event slots play adjacent strips of the same length.
+    std::vector<SceneSpriteAnimation> panels;
+    panels.reserve(panelCount);
+    for (int panel = 0; panel < panelCount; ++panel)
+        panels.push_back({ firstSlot + panel, mapPicture::encode(firstPanel + panel * panelFrames) });
+    animatePictures(mapPicture::encode(firstPanel + panelFrames - 1), std::move(panels));
 }
 
 }    // namespace kysppc

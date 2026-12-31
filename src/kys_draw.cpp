@@ -82,7 +82,7 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
             auto tile = mapPosition(float(x + bounds.x), float(y + bounds.y));
             if (world::valid(tile.x, tile.y))
             {
-                row[x] = terrainColor(renderer.view.content.earth[tile.x][tile.y] / 2);
+                row[x] = terrainColor(mapPicture::decode(renderer.view.content.earth[tile.x][tile.y]));
             }
         }
     }

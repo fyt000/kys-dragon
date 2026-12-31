@@ -48,7 +48,7 @@ const TBattleRole* livingActorAt(const BattleData& board, int x, int y)
 bool battleTerrainPassable(const BattleData& board, int x, int y)
 {
     return scene::valid(x, y) && board.battleField[scene::Building][x][y] <= 0
-        && !matches(board.battleField[scene::Ground][x][y] / 2, blockedBattleGround);
+        && !matches(mapPicture::decode(board.battleField[scene::Ground][x][y]), blockedBattleGround);
 }
 
 BattleSelection BattleSelection::movement(const BattleData& board, int actor)

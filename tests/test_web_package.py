@@ -104,10 +104,11 @@ class WebAssets(unittest.TestCase):
                      fighters={"feng-qingyang": dict(image="art/cast/sword.png")})])
         self.put("biomes/biome.json", dict(version=1))
         self.put("biomes/interiors.json", dict(version=1))
+        self.put("biomes/surfaces.json", dict(version=1, density=2))
         pictures = ["hd/art/trees/a.webp", "hd/art/trees/cover.png", "hd/art/trees/grid.webp",
                     "hd/art/trees/sheet.png", "portraits/art/face/a.webp", "portraits/art/face/b.webp",
                     "fighters/art/cast/polearm.png", "fighters/art/cast/sword.png",
-                    "biomes/masks.png", "biomes/basalt.png"]
+                    "biomes/masks.png", "biomes/basalt.png", "biomes/panes.png"]
         for path in pictures:
             self.put(path, self.png((80, 120, 90, 124)))
         private = ["save/r1.grp", "save/S11.GRP", "save/d2.grp", "save/backup.json",
@@ -119,7 +120,7 @@ class WebAssets(unittest.TestCase):
         manifest, decoded = self.bundle()
         for path in ["hd/pack.json", "hd/world/index.json", "portraits/pack.json",
                      "fighters/pack.json", "fighters/fight/140/index.json",
-                     "portraits/head/index.json", "biomes/biome.json", "biomes/interiors.json"]:
+                     "portraits/head/index.json", "biomes/biome.json", "biomes/interiors.json", "biomes/surfaces.json"]:
             self.assertIn("/game/" + path, decoded)
             self.assertNotIn(manifest["files"]["/game/" + path][0], manifest["startup"])
         for path in pictures:

@@ -1,0 +1,214 @@
+#include "kys_interiors.h"
+
+#include <cmath>
+#include <functional>
+
+namespace kysppc::biome
+{
+// Compute a diffuse fill once for each connected indoor floor. The old
+// maps rarely place actual lamp sprites indoors. Wood and rugs indicate a
+// furnished room, while a registered fixture gives the strongest fill.
+// A floor continuing under a partition must never connect the two sides.
+void Interiors::connectRooms()
+{
+    for (auto& c : cells) { c.roomLight = 0; }
+    std::vector<int> room;
+    for (int n = 0; n < 4096; ++n)
+    {
+        if (!cells[n].room() || cells[n].roomLight) { continue; }
+        room.assign(1, n);
+        cells[n].roomLight = 1;
+        int light = 136;
+        for (size_t p = 0; p < room.size(); ++p)
+        {
+            const int at = room[p];
+            const auto& c = cells[at];
+            if (cloth(c.floor)) { light = std::max(light, 188); }
+            if (c.floor == Finish::Wood) { light = std::max(light, 164); }
+            if (c.wall && c.wall->radius && !c.wall->lantern) { light = std::max(light, c.wall->power * 7 / 8); }
+            for (int adj : { at - 64, at + 64, at - 1, at + 1 })
+            {
+                if (unsigned(adj) >= 4096 || std::abs(adj % 64 - at % 64) > 1) { continue; }
+                auto& next = cells[adj];
+                if (next.roomLight || !next.room()) { continue; }
+                next.roomLight = 1;
+                room.push_back(adj);
+            }
+        }
+        for (int cell : room) { cells[cell].roomLight = uint8_t(light); }
+    }
+}
+
+// In the 2:1 projection +i or +j is the visible side of the wall. Incoming
+// daylight and light escaping towards the viewer travel in opposite directions.
+Interiors::WindowLight Interiors::window(int i, int j, const Binding* panel) const
+{
+    if (!valid(i, j) || !panel || !pane(panel->finish) || cells[i * 64 + j].wall != panel) { return { }; }
+    const int di = panel->slope > 0, dj = 1 - di;
+    if (!valid(i - di, j - dj) || !valid(i + di, j + dj)) { return { }; }
+    const auto& back = cells[(i - di) * 64 + j - dj];
+    const auto& front = cells[(i + di) * 64 + j + dj];
+    if (back.blocked || front.blocked || back.floor == Finish::Void || front.floor == Finish::Void) { return { }; }
+    if (back.room())
+    {
+        // A carved vent already shows the actual scene through its alpha.
+        // Paper diffuses the light behind it. Interior partitions are dimmer.
+        if (panel->finish != Finish::Paper) { return { }; }
+        // A short veranda often shares the floor ID of the hall. Trace
+        // towards the courtyard through at most two bays of decking.
+        int reach = 36;
+        bool outside = false;
+        for (int d = 1; d <= 3; ++d)
+        {
+            if (!valid(i + d * di, j + d * dj))
+            {
+                reach = 18 * (d - 1);
+                break;
+            }
+            const auto& c = cells[(i + d * di) * 64 + j + d * dj];
+            if (c.blocked && c.wall && c.wall->surface.family == "column") { continue; }
+            if (c.blocked || c.floor == Finish::Void)
+            {
+                reach = 18 * (d - 1);
+                break;
+            }
+            if (!c.room()) { outside = true; }
+        }
+        return { reach, uint8_t(outside ? back.roomLight : back.roomLight / 3) };
+    }
+    int count = 0;
+    for (; count < 6; ++count)
+    {
+        i += di;
+        j += dj;
+        if (!valid(i, j) || !cells[i * 64 + j].room()) { break; }
+    }
+    return { count * 18, 0 };
+}
+
+void Interiors::connect()
+{
+    // Preserve the original carpet's fill when details are toggled off.
+    // The cave pass may then designate an enclosed patch as hot rock.
+    connectRooms();
+    connectCaves();
+}
+
+void Interiors::connectCaves()
+{
+    openings.clear();
+    const auto floors = std::ranges::count_if(cells,
+        [](const Cell& c)
+        {
+            return caveFloor(c.floor);
+        });
+    const auto empty = std::ranges::count(cells, Finish::Void, &Cell::floor);
+    cavern = floors != 0;
+    underground = cavern && floors * 4 >= (4096 - empty) * 3;
+    if (!cavern) { return; }
+    // A carpet can double as a pit in a slate cavern. Test the whole
+    // component, including adjacent unregistered and raised ground.
+    std::array<bool, 4096> seen{ };
+    std::vector<int> patch;
+    for (int n = 0; n < 4096; ++n)
+    {
+        if (seen[n] || cells[n].floor != Finish::Hearth) { continue; }
+        patch.assign(1, n);
+        seen[n] = true;
+        bool slate = false, mixed = false;
+        for (size_t at = 0; at < patch.size(); ++at)
+        {
+            const int p = patch[at];
+            for (int adj : { p - 64, p + 64, p - 1, p + 1 })
+            {
+                if (unsigned(adj) >= 4096 || std::abs(adj % 64 - p % 64) > 1) { continue; }
+                const auto floor = cells[adj].floor;
+                if (floor == Finish::Hearth)
+                {
+                    if (!seen[adj])
+                    {
+                        patch.push_back(adj);
+                        seen[adj] = true;
+                    }
+                }
+                else if (floor == Finish::Slate) { slate = true; }
+                else if (floor != Finish::Void) { mixed = true; }
+            }
+        }
+        if (slate && !mixed)
+        {
+            for (int i : patch) { cells[i].floor = Finish::HotRock; }
+        }
+    }
+    // Let fire light the whole volcanic chamber. The same slate also
+    // occurs in wet caves, so only a verified hot bed suppresses the sky.
+    if (std::ranges::any_of(cells,
+            [](const Cell& c)
+            {
+                return c.floor == Finish::HotRock;
+            }))
+    {
+        return;
+    }
+    // Sealed vaults use the same ground as a natural cave. Leave them
+    // to sconces and braziers unless there are actual exposed crags.
+    if (std::ranges::none_of(cells,
+            [](const Cell& c)
+            {
+                return c.wall && caveFace(c.wall->finish);
+            }))
+    {
+        return;
+    }
+    // A wide floor alone is not evidence of a roof opening. Prefer a
+    // clear approach to a natural rear face, independent of camera and
+    // time of day. Keep the middle of a broad grotto eligible too.
+    std::array<int, 4096> space{ };
+    for (int n = 0; n < 4096; ++n)
+    {
+        const auto& c = cells[n];
+        if (caveFloor(c.floor) && !c.occupied)
+        {
+            space[n] = 1 + std::min(n % 64 ? space[n - 1] : 0, n >= 64 ? space[n - 64] : 0);
+        }
+    }
+    struct Candidate
+    {
+        int n;
+        uint32_t score;
+    };
+    std::vector<Candidate> candidates;
+    for (int n = 4095; n >= 0; --n)
+    {
+        if (!space[n]) { continue; }
+        space[n] = std::min(space[n], 1 + std::min(n % 64 < 63 ? space[n + 1] : 0, n < 4032 ? space[n + 64] : 0));
+        if (space[n] < 3) { continue; }
+        bool crag = false;
+        for (int d = 1; d <= space[n] + 3 && d <= n / 64; ++d)
+        {
+            const auto& c = cells[n - 64 * d];
+            if (!c.occupied && caveFloor(c.floor)) { continue; }
+            crag = c.wall && caveFace(c.wall->finish);
+            break;
+        }
+        if (!crag && space[n] < 6) { continue; }
+        candidates.push_back({ n, (uint32_t(space[n]) << 24) | (visualHash(n + 311) >> 8) });
+    }
+    std::ranges::sort(candidates, std::greater{ }, &Candidate::score);
+    for (const auto& c : candidates)
+    {
+        const int i = c.n / 64, j = c.n % 64;
+        if (std::ranges::any_of(openings,
+                [&](const Opening& o)
+                {
+                    const int gap = std::max(18, 12 + o.radius);
+                    return (o.i - i) * (o.i - i) + (o.j - j) * (o.j - j) < gap * gap;
+                }))
+        {
+            continue;
+        }
+        openings.push_back({ i, j, space[c.n], cells[c.n].floor });
+        if (openings.size() == 3) { break; }
+    }
+}
+}    // namespace kysppc::biome

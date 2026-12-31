@@ -1,11 +1,12 @@
 #include "kys_environment.h"
+#include "kys_biome.h"
+#include "kys_interiors.h"
 #include "kys_map_overlap.h"
 #include "kys_bands.h"
 #include "kys_assets.h"
 #include "kys_content.h"
 #include "kys_hd_pack.h"
 
-#include <glaze/glaze.hpp>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -14,13 +15,13 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
 
 namespace kysppc
 {
+using namespace biome;
 struct CaveField
 {
     enum Source : uint8_t { Sky, Spring, Flame, Lava };
@@ -109,7 +110,6 @@ void EnvironmentOptions::validate() const
 
 namespace
 {
-constexpr int K = 2; // Two material samples per logical pixel at all output densities.
 constexpr float fighterShadowStrength=.42f;
 constexpr float characterShadowOpacity(float fraction) { return 1.f-.45f*fraction; }
 constexpr int shadowRise(int bearing) { return 4+std::abs(bearing); }
@@ -176,17 +176,6 @@ struct Stance
         knee(std::max(13.f,depth+8.f)) {}
 };
 
-constexpr int T = 512;
-enum Kind : uint8_t
-{
-    None, Grass, Sand, Snow, Water, Soil, Paving, Floor, Cave, Wall, Tree, Object, Person, Rock, Road, Lily, Count
-};
-constexpr std::array<std::string_view, Count> kinds{
-    "none", "grass", "sand", "snow", "water", "soil", "paving", "floor",
-    "cave", "wall", "tree", "object", "person", "rock", "road", "lily"
-};
-constexpr bool ground(int kind) { return (kind >= Grass && kind <= Floor) || kind == Road; }
-constexpr bool indoor(int kind) { return kind == Floor || kind == Cave || kind == None; }
 inline int clamp8(int x) { return std::clamp(x, 0, 255); }
 inline int red(uint32_t v) { return int(v >> 16 & 255); }
 inline int green(uint32_t v) { return int(v >> 8 & 255); }
@@ -228,270 +217,8 @@ struct WorldCoast
     }
 };
 
-namespace biome
-{
-struct Binding
-{
-    int id = -1, kind = -1;
-    uint64_t source = UINT64_MAX;
-    std::array<int,4> mask{}, relief{};
-    int lightX{}, lightY{}, radius{}, power{255};
-    bool aquatic{}, pond{}, window{}, settlement{}, dune{}, sconce{}, iceBank{}, flat{}, bridge{};
-    int lantern{}, latticeSlope{};
-    std::vector<std::array<int,2>> lights;
-};
-struct KitIndex
-{
-    int version{};
-    std::array<int,2> tile{}, lotusPivot{};
-    std::vector<std::string> materials;
-    std::vector<int> rims;
-    std::vector<Binding> world, scene, battle;
-};
-struct Interior
-{
-    int id = -1;
-    uint64_t source = UINT64_MAX;
-    std::string finish;
-    int slope{};
-};
-struct InteriorIndex
-{
-    int version{};
-    std::vector<Interior> scene, battle;
-    bool basalt{};
-};
-
-} // namespace biome
-
 namespace
 {
-using biome::KitIndex;
-enum class Finish : uint8_t
-{
-    Plain, Stone, Wood, Carpet, Hearth, Ochre, Slate, OchreFace, SlateFace, Paper, Grille,
-    HotRock, Void, Marsh
-};
-constexpr std::array<std::string_view,11> finishes{
-    "", "stone", "wood", "carpet", "hearth", "ochre", "slate", "ochreFace", "slateFace", "paper", "grille"
-};
-constexpr bool caveFloor(Finish f) { return f==Finish::Ochre || f==Finish::Slate; }
-constexpr bool caveFace(Finish f) { return f==Finish::OchreFace || f==Finish::SlateFace; }
-constexpr bool pane(Finish f) { return f==Finish::Paper || f==Finish::Grille; }
-constexpr bool cloth(Finish f) { return f==Finish::Carpet || f==Finish::Hearth; }
-
-struct Binding : biome::Binding
-{
-    Finish finish{};
-    int slope{};
-    bool hasWater{};
-};
-using Image = std::shared_ptr<SDL_Surface>;
-Image readImage(const std::string& file, int width, int height)
-{
-    SurfaceHandle input;
-    input = loadSurfaceFromFile(file);
-    if (!input || input->w != width || input->h < 1 || input->h > 8192 || (height && input->h != height))
-        throw std::runtime_error("Missing or invalid biome image: " + file);
-    Image output(SDL_ConvertSurface(input, SDL_PIXELFORMAT_ARGB8888), SDL_DestroySurface);
-    if (!output) throw std::runtime_error(SDL_GetError());
-    return output;
-}
-
-struct Fields
-{
-    std::vector<uint32_t> meadow, dunes, powder, waves, ridges, frost;
-    std::vector<uint32_t> embers, slate, ochre, crag, basalt;
-    std::vector<uint8_t> canopy, cloud, glints, mist, foam, puddles;
-
-    static int at(int x, int y) { return (y & (T-1))*T + (x & (T-1)); }
-
-    int wetness(int u, int v) const
-    {
-        // The wet patches are anchored to the land. Clouds cross them.
-        const int slope=cloud[at(u/3+v,v-u/5)];
-        const int local=puddles[at(u-v/4+slope/6,2*v+u/5+slope/9)];
-        return std::max(0,local+slope/4-96);
-    }
-
-    template<class Channel>
-    void load(const std::string& path, std::vector<Channel>& field, int height=T)
-    {
-        auto image = readImage(path, T, height);
-        field.resize(T*height);
-        for (int y = 0; y < height; ++y)
-        {
-            const auto* src = row(image.get(),y);
-            for (int x = 0; x < T; ++x) field[y*T+x] = Channel(src[x]);
-        }
-    }
-};
-
-struct Kit
-{
-    Fields fields;
-    Image rims, masks, relief, lotus, accents;
-    std::array<int,256> slots{};
-    std::array<int,2> pivot{};
-    std::vector<Binding> world, scene, battle;
-    const Binding* get(const HdRecord* record, bool worldMap, bool combat=false) const
-    {
-        // Dragon's scenery WMP records share SMP bytes and IDs. A mod may
-        // supply its own WMP table. Both paths check the actual source CRC.
-        const auto& bank = worldMap ? world : combat && !battle.empty() ? battle : scene;
-        if (!record || size_t(record->id) >= bank.size()) return nullptr;
-        const auto& b = bank[record->id];
-        if (b.id < 0 || b.source != record->source) return nullptr;
-        if (b.mask[2] && (b.mask[2] != record->width || b.mask[3] != record->height)) return nullptr;
-        if (b.relief[2] && (b.relief[2]*record->scale != K*record->width ||
-                            b.relief[3]*record->scale != K*record->height)) return nullptr;
-        return &b;
-    }
-    void bind(const std::vector<biome::Binding>& input, std::vector<Binding>& output, bool worldMap)
-    {
-        for (const auto& item : input)
-        {
-            const auto& [x,y,w,h] = item.mask;
-            const auto& [rx,ry,rw,rh] = item.relief;
-            if (item.id < 0 || item.id > 16383 || item.source > UINT32_MAX || item.kind < 0 || item.kind >= Count
-                || x < 0 || y < 0 || w < 0 || h < 0 || x > masks->w-w || y > masks->h-1-h
-                || ((w==0) != (h==0)) || (!w && (x || y))
-                || rx<0 || ry<0 || rw<0 || rh<0 || ((rw==0)!=(rh==0)) || (!rw && (rx || ry))
-                || (rw && (!relief || !worldMap || rx>relief->w-rw || ry>relief->h-rh
-                           || (item.kind!=Object && item.kind!=Tree) || w))
-                || (item.pond && (item.kind!=Water || w)) || (item.aquatic && (item.pond || w))
-                || item.latticeSlope < -1 || item.latticeSlope > 1
-                || item.lantern < 0 || item.lantern > 4 || item.radius < 0 || item.radius > 256
-                || item.power<0 || item.power>255
-                || (item.sconce && (worldMap || !item.radius || item.lantern))
-                || (item.iceBank && (!worldMap || !w))
-                || (item.flat && (!worldMap || item.kind!=Object))
-                || (item.dune && (!worldMap || item.kind!=Object || item.flat))
-                || (item.bridge && (!worldMap || item.kind!=Road))
-                || item.lightX < -512 || item.lightX > 512
-                || item.lights.size()>32 || item.settlement==item.lights.empty()
-                || (item.settlement && (!worldMap || item.kind!=Object || item.dune))
-                || !std::ranges::all_of(item.lights,[](auto xy) {
-                    return xy[0]>=-512 && xy[0]<=512 && xy[1]>=-512 && xy[1]<=512;
-                })
-                || item.lightY < -512 || item.lightY > 512)
-                throw std::runtime_error("Invalid material binding");
-            if (output.size() <= size_t(item.id)) output.resize(item.id+1);
-            if (output[item.id].id != -1) throw std::runtime_error("Duplicate material binding");
-            auto& b=output[item.id];
-            b=Binding{item};
-            b.hasWater=item.kind==Water;
-            for (int v=0; v<h && !b.hasWater; ++v)
-            {
-                const auto* line=row(masks.get(),y+v)+x;
-                b.hasWater=std::any_of(line,line+w,[](uint32_t c){ return blue(c)==Water; });
-            }
-        }
-    }
-    static void addFinishes(const std::vector<biome::Interior>& input, std::vector<Binding>& bank)
-    {
-        for (const auto& item : input)
-        {
-            const Finish finish=option<Finish>(item.finish,finishes);
-            if (size_t(item.id)>=bank.size() || finish==Finish::Plain)
-                throw std::runtime_error("Invalid interior binding");
-            auto& b=bank[item.id];
-            const int kind=pane(finish) ? Wall : caveFloor(finish) || caveFace(finish) ? Cave : Floor;
-            if (b.id!=item.id || b.source!=item.source || b.kind!=kind || b.mask[2] ||
-                b.finish!=Finish::Plain || (pane(finish) ?
-                    (!b.window || (item.slope!=1 && item.slope!=-1)) : item.slope!=0))
-                throw std::runtime_error("Mismatched or duplicate interior binding");
-            b.finish=finish;
-            b.slope=item.slope;
-        }
-    }
-    explicit Kit(std::string root)
-    {
-        if (!root.ends_with('/') && !root.ends_with('\\')) root += '/';
-        std::ifstream data(root+"biome.json", std::ios::binary | std::ios::ate);
-        if (!data || data.tellg() < 1 || data.tellg() > 8*1024*1024)
-            throw std::runtime_error("Cannot read biome kit: " + root);
-        std::string raw(size_t(data.tellg()), '\0');
-        KitIndex index;
-        if (!data.seekg(0).read(raw.data(),raw.size()) || glz::read_json(index,raw)
-            || index.version != 1 || index.tile != std::array{36,18}
-            || !std::ranges::equal(index.materials,kinds) || index.rims.size()!=47 || index.rims[0]!=0
-            || !std::ranges::all_of(index.lotusPivot, [](int x){ return x>=-64 && x<=64; }))
-            throw std::runtime_error("Invalid Dragon biome index: " + root);
-        pivot = index.lotusPivot;
-        for (size_t i=1; i<index.rims.size(); ++i)
-        {
-            int bits = index.rims[i];
-            if (bits<1 || bits>255 || slots[bits] || ((bits&16) && (bits&5)) || ((bits&32) && (bits&9))
-                || ((bits&64) && (bits&6)) || ((bits&128) && (bits&10)))
-                throw std::runtime_error("Invalid pond rim code");
-            slots[bits] = int(i);
-        }
-        masks = readImage(root+"masks.png",2048,0);
-        if (std::ranges::any_of(index.world,[](const auto& item){ return item.relief[2]!=0; }))
-            relief = readImage(root+"relief.png",2048,0);
-        const auto* codes = row(masks.get(),masks->h-1);
-        for (int i=0; i<Count; ++i)
-            if (codes[i]!=rgb(i,i,i))
-                throw std::runtime_error("The biome material PNG was changed by the image decoder");
-        for (int y=0; y<masks->h-1; ++y)
-        {
-            const auto* line=row(masks.get(),y);
-            for (int x=0; x<masks->w; ++x)
-                if (blue(line[x])>=Count || red(line[x])!=blue(line[x]) || green(line[x])!=blue(line[x]))
-                    throw std::runtime_error("Invalid material code in the biome atlas");
-        }
-        rims = readImage(root+"rims.png",8*144,6*72);
-        lotus = readImage(root+"lotus.png",7*160,7*112);
-        accents = readImage(root+"accents.png",512,512);
-        bind(index.world,world,true);
-        bind(index.scene,scene,false);
-        bind(index.battle,battle,false);
-        // Dragon's hidden path (497) and deep mud (662) have identical art.
-        // Keep the v1 soil fallback for older kits without mixed banks.
-        if (scene.size()>662 && scene[497].source==50889301u && scene[662].source==scene[497].source &&
-            scene[637].mask[2])
-        {
-            for (auto& b : scene)
-                if ((b.id==497 || (b.id>=637 && b.id<=674)) && (b.kind==Soil || b.kind==Grass))
-                    b.finish=Finish::Marsh;
-            if (scene[495].source==605789923u && scene[495].mask[2])
-                scene[495].finish=Finish::Marsh;
-        }
-        fields.load(root+"meadow.png",fields.meadow);
-        fields.load(root+"dunes.png",fields.dunes);
-        fields.load(root+"powder.png",fields.powder);
-        fields.load(root+"waves.png",fields.waves);
-        fields.load(root+"canopy.png",fields.canopy);
-        fields.load(root+"cloud.png",fields.cloud);
-        fields.load(root+"glints.png",fields.glints);
-        fields.load(root+"mist.png",fields.mist);
-        fields.load(root+"ridges.png",fields.ridges);
-        fields.load(root+"frost.png",fields.frost);
-        fields.load(root+"foam.png",fields.foam);
-        fields.load(root+"puddles.png",fields.puddles);
-        // Earlier kits and readers still use the unchanged v1 manifest.
-        if (std::filesystem::exists(root+"interiors.json"))
-        {
-            std::ifstream file(root+"interiors.json",std::ios::binary | std::ios::ate);
-            if (!file || file.tellg()<1 || file.tellg()>4*1024*1024)
-                throw std::runtime_error("Cannot read biome interiors: "+root);
-            raw.resize(size_t(file.tellg()));
-            biome::InteriorIndex interiors;
-            if (!file.seekg(0).read(raw.data(),raw.size()) || glz::read_json(interiors,raw) || interiors.version!=1)
-                throw std::runtime_error("Invalid biome interiors: "+root);
-            addFinishes(interiors.scene,scene);
-            addFinishes(interiors.battle,battle);
-            fields.load(root+"embers.png",fields.embers);
-            fields.load(root+"slate.png",fields.slate);
-            fields.load(root+"ochre.png",fields.ochre);
-            fields.load(root+"crag.png",fields.crag);
-            if (interiors.basalt) fields.load(root+"basalt.png",fields.basalt,208);
-        }
-    }
-};
-
-uint32_t visualHash(uint32_t x);
 
 double sunAngle(uint64_t ms) { return double(ms%720000)*6.283185307/720000-1.1; }
 
@@ -516,11 +243,31 @@ struct Receiver
 {
     uint32_t mirror{}, detail{};
     uint8_t kind{}, shadow{}, distance{}, substrate{}; // Water distance or packed turf joint.
-    uint8_t lamp{}, beam{}, stone{}, lit{}, glimmer{}, glow{}, backlight{}, mirrorLight{}, pool{};
+    uint8_t lamp{}, beam{}, stone{}, lit{}, glimmer{}, glow{}, gloss{}, mirrorLight{}, pool{};
     bool shelter:1{}, pond:1{}, fixture:1{}, mirrorActor:1{}, mirrorWall:1{}, dune:1{}, iceBank:1{}, surfBelow:1{};
     uint8_t rimLight{}, apron{}, lake{}, sconce{}, deckShade{};
     Finish finish{};
     uint8_t shaft{}, skylight{}, heat{}, clearance{};
+
+    int reflectance(int rain) const
+    {
+        return kind==Paving ? std::min(255,gloss+(rain>>2)) : gloss;
+    }
+
+    bool reflectsFighters(int rain) const
+    {
+        return kind==Water || caveFloor(finish) || (kind==Floor && !cloth(finish) && gloss) ||
+               (kind==Paving && rain);
+    }
+
+    // Use the same receiver for the GPU contact mask and software mirror.
+    int fighterReflection(int power,int rain,const Fields& fields,int u,int v) const
+    {
+        if (kind==Water) return power;
+        if (kind==Paving) power=power*rain>>8;
+        else if (caveFloor(finish)) return power*std::min(128,fields.wetness(u+12,v-9))>>7;
+        return power*reflectance(rain)/255;
+    }
 };
 
 bool carriesSurf(int k) { return k==Water || k==Lily || k==Road; }
@@ -546,136 +293,35 @@ struct Imprint
     const CachedSprite* legacy{};
     SDL_Rect bounds{};
     bool sheltered{}, fixture{}, mounted{}, naturalWater{};
-    std::vector<int> contact;
+    std::vector<int16_t> contact;
     Finish finish{};
     int reach{};
     int order=-1;
     int faceStart{}, faceHeight{};
     int sole{};
-    uint8_t footLight{},footHeat{};
-};
+    uint8_t footLight{},footHeat{},roomLight{},panePower{};
+    const Surface* profile{};
 
-struct Opening
-{
-    int i, j, radius;
-    Finish floor;
-};
-
-// Resolve connections on the original map once. A camera move, an event
-// frame or an expanded ground apron must never create a new light source.
-struct Interiors
-{
-    struct Cell
+    // One transmission sample drives both the visible paper and its mirror.
+    // Open grilles already show the tiles behind them through sprite alpha.
+    uint8_t transmitted(const Kit& kit,int u,int v,uint32_t color) const
     {
-        Finish floor{};
-        bool blocked{}, occupied{}, naturalWater{};
-        const Binding* wall{};
-    };
-    std::array<Cell,64*64> cells{};
-    std::vector<Opening> openings;
-    bool cavern{}, underground{}, rockVoid{};
-
-    static bool valid(int i,int j) { return unsigned(i)<64 && unsigned(j)<64; }
-
-    // Follow each panel's inward normal. Solid partitions stop a ray even
-    // if part of the room on their far side is visible in the same view.
-    int windowReach(int i,int j,const Binding* panel) const
-    {
-        if (!valid(i,j) || cells[i*64+j].wall!=panel) return 0;
-        int count=0;
-        for (; count<6; ++count)
+        if (!panePower) return 0;
+        int value;
+        if (profile && profile->pane[2])
         {
-            if (panel->slope>0) ++i;
-            else ++j;
-            if (!valid(i,j)) break;
-            const auto& c=cells[i*64+j];
-            if (c.blocked || c.floor<Finish::Stone || c.floor>Finish::Hearth) break;
+            const auto& mask=profile->pane;
+            value=blue(row(kit.panes.get(),mask[1]+v)[mask[0]+u]);
         }
-        return count*18;
-    }
-
-    void connect()
-    {
-        openings.clear();
-        const auto floors=std::ranges::count_if(cells,[](const Cell& c){ return caveFloor(c.floor); });
-        const auto empty=std::ranges::count(cells,Finish::Void,&Cell::floor);
-        cavern=floors!=0;
-        underground=cavern && floors*4>=(4096-empty)*3;
-        if (!cavern) return;
-        // A carpet can double as a pit in a slate cavern. Test the whole
-        // component, including adjacent unregistered and raised ground.
-        std::array<bool,4096> seen{};
-        std::vector<int> patch;
-        for (int n=0; n<4096; ++n)
+        else
         {
-            if (seen[n] || cells[n].floor!=Finish::Hearth) continue;
-            patch.assign(1,n);
-            seen[n]=true;
-            bool slate=false, mixed=false;
-            for (size_t at=0; at<patch.size(); ++at)
-            {
-                const int p=patch[at];
-                for (int adj : {p-64,p+64,p-1,p+1})
-                {
-                    if (unsigned(adj)>=4096 || std::abs(adj%64-p%64)>1) continue;
-                    const auto floor=cells[adj].floor;
-                    if (floor==Finish::Hearth)
-                    {
-                        if (!seen[adj]) { patch.push_back(adj); seen[adj]=true; }
-                    }
-                    else if (floor==Finish::Slate) slate=true;
-                    else if (floor!=Finish::Void) mixed=true;
-                }
-            }
-            if (slate && !mixed)
-                for (int i : patch) cells[i].floor=Finish::HotRock;
+            // Older kits lack a mask. Restrict their fallback to the upper
+            // paper bay, never the entire warm-coloured wall or its base.
+            const int t=v-binding->slope*(u+bounds.x-x*K)/2;
+            if (t<7*K || t>bounds.h*40/100 || red(color)<=blue(color)+9) return 0;
+            value=clamp8(3*(green(color)-92));
         }
-        // Let fire light the whole volcanic chamber. The same slate also
-        // occurs in wet caves, so only a verified hot bed suppresses the sky.
-        if (std::ranges::any_of(cells,[](const Cell& c){ return c.floor==Finish::HotRock; })) return;
-        // Sealed vaults use the same ground as a natural cave. Leave them
-        // to sconces and braziers unless there are actual exposed crags.
-        if (std::ranges::none_of(cells,[](const Cell& c){ return c.wall && caveFace(c.wall->finish); }))
-            return;
-        // A wide floor alone is not evidence of a roof opening. Prefer a
-        // clear approach to a natural rear face, independent of camera and
-        // time of day. Keep the middle of a broad grotto eligible too.
-        std::array<int,4096> space{};
-        for (int n=0; n<4096; ++n)
-        {
-            const auto& c=cells[n];
-            if (caveFloor(c.floor) && !c.occupied)
-                space[n]=1+std::min(n%64 ? space[n-1] : 0,n>=64 ? space[n-64] : 0);
-        }
-        struct Candidate { int n; uint32_t score; };
-        std::vector<Candidate> candidates;
-        for (int n=4095; n>=0; --n)
-        {
-            if (!space[n]) continue;
-            space[n]=std::min(space[n],1+std::min(n%64<63 ? space[n+1] : 0,n<4032 ? space[n+64] : 0));
-            if (space[n]<3) continue;
-            bool crag=false;
-            for (int d=1; d<=space[n]+3 && d<=n/64; ++d)
-            {
-                const auto& c=cells[n-64*d];
-                if (!c.occupied && caveFloor(c.floor)) continue;
-                crag=c.wall && caveFace(c.wall->finish);
-                break;
-            }
-            if (!crag && space[n]<6) continue;
-            candidates.push_back({n,(uint32_t(space[n])<<24) | (visualHash(n+311)>>8)});
-        }
-        std::ranges::sort(candidates, std::greater{}, &Candidate::score);
-        for (const auto& c : candidates)
-        {
-            const int i=c.n/64, j=c.n%64;
-            if (std::ranges::any_of(openings,[&](const Opening& o){
-                const int gap=std::max(18,12+o.radius);
-                return (o.i-i)*(o.i-i)+(o.j-j)*(o.j-j)<gap*gap;
-            })) continue;
-            openings.push_back({i,j,space[c.n],cells[c.n].floor});
-            if (openings.size()==3) break;
-        }
+        return uint8_t(value*panePower/255);
     }
 };
 
@@ -812,21 +458,37 @@ struct Grid
         const int cx=pane.x*K, cy=(pane.y-6)*K, slope=pane.binding->slope;
         const int span=std::min(89+std::abs(bearing)*3,pane.reach+7)*K;
         const int side=std::clamp(160-13*slope*bearing,44,256);
-        const auto seed=visualHash(uint32_t(cx+originX)*73u+uint32_t(cy+originY)*401u);
-        const int opening=32+int(seed%121);
-        const int power=side*opening/(pane.finish==Finish::Paper ? 256 : 344);
+        const int opening=pane.profile && pane.profile->opening>=0 ? pane.profile->opening :
+                          pane.finish==Finish::Paper ? 96 : 42;
+        const int power=side*opening/256;
+        if (!pane.panePower && !power) return;
+        const int halfWidth=pane.panePower ? 14*K+span/4 : 9*K;
         // Work back from the receiver into the panel's two isometric
         // axes. Neighbouring windows meet every 18 by 9 logical pixels.
-        for (int y=std::max(first,cy-5*K); y<std::min(last,cy+span/2+6*K); ++y)
+        for (int y=std::max(first,cy-halfWidth/2); y<std::min(last,cy+(span+halfWidth+1)/2); ++y)
         {
             const int down=2*(y-cy);
-            for (int twice=-18*K; twice<18*K; ++twice)
+            for (int twice=-2*halfWidth; twice<2*halfWidth; ++twice)
             {
                 const int along=twice>>1;
                 const int depth=down-along;
-                if (depth<3*K || depth>=span) continue;
+                if (depth<0 || depth>=span) continue;
                 const int x=cx+slope*(twice-down);
                 if (!inside(x,y)) continue;
+                auto& p=pixel(x,y);
+                if (pane.panePower)
+                {
+                    // A diffuse projection broadens away from the sill.
+                    // Feather the ends, preserving a continuous pool where
+                    // adjacent bays overlap.
+                    const int width=6*K+depth/4;
+                    const int t=std::clamp(256*(8*K+width-std::abs(along))/width,0,256);
+                    const int edge=t*t*(768-2*t)>>16;
+                    const int spill=(pane.panePower*edge>>8)*(span-depth)/span;
+                    p.pool=uint8_t(std::max(int(p.pool),spill));
+                    continue;
+                }
+                if (depth<3*K) continue;
                 const int u=x+originX, v=y+originY;
                 const int fade=std::min({226,(depth-3*K)*6,(span-depth)*3});
                 const int bars=std::min(9*K-std::abs(along),std::abs(along));
@@ -835,7 +497,6 @@ struct Grid
                 const int cloud=f.cloud[Fields::at((u+2*slope*v)/2,v+u/5)];
                 const int leaf=f.canopy[Fields::at(u+v,v-u/3)];
                 const int light=(paneLight*fade>>8)*(power*clamp8(cloud+leaf/2+26)>>8)>>8;
-                auto& p=pixel(x,y);
                 p.beam=uint8_t(std::max(int(p.beam),light));
             }
         }
@@ -965,6 +626,13 @@ struct Grid
         if (item.mounted || !raised(kind) || (binding && (binding->dune || binding->flat))) return;
         const auto [left,top,w,h]=item.bounds;
         if (w<1 || h<1 || left>=width+h || left+w+h<0 || top>height || top+3*h<0) return;
+        if (item.profile)
+        {
+            item.sole=item.profile->sole;
+            item.faceStart=item.profile->face[0];
+            item.faceHeight=item.profile->face[1];
+            return;
+        }
         const bool relief=world && binding && binding->relief[2]==w && binding->relief[3]==h;
         const bool wall = kind==Wall;
         // Legacy anchors may be well below the feet, particularly on the
@@ -1005,7 +673,7 @@ struct Grid
         for (int u=0; u<w; ++u)
         {
             const int sx = image.source.x + (2*u+1)*image.scale/(2*K);
-            int& base = item.contact[u];
+            auto& base = item.contact[u];
             if (broad && relief)
             {
                 if (contactLine[u]<0) continue;
@@ -1136,7 +804,7 @@ struct Grid
         }
     }
 
-    void project(const Imprint& item)
+    void project(const Imprint& item,const Kit& kit)
     {
         const auto& image=item.image;
         const auto* binding=item.binding;
@@ -1176,15 +844,17 @@ struct Grid
         // shadows into this band. Reflections stay in their own column.
         const int reach=h*bearing/(longShadow ? 8 : 10);
         const int u0=std::max(0,firstX-left-std::max(0,reach));
-        const int u1=std::min(int(item.contact.size()),lastX-left-std::min(0,reach));
+        const auto& contact=item.profile ? item.profile->contact : item.contact;
+        const int uniformFoot=std::max(0,item.sole-std::min(h/16,4*K));
+        const int u1=std::min(item.profile ? w : int(contact.size()),lastX-left-std::min(0,reach));
         if (item.faceHeight)
         {
             // Project a straight 18x9 wall bay solely from its front baseline so
             // overhanging roof eaves and hidden side returns never double-shade
             // adjacent bays or drop phantom roof shadows behind the wall.
             constexpr int span=18*K;
-            const int base0=item.contact[item.faceStart];
-            const int sign=item.contact[item.faceStart+span-1]>base0 ? 1 : -1;
+            const int base0=contact[item.faceStart];
+            const int sign=contact[item.faceStart+span-1]>base0 ? 1 : -1;
             const int rise=shadowRise(bearing);
             const int minBase=top+std::min(base0,base0+(sign*span)/2);
             const int maxBase=top+std::max(base0,base0+(sign*span)/2);
@@ -1204,7 +874,7 @@ struct Grid
                     if (checkHole)
                     {
                         const int ui=item.faceStart+std::clamp(i,1,span-2);
-                        const int rowY=item.contact[ui]-elevation;
+                        const int rowY=contact[ui]-elevation;
                         if (rowY<0) continue;
                         const int sx=image.source.x+(2*ui+1)*image.scale/(2*K);
                         const int sy=image.source.y+(2*rowY+1)*image.scale/(2*K);
@@ -1227,7 +897,7 @@ struct Grid
         }
         for (int u=u0;u<u1;++u)
         {
-            const int base=item.contact[u], x=left+u, level=top+base;
+            const int base=contact.empty() ? uniformFoot : contact[u], x=left+u, level=top+base;
             if (base<1 || level>=last || level+(wall ? 2*base+1 : base)<first) continue;
             const int sx=image.source.x+(2*u+1)*image.scale/(2*K);
             if (!item.faceHeight && kind!=Person)
@@ -1277,7 +947,7 @@ struct Grid
                 {
                     auto& p = pixel(x,y);
                     p.mirror=mirror;
-                    p.mirrorLight=0;
+                    p.mirrorLight=item.transmitted(kit,u,base-elevation,color);
                     p.mirrorActor=kind==Person;
                     p.mirrorWall=wall;
                 }
@@ -1290,8 +960,7 @@ struct Grid
                         p.mirror=mirror;
                         p.mirrorActor=false;
                         p.mirrorWall=true;
-                        p.mirrorLight=binding && (binding->latticeSlope || binding->window) ?
-                            uint8_t(clamp8((green(color)-20)*2)) : 0;
+                        p.mirrorLight=item.transmitted(kit,u,base-elevation,color);
                     }
                 }
             }
@@ -1320,7 +989,7 @@ struct Grid
         const auto [left,top,w,h]=item.bounds;
         if (w<=0 || h<=0) return;
         const bool relief=world && binding && binding->relief[2]==w && binding->relief[3]==h;
-        if (!item.mounted && raised(kind) && !(binding && binding->flat)) project(item);
+        if (!item.mounted && raised(kind) && !(binding && binding->flat)) project(item,kit);
         const bool peg=kind==Object && binding && binding->lantern;
         const bool fixture=item.fixture;
         if (binding && binding->radius && (!binding->lantern || fixture))
@@ -1330,9 +999,12 @@ struct Grid
         {
             if (kit.fields.crag.empty()) lattice(px*K,py*K,1);
             else if (pane(item.finish)) projectPane(item,kit.fields);
-            emitter(px*K,py*K-h/2,33*K,py*K-6*K,true);
         }
         const bool mixed = binding && binding->mask[2]>0;
+        // Registered artwork normally samples exactly 1 or 2 mask texels
+        // per receiver. Keep fractional remapping for connected variants.
+        const int maskStep=mixed && binding->mask[2]%w==0 ? binding->mask[2]/w : 0;
+        const auto gloss=uint8_t(binding && binding->surface.gloss>=0 ? binding->surface.gloss : 255);
         const int reach=binding && binding->bridge ? 6*K : 0;
         // A plank outside a page or strip can still cast into it. Read
         // that source pixel and clip the writes to the owned rectangle.
@@ -1363,7 +1035,7 @@ struct Grid
                         }
                     if (y<first || x<firstX || x>=lastX) continue;
                 }
-                const int k = mask ? blue(mask[(x-left)*binding->mask[2]/w]) : kind;
+                const int k = mask ? blue(mask[maskStep ? (x-left)*maskStep : (x-left)*binding->mask[2]/w]) : kind;
                 auto& p = out[x];
                 // Some of the contour pieces contain opaque black ceiling
                 // beside real rock. Inspect only the registered source
@@ -1398,8 +1070,10 @@ struct Grid
                 p.stone = 0;
                 p.detail = 0;
                 p.fixture = 0;
-                p.lit = 0;
-                p.backlight = 0;
+                // Room fill belongs only to the surviving surface sample.
+                // Lamp spill (glow) deliberately survives later draw calls.
+                p.lit = item.roomLight ? uint8_t(item.roomLight*std::min(256,green(c)+72)>>10) : 0;
+                p.gloss = gloss;
                 p.rimLight=p.apron=p.lake=0;
                 if (!world && k==Person && item.sheltered)
                 {
@@ -1418,23 +1092,7 @@ struct Grid
                     if (p.substrate==Grass || p.substrate==Snow || p.substrate==Sand)
                         p.apron=uint8_t(green(channels));
                 }
-                if (binding && binding->latticeSlope)
-                {
-                    const int t=(y-top)-(x-px*K)*binding->latticeSlope/2;
-                    const int level=clamp8(240-std::abs(t-32*K)*4);
-                    p.backlight=uint8_t(level*clamp8((green(c)-38)*3)>>8);
-                }
-                if (binding && binding->window && red(c)>green(c) && green(c)>blue(c)+28)
-                    p.lit = uint8_t(clamp8((green(c)-110)*3));
-                if (pane(item.finish))
-                {
-                    // Bright paper is recessed between dark mullions. Leave
-                    // the red brick or plaster under the sill unlit.
-                    const int t=y-top-binding->slope*(x-px*K)/2;
-                    if (t>=6*K && t<h*45/100 && red(c)>blue(c)+9 &&
-                        (item.finish==Finish::Paper || red(c)>green(c)+22))
-                        p.lit=uint8_t(std::max(int(p.lit),clamp8(3*(green(c)-70))));
-                }
+                if (item.panePower) p.lit=std::max(p.lit,item.transmitted(kit,x-left,y-top,c));
                 p.shelter = uint8_t(!world && (indoor(k) || (raised(kind) && (item.sheltered || k==Wall))));
             }
         }
@@ -1474,7 +1132,7 @@ struct Region : Grid
     // Absolute logical coordinates survive underlay copies and actor crops.
     struct Halo { int x,y,radius,power; bool flame; };
     std::vector<Halo> halos;
-    bool blossoms{};
+    bool blossoms{}, autumn{};
     Interiors interiors;
     std::shared_ptr<const CaveField> cave;
     std::vector<Receiver> material;
@@ -1599,7 +1257,7 @@ struct Region : Grid
         cave.reset();
         items.clear();
         halos.clear();
-        blossoms=false;
+        blossoms=autumn=false;
         rasterRow=0;
         preparedItems=false;
         filters={};
@@ -1656,6 +1314,9 @@ struct Region : Grid
         {
             const auto& h=d.image;
             d.bounds={(d.x-h.x)*K,(d.y-h.y)*K,h.source.w*K/h.scale,h.source.h*K/h.scale};
+            if (d.binding && d.binding->surface.sole>=0 &&
+                d.binding->surface.size==std::array{d.bounds.w,d.bounds.h})
+                d.profile=&d.binding->surface;
             if (!world && raised(d.kind))
                 d.sheltered=sampleBelow(d.x*K,(d.y-5)*K,true,kit)!=0;
             if (details && d.binding && d.binding->lantern)
@@ -1671,10 +1332,11 @@ struct Region : Grid
             const int x=d.x+originX/K, y=d.y+originY/K;
             if (b.radius && (!b.lantern || d.fixture))
                 halos.push_back({x+b.lightX,y+b.lightY,std::clamp(b.radius/2,9,24),b.power,!b.lantern});
-            if (b.window) halos.push_back({x,y-d.bounds.h/(2*K),16,104,false});
             if (world && b.settlement)
                 for (auto [dx,dy] : b.lights) halos.push_back({x+dx,y+dy,10,195,false});
-            if (!world && !blossoms && d.kind==Tree)
+            if (d.kind==Tree && b.surface.petals) blossoms=true;
+            if (!world && d.kind==Tree && b.surface.family=="autumn") autumn=true;
+            if (!world && !blossoms && d.kind==Tree && b.surface.id<0)
             {
                 const auto& h=d.image;
                 int reds=0;
@@ -1704,6 +1366,7 @@ struct Region : Grid
             return a.legacy==b.legacy && a.binding==b.binding && a.kind==b.kind && a.rim==b.rim &&
                 a.sheltered==b.sheltered && a.fixture==b.fixture && a.mounted==b.mounted &&
                 a.finish==b.finish && a.reach==b.reach && a.naturalWater==b.naturalWater &&
+                a.roomLight==b.roomLight && a.panePower==b.panePower &&
                 a.x*K-dx==b.x*K && a.y*K-dy==b.y*K && a.image.image==b.image.image &&
                 a.image.scale==b.image.scale && a.image.x==b.image.x && a.image.y==b.image.y &&
                 SDL_RectsEqual(&a.image.source,&b.image.source);
@@ -2785,6 +2448,7 @@ void Environment::copyMapArea(const Environment& landscape,SDL_Rect area)
     dst.cave=src.cave;
     dst.halos=src.halos;
     dst.blossoms=src.blossoms;
+    dst.autumn=src.autumn;
     dst.interiors.cavern=src.interiors.cavern;
     dst.interiors.rockVoid=src.interiors.rockVoid;
     dst.interiors.underground=src.interiors.underground;
@@ -2837,6 +2501,7 @@ void Environment::beginScenePatch(const Environment& landscape,SDL_Rect area,Spr
     dst.details=src.details;
     dst.halos=src.halos;
     dst.blossoms=src.blossoms;
+    dst.autumn=src.autumn;
     dst.interiors.cavern=src.interiors.cavern;
     dst.interiors.rockVoid=src.interiors.rockVoid;
     dst.interiors.underground=src.interiors.underground;
@@ -3083,7 +2748,8 @@ void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& spri
             c.naturalWater=!raised && b && b->hasWater && !b->pond;
             if (c.naturalWater) water.push_back(i*64+j);
             c.floor=b ? b->finish : Finish::Plain;
-            if (raised && (caveFloor(c.floor) || c.floor==Finish::Hearth)) c.floor=Finish::Plain;
+            if (raised && caveFloor(c.floor)) c.floor=Finish::Plain;
+            if (raised && c.floor==Finish::Hearth) c.floor=Finish::Carpet;
             if (!raised && word==0 && b && b->kind==None) c.floor=Finish::Void;
             c.occupied=tiles[1][i][j]>=2;
             c.wall=c.occupied ? lookup(tiles[1][i][j]) : nullptr;
@@ -3121,14 +2787,25 @@ void Environment::layout(const int16_t (*tiles)[64][64], const SpriteGroup& spri
         impl->visit={sceneId,interiors.underground ? Weather::Clear : sceneSky(outside,impl->biome,sceneId,tick)};
     }
 }
-bool Environment::wallHanging(const HdRecord* support,const HdRecord* ornament) const
+std::optional<Environment::Hanging> Environment::wallHanging(const HdRecord* support,const HdRecord* ornament,
+                                                             int wallHeight,int height) const
 {
-    if (!active() || !ornament || ornament->height<=0 || ornament->scale<=0 ||
-        ornament->y<=ornament->height/ornament->scale)
-        return false;
+    if (!active()) return {};
     const auto* wall=impl->kit.get(support,false);
     const auto* art=impl->kit.get(ornament,false);
-    return wall && wall->kind==Wall && art && art->kind==Object && !art->radius;
+    if (!wall || wall->kind!=Wall || !art || art->kind!=Object || art->radius) return {};
+    if (const auto& mount=art->surface.mount)
+    {
+        for (auto [id,offset,lift] : mount->on)
+            if (wall->id==id) return Hanging{offset,wallHeight+lift};
+        return Hanging{0,mount->limit ? std::min(height,wallHeight+mount->limit) : height};
+    }
+    // Pre-surface kits identified wall art by its high anchor.
+    if (art->surface.id>=0 || ornament->height<=0 || ornament->scale<=0 ||
+        ornament->y<=ornament->height/ornament->scale) return {};
+    if (art->source==318095596u && (wall->source==870652597u || wall->source==969655964u))
+        return Hanging{-14,wallHeight+11};
+    return Hanging{0,ornament->height>=30*ornament->scale ? std::min(height,wallHeight+7) : height};
 }
 void Environment::beginScene(int width, int height, int originX, int originY)
 {
@@ -3207,17 +2884,35 @@ HdSample Environment::place(const HdDraw& draw,int x,int y,int layer,int order)
             item.naturalWater=layout.cells[i*64+j].naturalWater;
         }
         item.finish=b->finish;
+        if (layer<=0 && b->kind==Floor && Interiors::valid(x,y))
+        {
+            const auto& cell=layout.cells[x*64+y];
+            if (cell.floor==item.finish || (cloth(cell.floor) && cloth(item.finish)) ||
+                (!region.details && cell.floor==Finish::HotRock && item.finish==Finish::Hearth))
+                item.roomLight=cell.roomLight;
+        }
+        if (layer==1 && b->kind==Object && Interiors::valid(x,y))
+            item.roomLight=layout.cells[x*64+y].roomLight;
         if (layer==2 && b->kind==Object)
         {
             item.mounted=true;
             item.kind=Wall;
         }
+        if (item.kind==Wall && layer>0 && Interiors::valid(x,y))
+        {
+            // The grille, its sill and all hanging art share the same fill.
+            // Corners can face either of the two rooms towards the camera.
+            const auto* support=item.mounted ? layout.cells[x*64+y].wall : b;
+            if (support && support->slope>=0 && Interiors::valid(x+1,y))
+                item.roomLight=layout.cells[(x+1)*64+y].roomLight;
+            if (support && support->slope<=0 && Interiors::valid(x,y+1))
+                item.roomLight=std::max(item.roomLight,layout.cells[x*64+y+1].roomLight);
+        }
         if (pane(item.finish) && layer!=0)
         {
-            // Elevated foundations shift the image up a few pixels. Round
-            // back to its cell and require the actual matching wall there.
-            const int u=draw.x+region.originX/K, v=draw.y+region.originY/K;
-            item.reach=layout.windowReach((2*v-u+18)/36,(2*v+u+18)/36,b);
+            const auto light=layout.window(x,y,b);
+            item.reach=light.reach;
+            item.panePower=light.power;
         }
         if (caveFace(item.finish) && !layout.cavern) item.finish=Finish::Plain;
         if (layout.underground && layer!=1 && b->kind==Paving && !b->mask[2])
@@ -3537,14 +3232,10 @@ bool Environment::buildBattleContactMasks(SDL_Rect viewport, const EnvironmentOp
             gRow[x] = (ga << 24) | 0x000f1520u;
             const float covered=coveredSun(p,m.shadowAt(ix,iy));
             sRow[x]=uint32_t(clamp8(int(std::lround(covered*255))))<<24;
-            if (settings.reflections)
+            if (settings.reflections && p.reflectsFighters(light.rain))
             {
-                int power = 0;
-                if (wet) power = 100;
-                else if (p.kind == Floor && !cloth(p.finish)) power = 49;
-                else if (light.rain && p.kind == Paving) power = (49 * light.rain) >> 8;
-                else if (caveFloor(p.finish))
-                    power = (49 * std::min(128, impl->kit.fields.wetness(ix + m.originX + 12, iy + m.originY - 9))) >> 7;
+                const int power=p.fighterReflection(wet ? 100 : 49,light.rain,impl->kit.fields,
+                                                     ix+m.originX,iy+m.originY);
                 if (power > 0)
                 {
                     hasReflective = true;
@@ -3574,9 +3265,7 @@ std::vector<SDL_Rect> Environment::fighterBounds(SDL_Rect viewport) const
             for (int x = x0; x < x1; x += 2)
             {
                 const auto& p = line[x];
-                if (p.kind == Water || (p.kind==Cave && caveFloor(p.finish)) ||
-                    (p.kind == Floor && !cloth(p.finish)) || (light.rain && p.kind == Paving))
-                    return true;
+                if (p.reflectsFighters(light.rain)) return true;
             }
         }
         return false;
@@ -3746,21 +3435,20 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
                 const auto& p = map.pixel(ix,iy);
                 if (!ground(p.kind) && p.kind!=Cave) continue;
                 const bool wet = p.kind==Water;
-                const bool damp=caveFloor(p.finish);
-                const bool reflects=mirrorRow && (wet || damp || (p.kind==Floor && !cloth(p.finish)) ||
-                                                   (light.rain && p.kind==Paving));
+                const bool reflects=mirrorRow && p.reflectsFighters(light.rain);
                 if (!shadeRow && !reflects) continue;
                 const float dx = lx - actor.x;
                 const float foot = centerY + slope*std::clamp(dx-centerX,-footSpan,footSpan);
                 const float drop = dy-foot;
                 if (reflects && drop>0)
                 {
-                    const float wobble = wet ? 1.25f*std::sin(dy*.44f+float(light.tick%8000)*.00236f) : 0;
-                    const auto mirror = sample(dx+wobble,foot-drop);
-                    int power = std::max(0,(wet ? waterPower : 49)-int(drop*(wet ? waterFade : 2.f)));
-                    if (p.kind==Paving) power=power*light.rain>>8;
-                    if (damp) power=power*std::min(128,kit.fields.wetness(ix+map.originX+12,iy+map.originY-9))>>7;
-                    if (power) dst[x]=blend(dst[x],mirror,(int(mirror>>24)*power)>>8);
+                    const int faded=std::max(0,(wet ? waterPower : 49)-int(drop*(wet ? waterFade : 2.f)));
+                    if (int power=p.fighterReflection(faded,light.rain,kit.fields,ix+map.originX,iy+map.originY))
+                    {
+                        const float wobble = wet ? 1.25f*std::sin(dy*.44f+float(light.tick%8000)*.00236f) : 0;
+                        const auto mirror = sample(dx+wobble,foot-drop);
+                        dst[x]=blend(dst[x],mirror,(int(mirror>>24)*power)>>8);
+                    }
                 }
                 if (!shadeRow || x<area.x || x>=area.x+area.w || y<area.y || y>=area.y+area.h) continue;
                 // A diffuse patch under the body, with small, sharper occlusion
@@ -4521,8 +4209,12 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
             const int cloud = f.cloud[Fields::at((u+drift)>>1,v+drift/7)];
             // On open grass keep the pools of sunlight round. The diagonal
             // projection used for roofs and trees reads as long ridges here.
-            const int leaf = meadow ? f.canopy[Fields::at(u+sway,v+breeze/6)] :
-                f.canopy[Fields::at(u+v/3+sway,2*v+(u>>1)+breeze/6)];
+            // At night only water, polished floors and lamp pools need the
+            // canopy field. Dry land has no direct sun or moving leaf shade.
+            int leaf=0;
+            if (sun || k==Water || k==Floor || p.pool)
+                leaf=meadow ? f.canopy[Fields::at(u+sway,v+breeze/6)] :
+                    f.canopy[Fields::at(u+v/3+sway,2*v+(u>>1)+breeze/6)];
             int lampReflection=0, moonGlint=0;
             const bool cavern=k==Cave && p.finish!=Finish::Plain;
             if (cavern)
@@ -4638,10 +4330,14 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
             }
             else
             {
-                const int band = meadow ? f.cloud[Fields::at(v+drift/5,117-((3*u+drift)>>2))] :
-                    f.cloud[Fields::at(u/3+v,2*v-(u>>1)+sway)];
-                const int exposure = meadow ? 9+((cloud+band+leaf)*5>>4) :
-                    world ? (cloud+band+leaf+80)>>2 : (112*leaf+144*band)>>8;
+                int exposure=0;
+                if (sun)
+                {
+                    const int band=meadow ? f.cloud[Fields::at(v+drift/5,117-((3*u+drift)>>2))] :
+                        f.cloud[Fields::at(u/3+v,2*v-(u>>1)+sway)];
+                    exposure=meadow ? 9+((cloud+band+leaf)*5>>4) :
+                        world ? (cloud+band+leaf+80)>>2 : (112*leaf+144*band)>>8;
+                }
                 const int coverage=apron ? apron : 256;
                 if (meadow)
                 {
@@ -4781,10 +4477,10 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
                 int ambient = 205, highlight = 0;
                 if (k==Floor)
                 {
-                    if (reflect && p.mirror && !cloth(p.finish))
+                    if (reflect && p.mirror && p.gloss && !cloth(p.finish))
                     {
                         const uint32_t color=p.mirror;
-                        const int opacity=((color>>24)*(cloud+96))>>11;
+                        const int opacity=((color>>24)*(cloud+96)*p.gloss)>>19;
                         for (auto& [r,g,b,base] : samples)
                         {
                             r=lerp8(r,red(color),opacity);
@@ -5027,8 +4723,7 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
                 const int glowLevel=world ? night*(114+flicker/2)/256 : 8+night/3+(rain>>4);
                 const int fire=std::max(p.lamp,p.sconce)*(62+night/2+flicker);
                 const int lamp = ((k==Person ? fire/4 : fire)+p.glow*glowLevel)>>8;
-                const int emission = p.lit*(world ? night*5/4 :
-                    pane(p.finish) ? 14+warm/6+night*3/4 : night+20+(rain*40>>8))>>8;
+                const int emission = p.lit*(world ? night*5/4 : warm/6+night*3/4)>>8;
                 for (auto& [r,g,b,base] : samples)
                 {
                     r += (lamp*(r+177)>>8) + emission;
@@ -5036,18 +4731,19 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
                     b += lamp/12 + emission/13;
                 }
             }
-            if (p.backlight && night)
-            {
-                const int transmission=f.cloud[Fields::at(u*2,v/3)];
-                int n=p.backlight*night*(transmission+14)>>16;
-                for (auto& [r,g,b,base] : samples) { r+=n; g+=n/2; b+=n/12; }
-            }
             if (reflect && (k==Water || k==Floor || k==Paving) && !p.stone && !cloth(p.finish))
             {
                 const int broken = k==Water ? f.glints[Fields::at(u+wave+wobble,v*2+wave/2)] : (cloud>>1);
                 for (auto& [r,g,b,base] : samples)
                 {
                     int glow = p.glimmer*(42+night+warm/2)*(broken+36)>>(k==Water ? 14 : 16);
+                    if (k!=Water)
+                    {
+                        // Diffuse window reflections follow the real mullions.
+                        // Rain increases sheen only on outdoor paving.
+                        const int paper=p.mirrorLight*night*(broken+68)>>17;
+                        glow=((glow+paper)*p.reflectance(rain))>>8;
+                    }
                     if (k==Floor)
                     {
                         const int seam=clamp8((green(base)-35)*5);
@@ -5059,7 +4755,7 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
                     b+=glow/6;
                     if (k==Floor)
                     {
-                        const int cool = std::max(0,cloud+leaf-288)*(night+96)>>11;
+                        const int cool = std::max(0,cloud+leaf-288)*(night+96)*p.gloss>>19;
                         g+=cool/2;
                         b+=cool;
                     }
@@ -5148,19 +4844,6 @@ void Environment::Impl::render(SDL_Surface* target,float sx,float sy,Forecast we
     }
     if (map.world && !mapCanvas.w)
         Environment::paintHorizon(target,horizonColor(options,weather));
-}
-
-namespace
-{
-uint32_t visualHash(uint32_t x)
-{
-    // A local integer mixer keeps density and timing independent of draw order.
-    x ^= x>>16;
-    x *= 0x7feb352dU;
-    x ^= x>>15;
-    x *= 0x846ca68bU;
-    return x ^ (x>>16);
-}
 }
 
 void Environment::Impl::strike(SDL_Surface* target,float sx,float sy,SDL_Rect clip,const Daylight& light,LightningPath& path)
@@ -5538,16 +5221,17 @@ void Environment::Impl::particles(SDL_Surface* target,float sx,float sy,Weather 
                     });
                 }
             }
-            if (options.details && map.blossoms && i%3==0)
+            if (options.details && (map.blossoms || map.autumn) && i%3==0)
             {
                 const float x=wrap(px-t*depth*9+7*std::sin(t*1.3+b*19),spanX,dx);
                 const float y=wrap(py+t*depth*12+3*std::cos(t+8*a),spanY,dy);
                 if (!touches(x,y,2,2)) continue;
                 const float tilt=float(std::sin(t*2+e*42));
                 const int alpha=int((186+54*tilt)*depth);
-                deposit(x-.6f,y-.4f*tilt,alpha,0xffc73649);
-                deposit(x+.6f,y+.4f*tilt,alpha,0xffff919c);
-                deposit(x,y,alpha,0xffffbdbe);
+                const bool leaf=map.autumn && (!map.blossoms || i%2);
+                deposit(x-.6f,y-.4f*tilt,alpha,leaf ? 0xff993318 : 0xffc73649);
+                deposit(x+.6f,y+.4f*tilt,alpha,leaf ? 0xffdc6124 : 0xffff919c);
+                deposit(x,y,alpha,leaf ? 0xfff3a13c : 0xffffbdbe);
                 continue;
             }
             const float x=wrap(px+8*std::sin(t*.68+10*b)-t*6*depth,spanX,dx);

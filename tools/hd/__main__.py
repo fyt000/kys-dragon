@@ -46,6 +46,7 @@ def parser():
         if name == "numbered":
             cmd.add_argument("--bank", action="append", default=[])
             cmd.add_argument("--ids", type=int, nargs="+")
+            cmd.add_argument("--biomes", type=Path, help="include matching biome metadata and textures")
             mode = cmd.add_mutually_exclusive_group()
             mode.add_argument("--fill-local", action="store_true", help="private local extraction of missing originals")
             mode.add_argument("--zip", action="store_true", help="also produce an art-only archive")
@@ -252,7 +253,7 @@ def run(opts):
     if cmd == "baseline":
         return pack.baseline(opts.destination)
     if cmd == "numbered":
-        result = numbered(pack,opts.destination,banks=opts.bank,ids=opts.ids,dragon=opts.dragon,
+        result = numbered(pack,opts.destination,banks=opts.bank,ids=opts.ids,dragon=opts.dragon,biomes=opts.biomes,
                           fill=GameData(opts.game) if opts.fill_local else None)
         if opts.zip:
             archive_numbered(opts.destination,opts.destination.with_name(opts.destination.name+".zip"))

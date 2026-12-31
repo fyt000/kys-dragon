@@ -1,7 +1,7 @@
 """Minimal numbered KYS sprite reader. Requires Pillow, no engine or original data."""
 import json
 import zlib
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 
 from PIL import Image
@@ -19,6 +19,35 @@ class Tiles:
     def image(self, name):
         with Image.open(self.root / name) as image:
             return image.convert("RGBA")
+
+    @cached_property
+    def _environment(self):
+        folder = self.root.parent / "biomes"
+        bank = self.index["bank"]
+        if bank not in ("scene", "battle", "world") or not (folder / "biome.json").is_file():
+            return {}
+        rows = {}
+        for name in ("biome.json", "interiors.json", "surfaces.json"):
+            if not (folder / name).is_file():
+                continue
+            index = json.loads((folder / name).read_text("utf-8"))
+            if name == "biome.json":
+                if bank == "battle" and not index.get("battle"):
+                    bank = "scene"
+                for row in index.get(bank, []):
+                    entry = self.entries.get(row["id"])
+                    if entry and entry["kind"] == "hd" and entry["source"] == row["source"]:
+                        rows[row["id"]] = dict(row, material=index["materials"][row["kind"]])
+            else:
+                for row in index.get(bank, []):
+                    base = rows.get(row["id"])
+                    if base and base["source"] == row["source"]:
+                        base.update(row)
+        return rows
+
+    def environment(self, sid):
+        """Look up material, finish and surface together. Unregistered pictures return None."""
+        return self._environment.get(sid)
 
     def _variant(self, head, role, packed):
         row = self.roles.get(role)

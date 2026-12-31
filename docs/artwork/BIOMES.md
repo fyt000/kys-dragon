@@ -2,6 +2,8 @@
 
 环境包为高清基础图叠加材质、光照和装饰。桌面、网页和 CLI 自动读取 `game-data/hd/pack.json` 和 `game-data/biomes/biome.json`，缺少环境包时只画基础图。
 
+移植到已有地图引擎见 [编号接入与性能指南](PORTING.md)。用 `python -B -m tools.hd numbered game-data/hd output/numbered --biomes game-data/biomes --zip` 一起导出编号图、匹配的环境数据和文档。
+
 ## 集成与调试
 
 ```powershell
@@ -35,6 +37,25 @@
 
 材质 0–15 依次为 `none`、`grass`、`sand`、`snow`、`water`、`soil`、`paving`、`floor`、`cave`、`wall`、`tree`、`object`、`person`、`rock`、`road`、`lily`。0 保留原色。地板和洞穴挡雨雪，人物按脚下材质判断遮蔽。
 
+## 读取 surfaces.json
+
+可选文件，`version=1`、`density=2`。按图库、`id`、`source` 合并。每张图有一个 `family`，按画稿分组，例如 `brick`、`bamboo`、`column`、`gate`、`cabinet`、`marshGround`。标签方便按类调整或替换，混合材质仍逐像素读取 `mask`。图号和 CRC 绑定不随摆放地点变化。
+
+| 可选字段 | 用途和单位 |
+| --- | --- |
+| `gloss` | 地板或铺装的反光系数 0–255。蒲席、地毯为 0。上釉石面 571 为 218，陶砖 569–570 为 72。环境倒影、战斗人物倒影和 GPU 遮罩共用该系数。雨天室外铺装另加湿润高光。 |
+| `size`、`sole` | 静态图的二倍采样宽高和最下方有效行。从高清画布左上角起算，原点为零。尺寸必须等于 `[width,height]*2/scale`。 |
+| `contact` | 墙和宽物件每列一个落地行，透明列为 −1。大地图地标排除绘制在图内的地皮。没有数组的树木等共用 `max(0,sole-min(height2/16,8))`，取整数。 |
+| `face` | 直墙的起始列和投影高度，连续 36 个采样列覆盖 18 个逻辑像素。左右两端的接地行决定正负斜率，屋檐不重复投影。 |
+| `pane` | `panes.png` 的左、上、宽、高，二倍采样，与 `size` 对齐。RGB 同值，0 为不透光，255 为最大透光。只在最终可见的纸窗上着色，水面和地面倒影复用同一遮罩。 |
+| `opening` | 0–255。按实际镂空面积和纸面透光量折算的入射光强度。铁栅的透明孔直接露出后方景物。 |
+| `mount` | 第二建筑层墙饰。只在同格第一层为已登记墙体时生效，沿用墙面受光，不向地面投影。空对象保留原高度。`limit` 限制相对墙脚的最大抬高，`on` 的每项为 [支撑墙图号、横移、相对抬高]，匹配时优先。这里用逻辑像素。 |
+| `petals` | 场景花树飘粉色花瓣，`family=autumn` 的秋树飘橙红叶片。 |
+
+接地线、窗罩和开口面积由 `tools/hd/biome_surfaces.py` 离线生成。更换高清画面或修改朝向后重新生成。不同尺寸的图不能套用旧数据。动态人物与无预计算几何的旧包仍可逐图取样。战斗角色的双脚锚点另见编号包的 `feet`。
+
+例如 SMP 2475 的 `mount` 为 `{"limit":7,"on":[[859,-14,11],[860,-14,11]]}`。挂在 859 或 860 上时向左移 14、高度取第一层高度加 11。其他墙取 `min(第二层高度, 第一层高度+7)`。偏移前保存格坐标，查询房间时仍用原格。
+
 ## 房间与洞穴
 
 可选的 `interiors.json` 含 `version=1`、`scene` 数组，可加 `battle` 数组和布尔值 `basalt`。每行含 `id`、`source`、`finish`，须唯一且匹配对应单一材质与 CRC。窗户另需 `slope`。
@@ -42,8 +63,13 @@
 | 材质 | `finish` | 约束 |
 | --- | --- | --- |
 | `floor` | `stone`、`wood`、`carpet`、`hearth` | 石木可反射，织物哑光。 |
-| `wall` | `paper`、`grille` | `slope` 为 +1、−1 分别沿 +X、+Y 的 1∶2 方向追踪最多六格。遇墙、缺地板或地图边缘停止。 |
+| `wall` | `paper`、`grille` | `slope` 为 +1、−1 分别向地图 +i、+j 看，画面横轴为 j−i。 |
 | `cave` | `ochre`、`slate`、`ochreFace`、`slateFace` | 前两项为地面，后两项为岩壁。洞口需有天然岩壁。封闭边界不延伸地板，投光前遮住顶盖和前景。 |
+
+进图时按室内地板做四邻域连通，墙、洞壁和空区隔断。原图很少逐屋摆灯，参考实现用材质估算夜间室内亮度。石地 136，木地 164，地毯和席子 188，真实灯具可提高至其 `power*7/8`，同一房间取最高值。该值只控制画面。图号本身不决定哪边是室内。
+
+- 窗的正面朝镜头，背面在相反方向。任一侧紧贴墙体、空区或越界时不透光。背面室外、正面室内时，冷暖天光最多进入六格，遇隔断停止。
+- 背面有房间时，纸窗才向正面透出暖光。向前检查三格，允许短廊共用室内地板及廊柱。内隔扇取三分之一亮度，廊下光斑向外渐宽并衰减。镂空石窗与铁栅不发光。竹墙和家具只接受室内漫反射，独立灯具另计。
 
 `hearth` 默认按地毯处理。仅当同高度四连通区域接触已登记板岩，且其他边界全为板岩或已登记空区时绘制火床。排除抬高格、事件和视口补边。SMP 587、694 使用此规则。
 
@@ -80,7 +106,7 @@
 
 ### 装饰图集
 
-`accents.png` 是 4 × 4 的透明图集，每格 128 × 128。前 3 行分别为灯笼、荷花素材和草地植物。第 4 行含另外两种草地植物、沙地及雪地细节。按稳定的投影坐标散布，裁剪到对应材质。第一行只用于固定装饰。挂点标为 `lantern` 时，仅在草地或室外铺装上安装灯具。
+`accents.png` 是 4 × 4 的透明图集，每格 128 × 128。前 3 行分别为灯笼、荷花素材和草地植物。第 4 行含另外两种草地植物、沙地及雪地细节。按稳定的投影坐标散布，裁剪到对应材质。第一行只用于固定装饰。竹墙上的 `lantern` 挂点可直接使用，独立架子上的挂点仅在草地或室外铺装上安装灯具。
 
 ### 池岸
 
@@ -95,9 +121,11 @@
 
 ### 黑龙潭
 
-SMP 637–674 按原图分出草岸与泥沼，混合图写入草地和泥土遮罩。新版渲染器核对 SMP 497 与 662 的原图签名和 637 的岸线遮罩，沿用第 1 版环境包格式。未更新遮罩的旧包仍按原材质绘制。
+SMP 637–674 按原图分出草岸与泥沼，混合图写入草地和泥土遮罩。新版用 `family=marshGround` 判定泥沼。缺少 `surfaces.json` 的旧包仍核对 497 与 662 的原图签名和 637 的岸线遮罩。
 
 暗道 497 与深泥 662 共用连续的泥色、浮萍与水光，避免提前显示路线。K448 将六格换成 SMP 495，石面使用岩石材质，石间仍显示泥沼。K440 复位后恢复深泥。F9 控制水光，F10 控制浮萍。
+
+SMP 493 是石阶。494 和 495 使用相似的踏石，但 494 周围是水，495 周围是泥沼。反射按各自的混合遮罩裁剪。
 
 ### 荷花
 
@@ -107,7 +135,7 @@ SMP 637–674 按原图分出草岸与泥沼，混合图写入草地和泥土遮
 
 普通光源位置为锚点坐标加 `lightX` 和 `lightY`。`radius` 用逻辑像素表示。可选的 `power` 为 0 至 255，默认 255。成排烛架应降低强度。实心前景墙会阻挡独立火焰的漫射光，`sconce` 壁灯则可跨相邻墙片照明。光源应绑定到当前事件帧。
 
-`lantern` 从 1 开始索引 `accents.png` 的第一行。灯光和图片都随细节开关变化。`window` 不增加精灵也能产生暖光和镜面反射。`latticeSlope` 取 −1 或 +1 指定窗格投影方向，0 关闭窗格投影。
+`lantern` 从 1 开始索引 `accents.png` 的第一行。灯光和图片都随细节开关变化。`window` 仅标记开口，实际效果见房间规则。旧包的 `latticeSlope` 字段保留可读，新包用 `interiors.json` 的 `slope`。
 
 `settlement` 图片的 `lights` 为相对同一图片锚点的 `[dx, dy]` 逻辑像素偏移列表。导出器用已登记的替换图透明度检查灯位。即使原记录 CRC 不变，更换高清画稿后也应重新核对灯位并生成起伏图。引擎只在天黑后启用这些灯位。
 
@@ -124,7 +152,7 @@ SMP 637–674 按原图分出草岸与泥沼，混合图写入草地和泥土遮
 - 地形预留七步（126 × 63 逻辑像素），首次光照预留两步。只预绘一页，整页共用同一时钟。预测失效时丢弃未完成页。
 - 平移未光照的地形，按图片、位置和顺序识别变化。重绘新条带、变化区和阴影倒影承接面，先合并重叠区。保留角色周围的原色、材质和深度快照。
 - SDL 纹理只上传新条带和人物新旧覆盖区。更新光照时多留一个纹素供滤波，每批最多 4 MiB。切图后用 200 ms 渐隐旧纹理，调整窗口或打开模态框时结束过渡。
-- 实时渲染时，CPU 按地表材质计算昼夜底色、遮挡和水面反射。GPU 在地形纹理上叠加灯火和窗户的光晕，并为无遮挡的高清战斗角色着色。切图时保留旧画面的灯光，固定时间截图沿用软件渲染。
+- 实时渲染时，CPU 按地表材质计算昼夜底色、遮挡、纸窗透光和水面反射。GPU 在地形纹理上叠加灯具和大地图城镇的光晕，并为无遮挡的高清战斗角色着色。切图时保留旧画面的灯光，固定时间截图沿用软件渲染。
 - MSVC 最多用一半硬件线程。网页多线程用 Worker 池，单线程分段计算。后台只读资源和布局快照，文件、输入和 SDL 提交留在调用线程。
 
 ## 捕获与验证
@@ -132,13 +160,14 @@ SMP 637–674 按原图分出草岸与泥沼，混合图写入草地和泥土遮
 每次捕获使用新目录。用相同分辨率和机位比较 `sceneView.depthCrc` 或 `battleView.depthCrc`。基准图加 `--no-biomes`，去掉环境参数。
 
 ```powershell
-./build/Release/kys_cli.exe --mod game-data --run examples/village.jsonl --capture tmp/pond-rain --steps 14 --size 1600x900 --light night --weather rain --at-ms 2300 --ambient-frames 125 --interval-ms 40
-./build/Release/kys_cli.exe --mod game-data --run examples/village.jsonl --capture tmp/scene-tour --steps 3 --size 960x540 --scene-views
-./build/Release/kys_cli.exe --mod game-data --run examples/village.jsonl --capture tmp/interiors --steps 3 --scene-views=1,14,16,65,72 --battle-views=28 --at-ms 2100
-./build/Release/kys_cli.exe --mod game-data --run examples/world.jsonl --capture tmp/timings --steps 33,50 --benchmark-frames 20
+./build/Release/kys_cli.exe --mod game-data --save-dir tmp/isolated-saves --run examples/village.jsonl --capture tmp/huashan --steps 3 --scene-views=57 --scene-at 14,36 --size 1280x720 --light night --weather clear --at-ms 2200
+./build/Release/kys_cli.exe --mod game-data --save-dir tmp/isolated-saves --run examples/village.jsonl --capture tmp/pond-rain --steps 14 --size 1600x900 --light night --weather rain --at-ms 2300 --ambient-frames 125 --interval-ms 40
+./build/Release/kys_cli.exe --mod game-data --save-dir tmp/isolated-saves --run examples/village.jsonl --capture tmp/scene-tour --steps 3 --size 960x540 --scene-views
+./build/Release/kys_cli.exe --mod game-data --save-dir tmp/isolated-saves --run examples/village.jsonl --capture tmp/interiors --steps 3 --scene-views=1,14,16,65,72 --battle-views=28 --at-ms 2100
+./build/Release/kys_cli.exe --mod game-data --save-dir tmp/isolated-saves --run examples/world.jsonl --capture tmp/timings --steps 33,50 --world-view standard --size 1280x720 --light night --weather clear --at-ms 2200 --benchmark-frames 96
 ```
 
 - `--ambient-frames` 含首帧，最多 600 帧，默认间隔 80 ms。固定游戏状态，表现时间写入 `frames.jsonl`。
-- `--scene-views`、`--battle-views` 遍历只读机位，可加 `=ID,ID`。编号从零开始，战场用布局号，如战斗 151 对应 28。
+- `--scene-views`、`--battle-views` 遍历只读机位，可加 `=ID,ID`。编号从零开始，战场用布局号，如战斗 151 对应 28。`--scene-at X,Y` 指定场景机位，两轴均为 0–63。
 - `--benchmark-route` 单独运行，逐步记录 `drawMs`。`--benchmark-frames N` 用 1–600 帧测缓存命中和失效，在 `timings.jsonl` 记录中位数和 P95。均只计 CPU 绘制。
 - `python -B -m tools.hd review-biomes output/biomes output/environment` 生成对照图集。可加 `--movies`（需 FFmpeg 和 libx264）。

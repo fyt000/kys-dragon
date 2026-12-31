@@ -522,6 +522,7 @@ class ReplayTests(unittest.TestCase):
     def test_filtered_map_cameras_are_read_only(self):
         expected,_ = self.invoke(commands=self.actions[:6])
         opts = ["--steps","3,6","--size","640x360","--scene-views=65,16,16","--battle-views=28,0"]
+        opts.extend(["--scene-at","14,36"])
         for tag,flags in (("auto",[]),("plain",["--no-biomes"])):
             folder = self.root/tag
             result,_ = self.invoke("--capture",folder,*opts,*flags,commands=self.actions[:6])
@@ -533,6 +534,7 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual({r["rng"] for r in frames[:-1]},{expected[2]["state"]["rng_state"]})
             cameras = [r.get("sceneView",r.get("battleView")) for r in frames[1:-1]]
             self.assertEqual([c["id"] for c in cameras],[16,65,0,28])
+            self.assertEqual([(c["x"],c["y"]) for c in cameras[:2]],[(14,36)]*2)
             if tag=="auto":
                 baseline = cameras
             else:
@@ -543,6 +545,9 @@ class ReplayTests(unittest.TestCase):
             with self.subTest(option=option):
                 self.invoke("--capture",self.root/f"bad-{i}","--steps","3","--size","640x360",
                             option,commands=self.actions[:3],expected=1)
+        for i,flags in enumerate((["--scene-at","14,36"], ["--scene-views=57","--scene-at","64,0"],
+                                  ["--scene-views=57","--scene-at","7,-1"], ["--scene-views=57","--scene-at","36"])):
+            self.invoke("--capture",self.root/f"bad-camera-{i}",*flags,commands=self.actions[:3],expected=1)
 
     @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (GAME/"hd/pack.json").is_file()
                          and (GAME/"biomes/interiors.json").is_file(), "Install Dragon terrain and interiors")

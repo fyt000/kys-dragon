@@ -175,7 +175,9 @@ public:
     void leaveScene(Forecast outside=Weather::Auto);
     void layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle=false,
                 GroundMode mode=GroundMode::Open, int sceneId=-1);
-    bool wallHanging(const HdRecord* support, const HdRecord* ornament) const;
+    struct Hanging { int offset, elevation; };
+    std::optional<Hanging> wallHanging(const HdRecord* support, const HdRecord* ornament,
+                                       int wallHeight, int height) const;
     void beginScene(int width, int height, int originX, int originY);
     bool hasScene() const;
     void beginView(int x, int y);

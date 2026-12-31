@@ -16,6 +16,7 @@ python -B -m tools.hd stage build/original-ids
 | 扩展 | 清单 | 运行参数 |
 | --- | --- | --- |
 | [环境与光照](BIOMES.md) | `biomes/biome.json` | `--biomes PATH` |
+| [移植到 C++ 和 Lua 引擎](PORTING.md) | 编号 PNG 与 `biomes/` | `numbered --biomes PATH` |
 | [战斗角色](COMBAT.md) · [图集登记](fighter-sheets.md) | `fighters/pack.json` | `--fighters PATH` |
 | [头像](../dragon-r-portraits.md) | `portraits/pack.json` | `--portraits PATH` |
 | [招式特效](COMBAT.md#苍龙专用招式特效) | `vfx/pack.json` | `--vfx PATH` |
@@ -28,10 +29,10 @@ python -B -m tools.hd stage build/original-ids
 python -B -m tools.hd bake build/original-ids --kits path/to/kits --font path/to/font.ttf
 python -B -m tools.hd biomes build/original-ids output/biomes --kits path/to/kits --zip
 python -B -m tools.hd export build/original-ids output/native.zip
-python -B -m tools.hd numbered build/original-ids output/numbered --zip
+python -B -m tools.hd numbered build/original-ids output/numbered --biomes output/biomes --zip
 ```
 
-原生 ZIP 根目录为 `hd/`。[编号导出](NUMBERED.md)提供 PNG 和锚点，`--bank world` 限定大地图。`--fill-local` 会混入本地原图，与纯美术 ZIP 互斥。
+原生 ZIP 根目录为 `hd/`。[编号导出](NUMBERED.md)提供 PNG 和锚点，`--bank world` 限定大地图。省略 `--biomes` 可单独导出图片。环境数据独立于 `--dragon` 的动作和变体扩展。`--fill-local` 会混入本地原图，与纯美术 ZIP 互斥。
 
 主角在大地图和子场景共用两张行走原稿，分别按 MMAP 和 SMP 的尺寸导出。子场景按原图的头部位置和脚底高度逐帧对齐，再加接地阴影。苍龙 DOS 1.2 的大功坊地窖事件 K882 还会调用子场景图号 3604–3607，依次复用 2501、2508、2522、2515 的站姿。完整构建会核对原图数据后自动复用，按图号局部更新 2501–2528 时也要同步这四条索引。
 

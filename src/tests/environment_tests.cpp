@@ -1,6 +1,7 @@
 // Self-contained fixture for the native optional biome layer. No game archives.
 #include "kys_environment.h"
 #include "kys_hd_pack.h"
+#include "kys_interiors.h"
 #include "kys_presenter.h"
 #include "kys_world.h"
 #include "kys_content.h"
@@ -2386,7 +2387,7 @@ void wallProjection(Kit& kit)
 
     Picture frame(5,46,5,10,22);
     frame.record.y=28;
-    require(env.wallHanging(&wall.record,&frame.record) && !env.wallHanging(&lawn.record,&frame.record),
+    require(env.wallHanging(&wall.record,&frame.record,4,14) && !env.wallHanging(&lawn.record,&frame.record,4,14),
             "Suspended art needs a registered supporting wall");
     auto mounted=[&](bool show) {
         env.beginScene(80,45,0,0);
@@ -2772,6 +2773,162 @@ void groundExpansion()
     require(out[31][31]==10 && !out[28][31] && !out[27][31],"Cellar floor crossed wall");
 }
 
+void windowSides()
+{
+    using biome::Finish;
+    using biome::Interiors;
+    for (int slope : {1,-1})
+    {
+        Interiors layout;
+        biome::Binding panel, lamp, column;
+        panel.slope=slope;
+        panel.finish=Finish::Paper;
+        column.surface.family="column";
+        lamp.radius=34;
+        const int di=slope>0, dj=1-di;
+        auto cell=[&](int d)->Interiors::Cell& { return layout.cells[(10+d*di)*64+10+d*dj]; };
+        auto test=[&]() { layout.connect(); return layout.window(10,10,&panel); };
+        cell(0).wall=&panel;
+        cell(0).blocked=true;
+        require(!test().power && !test().reach,"Outdoor walls must not illuminate either side");
+        for (int n=1; n<=7; ++n) cell(n).floor=Finish::Stone;
+        require(test().reach==6*18 && test().power==0,"Daylight must enter only the front room");
+        cell(3).blocked=true;
+        require(test().reach==2*18,"A second wall must stop the daylight");
+        cell(3).blocked=false;
+        cell(-1).floor=Finish::Carpet;
+        const auto interior=test();
+        require(interior.power && interior.power*3<=cell(-1).roomLight,"A partition must have muted transmission");
+        require(cell(1).roomLight<cell(-1).roomLight,"Room flood crossed an opaque partition");
+        cell(3).floor=Finish::Plain;
+        cell(2).blocked=true;
+        cell(2).wall=&column;
+        require(test().power>interior.power,"Veranda columns must not turn an exterior window into a partition");
+        cell(1).floor=Finish::Plain;
+        cell(2).wall=nullptr;
+        require(test().reach==18,"A wall across a path must clip warm spill");
+        const auto carpet=test().power;
+        cell(-1).wall=&lamp;
+        require(test().power>carpet,"A real fixture must brighten its room");
+        cell(-1).blocked=true;
+        require(!test().power && !test().reach,"A solid wall behind the pane leaked light");
+        cell(-1).blocked=false;
+        cell(-1).floor=Finish::Void;
+        require(!test().power && !test().reach,"Map void must not be a light source");
+        cell(-1).floor=Finish::Wood;
+        cell(1).blocked=true;
+        require(!test().power,"A solid foreground wall leaked light");
+        cell(1).blocked=false;
+        panel.finish=Finish::Grille;
+        require(!test().power,"A carved grille became a point light");
+        require(!layout.window(-1,10,&panel).power && !layout.window(10,10,&column).power,
+                "An apron or substituted image became a window");
+    }
+}
+
+void paneSurfaces(Kit& kit)
+{
+    const auto surface=kit.root/"surfaces.json";
+    auto write=[&](std::string_view rows) {
+        std::ofstream(surface)<<R"({"version":1,"density":2,"scene":[)"<<rows<<"]}";
+    };
+    auto mask=image(2048,36,0xff000000u);
+    for (int y=6;y<14;++y) for (int x=5;x<19;++x) pixel(mask.get(),x,y)=0xffffffffu;
+    kit.save("panes",mask);
+    Environment env;
+    auto options=kit.options;
+    options.weather=Weather::Clear;
+    options.light=Sunlight::Night;
+    for (std::string_view invalid : {
+        R"({"id":20,"source":19,"family":"chalk"})",
+        R"({"id":20,"source":20,"family":"chalk","size":[2,2],"sole":1,"contact":[1,1],"pane":[2047,0,2,2]})",
+        R"({"id":20,"source":20,"family":"chalk","size":[2,2],"sole":1,"contact":[1,1]})",
+        R"({"id":20,"source":20,"family":"chalk","opening":256})",
+        R"({"id":6,"source":6,"family":"brick","size":[2,2],"sole":1,"contact":[1]})",
+        R"({"id":6,"source":6,"family":"brick","size":[2,2],"sole":1,"contact":[1,2]})",
+        R"({"id":6,"source":6,"family":"brick","size":[2,2],"sole":1,"contact":[1,1],"face":[0,1]})",
+        R"({"id":3,"source":3,"family":"stone","gloss":256})",
+        R"({"id":3,"source":3,"family":"stone","mount":{}})",
+        R"({"id":5,"source":5,"family":"hanging","mount":{"on":[[6,-14,513]]}})",
+        R"({"id":3,"source":3,"family":"stone"},{"id":3,"source":3,"family":"wood"})"})
+    {
+        write(invalid);
+        rejects([&]{ env.open(options); });
+    }
+    write(R"({"id":20,"source":20,"family":"chalk","size":[24,36],"sole":35,"pane":[0,0,24,36],
+              "contact":[35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35]},
+             {"id":5,"source":5,"family":"hanging","mount":{"limit":7,"on":[[6,-14,11]]}},
+             {"id":26,"source":26,"family":"paving","gloss":255})");
+    env.open(options);
+    Picture panel(20,40,24,12,18), cover(6,40,24,12,18), tile(26,0,0,80,45), room(3,0,0,1,1);
+    panel.draw.hd.x=cover.draw.hd.x=6;
+    panel.draw.hd.y=cover.draw.hd.y=18;
+    Picture frame(5,10,10,4,8);
+    const auto special=env.wallHanging(&cover.record,&frame.record,4,20);
+    const auto regular=env.wallHanging(&panel.record,&frame.record,4,20);
+    require(special && special->offset==-14 && special->elevation==15 &&
+            regular && regular->offset==0 && regular->elevation==11 &&
+            !env.wallHanging(&tile.record,&frame.record,4,20),"Wall decoration placement ignored its support");
+    SpriteGroup sprites(27);
+    for (auto* picture : {&panel,&tile,&room,&cover}) sprites[picture->record.id].hd=&picture->record;
+    int16_t tiles[6][64][64]{};
+    tiles[1][3][3]=40;
+    tiles[0][4][3]=52;
+    auto render=[&](bool interior,bool hidden,bool reflections) {
+        options.reflections=reflections;
+        env.setOptions(options);
+        tiles[0][2][3]=interior ? 6 : 52;
+        env.layout(tiles,sprites);
+        env.beginScene(80,45,0,0);
+        env.place(tile.draw,4,3,0);
+        env.place(panel.draw,3,3,1);
+        if (hidden) env.place(cover.draw,5,4,1);
+        env.beginView(0,0);
+        return paint(env);
+    };
+    const auto lit=render(true,false,true), dark=render(false,false,true), matte=render(true,false,false);
+    const int pane=20*160+80, sill=39*160+80, reflection=74*160+80;
+    require(lit[pane]!=dark[pane] && lit[pane]==matte[pane],"Visible paper must transmit room light");
+    require(lit[sill]==dark[sill],"The opaque sill became luminous");
+    require(lit[reflection]!=matte[reflection] && lit[reflection-11]==matte[reflection-11],
+            "Reflected paper must follow the registered mask");
+    require(render(true,true,true)[pane]==render(false,true,true)[pane],"A glow survived foreground cover");
+    tiles[0][4][3]=6;
+    tiles[0][6][4]=6;
+    const auto indoor=render(false,false,false);
+    require(indoor[sill]==render(false,true,false)[sill] && indoor[sill]!=dark[sill],
+            "Adjacent window sills and solid wall faces need the same indoor fill");
+    tiles[0][4][3]=52;
+    panel.record.width+=2;
+    require(render(true,false,true)==render(false,false,true),"A stale canvas still used its old window mask");
+
+    // The same painted stone can be matte, worn or polished in a mod.
+    auto reflectionAt=[&](int gloss) {
+        write(R"({"id":3,"source":3,"family":"stone","gloss":)"+std::to_string(gloss)+"}");
+        Environment battle;
+        battle.open(options);
+        battle.layout(tiles,sprites,true);
+        Picture floor(3,0,0,80,45), body(2,40,22,20,20,0xffffffff);
+        body.draw.hd.x=10;
+        body.draw.hd.y=20;
+        battle.beginScene(80,45,0,0);
+        battle.place(floor.draw);
+        battle.beginView(0,0);
+        std::vector<uint32_t> ground,sun,mirror;
+        bool reflective{};
+        require(battle.buildBattleContactMasks({0,0,80,45},options,ground,sun,mirror,reflective) &&
+                reflective==(gloss!=0) && int(mirror[32*80+40]>>24)==49*gloss/255,
+                "GPU contact mask ignored floor gloss");
+        const std::array<std::array<float,2>,1> feet{{{0,0}}};
+        battle.fighter(body.draw,feet);
+        auto out=image(80,45,0xff000000);
+        battle.paintContacts(out.get(),1,1,options,{0,0,80,45});
+        return pixel(out.get(),40,32)&255;
+    };
+    const auto matteFloor=reflectionAt(0), worn=reflectionAt(94), polished=reflectionAt(218);
+    require(matteFloor==0 && worn>0 && polished>worn,"Software fighter mirror ignored floor gloss");
+}
+
 void interiors(Kit& kit)
 {
     Environment env;
@@ -2806,9 +2963,9 @@ void interiors(Kit& kit)
     env.open(options);
     Picture zero(0,0,0,1,1), room(3,0,0,80,45), slate(16,0,0,88,45), face(17,40,0,40,45),
             rug(18,0,0,40,45), amber(19,0,0,80,45), left(20,40,10,1,1), right(21,40,10,1,1),
-            black(17,45,0,6,45,0xff000000), partition(6,0,0,1,1);
+            black(17,45,0,6,45,0xff000000), partition(6,0,0,1,1), outside(4,0,0,1,1);
     SpriteGroup sprites(22);
-    for (auto* p : {&zero,&room,&slate,&face,&rug,&amber,&left,&right,&partition})
+    for (auto* p : {&zero,&room,&slate,&face,&rug,&amber,&left,&right,&partition,&outside})
         sprites[p->record.id].hd=&p->record;
     int16_t tiles[6][64][64]{};
     tiles[0][1][1]=32;
@@ -3082,6 +3239,7 @@ void interiors(Kit& kit)
     for (auto& line : tiles[0]) std::fill_n(line,64,6);
     auto project=[&](Picture& panel,bool blocked) {
         tiles[1][1][1]=int16_t(panel.record.id*2);
+        tiles[0][0][1]=tiles[0][1][0]=8; // Outside on the far side of both wall orientations.
         tiles[1][2][1]=tiles[1][1][2]=blocked ? 12 : 0;
         env.layout(tiles,sprites);
         env.beginScene(80,45,-40,8);
@@ -3112,6 +3270,7 @@ void interiors(Kit& kit)
             }
         require(changes>100,"A partition must block the beam from a registered window");
     }
+    paneSurfaces(kit);
 }
 }
 
@@ -3154,6 +3313,7 @@ int main()
         turfJoints(kit);
         marshSurface();
         courtyardMaterials();
+        windowSides();
         interiors(kit);
         return 0;
     }

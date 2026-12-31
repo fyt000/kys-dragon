@@ -152,6 +152,12 @@ struct MapPlan
         bool building{}, blocks{};
         int layer=-1;
         int order=-1; // Original traversal key before viewport culling.
+        int shiftedCell=-1; // Original 64x64 cell for raised walls and mounted art.
+        SDL_Point cell() const
+        {
+            if (shiftedCell>=0) return {shiftedCell/64,shiftedCell%64};
+            return {(2*y-x)/36,(2*y+x)/36};
+        }
         bool touchesWorldPatch(SDL_Rect area) const;
     };
     struct Target
@@ -184,6 +190,7 @@ public:
         int layer = 0;
         const HdTileset* sheet = nullptr;
         int col = 0, row = 0;
+        int shiftedCell=-1;
         bool operator==(const Placement&) const = default;
     };
     int density = 1;

@@ -142,6 +142,7 @@ def scene_cutout(data, sid, art, *, scale=4):
 
 
 MUD_BASE = (102,76,52)
+WATER_BASE = (38,89,89)
 
 
 def stepping_stone(data,sid,im,k):
@@ -154,7 +155,7 @@ def stepping_stone(data,sid,im,k):
     w,h = src.image.size
     x,y = coordinates(w,h,k)
     v = np.abs(x-18)*.5+np.abs(y-(h-9))
-    color = (38,89,89) if sid==494 else MUD_BASE
+    color = WATER_BASE if sid==494 else MUD_BASE
     base = rgba(np.broadcast_to(color,(*v.shape,3)),(v<=9.4)*255)
     if sid==493:
         base.alpha_composite(im.resize(base.size,Image.Resampling.LANCZOS))

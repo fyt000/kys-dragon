@@ -22,7 +22,7 @@ from art_package import ArtSources, compact_banks, prepare_art, webp
 
 PACK_ROOTS = ("hd", "portraits", "fighters", "vfx")
 ART_ROOTS = {*PACK_ROOTS, "biomes"}
-BIOME_FIELDS = ("masks relief rims lotus accents meadow dunes powder waves canopy cloud "
+BIOME_FIELDS = ("masks relief panes rims lotus accents meadow dunes powder waves canopy cloud "
                 "glints mist ridges frost foam puddles embers slate ochre crag basalt").split()
 
 
@@ -30,7 +30,7 @@ def biome_group(name: str) -> str:
     # Keep stable boundaries so changing a material only invalidates its family.
     if name == "relief.png":
         return "biomes-relief"
-    if name in ("interiors.json", "embers.png", "slate.png", "ochre.png", "crag.png", "basalt.png"):
+    if name in ("interiors.json", "surfaces.json", "panes.png", "embers.png", "slate.png", "ochre.png", "crag.png", "basalt.png"):
         return "biomes-interiors"
     if name in ("meadow.png", "dunes.png", "powder.png", "canopy.png", "ridges.png", "frost.png"):
         return "biomes-ground"
@@ -108,7 +108,7 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
     if "hd/pack.json" in files and (source / "biomes/biome.json").is_file():
         # The v1 kit uses fixed file names. Do not publish arbitrary PNGs from
         # this folder, or run material-channel and mask values through lossy WebP.
-        for name in ["biome.json", "interiors.json", *(f"{field}.png" for field in BIOME_FIELDS)]:
+        for name in ["biome.json", "interiors.json", "surfaces.json", *(f"{field}.png" for field in BIOME_FIELDS)]:
             biome_file = source / "biomes" / name
             if biome_file.is_file():
                 files[f"biomes/{name}"] = (biome_file, biome_group(name))

@@ -142,6 +142,7 @@ class NativeCapture final : public CommandObserver
 public:
     fs::path output;
     std::set<int> steps, sceneIds, battleIds;
+    std::optional<SDL_Point> sceneAt;
     int width = 1600, height = 900;
     bool motion = false, playback = false, bmp = false;
     bool itemSheets = false, portraitSheets = false, sceneViews = false, battleViews = false, route = false;
@@ -399,7 +400,12 @@ public:
             for (int id=0; id<state.campaign.sceneAmount; ++id)
             {
                 if (!sceneIds.empty() && !sceneIds.contains(id)) continue;
-                const auto image=sceneView(state.campaign,id);
+                auto image=sceneView(state.campaign,id);
+                if (sceneAt)
+                {
+                    image.cameraX=sceneAt->x;
+                    image.cameraY=sceneAt->y;
+                }
                 auto layer=renderer.background([&] { renderer.drawSceneView(image); });
                 capture(std::format("-scene-{:03}",id),&image);
             }
@@ -593,6 +599,21 @@ int runDesktopCli(int argc, char** argv)
                 viewIds(key,observer.sceneIds);
                 observer.sceneViews = options = true;
             }
+            else if (key == "--scene-at" && i+1<argc)
+            {
+                const std::string_view xy=argv[++i];
+                const auto comma=xy.find(',');
+                auto coordinate=[](std::string_view value) {
+                    int n{};
+                    auto [end,error]=std::from_chars(value.data(),value.data()+value.size(),n);
+                    if (error!=std::errc{} || end!=value.data()+value.size() || n<0 || n>=64)
+                        throw std::runtime_error("Use --scene-at X,Y with coordinates 0 through 63");
+                    return n;
+                };
+                if (comma==xy.npos) throw std::runtime_error("Use --scene-at X,Y");
+                observer.sceneAt=SDL_Point{coordinate(xy.substr(0,comma)),coordinate(xy.substr(comma+1))};
+                options=true;
+            }
             else if (key == "--battle-views" || key.starts_with("--battle-views="))
             {
                 viewIds(key,observer.battleIds);
@@ -610,11 +631,13 @@ int runDesktopCli(int argc, char** argv)
                 if (key == "--help")
                     std::cout << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion | --battle-playback [--bmp]] [--item-sheets] [--portrait-sheets] [--hd DIRECTORY | --classic] "
                               << "[--world-view wide|standard|close] " << CombatArtwork::usage << " " << EnvironmentOptions::usage
-                              << " [--ambient-frames N --interval-ms N] [--scene-views[=0,16]] [--battle-views[=0,28]] [--benchmark-frames N | --benchmark-route]\n";
+                              << " [--ambient-frames N --interval-ms N] [--scene-views[=0,16] [--scene-at X,Y]] [--battle-views[=0,28]] [--benchmark-frames N | --benchmark-route]\n";
                 argv[kept++] = argv[i];
             }
         }
         if (options && observer.output.empty()) throw std::runtime_error("Capture options require --capture NEW_DIRECTORY");
+        if (observer.sceneAt && !observer.sceneViews)
+            throw std::runtime_error("--scene-at requires --scene-views");
         observer.combat.validate(observer.artwork);
         if (observer.bmp && !observer.playback)
             throw std::runtime_error("--bmp requires --battle-playback");

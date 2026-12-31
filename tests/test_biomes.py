@@ -19,9 +19,13 @@ from tools.hd.architecture import WALL_TURNS, corner_planes, vault_ceiling
 from tools.hd.biome import Kits
 from tools.hd.biome_kit import (KINDS, WINDOWS, MaskSheet, bake_kit, binding, classify_ground,
                                 interior_binding, relief_field, rim_sheet, texture_fields)
+from tools.hd.biome_surfaces import (PROPS, PROP_GROUPS, contact_profile, floor_surface,
+                                     opening_area, paper_mask, surface_family)
 from tools.hd.environment_review import check_environment, identity
 from tools.hd.legacy import Sprite
+from tools.hd.numbered import archive_numbered, numbered
 from tools.hd.pack import Pack, Writer
+from tools.hd.standalone import Tiles
 
 
 class Sources:
@@ -38,6 +42,17 @@ class Sources:
         elif sid in (21, 22):
             image.paste((42, 80, 136, 255), (18, 0, 36, 18))
         return Sprite(image, 17, 16)
+
+
+class Panels(Sources):
+    def sprite(self, bank, sid):
+        if sid not in (893, 894):
+            return super().sprite(bank, sid)
+        panel = Image.new("RGBA", (24, 64))
+        for x in range(24):
+            top = (x if sid == 893 else 23-x)//2
+            panel.paste("white", (x, top, x+1, top+52))
+        return Sprite(panel, 11, 66)
 
 
 def normalized(code):
@@ -135,11 +150,17 @@ class BiomeTests(unittest.TestCase):
             stone = Image.new("RGBA",(144,76),(102,76,52,255))
             stone.paste((60,58,53,255),(32,12,112,55))
             out.add("scene",495,Sprite(stone,17,17,4),folder="props")
+            river = Image.new("RGBA",(144,76),(38,89,89,255))
+            river.paste((60,58,53,255),(32,12,112,55))
+            out.add("scene",494,Sprite(river,17,17,4),folder="props")
             out.finish("Marsh banks")
             pack = Pack(out.output)
             _,mask = binding(data,pack,"scene",495,pack.entries["scene",495])
             self.assertEqual(KINDS[mask[30,72]],"rock")
             self.assertEqual(KINDS[mask[60,72]],"soil")
+            _,water = binding(data,pack,"scene",494,pack.entries["scene",494])
+            self.assertEqual(KINDS[water[30,72]],"rock")
+            self.assertEqual(KINDS[water[60,72]],"water")
             for sid in (497,636,637,662):
                 record,mask = binding(data,pack,"scene",sid,pack.entries["scene",sid])
                 self.assertEqual(KINDS[record["kind"]],"soil")
@@ -152,7 +173,8 @@ class BiomeTests(unittest.TestCase):
     def test_indoor_materials_match_the_registered_kind(self):
         data = Sources()
         for sid,kind,finish in ((587,"floor","hearth"),(694,"floor","hearth"),(579,"floor","carpet"),
-                                (578,"floor","wood"),(591,"floor","stone"),(675,"cave","ochre"),
+                                (572,"floor","carpet"),(575,"floor","carpet"),(576,"floor","wood"),
+                                (578,"floor","stone"),(591,"floor","stone"),(675,"cave","ochre"),
                                 (686,"cave","slate"),(2114,"cave","ochreFace"),(1867,"cave","slateFace"),
                                 (531,"cave",None),(587,"object",None),(1702,"none",None)):
             record = dict(id=sid,kind=KINDS.index(kind),source=data.crc("scene",sid))
@@ -161,18 +183,65 @@ class BiomeTests(unittest.TestCase):
             if item:
                 self.assertEqual((item["id"],item["source"]),(sid,record["source"]))
 
-        class Panels:
-            def sprite(self,bank,sid):
-                panel = Image.new("RGBA",(24,64))
-                for x in range(24):
-                    top = (x if sid==893 else 23-x)//2
-                    panel.paste("white",(x,top,x+1,top+52))
-                return Sprite(panel,11,66)
         for sid,slope in ((893,1),(894,-1)):
             b = dict(id=sid,kind=KINDS.index("wall"),source=4,window=True)
             self.assertEqual(interior_binding(Panels(),b),
                              dict(id=sid,source=4,finish="paper",slope=slope))
             self.assertIsNone(interior_binding(data,b))
+            image = Panels().sprite("scene",sid).image.resize((96,256), Image.Resampling.NEAREST)
+            image.paste("black",(44,0,52,256))
+            mask = paper_mask(Panels(),sid,image,4,slope)
+            self.assertEqual(mask.shape,(128,48))
+            self.assertFalse(mask[70:].any(), "The sill and lower plaster are opaque")
+            self.assertFalse(mask[:,22:26].any(), "A dark mullion is opaque")
+            self.assertGreater(opening_area(image,4,mask),opening_area(image,4))
+
+    def test_floor_reflectance_and_wall_labels(self):
+        self.assertEqual(len(PROPS), sum(map(len,PROP_GROUPS.values())))
+        self.assertEqual({PROPS[sid] for sid in (1235,1236,1237)},{"bed"})
+        self.assertEqual((PROPS[4026],PROPS[2448]),("gate","sconce"))
+        self.assertEqual((PROPS[1402],PROPS[2291]),("autumn","blossoms"))
+        for sid in range(572,576):
+            self.assertEqual(floor_surface(sid,"carpet"),("mat",0))
+        self.assertEqual(floor_surface(587,"hearth")[1],0)
+        self.assertGreater(floor_surface(571,"stone")[1],floor_surface(576,"wood")[1])
+        self.assertGreater(floor_surface(578,"stone")[1],floor_surface(569,"stone")[1])
+        self.assertEqual(surface_family("scene",885,"building","wall",None),"gate")
+        self.assertEqual(surface_family("scene",495,"props","rock",None),"marshGround")
+        self.assertEqual(surface_family("world",3830,"props","object",None),"bed")
+        self.assertEqual(surface_family("world",4800,"props","object",None),"props")
+        for sid in (767,769,772,784,787):
+            data = Sources()
+            entry = dict(image="art/bamboo/post.png",source=data.crc("scene",sid))
+            item,_ = binding(data,None,"scene",sid,entry)
+            self.assertNotIn("window",item)
+            if sid in (767,769,784):
+                self.assertGreater(item["radius"],0)
+
+    def test_contact_profiles_and_cutouts(self):
+        for sign in (-1,1):
+            wall = Image.new("RGBA",(40,110))
+            for x in range(36):
+                top = 2+(x if sign==1 else 35-x)//2
+                wall.paste("white",(2+x,top,3+x,top+90))
+            profile = contact_profile(wall,2,"wall",False)
+            self.assertEqual(profile["face"],[2,89])
+            self.assertEqual(profile["contact"][:2],[-1,-1])
+            self.assertEqual(profile["sole"],108)
+            self.assertEqual(opening_area(wall,2),0)
+            self.assertEqual(contact_profile(wall.resize((80,220),Image.Resampling.NEAREST),4,"wall",False),
+                             profile)
+            wall.paste((0,0,0,0),(6,31,34,41))
+            self.assertGreater(opening_area(wall,2),0)
+            self.assertNotIn("face",contact_profile(wall,2,"wall",False))
+        image = Image.new("RGBA",(20,32),"white")
+        self.assertEqual(contact_profile(image,2,"tree",True),{"sole":31})
+        relief = np.zeros((32,20,3),np.uint8)
+        relief[20:,:,1] = 112
+        relief[:,8,1] = 255
+        self.assertEqual(contact_profile(image,2,"object",True,relief)["contact"],[19]*8+[-1]+[19]*11)
+        empty = Image.new("RGBA",(8,12))
+        self.assertEqual(contact_profile(empty,2,"wall",False),dict(sole=0,contact=[-1]*8))
 
     def test_turns_preserve_the_two_straight_runs_and_their_common_fold(self):
         x = np.arange(-12,13,.25)[None,:]
@@ -316,7 +385,7 @@ class BiomeTests(unittest.TestCase):
                 for x in (160, 470, 780, 1100):
                     draw.rectangle((x-26, y-16, x+26, y+16), fill="gold")
             sheet.save(root/"guide-accents.png")
-            data = Sources()
+            data = Panels()
             writer = Writer(data, root/"local")
             for bank, sid, art in (("scene", 179, "ground"), ("scene", 1177, "hedge"),
                                    ("world", 21, "ground"), ("world", 22, "ground"),
@@ -324,33 +393,78 @@ class BiomeTests(unittest.TestCase):
                                    ("world", 4131, "inventory"), ("battle", 179, "ground")):
                 sprite = Sprite(data.sprite(bank, sid).image.resize((144, 72)), 17, 16, 4)
                 writer.add(bank, sid, sprite, folder=art)
+            panel = data.sprite("scene",893).image.resize((96,256),Image.Resampling.NEAREST)
+            writer.add("scene",893,Sprite(panel,11,66,4),folder="building")
+            writer.add("scene",2475,Sprite(Image.new("RGBA",(44,132),"white"),4,45,4),folder="props")
             writer.finish("demo")
             target = root/"kit"
             target.mkdir()
             (target/"private.002").write_bytes(b"private")
             pack = Pack(writer.output)
             result = bake_kit(data, pack, root, target, archive=True)
-            self.assertEqual((result["world"], result["scene"], result["masks"], result["relief"]), (3, 2, 1, 1))
+            self.assertEqual((result["world"],result["scene"],result["masks"],result["relief"],result["panes"]),
+                             (3,4,1,1,1))
             expected = {"biomes/"+name+".png" for name in
                         ("accents canopy cloud dunes glints lotus masks meadow mist powder rims waves "
-                         "ridges frost foam puddles relief crag slate ochre embers").split()}
-            expected.update(("biomes/BIOMES.md", "biomes/biome.json", "biomes/interiors.json"))
+                         "ridges frost foam puddles relief crag slate ochre embers panes").split()}
+            expected.update(("biomes/BIOMES.md", "biomes/PORTING.md", "biomes/biome.json",
+                             "biomes/interiors.json", "biomes/surfaces.json"))
             with ZipFile(root/"kit.zip") as z:
                 self.assertEqual(Counter(z.namelist()), Counter(expected))
                 for name in z.namelist():
                     self.assertEqual(z.read(name), (target / Path(name).name).read_bytes())
                 index = json.loads(z.read("biomes/biome.json"))
-                self.assertEqual(json.loads(z.read("biomes/interiors.json")),dict(version=1,scene=[]))
+                self.assertEqual(json.loads(z.read("biomes/interiors.json"))["scene"],
+                                 [dict(id=893,source=data.crc("scene",893),finish="paper",slope=1)])
+                surfaces = json.loads(z.read("biomes/surfaces.json"))
+                self.assertEqual(surfaces["density"],2)
+                self.assertEqual([s["id"] for s in surfaces["world"]],[21,22,1008])
+                self.assertEqual(surfaces["world"][-1]["size"],[72,36])
+                self.assertEqual(surfaces["scene"][1]["pane"],[0,0,48,128])
+                self.assertEqual(surfaces["scene"][-1]["mount"],dict(limit=7,on=[[859,-14,11],[860,-14,11]]))
             self.assertEqual(index["world"][0]["mask"], index["world"][1]["mask"])
             self.assertEqual(index["world"][2]["relief"], [0, 0, 72, 36])
             self.assertTrue(index["scene"][0]["pond"])
-            self.assertTrue(index["scene"][1]["aquatic"])
+            self.assertTrue(index["scene"][2]["aquatic"])
             self.assertNotIn("battle", index)
             self.assertEqual(index["tile"], [36, 18])
             self.assertEqual(index["materials"], list(KINDS))
             before = (root/"kit.zip").read_bytes()
             bake_kit(data, pack, root, target, archive=True)
             self.assertEqual(before, (root/"kit.zip").read_bytes())
+            partial = root/"subset"
+            catalog = numbered(pack,partial,biomes=target,banks=["scene"],ids=[179])
+            self.assertEqual(catalog["biomes"],{"scene":1})
+            self.assertEqual(Tiles(partial).environment(179)["material"],"water")
+            self.assertTrue(Tiles(partial).environment(179)["pond"])
+            self.assertIsNone(Tiles(partial).environment(1177))
+            self.assertFalse((partial/"biomes/relief.png").exists())
+            self.assertFalse((partial/"biomes/panes.png").exists())
+            self.assertFalse((partial/"biomes/private.002").exists())
+            (partial/"biomes/private.002").write_bytes(b"private")
+            archive_numbered(partial,root/"numbered.zip")
+            with ZipFile(root/"numbered.zip") as z:
+                self.assertFalse(any("private" in name for name in z.namelist()))
+                self.assertIn("biomes/PORTING.md",z.namelist())
+                surface = json.loads(z.read("biomes/surfaces.json"))
+                self.assertEqual([r["id"] for r in surface["scene"]],[179])
+                self.assertFalse(surface["world"])
+            # The synthetic WMP has different source bytes despite sharing an ID.
+            with self.assertRaisesRegex(ValueError,"source CRC"):
+                numbered(pack,root/"mismatch",biomes=target,banks=["battle"])
+            pack.entries["battle",179]["source"] = data.crc("scene",179)
+            matched = numbered(pack,root/"combat",biomes=target,banks=["battle"])
+            self.assertEqual(matched["biomes"],{"battle":1})
+            self.assertTrue(Tiles(root/"combat","wmp").environment(179)["pond"])
+            # Replacing just the SMP art cannot remove a matching WMP binding.
+            pack.entries["scene",179]["source"] ^= 1
+            both = numbered(pack,root/"both",biomes=target,banks=["scene","battle"])
+            self.assertEqual(both["biomes"],{"scene":3,"battle":1})
+            self.assertTrue(Tiles(root/"both","wmp").environment(179)["pond"])
+            self.assertIsNone(Tiles(root/"both").environment(179))
+            self.assertEqual(Tiles(root/"both").environment(893)["finish"],"paper")
+            self.assertTrue((root/"both/biomes/panes.png").is_file())
+            pack.entries["scene",179]["source"] ^= 1
             # The optional donor is a flat four-bay surface. A premade
             # isometric block or a partial outline would change coverage.
             folder = root/"assets/resource"

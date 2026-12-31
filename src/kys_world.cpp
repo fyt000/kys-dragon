@@ -220,7 +220,7 @@ void allocate(SurfaceHandle& surface,int w,int h)
 bool sameTile(const MapPlan::Tile& a,const MapPlan::Tile& b)
 {
     return a.sprite==b.sprite && a.x==b.x && a.y==b.y && a.depth==b.depth &&
-        a.blocks==b.blocks && a.layer==b.layer && a.hd.image==b.hd.image &&
+        a.blocks==b.blocks && a.layer==b.layer && a.shiftedCell==b.shiftedCell && a.hd.image==b.hd.image &&
         a.hd.occlusion==b.hd.occlusion && a.hd.x==b.hd.x && a.hd.y==b.hd.y &&
         a.hd.scale==b.hd.scale && SDL_RectsEqual(&a.hd.source,&b.hd.source);
 }

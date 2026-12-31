@@ -147,7 +147,8 @@ private:
     void drawSceneActor(int num, int px, int py, int alpha, int depth);
     int drawStandingFighter(const BattleActorImage& image, int face, TPosition pos, int alpha, int depth,
                             uint32_t mixColor, int mixAlpha);
-    void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int depth, int layer = 0);
+    void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int depth,
+                     int layer = 0, int shiftedCell = -1);
     void initialBPic(int num, int px, int py, SDL_Surface* img, bool useDepth, int depth);
     bool environmentPending = false;
     void ensureEnvironment();

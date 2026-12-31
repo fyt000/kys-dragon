@@ -1099,7 +1099,7 @@ void GuiRenderer::drawSceneActor(int num, int px, int py, int alpha, int depth)
 }
 
 void GuiRenderer::initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH,
-    int depth, int layer)
+    int depth, int layer, int shiftedCell)
 {
     ensureMapTiles(MapTiles::Scene);
     if (size_t(num) >= gui->sSprites.size())
@@ -1127,7 +1127,9 @@ void GuiRenderer::initialSPic(int num, int px, int py, int areaX, int areaY, int
     }
     if (gui->hd.hasBase())
     {
-        gui->terrain.add({&gui->sSprites[num], px, py, depth, false, true, layer});
+        HdMapCache::Placement tile{&gui->sSprites[num], px, py, depth, false, true, layer};
+        tile.shiftedCell=shiftedCell;
+        gui->terrain.add(tile);
         return;
     }
     drawSprite(gui->sSprites, num, px, py, {.target = pImg, .clip = &area, .useDepth = true, .depth = depth});
@@ -1980,8 +1982,8 @@ void GuiRenderer::initialSceneOnePosition(const SceneImage& image, int x, int y,
     if (image.tiles[1][x][y] > 0)
     {
         int num = image.tiles[1][x][y] / 2;
-        initialSPic(num, pos.x, pos.y - image.tiles[4][x][y], x1, y1, w, h, depth,
-                    image.tiles[4][x][y] == 0 ? 1 : -1);
+        const int elevation=image.tiles[4][x][y];
+        initialSPic(num, pos.x, pos.y - elevation, x1, y1, w, h, depth, 1, elevation ? x*64+y : -1);
     }
 
     // 建筑层2 (偏移 SData[5])
@@ -1990,28 +1992,17 @@ void GuiRenderer::initialSceneOnePosition(const SceneImage& image, int x, int y,
         int num = image.tiles[2][x][y] / 2;
         int elevation=image.tiles[5][x][y], layer=-1, offset=0;
         const int support=image.tiles[1][x][y]/2;
-        if (support>0 && size_t(support)<gui->sSprites.size() && size_t(num)<gui->sSprites.size() &&
-            gui->environment.wallHanging(gui->sSprites[support].hd,gui->sSprites[num].hd))
+        if (support>0 && size_t(support)<gui->sSprites.size() && size_t(num)<gui->sSprites.size())
         {
-            // Tall framed art already includes its hanging height in the HD
-            // pivot. Register every piece to the same elevated wall footing.
-            const auto& art=*gui->sSprites[num].hd;
-            if (art.height>=30*art.scale)
+            if (auto hanging=gui->environment.wallHanging(gui->sSprites[support].hd,gui->sSprites[num].hd,
+                                                          image.tiles[4][x][y],elevation))
             {
-                elevation=std::min(elevation,image.tiles[4][x][y]+7);
-                // Center the narrow calligraphy between the carved vents,
-                // following the wall's 1:2 slope.
-                const auto wall=gui->sSprites[support].hd->source;
-                if (art.source==318095596u && (wall==870652597u || wall==969655964u))
-                {
-                    // Use the preceding bay so the next tile cannot overpaint the frame.
-                    offset=-14;
-                    elevation=image.tiles[4][x][y]+11;
-                }
+                offset=hanging->offset;
+                elevation=hanging->elevation;
+                layer=2;
             }
-            layer=2;
         }
-        initialSPic(num, pos.x+offset, pos.y - elevation, x1, y1, w, h, depth, layer);
+        initialSPic(num, pos.x+offset, pos.y - elevation, x1, y1, w, h, depth, layer, layer==2 ? x*64+y : -1);
     }
 
     // 事件图 (偏移 SData[4])

@@ -638,7 +638,7 @@ void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGr
     if (choices.empty()) return;
     for (auto& p : placements)
     {
-        if (p.layer < 0 || !p.sprite->hd) continue;
+        if (p.layer < 0 || p.shiftedCell>=0 || !p.sprite->hd) continue;
         const int x = (2 * (p.y - originY) - (p.x - originX)) / 36;
         const int y = (2 * (p.y - originY) + (p.x - originX)) / 36;
         auto it = choices.find({x,y,p.layer});
@@ -697,8 +697,8 @@ void HdMapCache::resolve(MapPlan& plan,HdPack& hd,SDL_Rect area,int originX,int 
         const auto* record = p.sprite->hd;
         const auto* base = p.sprite->surface.get();
         const int adjust = base && base->format == SDL_PIXELFORMAT_INDEX8 ? 1 : 0;
-        const int x = (2 * (p.y - originY) - (p.x - originX)) / 36;
-        const int y = (2 * (p.y - originY) + (p.x - originX)) / 36;
+        draw.shiftedCell=p.shiftedCell;
+        const auto [x,y]=draw.cell();
         if (p.sheet)
         {
             draw.hd = hd.sample(p.sheet->art);
@@ -776,7 +776,7 @@ void MapPlan::queue(TileBatch& batch,const Target& target,Environment* environme
         draw.depth=tile.depth;
         if (environment)
         {
-            const int x=(2*tile.y-tile.x)/36, y=(2*tile.y+tile.x)/36;
+            const auto [x,y]=tile.cell();
             if (auto replacement=environment->place(draw,x,y,tile.layer,tile.order); replacement.image)
             {
                 // The replacement owns color only. Preserve the original

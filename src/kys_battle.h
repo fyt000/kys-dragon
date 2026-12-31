@@ -1,4 +1,5 @@
 #pragma once
+#include "kys_map_geometry.h"
 #include "kys_records.h"
 #include "kys_continuation.h"
 #include "kys_game.h"
@@ -72,7 +73,7 @@ struct MovementSearchResult
 
 struct BattleData
 {
-    int16_t battleField[8][64][64]{ };
+    scene::Grid battleField[8]{ };
     TWarData battleRecord{ };
     int currentBattle = 0;
     TBattleRole battleRoles[200] = { };

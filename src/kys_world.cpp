@@ -45,8 +45,9 @@ int availableHardwareCores()
 namespace
 {
 constexpr int groundDepth = std::numeric_limits<int>::min();
+constexpr int depthStride = 1024;    // One diagonal, including the off-map apron.
 
-int actorDepth(int x, int y) { return (x + y) * 1024 + y; }
+int actorDepth(int x, int y) { return (x + y) * depthStride + y; }
 
 // MMAP's original sort key uses the one-based RLE anchor. A compact HD
 // record retains the logical bounds but its pivot is zero-based.
@@ -67,7 +68,7 @@ std::optional<int> buildingDepth(const CachedSprite& sprite, int x, int y)
     }
     else
         return std::nullopt;
-    return (x + y - (w + 35) / 36 - (anchorY - h + 1) / 9) * 1024 + y;
+    return (x + y - (w + iso::tileWidth - 1) / iso::tileWidth - (anchorY - h + 1) / iso::stepY) * depthStride + y;
 }
 }
 
@@ -75,19 +76,19 @@ std::vector<TBuildInfo> worldPlacements(const GameContent& content, const Sprite
     int width, int height, int actor, bool ground, int marginX, int marginY, const Environment* biomes)
 {
     std::vector<TBuildInfo> result, buildings;
-    const int across = width / 72 + 3 + marginX, rows = height / 18 + 2 + marginY;
+    const int across = width / (2 * iso::tileWidth) + 3 + marginX, rows = height / (2 * iso::stepY) + 2 + marginY;
     // Equal depth keys swap in the original partition. A shorter input
     // can reverse two visible trees. Retain the wide camera's sort keys
     // but omit offscreen ground, decoding and draw calls at closer zooms.
-    const int sortAcross = std::max(width, 800) / 72 + 3 + marginX;
-    const int sortRows = std::max(height, 450) / 18 + 2 + marginY;
+    const int sortAcross = std::max(width, 800) / (2 * iso::tileWidth) + 3 + marginX;
+    const int sortRows = std::max(height, 450) / (2 * iso::stepY) + 2 + marginY;
     result.reserve((2 * rows + 16) * (2 * across + 1));
     for (int sum = -sortRows; sum <= sortRows + 15; ++sum)
         for (int i = -sortAcross; i <= sortAcross; ++i)
         {
             const bool visible = sum >= -rows && sum <= rows + 15 && std::abs(i) <= across;
             const int x = cx + i + sum / 2, y = cy - i + (sum - sum / 2);
-            if (unsigned(x) >= 480 || unsigned(y) >= 480)
+            if (unsigned(x) >= world::side || unsigned(y) >= world::side)
             {
                 if (visible) result.push_back({ groundDepth, 0, x, y });
                 continue;
@@ -122,7 +123,8 @@ namespace
 // A cooperative bake cannot finish in the frame a turn exhausts the
 // margin. Leave it one more stride for the camera's interpolated step.
 constexpr int pageSteps = RasterJob::threaded(true) ? 7 : 8;
-constexpr int padX = pageSteps * 18, padY = pageSteps * 9;
+constexpr int padX = pageSteps * iso::stepX, padY = pageSteps * iso::stepY;
+constexpr int marginX = 3 + (pageSteps + 1) / 2, marginY = 3 + pageSteps;
 
 struct Source
 {
@@ -166,8 +168,8 @@ std::shared_ptr<const Layout> collect(
     auto& b = page->bounds;
     b.w = width + padX * 2;
     b.h = height + padY * 2;
-    b.x = (cy - cx) * 18 - b.w / 2;
-    b.y = (cx + cy) * 9 - b.h / 2;
+    b.x = iso::x(cx, cy) - b.w / 2;
+    b.y = iso::y(cx, cy) - b.h / 2;
     auto& art = source.art;
     if (source.scene)
     {
@@ -175,8 +177,8 @@ std::shared_ptr<const Layout> collect(
         return page;
     }
     const auto& sprites = source.sprites;
-    const auto list = worldPlacements(
-        *source.world, sprites, cx, cy, width, height, -1, true, 3 + (padX + 35) / 36, 3 + padY / 9, &light);
+    const auto list
+        = worldPlacements(*source.world, sprites, cx, cy, width, height, -1, true, marginX, marginY, &light);
     art.prefetchWorld(sprites, list);
     page->draws.reserve(list.size());
     for (const auto& [depth, id, x, y] : list)
@@ -185,12 +187,12 @@ std::shared_ptr<const Layout> collect(
         const auto& sprite = sprites[id];
         MapPlan::Tile d;
         d.sprite = &sprite;
-        d.x = (y - x) * 18;
-        d.y = (x + y) * 9;
+        d.x = iso::x(x, y);
+        d.y = iso::y(x, y);
         d.depth = depth;
         // Ground is traversed by diagonal, then by increasing x. Buildings
         // retain their legacy depth key (including ties).
-        d.order = depth == groundDepth ? groundDepth + (x + y + 1024) * 1024 + x : depth;
+        d.order = depth == groundDepth ? groundDepth + (x + y + depthStride) * depthStride + x : depth;
         const auto* rec = sprite.hd;
         if (rec && rec->width && rec->height && depth == groundDepth)
         {
@@ -721,13 +723,13 @@ struct MapScroll::Impl
         // Interpolation can land on the same integer pixel twice. Keep
         // the prediction across that gap, but release it on a real stop.
         const bool moving = now - lastMove < 100 && lastMove;
-        const auto anchor = settings.fixedTime ? std::nullopt : walk.step(cx, cy, padX / 18);
+        const auto anchor = settings.fixedTime ? std::nullopt : walk.step(cx, cy, pageSteps);
         const auto centered = [&](const Layout& page)
         {
             return anchor && page.x == anchor->x && page.y == anchor->y;
         };
         const auto extended = (!settings.fixedTime && anchor && moving && front.page && centered(*front.page)) ?
-            walk.extend(cx, cy, 2 * vy - vx, 2 * vy + vx, padX / 18) :
+            walk.extend(cx, cy, 2 * vy - vx, 2 * vy + vx, pageSteps) :
             std::nullopt;
         const auto isExtended = [&](const Layout& page)
         {
@@ -748,16 +750,16 @@ struct MapScroll::Impl
             {
                 if (extended && !isExtended(*next.page))
                 {
-                    const int warn = std::min(padX / 18 - 2, std::max(3, reserve / 2));
-                    if ((vx && (vx > 0 ? dx : -dx) >= padX - 18 * warn)
-                        || (vy && (vy > 0 ? dy : -dy) >= padY - 9 * warn))
+                    const int warn = std::min(pageSteps - 2, std::max(3, reserve / 2));
+                    if ((vx && (vx > 0 ? dx : -dx) >= padX - iso::stepX * warn)
+                        || (vy && (vy > 0 ? dy : -dy) >= padY - iso::stepY * warn))
                         return true;
                 }
                 return !front.page->contains(view);
             }
-            const int steps = extended ? std::min(padX / 18 - 1, std::max(3, reserve - 2)) : (anchor ? 3 : reserve);
-            return !front.page->contains(view) || (vx && (vx > 0 ? dx : -dx) >= padX - 18 * steps)
-                || (vy && (vy > 0 ? dy : -dy) >= padY - 9 * steps);
+            const int steps = extended ? std::min(pageSteps - 1, std::max(3, reserve - 2)) : (anchor ? 3 : reserve);
+            return !front.page->contains(view) || (vx && (vx > 0 ? dx : -dx) >= padX - iso::stepX * steps)
+                || (vy && (vy > 0 ? dy : -dy) >= padY - iso::stepY * steps);
         };
         if (next.page)
         {
@@ -789,7 +791,8 @@ struct MapScroll::Impl
             // Hold a speculative extension until we actually leave the
             // shared page. A small extension that still covers the opposite
             // turn publishes at the last covered step so both ends stay covered.
-            const bool edgeReach = isExtended(*next.page) && moving && !front.page->contains(view, 18, 9);
+            const bool edgeReach
+                = isExtended(*next.page) && moving && !front.page->contains(view, iso::stepX, iso::stepY);
             const bool extending = !needed && !edgeReach && centered(*front.page) && !centered(*next.page);
             const bool early
                 = extending || (!needed && !anchor && (hold || offset(to) > offset(from)) && !settings.fixedTime);
@@ -807,7 +810,8 @@ struct MapScroll::Impl
             // the current page still has comfortable margin to avoid delaying
             // the next prediction on long walks. Bound the wait so a stalled or
             // failed staging upload can never prevent publication.
-            const bool canHoldStage = SDL_RectsEqual(&to, &from) || front.page->contains(view, 54, 27);
+            const bool canHoldStage
+                = SDL_RectsEqual(&to, &from) || front.page->contains(view, 3 * iso::stepX, 3 * iso::stepY);
             if (!discard && !needed && canHoldStage && !settings.fixedTime && stageWaits < 12
                 && presenter.canStagePage(next.revision) && !presenter.pageStaged(next.revision))
             {
@@ -851,9 +855,9 @@ struct MapScroll::Impl
         {
             const auto& b = front.page->bounds;
             const int dx = view.x - b.x - padX, dy = view.y - b.y - padY;
-            const int steps = std::min(padX / 18 - 1, std::max(3, reserve - 2));
-            if (preload || (vx && (vx > 0 ? dx : -dx) >= padX - 18 * steps)
-                || (vy && (vy > 0 ? dy : -dy) >= padY - 9 * steps))
+            const int steps = std::min(pageSteps - 1, std::max(3, reserve - 2));
+            if (preload || (vx && (vx > 0 ? dx : -dx) >= padX - iso::stepX * steps)
+                || (vy && (vy > 0 ? dy : -dy) >= padY - iso::stepY * steps))
             {
                 cx = extended->x;
                 cy = extended->y;
@@ -877,7 +881,7 @@ struct MapScroll::Impl
                 cx = front.page->x;
                 cy = front.page->y;
             }
-            const int last = source.scene ? 63 : 479;
+            const int last = source.scene ? scene::last : world::side - 1;
             if (std::abs(dx) > std::abs(dy))
                 cx = std::clamp(cx + (dx < 0 ? -lead : lead), 0, last);
             else if (dy)
@@ -927,8 +931,8 @@ struct MapScroll::Impl
             plannedX = cx;
             plannedY = cy;
             lookahead.plan(source.art, source.sprites,
-                worldPlacements(*source.world, source.sprites, cx, cy, view.w, view.h, -1, true,
-                    3 + (padX + 35) / 36 + 6, 3 + padY / 9 + 12));
+                worldPlacements(
+                    *source.world, source.sprites, cx, cy, view.w, view.h, -1, true, marginX + 6, marginY + 12));
         }
         // A surface address is not a cache key. Both back buffers and
         // entire MapScroll instances can be recycled between presents.
@@ -942,7 +946,7 @@ struct MapScroll::Impl
             // light the full padded page asynchronously so departure never
             // stalls on a synchronous margin extension.
             constexpr int steps = 2;
-            const int x = steps * 18, y = steps * 9;
+            const int x = steps * iso::stepX, y = steps * iso::stepY;
             const SDL_Rect close{ view.x - x, view.y - y, view.w + 2 * x, view.h + 2 * y };
             SDL_GetRectIntersection(&next.page->bounds, &close, &next.lit);
         }
@@ -1170,15 +1174,15 @@ struct MapScroll::Impl
             && (player.hd.source.w / player.hd.scale > 80 || player.hd.source.h / player.hd.scale > 60
                 || player.hd.x < -16 || player.hd.x > 80 || player.hd.y < -16 || player.hd.y > 80))
             return false;
-        player.x = (cy - cx) * 18 - shift.x;
-        player.y = (cx + cy) * 9 - shift.y;
+        player.x = iso::x(cx, cy) - shift.x;
+        player.y = iso::y(cx, cy) - shift.y;
         player.depth = depth;
         const SDL_Rect view{ player.x - width / 2, player.y - height / 2, width, height };
         if (scriptedActor)
         {
             const int dx = scriptedActor->x - cx, dy = scriptedActor->y - cy;
-            player.x += (dy - dx) * 18;
-            player.y += (dx + dy) * 9;
+            player.x += iso::x(dx, dy);
+            player.y += iso::y(dx, dy);
             player.alpha = 100;    // Scripted actors stay behind occluding scenery.
         }
         player.y -= elevation;
@@ -1198,7 +1202,7 @@ struct MapScroll::Impl
         Presenter& presenter, int cx, int cy, int width, int height, int density, bool backgroundJobs)
     {
         if (!environment.active() || width < 512 || height < 288) return false;
-        const int px = (cy - cx) * 18, py = (cx + cy) * 9;
+        const int px = iso::x(cx, cy), py = iso::y(cx, cy);
         const SDL_Rect view{ px - width / 2, py - height / 2, width, height };
         select(source, environment, density, view);
         if (!prepare(source, settings, presenter, view, cx, cy, backgroundJobs)) return false;
@@ -1244,7 +1248,7 @@ MapScroll::WorldDraw MapScroll::drawWorld(const GameContent& content, const Spri
     const Environment& environment, const EnvironmentOptions& settings, Presenter& presenter, int cx, int cy, int actor,
     TPosition shift, int width, int height, int scale, bool defer)
 {
-    if (unsigned(cx) >= 480 || unsigned(cy) >= 480) return WorldDraw::Fallback;
+    if (unsigned(cx) >= world::side || unsigned(cy) >= world::side) return WorldDraw::Fallback;
     if (!impl) impl = std::make_unique<Impl>();
     if (!impl->render({ art, sprites, &content }, environment, settings, presenter, cx, cy, actor, actorDepth(cx, cy),
             0, shift, width, height, scale, backgroundJobs, { }, defer))
@@ -1257,7 +1261,7 @@ bool MapScroll::drawScene(HdMapCache& terrain, const SpriteGroup& sprites, HdPac
     int actor, int depth, int elevation, TPosition shift, int width, int height, int scale,
     std::optional<TPosition> scriptedActor)
 {
-    if (unsigned(cx) >= 64 || unsigned(cy) >= 64 || actor == 1941) return false;
+    if (!scene::valid(cx, cy) || actor == scene::ceilingMarker) return false;
     if (!impl) impl = std::make_unique<Impl>();
     return impl->render({ art, sprites, nullptr, &terrain, origin, palette }, environment, settings, presenter, cx, cy,
         actor, depth, elevation, shift, width, height, scale, backgroundJobs, scriptedActor);
@@ -1267,7 +1271,7 @@ bool MapScroll::drawBattle(HdMapCache& terrain, const SpriteGroup& sprites, HdPa
     const EnvironmentOptions& settings, Presenter& presenter, TPosition origin, const uint8_t* palette, int cx, int cy,
     int width, int height, int scale)
 {
-    if (unsigned(cx) >= 64 || unsigned(cy) >= 64) return false;
+    if (!scene::valid(cx, cy)) return false;
     if (!impl) impl = std::make_unique<Impl>();
     return impl->renderBattle({ art, sprites, nullptr, &terrain, origin, palette, true }, environment, settings,
         presenter, cx, cy, width, height, scale, backgroundJobs);

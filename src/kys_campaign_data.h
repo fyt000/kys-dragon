@@ -1,4 +1,5 @@
 #pragma once
+#include "kys_map_geometry.h"
 #include "kys_records.h"
 #include "rules/rules_internal.h"
 
@@ -17,7 +18,7 @@ struct CampaignData
     int roleCount = 2032;
     int itemCount = 725;
     int magicCount = 999;
-    int16_t sceneTiles[401][6][64][64]{ };
+    scene::Grid sceneTiles[401][scene::PlaneCount]{ };
     int16_t sceneEvents[401][200][11]{ };
     int semiRealTime = 0;
     int maxAddPro = 0;

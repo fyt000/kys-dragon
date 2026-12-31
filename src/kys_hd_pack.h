@@ -1,5 +1,6 @@
 #pragma once
 #include "kys_assets.h"
+#include "kys_map_geometry.h"
 #include "kys_sprite.h"
 #include <array>
 #include <map>
@@ -66,7 +67,7 @@ struct HdRecord
 // the source rectangle of an existing ground or object draw. No new placements.
 struct HdRegion
 {
-    int id = -1, layer = 0, dx = 0, dy = 0, w = 1, h = 1;
+    int id = -1, layer = scene::Ground, dx = 0, dy = 0, w = 1, h = 1;
 };
 
 struct HdRule
@@ -79,7 +80,7 @@ struct HdRule
 
 struct HdTileset
 {
-    int id = -1, layer = 0, cols = 0, rows = 0;
+    int id = -1, layer = scene::Ground, cols = 0, rows = 0;
     HdRecord art;
     std::vector<HdRule> rules;
 };
@@ -181,14 +182,14 @@ struct MapPlan
         HdSample hd;
         int x{ }, y{ }, depth{ };
         bool building{ }, blocks{ };
-        int layer = -1;
+        DrawLayer layer = DrawLayer::Unspecified;
         int order = -1;          // Original traversal key before viewport culling.
         int shiftedCell = -1;    // Original 64x64 cell before elevation or wall-mount offsets.
 
-        SDL_Point cell() const
+        std::pair<int, int> cell() const
         {
-            if (shiftedCell >= 0) return { shiftedCell / 64, shiftedCell % 64 };
-            return { (2 * y - x) / 36, (2 * y + x) / 36 };
+            if (shiftedCell >= 0) return { shiftedCell / scene::side, shiftedCell % scene::side };
+            return iso::cell(x, y);
         }
 
         bool touchesWorldPatch(SDL_Rect area) const;
@@ -221,7 +222,7 @@ public:
         const CachedSprite* sprite;
         int x, y, depth;
         bool building, blocks;
-        int layer = 0;
+        DrawLayer layer = DrawLayer::Ground;
         const HdTileset* sheet = nullptr;
         int col = 0, row = 0;
         int shiftedCell = -1;
@@ -238,8 +239,8 @@ public:
 
     void addEvent(int event, int x, int y, int depth);
     void updateEvents(const SpriteGroup& sprites, const int16_t (&objects)[200][11]);
-    void selectTiles(std::span<const HdTileset> tilesets, const SpriteGroup& group, const int16_t (*tiles)[64][64],
-        int originX, int originY, bool scene);
+    void selectTiles(std::span<const HdTileset> tilesets, const SpriteGroup& group, const scene::Grid* tiles,
+        int originX, int originY, MapKind kind);
     void finish();
 
     uint64_t revision() const { return generation; }

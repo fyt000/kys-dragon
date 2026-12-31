@@ -4,12 +4,6 @@
 
 namespace kysppc
 {
-enum class MapTiles
-{
-    World,
-    Scene,
-    Battle
-};
 SDL_Surface* loadSurfaceFromFile(const std::string& filename);
 SDL_Surface* loadSurfaceFromMem(const char* bytes, int length);
 // Scheduling hints only. A normal open remains authoritative and retries

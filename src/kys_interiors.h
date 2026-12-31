@@ -21,14 +21,12 @@ struct Interiors
         uint8_t roomLight{ };
         const Binding* scenery{ };    // First layer above the floor, including walls, furniture and lamps.
 
-        bool room() const { return !blocked && floor >= Finish::Stone && floor <= Finish::Hearth; }
+        bool room() const { return !blocked && (floor == Finish::Stone || floor == Finish::Wood || cloth(floor)); }
     };
 
-    std::array<Cell, 64 * 64> cells{ };
+    std::array<Cell, scene::cells> cells{ };
     std::vector<Opening> openings;
     bool cavern{ }, underground{ }, rockVoid{ };
-
-    static bool valid(int i, int j) { return unsigned(i) < 64 && unsigned(j) < 64; }
 
     struct WindowLight
     {

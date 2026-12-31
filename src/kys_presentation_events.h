@@ -2,6 +2,7 @@
 
 #include "kys_battle_image.h"
 #include "kys_game.h"
+#include "kys_map_geometry.h"
 #include <memory>
 #include <optional>
 #include <string>
@@ -20,7 +21,7 @@ struct BattleCommandResolvedEvent
 
 struct BattleMapImage
 {
-    int16_t tiles[2][64][64]{ };
+    scene::Grid tiles[2]{ };
 };
 
 struct BattleSceneImage
@@ -228,7 +229,7 @@ struct SceneImage
 {
     int scene = -1, x = 0, y = 0, cameraX = 0, cameraY = 0;
     int face = 0, step = 0, picture = 0, event = -1;
-    int16_t tiles[6][64][64]{ };
+    scene::Grid tiles[scene::PlaneCount]{ };
     int16_t objects[200][11]{ };
 };
 enum class SceneAnimationKind

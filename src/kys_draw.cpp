@@ -39,7 +39,7 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
     if (image && image->w == bounds.w && image->h == bounds.h) return draw();
     image.reset(SDL_CreateSurface(bounds.w, bounds.h, SDL_PIXELFORMAT_ARGB8888), SDL_DestroySurface);
     if (!image) return;
-    renderer.ensureMapTiles(MapTiles::World);
+    renderer.ensureMapTiles(MapKind::World);
     // The overview is a single raster layer. Decode each terrain color once,
     // independently of the full-size sprite's offsets and clipping.
     std::vector<uint32_t> colors(renderer.gui->mSprites.size(), 0);
@@ -78,7 +78,7 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
         for (int x = 0; x < image->w; x++)
         {
             auto tile = mapPosition(float(x + bounds.x), float(y + bounds.y));
-            if (tile.x >= 0 && tile.x < 480 && tile.y >= 0 && tile.y < 480)
+            if (tile.x >= 0 && tile.x < world::side && tile.y >= 0 && tile.y < world::side)
             {
                 row[x] = terrainColor(renderer.view.content.earth[tile.x][tile.y] / 2);
             }

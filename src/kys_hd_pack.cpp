@@ -146,7 +146,7 @@ void HdPack::open(
         if (!dir.ends_with('/') && !dir.ends_with('\\')) dir += '/';
         HdManifest manifest;
         if (!readIndex(dir + "pack.json", manifest) || manifest.version != 1
-            || manifest.logicalTile != std::array{ 36, 18 } || manifest.banks.empty())
+            || manifest.logicalTile != std::array{ iso::tileWidth, iso::tileHeight } || manifest.banks.empty())
         {
             if (required) throw std::runtime_error("Missing or unsupported HD pack: " + dir);
             return;
@@ -548,8 +548,8 @@ void HdPack::trim()
 void HdMapCache::configure(int w, int h, int outputWidth)
 {
     density = std::clamp((outputWidth + w - 1) / w, 2, 4);
-    width = w + 144;
-    height = h + 72;
+    width = w + 4 * iso::tileWidth;
+    height = h + 4 * iso::tileHeight;
     viewport = { };
 }
 
@@ -570,7 +570,7 @@ void HdMapCache::addEvent(int event, int x, int y, int depth)
 {
     // Even an invisible frame keeps its place in the diagonal traversal.
     events.push_back({ placements.size(), event, y });
-    placements.push_back({ nullptr, x, y, depth, false, true, -1 });
+    placements.push_back({ nullptr, x, y, depth, false, true, DrawLayer::Event });
 }
 
 void HdMapCache::updateEvents(const SpriteGroup& sprites, const int16_t (&objects)[200][11])
@@ -580,10 +580,11 @@ void HdMapCache::updateEvents(const SpriteGroup& sprites, const int16_t (&object
     {
         const int id = objects[slot.event][5] / 2;
         auto& p = placements[slot.index];
-        const auto* sprite = id > 0 && size_t(id) < sprites.size() ? &sprites[id == 1941 ? 0 : id] : nullptr;
+        const auto* sprite
+            = id > 0 && size_t(id) < sprites.size() ? &sprites[id == scene::ceilingMarker ? 0 : id] : nullptr;
         if (sprite == p.sprite) continue;
         p.sprite = sprite;
-        p.y = slot.y - (id == 1941 ? 50 : 0);
+        p.y = slot.y - (id == scene::ceilingMarker ? scene::ceilingLift : 0);
         changed = true;
     }
     if (changed)
@@ -593,10 +594,11 @@ void HdMapCache::updateEvents(const SpriteGroup& sprites, const int16_t (&object
     }
 }
 
-void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGroup& group,
-    const int16_t (*tiles)[64][64], int originX, int originY, bool scene)
+void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGroup& group, const scene::Grid* tiles,
+    int originX, int originY, MapKind kind)
 {
     if (tilesets.empty()) return;
+    const bool hasElevation = kind == MapKind::Scene;
 
     struct Choice
     {
@@ -610,41 +612,43 @@ void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGr
     // Each rule starts with a required ID. Index its possible origins once
     // so a shoreline with 46 corner cases doesn't scan the map 46 times.
     std::unordered_map<int, std::vector<std::pair<int, int>>> origins;
-    for (int layer = 0; layer < 2; ++layer)
-        for (int i = 0; i < 64; ++i)
-            for (int j = 0; j < 64; ++j)
+    for (int layer : { scene::Ground, scene::Building })
+        for (int i = 0; i < scene::side; ++i)
+            for (int j = 0; j < scene::side; ++j)
             {
                 const int word = tiles[layer][i][j];
-                if (word >= 0 && (!scene || !tiles[4][i][j])) origins[2 * (word / 2) + layer].emplace_back(i, j);
+                if (word >= 0 && (!hasElevation || !tiles[scene::Elevation][i][j]))
+                    origins[2 * (word / 2) + layer].emplace_back(i, j);
             }
     for (const auto& set : tilesets)
     {
         const auto& art = set.art;
-        if (!validArt(art) || !art.width || !art.occlusion.empty() || !art.grid.empty() || set.layer < 0
-            || set.layer > 1 || set.cols < 1 || set.cols > 128 || set.rows < 1 || set.rows > 128
+        if (!validArt(art) || !art.width || !art.occlusion.empty() || !art.grid.empty() || set.layer < scene::Ground
+            || set.layer > scene::Building || set.cols < 1 || set.cols > 128 || set.rows < 1 || set.rows > 128
             || art.width % (set.cols * art.scale) || art.height % (set.rows * art.scale)
             || size_t(set.id) >= group.size() || !group[set.id].hd)
             continue;
         for (const auto& rule : set.rules)
         {
-            if (rule.match.empty() || rule.dx < -63 || rule.dx > 63 || rule.dy < -63 || rule.dy > 63 || rule.w < 1
-                || rule.h < 1 || rule.w > 128 || rule.h > 128 || rule.row < 0 || rule.row > 127 || rule.col < 0
-                || rule.col > 127 || (!rule.phaseY && rule.row > set.rows - rule.h)
+            if (rule.match.empty() || rule.dx < -scene::last || rule.dx > scene::last || rule.dy < -scene::last
+                || rule.dy > scene::last || rule.w < 1 || rule.h < 1 || rule.w > 128 || rule.h > 128 || rule.row < 0
+                || rule.row > 127 || rule.col < 0 || rule.col > 127 || (!rule.phaseY && rule.row > set.rows - rule.h)
                 || (!rule.phaseX && rule.col > set.cols - rule.w))
                 continue;
-            int x0 = 0, y0 = 0, x1 = 63, y1 = 63;
+            int x0 = 0, y0 = 0, x1 = scene::last, y1 = scene::last;
             for (const auto& r : rule.match)
             {
-                if (r.layer < 0 || r.layer > 1 || r.dx < -63 || r.dx > 63 || r.dy < -63 || r.dy > 63 || r.w < 1
-                    || r.w > 64 || r.h < 1 || r.h > 64 || size_t(r.id) >= group.size() || !group[r.id].hd)
+                if (r.layer < scene::Ground || r.layer > scene::Building || r.dx < -scene::last || r.dx > scene::last
+                    || r.dy < -scene::last || r.dy > scene::last || r.w < 1 || r.w > scene::side || r.h < 1
+                    || r.h > scene::side || size_t(r.id) >= group.size() || !group[r.id].hd)
                 {
                     x1 = -1;
                     break;
                 }
                 x0 = std::max(x0, -r.dx);
-                x1 = std::min(x1, 64 - r.dx - r.w);
+                x1 = std::min(x1, scene::side - r.dx - r.w);
                 y0 = std::max(y0, -r.dy);
-                y1 = std::min(y1, 64 - r.dy - r.h);
+                y1 = std::min(y1, scene::side - r.dy - r.h);
             }
             if (x1 < x0 || y1 < y0) continue;
             const auto& first = rule.match.front();
@@ -661,7 +665,8 @@ void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGr
                                 for (int y = j + r.dy; y < j + r.dy + r.h; ++y)
                                 {
                                     const auto word = tiles[r.layer][x][y];
-                                    if (word < 0 || word / 2 != r.id || (scene && tiles[4][x][y])) return false;
+                                    if (word < 0 || word / 2 != r.id || (hasElevation && tiles[scene::Elevation][x][y]))
+                                        return false;
                                 }
                             return true;
                         }))
@@ -670,10 +675,10 @@ void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGr
                     for (int v = 0; v < rule.h; ++v)
                     {
                         const int x = i + rule.dx + u, y = j + rule.dy + v;
-                        const int a = std::clamp(x, 0, 63), b = std::clamp(y, 0, 63);
-                        if (set.layer && (x != a || y != b)) continue;
+                        const int a = std::clamp(x, 0, scene::last), b = std::clamp(y, 0, scene::last);
+                        if (set.layer == scene::Building && (x != a || y != b)) continue;
                         const auto word = tiles[set.layer][a][b];
-                        if (word < 0 || word / 2 != set.id || (scene && tiles[4][a][b])) continue;
+                        if (word < 0 || word / 2 != set.id || (hasElevation && tiles[scene::Elevation][a][b])) continue;
                         const int col = rule.col + (rule.phaseX ? x : u);
                         const int row = rule.row + (rule.phaseY ? y : v);
                         choices[{ x, y, set.layer }]
@@ -685,10 +690,11 @@ void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGr
     if (choices.empty()) return;
     for (auto& p : placements)
     {
-        if (p.layer < 0 || p.shiftedCell >= 0 || !p.sprite->hd) continue;
-        const int x = (2 * (p.y - originY) - (p.x - originX)) / 36;
-        const int y = (2 * (p.y - originY) + (p.x - originX)) / 36;
-        auto it = choices.find({ x, y, p.layer });
+        if ((p.layer != DrawLayer::Ground && p.layer != DrawLayer::Building) || p.shiftedCell >= 0 || !p.sprite->hd)
+            continue;
+        const auto [x, y] = iso::cell(p.x - originX, p.y - originY);
+        const auto plane = p.layer == DrawLayer::Ground ? scene::Ground : scene::Building;
+        auto it = choices.find({ x, y, plane });
         if (it == choices.end() || it->second.sheet->id != p.sprite->hd->id) continue;
         const auto& c = it->second;
         p.sheet = c.sheet;

@@ -109,7 +109,7 @@ public:
     std::vector<uint8_t> headBytes;
     std::vector<std::pair<int, std::string>> progressHeads;
 
-    int16_t extendedGround[64][64]{ };    // 用来使场景边缘的显示效果改善
+    scene::Grid extendedGround{ };    // 用来使场景边缘的显示效果改善
     int imageWidth = 0, imageHeight = 0;
 };
 

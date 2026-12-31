@@ -111,11 +111,11 @@ template <class Channel> void Fields::load(const std::string& path, std::vector<
     }
 }
 
-const Binding* Kit::get(const HdRecord* record, bool worldMap, bool combat) const
+const Binding* Kit::get(const HdRecord* record, MapKind map) const
 {
     // Dragon's scenery WMP records share SMP bytes and IDs. A mod may
     // supply its own WMP table. Both paths check the actual source CRC.
-    const auto& bank = worldMap ? world : combat && !battle.empty() ? battle : scene;
+    const auto& bank = map == MapKind::World ? world : map == MapKind::Battle && !battle.empty() ? battle : scene;
     if (!record || size_t(record->id) >= bank.size()) { return nullptr; }
     const auto& b = bank[record->id];
     if (b.id < 0 || b.source != record->source) { return nullptr; }
@@ -134,8 +134,9 @@ const Binding* Kit::get(const HdRecord* record, bool worldMap, bool combat) cons
     return &b;
 }
 
-void Kit::bind(const std::vector<Material>& input, std::vector<Binding>& output, bool worldMap)
+void Kit::bind(const std::vector<Material>& input, std::vector<Binding>& output, MapKind map)
 {
+    const bool worldMap = map == MapKind::World;
     for (const auto& item : input)
     {
         const auto& [x, y, w, h] = item.mask;
@@ -148,9 +149,10 @@ void Kit::bind(const std::vector<Material>& input, std::vector<Binding>& output,
                 && (!relief || !worldMap || rx > relief->w - rw || ry > relief->h - rh
                     || (item.kind != Object && item.kind != Tree) || w))
             || (item.pond && (item.kind != Water || w)) || (item.aquatic && (item.pond || w)) || item.latticeSlope < -1
-            || item.latticeSlope > 1 || item.lantern < 0 || item.lantern > 4 || item.radius < 0 || item.radius > 256
-            || item.power < 0 || item.power > 255 || (item.sconce && (worldMap || !item.radius || item.lantern))
-            || (item.iceBank && (!worldMap || !w)) || (item.flat && (!worldMap || item.kind != Object))
+            || item.latticeSlope > 1 || item.lantern < 0 || item.lantern > atlas::accentSide || item.radius < 0
+            || item.radius > 256 || item.power < 0 || item.power > 255
+            || (item.sconce && (worldMap || !item.radius || item.lantern)) || (item.iceBank && (!worldMap || !w))
+            || (item.flat && (!worldMap || item.kind != Object))
             || (item.dune && (!worldMap || item.kind != Object || item.flat))
             || (item.bridge && (!worldMap || item.kind != Road)) || item.lightX < -512 || item.lightX > 512
             || item.lights.size() > 32 || item.settlement == item.lights.empty()
@@ -217,8 +219,9 @@ void Kit::addSurfaces(std::vector<Surface>& input, std::vector<Binding>& bank)
                         {
                             return v >= -1 && v < h;
                         })))
-            || (rise ? b.kind != Wall || start < 0 || start > w - 18 * K || rise < 0 || rise >= h || s.contact.empty() :
-                       start != 0))
+            || (rise ?
+                    b.kind != Wall || start < 0 || start > w - wallSpan || rise < 0 || rise >= h || s.contact.empty() :
+                    start != 0))
         {
             throw std::runtime_error("Invalid contact profile for picture " + std::to_string(s.id));
         }
@@ -232,7 +235,7 @@ void Kit::addSurfaces(std::vector<Surface>& input, std::vector<Binding>& bank)
         {
             b.finish = Finish::Marsh;
         }
-        if (rise && !b.slope) { b.slope = s.contact[start + 18 * K - 1] > s.contact[start] ? 1 : -1; }
+        if (rise && !b.slope) { b.slope = s.contact[start + wallSpan - 1] > s.contact[start] ? 1 : -1; }
         b.surface = std::move(s);
     }
 }
@@ -242,8 +245,8 @@ Kit::Kit(std::string root)
     if (!root.ends_with('/') && !root.ends_with('\\')) { root += '/'; }
     KitIndex index;
     readIndex(root + "biome.json", index);
-    if (index.tile != std::array{ 36, 18 } || !std::ranges::equal(index.materials, kinds) || index.rims.size() != 47
-        || index.rims[0] != 0
+    if (index.tile != std::array{ iso::tileWidth, iso::tileHeight } || !std::ranges::equal(index.materials, kinds)
+        || index.rims.size() != 47 || index.rims[0] != 0
         || !std::ranges::all_of(index.lotusPivot,
             [](int x)
             {
@@ -263,14 +266,14 @@ Kit::Kit(std::string root)
         }
         slots[bits] = int(i);
     }
-    masks = readImage(root + "masks.png", 2048, 0);
+    masks = readImage(root + "masks.png", atlas::maskWidth, 0);
     if (std::ranges::any_of(index.world,
             [](const auto& item)
             {
                 return item.relief[2] != 0;
             }))
     {
-        relief = readImage(root + "relief.png", 2048, 0);
+        relief = readImage(root + "relief.png", atlas::maskWidth, 0);
     }
     const auto* codes = row(masks.get(), masks->h - 1);
     for (int i = 0; i < Count; ++i)
@@ -291,12 +294,13 @@ Kit::Kit(std::string root)
             }
         }
     }
-    rims = readImage(root + "rims.png", 8 * 144, 6 * 72);
-    lotus = readImage(root + "lotus.png", 7 * 160, 7 * 112);
-    accents = readImage(root + "accents.png", 512, 512);
-    bind(index.world, world, true);
-    bind(index.scene, scene, false);
-    bind(index.battle, battle, false);
+    rims = readImage(root + "rims.png", atlas::rimCols * atlas::rimWidth, atlas::rimRows * atlas::rimHeight);
+    lotus = readImage(root + "lotus.png", atlas::lotusSide * atlas::lotusWidth, atlas::lotusSide * atlas::lotusHeight);
+    constexpr int accentWidth = atlas::accentSide * atlas::accentSize;
+    accents = readImage(root + "accents.png", accentWidth, accentWidth);
+    bind(index.world, world, MapKind::World);
+    bind(index.scene, scene, MapKind::Scene);
+    bind(index.battle, battle, MapKind::Battle);
     fields.load(root + "meadow.png", fields.meadow);
     fields.load(root + "dunes.png", fields.dunes);
     fields.load(root + "powder.png", fields.powder);
@@ -333,7 +337,7 @@ Kit::Kit(std::string root)
         };
         if (std::ranges::any_of(surfaces.scene, hasPane) || std::ranges::any_of(surfaces.battle, hasPane))
         {
-            panes = readImage(root + "panes.png", 2048, 0);
+            panes = readImage(root + "panes.png", atlas::maskWidth, 0);
         }
         addSurfaces(surfaces.scene, scene);
         addSurfaces(surfaces.battle, battle);

@@ -1,6 +1,6 @@
 #pragma once
+#include "kys_map_geometry.h"
 #include <array>
-#include <cstdint>
 
 namespace kysppc
 {
@@ -13,29 +13,21 @@ enum class GroundMode
 };
 
 // Work exclusively on the visual layer. Each flood enqueues a cell at most once.
-inline GroundMode expandGroundTiles(const int16_t (*tiles)[64][64], int16_t (&out)[64][64], bool blackBase)
+inline GroundMode expandGroundTiles(const scene::Grid* tiles, scene::Grid& out, bool blackBase)
 {
-    const auto& floor = tiles[0];
-    const auto& wall = tiles[1];
-    constexpr int area = 64 * 64;
-    std::array<int, area> queue;
+    const auto& floor = tiles[scene::Ground];
+    const auto& wall = tiles[scene::Building];
+    std::array<int, scene::cells> queue;
     int count = 0, covered = 0, empty = 0;
-    std::array<int, 252> rim;
+    std::array<int, 4 * scene::last> rim;
     int rimCount = 0;
     bool touchesEdge = false;
     auto border = [](int x, int y)
     {
-        return x == 0 || x == 63 || y == 0 || y == 63;
+        return x == 0 || x == scene::last || y == 0 || y == scene::last;
     };
-    auto neighbors = [](int x, int y, auto visit)
-    {
-        if (x) visit(x - 1, y);
-        if (x < 63) visit(x + 1, y);
-        if (y) visit(x, y - 1);
-        if (y < 63) visit(x, y + 1);
-    };
-    for (int x = 0; x < 64; ++x)
-        for (int y = 0; y < 64; ++y)
+    for (int x = 0; x < scene::side; ++x)
+        for (int y = 0; y < scene::side; ++y)
         {
             out[x][y] = floor[x][y];
             if (floor[x][y] > 0)
@@ -45,9 +37,9 @@ inline GroundMode expandGroundTiles(const int16_t (*tiles)[64][64], int16_t (&ou
                 // Prefer an equally near inland seed over a shoreline
                 // running along the map edge (also repeated by the apron).
                 if (border(x, y))
-                    rim[rimCount++] = 64 * x + y;
+                    rim[rimCount++] = scene::index(x, y);
                 else
-                    queue[count++] = 64 * x + y;
+                    queue[count++] = scene::index(x, y);
             }
             else
             {
@@ -58,32 +50,32 @@ inline GroundMode expandGroundTiles(const int16_t (*tiles)[64][64], int16_t (&ou
     if (!empty) return GroundMode::Open;
     for (int i = 0; i < rimCount; ++i) queue[count++] = rim[i];
     GroundMode mode = GroundMode::Open;
-    if (blackBase && covered > area / 2)
+    if (blackBase && covered > scene::cells / 2)
         mode = GroundMode::Ceiling;
-    else if (blackBase && empty > area / 2 && !touchesEdge && count)
+    else if (blackBase && empty > scene::cells / 2 && !touchesEdge && count)
         mode = GroundMode::Cellar;
 
-    bool exterior[64][64]{ };
+    bool exterior[scene::side][scene::side]{ };
     if (mode != GroundMode::Open)
     {
         // Walk the void from outside. Cellar walls enclose even floorless
         // corridors. In caves, ceiling cells belong to the exterior void.
-        std::array<int, area> outside;
+        std::array<int, scene::cells> outside;
         int end = 0;
         auto mark = [&](int x, int y)
         {
             if (floor[x][y] > 0 || exterior[x][y] || (mode == GroundMode::Cellar && wall[x][y] > 1)) return;
             exterior[x][y] = true;
-            outside[end++] = 64 * x + y;
+            outside[end++] = scene::index(x, y);
         };
-        for (int i = 0; i < 64; ++i)
+        for (int i = 0; i < scene::side; ++i)
         {
             mark(i, 0);
-            mark(i, 63);
+            mark(i, scene::last);
             mark(0, i);
-            mark(63, i);
+            mark(scene::last, i);
         }
-        for (int n = 0; n < end; ++n) neighbors(outside[n] / 64, outside[n] % 64, mark);
+        for (int n = 0; n < end; ++n) scene::neighbors(outside[n] / scene::side, outside[n] % scene::side, mark);
     }
 
     if (mode == GroundMode::Cellar)
@@ -91,10 +83,10 @@ inline GroundMode expandGroundTiles(const int16_t (*tiles)[64][64], int16_t (&ou
         // A cellar has walls on either side of almost every outer floor
         // edge. Ignore enclosed holes when measuring exposed perimeter.
         int edges = 0, exposed = 0;
-        for (int x = 1; x < 63; ++x)
-            for (int y = 1; y < 63; ++y)
+        for (int x = 1; x < scene::last; ++x)
+            for (int y = 1; y < scene::last; ++y)
                 if (floor[x][y] > 0)
-                    neighbors(x, y,
+                    scene::neighbors(x, y,
                         [&](int i, int j)
                         {
                             if (floor[i][j] > 0 || (!exterior[i][j] && wall[i][j] <= 1)) return;
@@ -112,21 +104,21 @@ inline GroundMode expandGroundTiles(const int16_t (*tiles)[64][64], int16_t (&ou
         {
             if (!empty) break;
             count = 0;
-            for (int x = 0; x < 64; ++x)
-                for (int y = 0; y < 64; ++y)
-                    if (out[x][y] > 0) queue[count++] = 64 * x + y;
+            for (int x = 0; x < scene::side; ++x)
+                for (int y = 0; y < scene::side; ++y)
+                    if (out[x][y] > 0) queue[count++] = scene::index(x, y);
         }
         for (int n = 0; n < count; ++n)
         {
-            const int x = queue[n] / 64, y = queue[n] % 64;
-            neighbors(x, y,
+            const int x = queue[n] / scene::side, y = queue[n] % scene::side;
+            scene::neighbors(x, y,
                 [&](int i, int j)
                 {
                     if (out[i][j] > 0 || (mode != GroundMode::Open && exterior[i][j])) return;
                     if (wall[i][j] > 1 && (!pass || mode != GroundMode::Open)) return;
                     out[i][j] = out[x][y];
                     --empty;
-                    queue[count++] = 64 * i + j;
+                    queue[count++] = scene::index(i, j);
                 });
         }
     }

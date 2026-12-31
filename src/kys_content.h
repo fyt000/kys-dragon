@@ -1,5 +1,6 @@
 #pragma once
 
+#include "kys_map_geometry.h"
 #include "kys_records.h"
 #include "rules/rules_internal.h"
 #include <map>
@@ -63,11 +64,11 @@ struct GameContent
     int novelBook = 144;
     int maxHeadNum = 189;
     int beginWalkPic = 2501;
-    int16_t earth[480][480]{ };
-    int16_t surface[480][480]{ };
-    int16_t building[480][480]{ };
-    int16_t buildX[480][480]{ };
-    int16_t buildY[480][480]{ };
+    world::Grid earth{ };
+    world::Grid surface{ };
+    world::Grid building{ };
+    world::Grid buildX{ };
+    world::Grid buildY{ };
     int16_t leaveList[100] = { };
     int16_t effectList[200] = { };
     int16_t levelUpList[100] = { };

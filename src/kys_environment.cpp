@@ -397,7 +397,10 @@ struct Grid
         for (int v = std::max(0, first - top); v < std::min(size, last - top); ++v)
         {
             const int y = top + v;
-            const auto* src = row(kit.accents.get(), (index / 4) * 128 + (2 * v + 1) * 64 / size) + (index % 4) * 128;
+            const auto* src
+                = row(kit.accents.get(),
+                      (index / atlas::accentSide) * atlas::accentSize + (2 * v + 1) * (atlas::accentSize / 2) / size)
+                + (index % atlas::accentSide) * atlas::accentSize;
             for (int u = start; u < end; ++u)
             {
                 const int x = left + u;
@@ -406,7 +409,7 @@ struct Grid
                 if (p.kind != on && !(on == Object && ground(p.kind) && !p.shelter)) continue;
                 if (p.stone || (p.shelter && !mounted) || p.fixture) continue;
                 if (on == Soil && p.finish == Finish::Marsh) continue;    // No dry gravel on the water.
-                auto color = src[(2 * u + 1) * 64 / size];
+                auto color = src[(2 * u + 1) * (atlas::accentSize / 2) / size];
                 if ((color >> 24) > 16)
                 {
                     p.detail = color;
@@ -556,8 +559,8 @@ struct Grid
     // bundle of rays above it. Cache coverage, not the sun color or time.
     void skylight(const Opening& source, const Fields& f)
     {
-        const int cx = (source.j - source.i) * 18 * K - originX;
-        const int cy = ((source.i + source.j) * 9 - 7) * K - originY;
+        const int cx = iso::x(source.i, source.j) * K - originX;
+        const int cy = (iso::y(source.i, source.j) + iso::groundCenterY) * K - originY;
         const int radius = std::min(142, 26 + source.radius * 14) * K;
         if (cy - radius * 2 >= last || cy + radius <= first || cx + radius * 2 < 0 || cx - radius * 2 >= width) return;
         const uint32_t seed = visualHash(source.i * 217 + source.j);
@@ -752,12 +755,12 @@ struct Grid
                 break;
             }
         }
-        if (!wall || world || w < 18 * K || h < 31 * K) return;
+        if (!wall || world || w < wallSpan || h < 31 * K) return;
         // A straight bay has an 18 by 9 front edge. Its diamond cap
         // recedes at one end, while the short return face recedes at the
         // other. Recover the height from the middle of the long face only.
         // Leave corners, openings and irregular silhouettes on the mask path.
-        constexpr int span = 18 * K;
+        constexpr int span = wallSpan;
         for (int start = 0; start + span <= w; ++start)
         {
             const int base = item.contact[start];
@@ -906,7 +909,7 @@ struct Grid
             // Project a straight 18x9 wall bay solely from its front baseline so
             // overhanging roof eaves and hidden side returns never double-shade
             // adjacent bays or drop phantom roof shadows behind the wall.
-            constexpr int span = 18 * K;
+            constexpr int span = wallSpan;
             const int base0 = contact[item.faceStart];
             const int sign = contact[item.faceStart + span - 1] > base0 ? 1 : -1;
             const int rise = shadowRise(bearing);
@@ -1169,15 +1172,18 @@ struct Grid
     void rim(const Kit& kit, int slot, int px, int py)
     {
         if (!slot) return;
-        const int left = (px - 17) * K, top = (py - 16) * K;
-        const int start = std::max(0, firstX - left), end = std::min(36 * K, lastX - left);
+        static_assert(atlas::density % K == 0);
+        constexpr int stride = atlas::density / K;
+        const int left = (px - iso::groundAnchorX) * K, top = (py - iso::groundAnchorY) * K;
+        const int start = std::max(0, firstX - left), end = std::min(iso::tileWidth * K, lastX - left);
         if (start >= end) return;
-        for (int v = std::max(0, first - top); v < std::min(18 * K, last - top); ++v)
+        for (int v = std::max(0, first - top); v < std::min(iso::tileHeight * K, last - top); ++v)
         {
-            const auto* src = row(kit.rims.get(), (slot / 8) * 72 + v * 2 + 1) + (slot % 8) * 144;
+            const auto* src = row(kit.rims.get(), (slot / atlas::rimCols) * atlas::rimHeight + v * stride + stride / 2)
+                + (slot % atlas::rimCols) * atlas::rimWidth;
             for (int u = start; u < end; ++u)
             {
-                const uint32_t color = src[u * 2 + 1];
+                const uint32_t color = src[u * stride + stride / 2];
                 if (!(color >> 24)) continue;
                 auto& p = pixel(left + u, top + v);
                 p.stone = uint8_t(color >> 24);
@@ -1991,8 +1997,8 @@ struct Region : Grid
             {
                 float distance = 256;
                 for (const auto& o : interiors.openings)
-                    distance
-                        = std::min(distance, std::hypot(float(x - (o.j - o.i) * 18), 2.f * (y - (o.i + o.j) * 9 + 7)));
+                    distance = std::min(distance,
+                        std::hypot(float(x - iso::x(o.i, o.j)), 2.f * (y - iso::y(o.i, o.j) - iso::groundCenterY)));
                 return { uint8_t(pool), uint8_t(int(distance)), CaveField::Spring, shadow };
             }
             // Every point along a ray shares a phase, so the bright
@@ -2506,7 +2512,7 @@ struct Environment::Impl
     uint64_t terrainId{ };
     int lastActor = -1;
     bool ready{ }, collecting{ }, combat{ };
-    std::array<const Binding*, 64 * 64> groundIds{ };
+    std::array<const Binding*, scene::cells> groundIds{ };
     SDL_Rect mapView{ }, mapCanvas{ };
     std::vector<int> columns;    // Reuse scalar sampling scratch across frames and slices.
 
@@ -2517,10 +2523,12 @@ struct Environment::Impl
     {
     }
 
+    MapKind mapKind() const { return map.world ? MapKind::World : combat ? MapKind::Battle : MapKind::Scene; }
+
     const Binding* cell(int i, int j) const
     {
-        if (unsigned(i) >= 64 || unsigned(j) >= 64) return nullptr;
-        return groundIds[i * 64 + j];
+        if (!scene::valid(i, j)) return nullptr;
+        return groundIds[scene::index(i, j)];
     }
 
     int rimSlot(int i, int j) const
@@ -2571,12 +2579,12 @@ int Environment::worldGround(const GameContent& content, const SpriteGroup& spri
     // Only extend dry ground under a linked, opaque original landmark.
     if (id || !active() || content.surface[x][y] > 0) return id;
     const int bx = content.buildX[x][y], by = content.buildY[x][y];
-    if (bx <= 0 || bx >= 480 || unsigned(by) >= 480) return id;
+    if (bx <= 0 || bx >= world::side || unsigned(by) >= world::side) return id;
     const int object = content.building[bx][by] / 2;
     if (object <= 0 || size_t(object) >= sprites.size()) return id;
     const auto& sprite = sprites[object];
-    const auto* feature = impl->kit.get(sprite.hd, true);
-    const auto* filler = impl->kit.get(sprites[0].hd, true);
+    const auto* feature = impl->kit.get(sprite.hd, MapKind::World);
+    const auto* filler = impl->kit.get(sprites[0].hd, MapKind::World);
     if (!feature || feature->kind != Object || !filler || filler->kind != Water) return id;
     // Compact packs store just the covered diamond centres relative to the owner.
     if (sprite.hd && sprite.hd->world)
@@ -2586,7 +2594,7 @@ int Environment::worldGround(const GameContent& content, const SpriteGroup& spri
     else
     {
         if (!sprite.surface) return id;
-        const int u = (y - by - x + bx) * 18 + sprite.anchorX, v = (x - bx + y - by) * 9 + sprite.anchorY - 8;
+        const int u = iso::x(x - bx, y - by) + sprite.anchorX, v = iso::y(x - bx, y - by) + sprite.anchorY - 8;
         const int w = sprite.surface->w, h = sprite.surface->h;
         if (unsigned(u) >= unsigned(w) || unsigned(v) >= unsigned(h) || sprite.coverage.size() != size_t(w) * h
             || !sprite.coverage[v * w + u])
@@ -2595,10 +2603,10 @@ int Environment::worldGround(const GameContent& content, const SpriteGroup& spri
     int foundation = id;
     for (auto [i, j] : { TPosition{ x + 1, y }, { x, y + 1 }, { x - 1, y }, { x, y - 1 } })
     {
-        if (unsigned(i) >= 480 || unsigned(j) >= 480) continue;
+        if (unsigned(i) >= world::side || unsigned(j) >= world::side) continue;
         const int n = content.earth[i][j] / 2;
         if (n <= 0 || size_t(n) >= sprites.size()) continue;
-        const auto* land = impl->kit.get(sprites[n].hd, true);
+        const auto* land = impl->kit.get(sprites[n].hd, MapKind::World);
         // A cliff at a mapped shoreline should still meet the water.
         if (!land) continue;
         if (land->kind == Water) return id;
@@ -2665,7 +2673,7 @@ void Environment::copyMapArea(const Environment& landscape, SDL_Rect area)
         || area.x + int64_t(area.w) > (src.originX + src.width) / K
         || area.y + int64_t(area.h) > (src.originY + src.height) / K)
         throw std::out_of_range("Actor crop outside the source terrain");
-    const auto kind = src.world ? MapKind::World : landscape.impl->combat ? MapKind::Battle : MapKind::Scene;
+    const auto kind = landscape.impl->mapKind();
     beginMapArea(area, landscape.impl->options, kind);
     dst.bearing = src.bearing;
     dst.cave = src.cave;
@@ -2755,7 +2763,7 @@ std::shared_ptr<const WorldCoast> Environment::worldCoast() const { return impl-
 bool Environment::canReuseCoast(const WorldCoast& coast, const HdDraw& actor, SDL_Rect area) const
 {
     if (!actor.sprite) return false;
-    const auto* binding = impl->kit.get(actor.sprite->hd, true, false);
+    const auto* binding = impl->kit.get(actor.sprite->hd, MapKind::World);
     if (!binding || binding->kind != Person || binding->mask[2]) return false;
     return area.x * K >= coast.x && area.y * K >= coast.y && (area.x + area.w) * K <= coast.x + coast.width
         && (area.y + area.h) * K <= coast.y + coast.height;
@@ -2852,7 +2860,7 @@ void Environment::beginWorld(int width, int height, int cx, int cy, int actor, i
     // The direct renderer has no padded scroll page. Include material
     // outside the visible edge for the 7 × 5 shadow filter (K = 2).
     constexpr int guard = 2;
-    const int ox = (cy - cx) * 18 - width / 2 - shiftX - guard, oy = (cx + cy) * 9 - height / 2 - shiftY - guard;
+    const int ox = iso::x(cx, cy) - width / 2 - shiftX - guard, oy = iso::y(cx, cy) - height / 2 - shiftY - guard;
     impl->mapView = { ox + guard, oy + guard, width, height };
     impl->mapCanvas = { };
     width += 2 * guard;
@@ -2953,11 +2961,12 @@ void Environment::leaveScene(Forecast outside)
 }
 
 void Environment::layout(
-    const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle, GroundMode mode, int sceneId)
+    const scene::Grid* tiles, const SpriteGroup& sprites, MapKind mapKind, GroundMode mode, int sceneId)
 {
     // F6 can be off while the user enters a different room.
     if (!impl) return;
     impl->directWeather = { };
+    const bool battle = mapKind == MapKind::Battle;
     impl->combat = battle;
     auto& interiors = impl->map.interiors;
     int count = 0, snow = 0, sand = 0, trees = 0;
@@ -2965,25 +2974,25 @@ void Environment::layout(
     auto lookup = [&](int word) -> const Binding*
     {
         if (word < 0 || size_t(word / 2) >= sprites.size()) return nullptr;
-        return impl->kit.get(sprites[word / 2].hd, false, battle);
+        return impl->kit.get(sprites[word / 2].hd, mapKind);
     };
-    for (int i = 0; i < 64; ++i)
-        for (int j = 0; j < 64; ++j)
+    for (int i = 0; i < scene::side; ++i)
+        for (int j = 0; j < scene::side; ++j)
         {
-            const int word = tiles[0][i][j];
+            const int word = tiles[scene::Ground][i][j];
             // WMP has only the two terrain layers, no SMP elevation field.
-            const bool raised = !battle && tiles[4][i][j];
+            const bool raised = !battle && tiles[scene::Elevation][i][j];
             const Binding* b = lookup(word);
-            impl->groundIds[i * 64 + j] = raised ? nullptr : b;
-            auto& c = interiors.cells[i * 64 + j];
+            impl->groundIds[scene::index(i, j)] = raised ? nullptr : b;
+            auto& c = interiors.cells[scene::index(i, j)];
             c.naturalWater = !raised && b && b->hasWater && !b->pond;
-            if (c.naturalWater) water.push_back(i * 64 + j);
+            if (c.naturalWater) water.push_back(scene::index(i, j));
             c.floor = b ? b->finish : Finish::Plain;
             if (raised && caveFloor(c.floor)) c.floor = Finish::Plain;
             if (raised && c.floor == Finish::Hearth) c.floor = Finish::Carpet;
             if (!raised && word == 0 && b && b->kind == None) c.floor = Finish::Void;
-            c.occupied = tiles[1][i][j] >= 2;
-            c.scenery = c.occupied ? lookup(tiles[1][i][j]) : nullptr;
+            c.occupied = tiles[scene::Building][i][j] >= 2;
+            c.scenery = c.occupied ? lookup(tiles[scene::Building][i][j]) : nullptr;
             const auto kind = c.scenery ? c.scenery->kind : None;
             c.blocked = c.occupied && (kind == Wall || kind == Cave || kind == None);
             if (c.floor != Finish::Void && (word > 0 || c.occupied))
@@ -2998,16 +3007,15 @@ void Environment::layout(
     // Flood from all natural banks together, leaving isolated ponds alone.
     for (size_t i = 0; i < water.size(); ++i)
     {
-        const int n = water[i];
-        for (int adj : { n - 64, n + 64, n - 1, n + 1 })
-        {
-            if (unsigned(adj) >= 4096 || std::abs(adj % 64 - n % 64) > 1) continue;
-            const auto* b = impl->groundIds[adj];
-            auto& c = interiors.cells[adj];
-            if (!b || !b->hasWater || c.naturalWater) continue;
-            c.naturalWater = true;
-            water.push_back(adj);
-        }
+        scene::neighbors(water[i],
+            [&](int adj)
+            {
+                const auto* b = impl->groundIds[adj];
+                auto& c = interiors.cells[adj];
+                if (!b || !b->hasWater || c.naturalWater) return;
+                c.naturalWater = true;
+                water.push_back(adj);
+            });
     }
     interiors.connect();
     interiors.rockVoid = mode != GroundMode::Disabled && (interiors.cavern || mode != GroundMode::Open);
@@ -3025,8 +3033,8 @@ std::optional<Environment::Hanging> Environment::wallHanging(
     const HdRecord* support, const HdRecord* ornament, int wallHeight, int height) const
 {
     if (!active()) return { };
-    const auto* wall = impl->kit.get(support, false);
-    const auto* art = impl->kit.get(ornament, false);
+    const auto* wall = impl->kit.get(support, MapKind::Scene);
+    const auto* art = impl->kit.get(ornament, MapKind::Scene);
     if (!wall || wall->kind != Wall || !art || art->kind != Object || art->radius) return { };
     if (const auto& mount = art->surface.mount)
     {
@@ -3069,20 +3077,22 @@ void Environment::beginView(int x, int y)
     clearFighters();
 }
 
-SDL_Rect Environment::sceneColorBounds(const CachedSprite& sprite, const HdSample& h, int x, int y, int layer) const
+SDL_Rect Environment::sceneColorBounds(
+    const CachedSprite& sprite, const HdSample& h, int x, int y, DrawLayer layer) const
 {
     const SDL_Rect original{ x - h.x, y - h.y, h.source.w / h.scale, h.source.h / h.scale };
-    if (layer != BuildingLayer) return original;
+    if (layer != DrawLayer::Building) return original;
     const auto& kit = impl->kit;
-    const auto* b = kit.get(sprite.hd, false, false);
+    const auto* b = kit.get(sprite.hd, impl->mapKind());
     if (!b || !b->aquatic) return original;
-    const SDL_Rect flowers{ x - kit.pivot[0], y - kit.pivot[1], 40, 28 };
+    const SDL_Rect flowers{ x - kit.pivot[0], y - kit.pivot[1], atlas::lotusWidth / atlas::density,
+        atlas::lotusHeight / atlas::density };
     SDL_Rect both;
     SDL_GetRectUnion(&original, &flowers, &both);
     return both;
 }
 
-HdSample Environment::place(const HdDraw& draw, int x, int y, int layer, int order)
+HdSample Environment::place(const HdDraw& draw, int x, int y, DrawLayer layer, int order)
 {
     if (!active() || !draw.sprite) return { };
     auto& region = impl->map;
@@ -3097,66 +3107,69 @@ HdSample Environment::place(const HdDraw& draw, int x, int y, int layer, int ord
         return { };
     }
     const auto& kit = impl->kit;
-    const Binding* b = kit.get(draw.sprite->hd, region.world, impl->combat);
+    const Binding* b = kit.get(draw.sprite->hd, impl->mapKind());
     const Binding* earth = region.world ? nullptr : impl->cell(x, y);
-    if (region.details && b && b->aquatic && earth && earth->pond && layer == BuildingLayer)
+    if (region.details && b && b->aquatic && earth && earth->pond && layer == DrawLayer::Building)
     {
-        const SDL_Rect frame{ (x % 7) * 160, (y % 7) * 112, 160, 112 };
-        HdSample flowers{ kit.lotus, nullptr, frame, kit.pivot[0], kit.pivot[1], 4 };
+        const SDL_Rect frame{ (x % atlas::lotusSide) * atlas::lotusWidth, (y % atlas::lotusSide) * atlas::lotusHeight,
+            atlas::lotusWidth, atlas::lotusHeight };
+        HdSample flowers{ kit.lotus, nullptr, frame, kit.pivot[0], kit.pivot[1], atlas::density };
         region.queue({ flowers, draw.x, draw.y, Lily }, kit, order);
         return flowers;
     }
-    const int rim = region.details && b && b->pond && b == earth && layer == GroundLayer ? impl->rimSlot(x, y) : 0;
+    const int rim
+        = region.details && b && b->pond && b == earth && layer == DrawLayer::Ground ? impl->rimSlot(x, y) : 0;
     Imprint item{ draw.hd, px, py, b ? b->kind : None, rim, b };
     if (b && !region.world)
     {
         const auto& layout = region.interiors;
-        if (layer == GroundLayer && b->pond)
+        const bool scenery = layer == DrawLayer::Building || layer == DrawLayer::Upper || layer == DrawLayer::Mounted;
+        if (layer == DrawLayer::Ground && b->pond)
         {
             // The renderer repeats edge tiles beyond the playable map.
             // Repeat their water classification across that apron too.
-            const int i = std::clamp(x, 0, 63), j = std::clamp(y, 0, 63);
-            item.naturalWater = layout.cells[i * 64 + j].naturalWater;
+            const int i = std::clamp(x, 0, scene::last), j = std::clamp(y, 0, scene::last);
+            item.naturalWater = layout.cells[scene::index(i, j)].naturalWater;
         }
         item.finish = b->finish;
-        if (layer <= GroundLayer && b->kind == Floor && Interiors::valid(x, y))
+        if (!scenery && b->kind == Floor && scene::valid(x, y))
         {
-            const auto& cell = layout.cells[x * 64 + y];
+            const auto& cell = layout.cells[scene::index(x, y)];
             if (cell.floor == item.finish || (cloth(cell.floor) && cloth(item.finish))
                 || (!region.details && cell.floor == Finish::HotRock && item.finish == Finish::Hearth))
                 item.roomLight = cell.roomLight;
         }
-        if ((layer == BuildingLayer || layer == UpperLayer) && b->kind == Object && Interiors::valid(x, y))
-            item.roomLight = layout.cells[x * 64 + y].roomLight;
-        if (layer == MountedLayer && b->kind == Object)
+        if ((layer == DrawLayer::Building || layer == DrawLayer::Upper) && b->kind == Object && scene::valid(x, y))
+            item.roomLight = layout.cells[scene::index(x, y)].roomLight;
+        if (layer == DrawLayer::Mounted && b->kind == Object)
         {
             item.mounted = true;
             item.kind = Wall;
         }
-        if (item.kind == Wall && layer > GroundLayer && Interiors::valid(x, y))
+        if (item.kind == Wall && scenery && scene::valid(x, y))
         {
             // The grille, its sill and all hanging art share the same fill.
             // Corners can face either of the two rooms towards the camera.
-            const auto* support = item.mounted ? layout.cells[x * 64 + y].scenery : b;
-            if (support && support->slope >= 0 && Interiors::valid(x + 1, y))
-                item.roomLight = layout.cells[(x + 1) * 64 + y].roomLight;
-            if (support && support->slope <= 0 && Interiors::valid(x, y + 1))
-                item.roomLight = std::max(item.roomLight, layout.cells[x * 64 + y + 1].roomLight);
+            const auto* support = item.mounted ? layout.cells[scene::index(x, y)].scenery : b;
+            if (support && support->slope >= 0 && scene::valid(x + 1, y))
+                item.roomLight = layout.cells[scene::index(x + 1, y)].roomLight;
+            if (support && support->slope <= 0 && scene::valid(x, y + 1))
+                item.roomLight = std::max(item.roomLight, layout.cells[scene::index(x, y + 1)].roomLight);
         }
-        if (pane(item.finish) && layer != GroundLayer)
+        if (pane(item.finish) && layer != DrawLayer::Ground)
         {
             const auto light = layout.window(x, y, b);
             item.reach = light.reach;
             item.panePower = light.power;
         }
         if (caveFace(item.finish) && !layout.cavern) item.finish = Finish::Plain;
-        if (layout.underground && layer <= GroundLayer && b->kind == Paving && !b->mask[2])
+        if (layout.underground && !scenery && b->kind == Paving && !b->mask[2])
         {
             item.kind = Floor;
             item.finish = Finish::Stone;
         }
-        if (region.details && layer == GroundLayer && b == earth && b->finish == Finish::Hearth
-            && Interiors::valid(x, y) && layout.cells[x * 64 + y].floor == Finish::HotRock)
+        if (region.details && layer == DrawLayer::Ground && b == earth && b->finish == Finish::Hearth
+            && scene::valid(x, y) && layout.cells[scene::index(x, y)].floor == Finish::HotRock)
         {
             item.finish = Finish::HotRock;
             item.kind = Cave;
@@ -4031,14 +4044,16 @@ namespace
 {
 uint8_t rainExposure(const Receiver& p) { return p.shelter || p.kind == None ? 0 : p.kind == Person ? 85 : 255; }
 
+constexpr int weatherMarginX = 6 * iso::stepX, weatherMarginY = 6 * iso::stepY;
+
 // Keep the period stable across zoom and predictive page padding. For a
 // direct draw the target itself supplies the field, including its origin.
 SDL_Rect particleField(SDL_Rect canvas, SDL_Rect view, bool world, SDL_Rect target)
 {
     if (canvas.w)
     {
-        const int px = std::clamp((canvas.w - view.w) / 2 - 108, 0, 18);
-        const int py = std::clamp((canvas.h - view.h) / 2 - 54, 0, 9);
+        const int px = std::clamp((canvas.w - view.w) / 2 - weatherMarginX, 0, iso::stepX);
+        const int py = std::clamp((canvas.h - view.h) / 2 - weatherMarginY, 0, iso::stepY);
         target = { canvas.x + px, canvas.y + py, canvas.w - 2 * px, canvas.h - 2 * py };
     }
     if (world)
@@ -5234,7 +5249,8 @@ void Environment::Impl::strike(
     {
         // Match the original six-stride battle margins, excluding the
         // scroll renderer's extra predictive padding just as for rain.
-        frame = { mapView.x - 108, mapView.y - 54, mapView.w + 216, mapView.h + 108 };
+        frame = { mapView.x - weatherMarginX, mapView.y - weatherMarginY, mapView.w + 2 * weatherMarginX,
+            mapView.h + 2 * weatherMarginY };
     }
     const int ox = frame.w ? int(std::lround((frame.x - (map.originX + viewX) / K) * sx)) : 0;
     const int oy = frame.h ? int(std::lround((frame.y - (map.originY + viewY) / K) * sy)) : 0;

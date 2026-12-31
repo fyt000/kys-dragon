@@ -13,7 +13,7 @@ void Interiors::connectRooms()
 {
     for (auto& c : cells) { c.roomLight = 0; }
     std::vector<int> room;
-    for (int n = 0; n < 4096; ++n)
+    for (int n = 0; n < scene::cells; ++n)
     {
         if (!cells[n].room() || cells[n].roomLight) { continue; }
         room.assign(1, n);
@@ -29,14 +29,14 @@ void Interiors::connectRooms()
             {
                 light = std::max(light, c.scenery->power * 7 / 8);
             }
-            for (int adj : { at - 64, at + 64, at - 1, at + 1 })
-            {
-                if (unsigned(adj) >= 4096 || std::abs(adj % 64 - at % 64) > 1) { continue; }
-                auto& next = cells[adj];
-                if (next.roomLight || !next.room()) { continue; }
-                next.roomLight = 1;
-                room.push_back(adj);
-            }
+            scene::neighbors(at,
+                [&](int adj)
+                {
+                    auto& next = cells[adj];
+                    if (next.roomLight || !next.room()) return;
+                    next.roomLight = 1;
+                    room.push_back(adj);
+                });
         }
         for (int cell : room) { cells[cell].roomLight = uint8_t(light); }
     }
@@ -46,11 +46,14 @@ void Interiors::connectRooms()
 // daylight and light escaping towards the viewer travel in opposite directions.
 Interiors::WindowLight Interiors::window(int i, int j, const Binding* panel) const
 {
-    if (!valid(i, j) || !panel || !pane(panel->finish) || cells[i * 64 + j].scenery != panel) { return { }; }
+    if (!scene::valid(i, j) || !panel || !pane(panel->finish) || cells[scene::index(i, j)].scenery != panel)
+    {
+        return { };
+    }
     const int di = panel->slope > 0, dj = 1 - di;
-    if (!valid(i - di, j - dj) || !valid(i + di, j + dj)) { return { }; }
-    const auto& back = cells[(i - di) * 64 + j - dj];
-    const auto& front = cells[(i + di) * 64 + j + dj];
+    if (!scene::valid(i - di, j - dj) || !scene::valid(i + di, j + dj)) { return { }; }
+    const auto& back = cells[scene::index(i - di, j - dj)];
+    const auto& front = cells[scene::index(i + di, j + dj)];
     if (back.blocked || front.blocked || back.floor == Finish::Void || front.floor == Finish::Void) { return { }; }
     if (back.room())
     {
@@ -59,34 +62,36 @@ Interiors::WindowLight Interiors::window(int i, int j, const Binding* panel) con
         if (panel->finish != Finish::Paper) { return { }; }
         // A short veranda often shares the floor ID of the hall. Trace
         // towards the courtyard through at most two bays of decking.
-        int reach = 36;
+        constexpr int verandaDepth = 2;
+        int reach = iso::stepX * verandaDepth;
         bool outside = false;
-        for (int d = 1; d <= 3; ++d)
+        for (int d = 1; d <= verandaDepth + 1; ++d)
         {
-            if (!valid(i + d * di, j + d * dj))
+            if (!scene::valid(i + d * di, j + d * dj))
             {
-                reach = 18 * (d - 1);
+                reach = iso::stepX * (d - 1);
                 break;
             }
-            const auto& c = cells[(i + d * di) * 64 + j + d * dj];
+            const auto& c = cells[scene::index(i + d * di, j + d * dj)];
             if (c.blocked && c.scenery && c.scenery->surface.family == "column") { continue; }
             if (c.blocked || c.floor == Finish::Void)
             {
-                reach = 18 * (d - 1);
+                reach = iso::stepX * (d - 1);
                 break;
             }
             if (!c.room()) { outside = true; }
         }
         return { reach, uint8_t(outside ? back.roomLight : back.roomLight / 3) };
     }
+    constexpr int daylightDepth = 6;
     int count = 0;
-    for (; count < 6; ++count)
+    for (; count < daylightDepth; ++count)
     {
         i += di;
         j += dj;
-        if (!valid(i, j) || !cells[i * 64 + j].room()) { break; }
+        if (!scene::valid(i, j) || !cells[scene::index(i, j)].room()) { break; }
     }
-    return { count * 18, 0 };
+    return { count * iso::stepX, 0 };
 }
 
 void Interiors::connect()
@@ -107,13 +112,13 @@ void Interiors::connectCaves()
         });
     const auto empty = std::ranges::count(cells, Finish::Void, &Cell::floor);
     cavern = floors != 0;
-    underground = cavern && floors * 4 >= (4096 - empty) * 3;
+    underground = cavern && floors * 4 >= (scene::cells - empty) * 3;
     if (!cavern) { return; }
     // A carpet can double as a pit in a slate cavern. Test the whole
     // component, including adjacent unregistered and raised ground.
-    std::array<bool, 4096> seen{ };
+    std::array<bool, scene::cells> seen{ };
     std::vector<int> patch;
-    for (int n = 0; n < 4096; ++n)
+    for (int n = 0; n < scene::cells; ++n)
     {
         if (seen[n] || cells[n].floor != Finish::Hearth) { continue; }
         patch.assign(1, n);
@@ -122,21 +127,21 @@ void Interiors::connectCaves()
         for (size_t at = 0; at < patch.size(); ++at)
         {
             const int p = patch[at];
-            for (int adj : { p - 64, p + 64, p - 1, p + 1 })
-            {
-                if (unsigned(adj) >= 4096 || std::abs(adj % 64 - p % 64) > 1) { continue; }
-                const auto floor = cells[adj].floor;
-                if (floor == Finish::Hearth)
+            scene::neighbors(p,
+                [&](int adj)
                 {
-                    if (!seen[adj])
+                    const auto floor = cells[adj].floor;
+                    if (floor == Finish::Hearth)
                     {
-                        patch.push_back(adj);
-                        seen[adj] = true;
+                        if (!seen[adj])
+                        {
+                            patch.push_back(adj);
+                            seen[adj] = true;
+                        }
                     }
-                }
-                else if (floor == Finish::Slate) { slate = true; }
-                else if (floor != Finish::Void) { mixed = true; }
-            }
+                    else if (floor == Finish::Slate) { slate = true; }
+                    else if (floor != Finish::Void) { mixed = true; }
+                });
         }
         if (slate && !mixed)
         {
@@ -166,13 +171,13 @@ void Interiors::connectCaves()
     // A wide floor alone is not evidence of a roof opening. Prefer a
     // clear approach to a natural rear face, independent of camera and
     // time of day. Keep the middle of a broad grotto eligible too.
-    std::array<int, 4096> space{ };
-    for (int n = 0; n < 4096; ++n)
+    std::array<int, scene::cells> space{ };
+    for (int n = 0; n < scene::cells; ++n)
     {
         const auto& c = cells[n];
         if (caveFloor(c.floor) && !c.occupied)
         {
-            space[n] = 1 + std::min(n % 64 ? space[n - 1] : 0, n >= 64 ? space[n - 64] : 0);
+            space[n] = 1 + std::min(n % scene::side ? space[n - 1] : 0, n >= scene::side ? space[n - scene::side] : 0);
         }
     }
 
@@ -183,15 +188,18 @@ void Interiors::connectCaves()
     };
 
     std::vector<Candidate> candidates;
-    for (int n = 4095; n >= 0; --n)
+    for (int n = scene::cells - 1; n >= 0; --n)
     {
         if (!space[n]) { continue; }
-        space[n] = std::min(space[n], 1 + std::min(n % 64 < 63 ? space[n + 1] : 0, n < 4032 ? space[n + 64] : 0));
+        space[n] = std::min(space[n],
+            1
+                + std::min(n % scene::side < scene::last ? space[n + 1] : 0,
+                    n + scene::side < scene::cells ? space[n + scene::side] : 0));
         if (space[n] < 3) { continue; }
         bool crag = false;
-        for (int d = 1; d <= space[n] + 3 && d <= n / 64; ++d)
+        for (int d = 1; d <= space[n] + 3 && d <= n / scene::side; ++d)
         {
-            const auto& c = cells[n - 64 * d];
+            const auto& c = cells[n - scene::side * d];
             if (!c.occupied && caveFloor(c.floor)) { continue; }
             crag = c.scenery && caveFace(c.scenery->finish);
             break;
@@ -202,7 +210,7 @@ void Interiors::connectCaves()
     std::ranges::sort(candidates, std::greater{ }, &Candidate::score);
     for (const auto& c : candidates)
     {
-        const int i = c.n / 64, j = c.n % 64;
+        const int i = c.n / scene::side, j = c.n % scene::side;
         if (std::ranges::any_of(openings,
                 [&](const Opening& o)
                 {

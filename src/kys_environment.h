@@ -9,12 +9,6 @@
 
 namespace kysppc
 {
-enum class MapKind
-{
-    World,
-    Scene,
-    Battle
-};
 enum class Weather
 {
     Auto,
@@ -202,18 +196,8 @@ public:
     // A visit survives terrain rebuilds and battles. Only a presented
     // world frame or a new session ends it, never a speculative page.
     void leaveScene(Forecast outside = Weather::Auto);
-    void layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle = false,
+    void layout(const scene::Grid* tiles, const SpriteGroup& sprites, MapKind kind = MapKind::Scene,
         GroundMode mode = GroundMode::Open, int sceneId = -1);
-
-    // The upper scene layer holds both freestanding props and wall art.
-    // Split them in the draw plan so only mounted art inherits the wall face.
-    enum SceneLayer
-    {
-        GroundLayer = 0,
-        BuildingLayer = 1,
-        UpperLayer = 2,
-        MountedLayer = 3
-    };
 
     struct Hanging
     {
@@ -226,8 +210,9 @@ public:
     bool hasScene() const;
     void beginView(int x, int y);
     // A returned replacement affects color only. The original draw still owns depth.
-    HdSample place(const HdDraw& draw, int tileX = -1, int tileY = -1, int layer = -1, int order = -1);
-    SDL_Rect sceneColorBounds(const CachedSprite& sprite, const HdSample& image, int x, int y, int layer) const;
+    HdSample place(
+        const HdDraw& draw, int tileX = -1, int tileY = -1, DrawLayer layer = DrawLayer::Unspecified, int order = -1);
+    SDL_Rect sceneColorBounds(const CachedSprite& sprite, const HdSample& image, int x, int y, DrawLayer layer) const;
     void player(const SpriteDraw& draw);
     void fighter(SpriteDraw& draw, std::span<const std::array<float, 2>> feet);
     void battleEffect(const HdDraw& draw);

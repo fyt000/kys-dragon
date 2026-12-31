@@ -1,4 +1,5 @@
 #pragma once
+#include "kys_map_geometry.h"
 
 #include <algorithm>
 #include <array>
@@ -19,6 +20,17 @@ namespace biome
 {
 constexpr int K = 2;    // Material samples per logical pixel, independent of output density.
 constexpr int T = 512;
+constexpr int wallSpan = iso::stepX * K;    // Samples across one straight wall face.
+
+// Atlas dimensions in source pixels. Loading and sampling use the same layout.
+namespace atlas
+{
+constexpr int density = 4;
+constexpr int rimCols = 8, rimRows = 6, rimWidth = iso::tileWidth * density, rimHeight = iso::tileHeight * density;
+constexpr int lotusSide = 7, lotusWidth = 160, lotusHeight = 112;
+constexpr int accentSide = 4, accentSize = 128;
+constexpr int maskWidth = 2048;
+}
 
 inline uint32_t visualHash(uint32_t x)
 {
@@ -153,11 +165,11 @@ struct Kit
     std::array<int, 2> pivot{ };
 
     explicit Kit(std::string root);
-    const Binding* get(const HdRecord* record, bool worldMap, bool combat = false) const;
+    const Binding* get(const HdRecord* record, MapKind map) const;
 
 private:
     std::vector<Binding> world, scene, battle;
-    void bind(const std::vector<Material>& input, std::vector<Binding>& output, bool worldMap);
+    void bind(const std::vector<Material>& input, std::vector<Binding>& output, MapKind map);
     void addSurfaces(std::vector<Surface>& input, std::vector<Binding>& bank);
 };
 }    // namespace biome

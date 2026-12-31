@@ -4,6 +4,7 @@
 #include "kys_battle_gui.h"
 #include "kys_gui_display.h"
 #include "kys_gui_preferences.h"
+#include "kys_map_geometry.h"
 #include "kys_presentation_events.h"
 #include "kys_presenter.h"
 #include "kys_records.h"
@@ -77,7 +78,7 @@ public:
     void initialScene(int onlyvisible);
     void initialScene(const SceneImage& image, int onlyvisible);
     void expandGroundOnImg(SDL_Surface* img);
-    GroundMode expandGroundOnImg(SDL_Surface* img, const int16_t (*tiles)[64][64], bool sceneMode);
+    GroundMode expandGroundOnImg(SDL_Surface* img, const scene::Grid* tiles, MapKind kind);
     void loadScenePart(int cx, int cy);
     TPosition calPosOnImage(int x, int y);
     TPosition calLtPosOnImageByCenter(int cx, int cy);
@@ -97,7 +98,7 @@ public:
     void initialSceneOnePosition(int x, int y, int x1, int y1, int w, int h, int depth);
     void initialSceneOnePosition(const SceneImage& image, int x, int y, int x1, int y1, int w, int h, int depth);
     void readTiles();
-    void ensureMapTiles(MapTiles tiles);
+    void ensureMapTiles(MapKind tiles);
     void prefetchPortraits(int head);
     void prefetchInventory(std::span<const int> slots);
     int ensurePortraits();
@@ -164,8 +165,8 @@ private:
     void drawSceneActor(int num, int px, int py, int alpha, int depth);
     int drawStandingFighter(
         const BattleActorImage& image, int face, TPosition pos, int alpha, int depth, uint32_t mixColor, int mixAlpha);
-    void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int depth, int layer = 0,
-        int shiftedCell = -1);
+    void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int depth,
+        DrawLayer layer = DrawLayer::Ground, int shiftedCell = -1);
     void initialBPic(int num, int px, int py, SDL_Surface* img, bool useDepth, int depth);
     bool environmentPending = false;
     void ensureEnvironment();

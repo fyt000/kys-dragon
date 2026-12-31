@@ -1064,7 +1064,7 @@ void packTests()
     check(!stale[1].hd, "A compact archive still checks the source signature");
     HdTileset sheet;
     sheet.id = 1;
-    sheet.layer = 1;
+    sheet.layer = scene::Building;
     sheet.cols = 2;
     sheet.rows = 1;
     sheet.art = *group[1].hd;
@@ -1072,7 +1072,7 @@ void packTests()
     sheet.art.width = 4;
     sheet.art.height = 2;
     HdRule rule;
-    rule.match = { { 1, 1 }, { 1, 0, -1, 0 } };
+    rule.match = { { 1, scene::Building }, { 1, scene::Ground, -1, 0 } };
     rule.phaseX = true;
     sheet.rules.push_back(rule);
     int16_t tiles[6][64][64]{ };
@@ -1083,20 +1083,20 @@ void packTests()
     auto ground = surface(cache.width * 2, cache.height * 2);
     std::vector<int16_t> depth(ground->w * ground->h);
     std::array<uint8_t, 768> palette{ };
-    auto run = [&](int layer)
+    auto run = [&](DrawLayer layer)
     {
         cache.begin(false);
         cache.add({ &group[1], 2, 18, 12, false, true, layer });
-        cache.selectTiles(std::span{ &sheet, 1 }, group, tiles, 2, 0, true);
+        cache.selectTiles(std::span{ &sheet, 1 }, group, tiles, 2, 0, MapKind::Scene);
         cache.finish();
         const auto src = cache.render(pack, ground, nullptr, depth.data(), palette.data(), { 0, 16, 8, 8 }, 2, 0);
         return pixel(ground, src.x + 4, src.y + 4);
     };
-    check(run(1) == 0xff20aa60, "Use the connected picture on the correct layer");
+    check(run(DrawLayer::Building) == 0xff20aa60, "Use the connected picture on the correct layer");
     cache.begin(false);
-    cache.add({ &group[1], 2, 18, 12, false, true, 1 });
+    cache.add({ &group[1], 2, 18, 12, false, true, DrawLayer::Building });
     cache.addEvent(4, 2, 18, 15);
-    cache.selectTiles(std::span{ &sheet, 1 }, group, tiles, 2, 0, true);
+    cache.selectTiles(std::span{ &sheet, 1 }, group, tiles, 2, 0, MapKind::Scene);
     cache.finish();
     const auto layout = cache.layoutRevision();
     int16_t objects[200][11]{ };
@@ -1113,15 +1113,21 @@ void packTests()
     check(eventFrame(3) == 0xff804020 && frame == cache.revision(), "Same picture needs no animation rebuild");
     check(eventFrame(-1) == 0xff20aa60 && frame != cache.revision(), "Hidden event restores the connected picture");
     check(eventFrame(30000) == 0xff20aa60 && layout == cache.layoutRevision(), "Invalid frame leaves terrain intact");
-    check(run(-1) == 0xff804020, "Dynamic events do not inherit a scenery replacement");
+    check(run(DrawLayer::Event) == 0xff804020, "Dynamic events do not inherit a scenery replacement");
+    check(run(DrawLayer::Mounted) == 0xff804020, "Mounted artwork must retain its own sprite");
+    sheet.layer = scene::Ground;
+    tiles[scene::Ground][1][1] = 2;
+    check(run(DrawLayer::Ground) == 0xff20aa60 && run(DrawLayer::RaisedGround) == 0xff804020,
+        "A connected floor replacement must skip raised ground");
+    sheet.layer = scene::Building;
     tiles[4][0][1] = 1;
-    check(run(1) == 0xff804020, "Ignore elevated neighbors");
+    check(run(DrawLayer::Building) == 0xff804020, "Ignore elevated neighbors");
     tiles[4][0][1] = 0;
     sheet.rules[0].row = 1;
-    check(run(1) == 0xff804020, "Invalid atlas region falls back to base");
+    check(run(DrawLayer::Building) == 0xff804020, "Invalid atlas region falls back to base");
     sheet.rules[0].row = 0;
     sheet.art.image = "art/test/missing.png";
-    check(run(1) == 0xff804020, "Missing optional page falls back to base");
+    check(run(DrawLayer::Building) == 0xff804020, "Missing optional page falls back to base");
 
     // Two roots may store a different PNG at the same relative path.
     const auto overlay = root / "fighters";

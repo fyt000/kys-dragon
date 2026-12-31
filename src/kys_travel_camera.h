@@ -1,4 +1,5 @@
 #pragma once
+#include "kys_map_geometry.h"
 #include "kys_records.h"
 #include <algorithm>
 #include <cmath>
@@ -33,27 +34,28 @@ inline WorldZoom parseWorldZoom(std::string_view name)
 
 // The 36 x 18 ground sprite starts 17 pixels left and 16 above the
 // projection pivot. Use its painted centre for both the pointer and ink.
-inline constexpr TPosition groundCenter{ 1, -7 };
+inline constexpr TPosition groundCenter{ iso::groundCenterX, iso::groundCenterY };
 
 inline TPosition groundTileAt(double dx, double dy, int x, int y)
 {
     // Keep fractional coordinates through the inverse projection. Signed
     // integer division would hold the previous tile for an extra negative step.
-    return { x + int(std::floor((2 * dy - dx + 18) / 36)), y + int(std::floor((2 * dy + dx + 18) / 36)) };
+    return { x + int(std::floor((2 * dy - dx + iso::stepX) / iso::tileWidth)),
+        y + int(std::floor((2 * dy + dx + iso::stepX) / iso::tileWidth)) };
 }
 
 inline TPosition sceneTileAt(
-    float px, float py, TPosition center, TPosition pan, int x, int y, const int16_t (&height)[64][64])
+    float px, float py, TPosition center, TPosition pan, int x, int y, const scene::Grid& height)
 {
     const double dx = px - center.x - pan.x - groundCenter.x;
     const double dy = py - center.y - pan.y - groundCenter.y;
     // Elevation only moves a diamond vertically. At most two diagonals
     // cross the pointer. Test their visible floors from front to back.
-    const int diagonal = y - x + int(std::floor(dx / 18));
-    for (int i = 63; i >= 0; --i)
+    const int diagonal = y - x + int(std::floor(dx / iso::stepX));
+    for (int i = scene::last; i >= 0; --i)
         for (int j = i + diagonal + 1; j >= i + diagonal; --j)
         {
-            if (unsigned(j) >= 64) continue;
+            if (unsigned(j) >= scene::side) continue;
             const auto tile = groundTileAt(dx, dy + height[i][j], x, y);
             if (tile.x == i && tile.y == j) return tile;
         }
@@ -104,8 +106,8 @@ public:
             reset();
             return;
         }
-        fromX = offset.x + (dy - dx) * 18;
-        fromY = offset.y + (dx + dy) * 9;
+        fromX = offset.x + iso::x(dx, dy);
+        fromY = offset.y + iso::y(dx, dy);
         fromHeight = elevation + rise;
         // Both held keys and click paths give the first stride four ticks.
         const int frames = std::clamp(int(std::ceil(speed * .06)), 1, 12);

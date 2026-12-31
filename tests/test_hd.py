@@ -31,7 +31,7 @@ from tools.hd.pack import Pack, Writer, write_json
 from tools.hd.palette import INDICES, histogram, report
 from tools.hd.standalone import Tiles
 from tools.hd.surfaces import coordinates, slab_mask
-from tools.hd.travelers import scene_walk
+from tools.hd.travelers import WalkReference, scene_walk
 from tools.hd.verify_world import ground_coverage, potential_offsets, touching
 from tools.hd.world_atlas import candidates, neighborhood
 from tools.hd.world_map import SIDE, World, depth_offset, placements, sort_buildings
@@ -263,6 +263,15 @@ class ArtTests(unittest.TestCase):
                 np.testing.assert_array_equal(mask, (alpha >= 155) * 255)
                 self.assertTrue(alpha[144:].any())
                 self.assertFalse(mask[144:].any())
+
+    def test_walk_stride_keeps_standing_scale_and_head_center(self):
+        standing = np.ones((12, 6), dtype=bool)
+        ref = WalkReference(Sprite(None, 3, 12, 1), standing, Image.new("RGBA", (30, 60)))
+        art = Image.new("RGBA", (50, 55), "brown")
+        pose, pivot = ref.pose(art)
+        self.assertEqual(pose.size, (40, 44))
+        self.assertEqual(pivot, pose.width // 2)
+        self.assertEqual([ref.anchor(i) for i in range(7)], [48, 49, 47, 48, 49, 47, 48])
 
     def test_scene_walk_preserves_head_and_foot_line(self):
         # The same palette index marks the hair and the ground shadow.

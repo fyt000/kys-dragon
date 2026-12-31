@@ -133,10 +133,25 @@ struct PartySkillEffectEvent
     int amount, injury;
 };
 
+// DOS dialogue position codes combine the text box row and portrait side.
+enum class DialogueMode
+{
+    TopLeft = 0,
+    BottomRight = 1,
+    TopText = 2,
+    BottomText = 3,
+    TopRight = 4,
+    BottomLeft = 5
+};
+
+constexpr bool portraitOnRight(DialogueMode mode)
+{ return mode == DialogueMode::BottomRight || mode == DialogueMode::TopRight; }
+
 struct DialogueEvent
 {
     std::string text;
-    int head = -1, mode = 0;
+    int head = -1;
+    DialogueMode mode = DialogueMode::TopLeft;
     int script = -1, talk = -1;    // Only literal opcode 1 has source coordinates.
 };
 
@@ -234,7 +249,9 @@ struct ScriptNoticeEvent
 struct ExtendedDialogueEvent
 {
     std::string text, name;
-    int head, place, showHead, color, frame;
+    int head;
+    bool showPortrait, portraitRight;
+    int color;
 };
 
 struct EndingEvent

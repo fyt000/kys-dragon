@@ -82,7 +82,7 @@ private:
     void finishInput(int jump = 0);
     void executeExtended(std::span<const int16_t> args, int& next);
 
-    void showDialogue(int talk, int head, int mode);
+    void showDialogue(int talk, int head, DialogueMode mode);
     void showExtendedDialogue(int head, int talk, int name, int style);
     void announceItem(int item, int amount);
     void giveItem(int item, int amount);

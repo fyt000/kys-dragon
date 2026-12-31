@@ -1335,6 +1335,43 @@ TEST_CASE("Script patches are relative and private to the current invocation", "
     REQUIRE_THROWS_AS(f->advance(), std::runtime_error);
 }
 
+TEST_CASE("Character names reserve a terminator and only update the home scene on request", "[gameplay]")
+{
+    Fixture f;
+    f.content->beginScene = 3;
+    f.campaign.nameCharacter("0123456789", "ABCDEFGHIJK", true);
+    const auto& state = f.campaign.view();
+    CHECK(std::string_view(state.roles[0].Name, 10) == std::string_view("012345678\0", 10));
+    CHECK(std::string_view(state.scenes[3].Name, 10) == std::string_view("ABCDEFGHI\0", 10));
+    f.campaign.nameCharacter("New", "Other", false);
+    CHECK(std::string_view(state.roles[0].Name, 10) == std::string_view("New\0\0\0\0\0\0\0", 10));
+    CHECK(std::string_view(state.scenes[3].Name, 10) == std::string_view("ABCDEFGHI\0", 10));
+}
+
+TEST_CASE("Extended dialogue separates the player portrait, placement and color digits", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    f->campaign.nameCharacter("Hero", "", false);
+    f->start({ 50, 43, 0, 201, 412, -20, -2, 304,    // Player name, right portrait, color 3.
+        50, 43, 0, 201, 429, -20, -2, 510,           // Last player portrait, hidden, color 5.
+        50, 43, 0, 201, 430, -20, -2, 5, 7 });       // Unmatched portrait on the left.
+    f->advance();
+    std::vector<ExtendedDialogueEvent> dialogue;
+    for (const auto& event : f->events)
+        if (const auto* cue = std::get_if<ExtendedDialogueEvent>(&event)) dialogue.push_back(*cue);
+    REQUIRE(dialogue.size() == 3);
+    CHECK(dialogue[0].name == "Hero");
+    CHECK(dialogue[0].showPortrait);
+    CHECK(dialogue[0].portraitRight);
+    CHECK(dialogue[0].color == 3);
+    CHECK(dialogue[1].name == "Hero");
+    CHECK_FALSE(dialogue[1].showPortrait);
+    CHECK(dialogue[1].color == 5);
+    CHECK(dialogue[2].name.empty());
+    CHECK(dialogue[2].showPortrait);
+    CHECK_FALSE(dialogue[2].portraitRight);
+}
+
 TEST_CASE("Script names and strings respect packed record boundaries", "[gameplay][script]")
 {
     auto f = std::make_unique<ScriptFixture>();
@@ -1351,6 +1388,8 @@ TEST_CASE("Script names and strings respect packed record boundaries", "[gamepla
     {
         f->advance();
         auto id = f->prompt<ScriptTextDecision>();
+        CHECK(f->machine.validate(AnswerScriptText{ id, std::string(1024, 'a') }).accepted);
+        CHECK_FALSE(f->machine.validate(AnswerScriptText{ id, std::string(1025, 'a') }).accepted);
         UNSCOPED_INFO("rename packed record");
         REQUIRE(f->machine.answer(AnswerScriptText{ id, name }).accepted);
     }

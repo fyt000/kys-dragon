@@ -1024,12 +1024,12 @@ UiTask<int> GuiSession::waitDialogueAdvance()
     }
 }
 
-UiTask<void> GuiSession::dialogue(std::string talkstr, int headnum, int dismode, std::string variant)
+UiTask<void> GuiSession::dialogue(std::string talkstr, int headnum, DialogueMode mode, std::string variant)
 {
     auto touchMode = input.touch.enter(TouchMode::Dialogue);
-    const bool right = dismode == 1 || dismode == 4;
-    const bool top = dismode == 0 || dismode == 2 || dismode == 4;
-    const bool bust = headnum >= 0 && (right || dismode == 0 || dismode == 5);
+    const bool right = portraitOnRight(mode);
+    const bool top = mode == DialogueMode::TopLeft || mode == DialogueMode::TopText || mode == DialogueMode::TopRight;
+    const bool bust = headnum >= 0 && (right || mode == DialogueMode::TopLeft || mode == DialogueMode::BottomLeft);
     const int y = top ? 30 : render.screenHeight() - 154;
     const int width = render.screenWidth();
     const SDL_Rect picture{ right ? width - 166 : 34, y - 4, 132, 132 };
@@ -1168,17 +1168,15 @@ UiTask<void> GuiSession::playEnding(const EndingEvent& ending)
 UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialogue)
 {
     auto touchMode = input.touch.enter(TouchMode::Dialogue);
-    const int headnum = dialogue.head, showhead = dialogue.showHead;
-    int place = dialogue.place;
+    const int headnum = dialogue.head;
     constexpr int rowSpacing = 25, colSpacing = 20, maxRow = 5;
     const std::string waitAnyKeyCode = "@@";
     const std::string delayCode = "##";
     const std::string nextLineCode = "**";
     const int maxCol = (render.screenWidth() - 268) / colSpacing;
 
-    if (place > 2) place = 5 - place;
-    const bool bust = showhead == 0 && headnum >= 0;
-    const bool right = place == 1;
+    const bool bust = dialogue.showPortrait && headnum >= 0;
+    const bool right = dialogue.portraitRight;
     const int y = render.screenHeight() - 200;
     const SDL_Rect picture{ right ? render.screenWidth() - 166 : 34, y + 21, 132, 132 };
     const SDL_Rect box{ bust ? (right ? 34 : 182) : 87, y, render.screenWidth() - (bust ? 216 : 174), 174 };

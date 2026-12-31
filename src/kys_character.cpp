@@ -9,7 +9,7 @@ ActionResult validateCharacterName(const GameView& game, const AnswerCharacterNa
     const auto& creation = game.state.control.characterCreation;
     if (!creation || creation->stage != CharacterCreationStage::Name || creation->decision != answer.decision)
         return rejectAction("No matching character name decision");
-    if (answer.text.size() > 1024) return rejectAction("Character name exceeds the input limit");
+    if (answer.text.size() > maxTextReplyBytes) return rejectAction("Character name exceeds the input limit");
     return { };
 }
 

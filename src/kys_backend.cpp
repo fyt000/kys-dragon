@@ -479,9 +479,15 @@ ActionResult Game::answerCreation(const AnswerCharacterName& answer)
     if (!answer.text.empty()) creation.name = answer.text;
     creation.name = runtime.names.convert(creation.name);
     const auto name = utf8tocp950(creation.name);
-    const auto home
-        = utf8tocp950(name.size() >= 1 && name.size() <= 7 && creation.name != " " ? creation.name + "居" : "主角的家");
-    runtime.campaign.nameCharacter(name, home, mods::active(view()).renameHomeScene());
+    const bool renameHome = mods::active(view()).renameHomeScene();
+    std::string home;
+    if (renameHome)
+    {
+        const auto suffix = utf8tocp950("居");
+        const bool fits = !name.empty() && name.size() + suffix.size() < sizeof(TScene::Name);
+        home = fits && creation.name != " " ? name + suffix : utf8tocp950("主角的家");
+    }
+    runtime.campaign.nameCharacter(name, home, renameHome);
     creation.stage = CharacterCreationStage::Roll;
     return { };
 }

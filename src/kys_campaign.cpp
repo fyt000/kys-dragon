@@ -79,15 +79,13 @@ void Campaign::setMagicSlot(int role, int slot, int magic, int level)
 
 void Campaign::nameCharacter(std::string_view name, std::string_view home, bool renameHome)
 {
-    auto& role = state_->roles[0];
-    std::memset(role.Name, 0, sizeof(role.Name));
-    std::memcpy(role.Name, name.data(), std::min(name.size(), size_t{ 9 }));
-    if (renameHome)
+    auto setName = [](auto& field, std::string_view value)
     {
-        auto& scene = state_->scenes[content_.beginScene];
-        std::memset(scene.Name, 0, sizeof(scene.Name));
-        std::memcpy(scene.Name, home.data(), std::min(home.size(), size_t{ 9 }));
-    }
+        std::ranges::fill(field, '\0');
+        value.copy(field, std::size(field) - 1);
+    };
+    setName(state_->roles[0].Name, name);
+    if (renameHome) setName(state_->scenes[content_.beginScene].Name, home);
 }
 
 void Campaign::initializeSceneAnimation(int scene)

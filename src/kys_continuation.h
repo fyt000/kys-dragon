@@ -104,7 +104,7 @@ struct ScriptTextDecision
     uint64_t id = 0;
     std::string title, initial;
     ScriptRecord recordKind = ScriptRecord::Role;
-    int record = 0, maximumBytes = 9;
+    int record = 0, maximumBytes = sizeof(TRole::Name) - 1;
 };
 
 struct ScriptAimDecision

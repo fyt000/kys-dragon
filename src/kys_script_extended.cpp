@@ -410,7 +410,7 @@ void ScriptMachine::executeExtended(std::span<const int16_t> args, int& next)
                 first = false;
                 content += line;
             });
-        events_.emplace_back(DialogueEvent{ cp950toutf8(content.c_str()), -1, 0 });
+        events_.emplace_back(DialogueEvent{ cp950toutf8(content.c_str()) });
         continuation.decision = ScriptChoiceDecision{ continuation.nextDecision++, "Script yes/no", { "No", "Yes" },
             true, ScriptChoiceEffect::YesNoFlag, scriptWord::result };
         break;
@@ -556,9 +556,11 @@ void ScriptMachine::showExtendedDialogue(int head, int talk, int nameId, int sty
     else if (-talk < scriptWord::capacity)
         text = ScriptMemoryView(data_, campaign_, battle_).string(-talk);
     if (nameId > 0) name = readTalk(view_.content, nameId);
-    if (nameId == -2)
+    constexpr int nameFromPortrait = -2;
+    if (nameId == nameFromPortrait)
     {
-        const int portrait = head >= 412 && head <= 429 ? 0 : head;
+        constexpr int firstPlayerPortrait = 412, lastPlayerPortrait = 429;
+        const int portrait = head >= firstPlayerPortrait && head <= lastPlayerPortrait ? 0 : head;
         for (int role = 0; role < view_.state.campaign.roleCount; ++role)
             if (campaign_.view().roles[role].HeadNum == portrait || (role == 0 && portrait == 0))
             {
@@ -569,9 +571,13 @@ void ScriptMachine::showExtendedDialogue(int head, int talk, int nameId, int sty
     replaceAll(text, "&&", roleDisplayName(view_, 0));
     replaceAll(text, "$$", "");
     replaceAll(text, "%%", "");
-    const int place = style % 100;
+    // The last two decimal digits encode placement. A nonzero tens digit
+    // hides the portrait. All higher digits select the text color.
+    constexpr int colorDivisor = 100, visibilityDivisor = 10;
+    const int placement = style % colorDivisor;
     events_.emplace_back(
-        ExtendedDialogueEvent{ std::move(text), std::move(name), head, place, place / 10, style / 100, 0 });
+        ExtendedDialogueEvent{ std::move(text), std::move(name), head, placement / visibilityDivisor == 0,
+            portraitOnRight(static_cast<DialogueMode>(placement)), style / colorDivisor });
 }
 
 }    // namespace kysppc

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "kys_presentation_events.h"
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <variant>
@@ -8,6 +9,9 @@
 
 namespace kysppc
 {
+// Limit incoming UTF-8 replies before conversion to the smaller DOS fields.
+inline constexpr std::size_t maxTextReplyBytes = 1024;
+
 struct InvokeScriptAction
 {
     int script;

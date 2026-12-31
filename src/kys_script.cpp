@@ -50,9 +50,12 @@ ScriptAdvanceResult ScriptMachine::advanceTournament(ScriptFrame& frame)
     {
         const int opponent = random_.next() % contest::opponentsPerRound;
         const int index = tournament.round * contest::opponentsPerRound + opponent;
-        const int side = random_.next() % 2;
-        const int box = random_.next() % 2;
-        showDialogue(contest::firstChallenge + index, contest::heads[tournament.round][opponent], side * 4 + box);
+        // Preserve both independent draws and their original ordering.
+        constexpr DialogueMode placements[][2]{ { DialogueMode::TopLeft, DialogueMode::BottomRight },
+            { DialogueMode::TopRight, DialogueMode::BottomLeft } };
+        const auto& pair = placements[random_.next() % std::size(placements)];
+        const auto mode = pair[random_.next() % std::size(pair)];
+        showDialogue(contest::firstChallenge + index, contest::heads[tournament.round][opponent], mode);
         tournament.stage = TournamentStage::Result;
         return { true, ScriptBattleRequest{ contest::firstBattle + index, 0 } };
     }
@@ -70,7 +73,7 @@ ScriptAdvanceResult ScriptMachine::advanceTournament(ScriptFrame& frame)
         events_.emplace_back(ScreenFadeEvent{ false });
         if ((tournament.round + 1) % contest::restInterval == 0)
         {
-            showDialogue(contest::restTalk, contest::restPortrait, 4);
+            showDialogue(contest::restTalk, contest::restPortrait, DialogueMode::TopRight);
             restParty();
             events_.emplace_back(ScreenFadeEvent{ true });
             events_.emplace_back(ScreenFadeEvent{ false });
@@ -83,7 +86,8 @@ ScriptAdvanceResult ScriptMachine::advanceTournament(ScriptFrame& frame)
         if (view_.state.control.location != GameLocation::Title && tournament.rewardLine < contest::rewardLines)
         {
             const int line = tournament.rewardLine++;
-            showDialogue(contest::firstReward + line, 0, line == contest::rewardLines - 1 ? 1 : 3);
+            showDialogue(contest::firstReward + line, 0,
+                line == contest::rewardLines - 1 ? DialogueMode::BottomRight : DialogueMode::BottomText);
         }
         else
         {
@@ -116,7 +120,7 @@ void ScriptMachine::beginScriptShop()
         decision.options.push_back(std::format("{:<20s}{:5d}", cp950toutf8(name, sizeof(name)), stock.Price[slot]));
         decision.values.push_back(slot);
     }
-    showDialogue(merchant::greeting, merchant::portrait, 0);
+    showDialogue(merchant::greeting, merchant::portrait, DialogueMode::TopLeft);
     if (!decision.options.empty()) continuation.decision = std::move(decision);
 }
 
@@ -184,10 +188,10 @@ ActionResult ScriptMachine::answer(const AnswerScriptChoice& reply)
             {
             case PurchaseResult::Bought:
                 announceItem(view_.state.campaign.shops[shop].Item[slot], 1);
-                showDialogue(merchant::purchase, merchant::portrait, 0);
+                showDialogue(merchant::purchase, merchant::portrait, DialogueMode::TopLeft);
                 break;
             case PurchaseResult::InsufficientFunds:
-                showDialogue(merchant::insufficientFunds, merchant::portrait, 0);
+                showDialogue(merchant::insufficientFunds, merchant::portrait, DialogueMode::TopLeft);
                 break;
             case PurchaseResult::InventoryFull: events_.emplace_back(ScriptNoticeEvent{ { }, "物品欄已滿" }); break;
             }
@@ -220,7 +224,7 @@ ActionResult ScriptMachine::validate(const AnswerScriptText& reply) const
 {
     const auto* decision = std::get_if<ScriptTextDecision>(&data_.scriptContinuation.decision);
     if (!decision || decision->id != reply.decision) return rejectAction("No matching script text decision");
-    if (reply.text.size() > 1024) return rejectAction("Script text exceeds the input limit");
+    if (reply.text.size() > maxTextReplyBytes) return rejectAction("Script text exceeds the input limit");
     return { };
 }
 
@@ -314,8 +318,8 @@ ScriptAdvanceResult ScriptMachine::advance()
     {
     case event::Refresh: events_.emplace_back(SceneRefreshEvent{ }); break;
     case event::Dialogue:
-        events_.emplace_back(
-            DialogueEvent{ readTalk(view_.content, args[0]), args[1], args[2], frame.script, args[0] });
+        events_.emplace_back(DialogueEvent{
+            readTalk(view_.content, args[0]), args[1], static_cast<DialogueMode>(args[2]), frame.script, args[0] });
         break;
     case event::GiveItem: giveItem(args[0], args[1]); break;
     case event::EditEvent: editEvent(args[0], args[1], event::editFields(args)); break;
@@ -419,8 +423,12 @@ ScriptAdvanceResult ScriptMachine::advance()
             executeExtended(args, next);
         break;
     case event::RandomDialogue:
-        showDialogue(view_.content.softstarBeginTalk + random_.next() % view_.content.softstarNumTalk, 0x72, 0);
+    {
+        constexpr int softstarPortrait = 0x72;
+        showDialogue(view_.content.softstarBeginTalk + random_.next() % view_.content.softstarNumTalk, softstarPortrait,
+            DialogueMode::TopLeft);
         break;
+    }
     case event::ShowEthics:
         events_.emplace_back(ScriptNoticeEvent{ { }, "你的品德指數為：", { }, records.roles[0].Ethics });
         break;
@@ -495,8 +503,8 @@ void ScriptMachine::resumeBattle(size_t depth, bool victory, int winJump, int lo
 
 void ScriptMachine::setBattleActor(int actor) { data_.x50[scriptWord::battleActor] = actor; }
 
-void ScriptMachine::showDialogue(int talknum, int headnum, int dismode)
-{ events_.emplace_back(DialogueEvent{ readTalk(view_.content, talknum), headnum, dismode }); }
+void ScriptMachine::showDialogue(int talknum, int headnum, DialogueMode mode)
+{ events_.emplace_back(DialogueEvent{ readTalk(view_.content, talknum), headnum, mode }); }
 
 void ScriptMachine::giveItem(int inum, int amount)
 {

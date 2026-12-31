@@ -27,7 +27,7 @@ constexpr Speaker speakers[] = {
 std::vector<DialogueEvent> dragonPortraitCues()
 {
     std::vector<DialogueEvent> cues;
-    for (const auto& s : speakers) cues.push_back({ "", s.head, 0, s.script, s.talk });
+    for (const auto& s : speakers) cues.push_back({ "", s.head, DialogueMode::TopLeft, s.script, s.talk });
     return cues;
 }
 

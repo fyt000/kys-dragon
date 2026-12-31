@@ -130,7 +130,7 @@ void originalArchives(const fs::path& root)
             if (op < 0 || !width || pc + width > end) break;
             if (op == event::Dialogue)
             {
-                DialogueEvent cue{ "", script[pc + 2], script[pc + 3], sid, script[pc + 1] };
+                DialogueEvent cue{ "", script[pc + 2], static_cast<DialogueMode>(script[pc + 3]), sid, script[pc + 1] };
                 const auto choice = mods::dragonSpeakerPortrait(view, cue);
                 if (!choice.empty())
                 {
@@ -165,7 +165,7 @@ void originalArchives(const fs::path& root)
     REQUIRE(lines.size() == 52);
     auto speaker = [&](int sid, int talk, int head)
     {
-        return mods::dragonSpeakerPortrait(view, DialogueEvent{ "", head, 0, sid, talk });
+        return mods::dragonSpeakerPortrait(view, DialogueEvent{ "", head, DialogueMode::TopLeft, sid, talk });
     };
     UNSCOPED_INFO("Distinct speakers share a literal portrait");
     REQUIRE((speaker(331, 1231, 201) == "jinlong-coach" && speaker(332, 1232, 201) == "jinlong-579"

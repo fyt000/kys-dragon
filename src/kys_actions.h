@@ -92,7 +92,8 @@ using GameAction
 
 struct WorkBudget
 {
-    unsigned instructions = 256;
+    static constexpr unsigned batchSize = 256;
+    unsigned instructions = batchSize;
 };
 enum class WorkState
 {

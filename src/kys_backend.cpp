@@ -447,7 +447,7 @@ ActionResult Game::submitAndDrain(const GameAction& action)
     while (hasAutomaticWork(state()))
     {
         // Keep presentation output available to the caller after draining.
-        for (unsigned work = 0; work < 256 && advanceOperation(); ++work) { }
+        for (unsigned work = 0; work < WorkBudget::batchSize && advanceOperation(); ++work) { }
     }
     return result;
 }

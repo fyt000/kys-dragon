@@ -22,6 +22,12 @@ void require(bool condition, const char* reason)
     if (!condition) throw std::runtime_error(reason);
 }
 
+void validatePage(int offset, int limit)
+{
+    if (offset < 0 || limit < 1 || limit > inspection::maxPageSize)
+        throw std::runtime_error("Use offset >= 0 and limit 1.." + std::to_string(inspection::maxPageSize));
+}
+
 template <size_t Size> std::string recordName(const char (&field)[Size])
 { return cp950toutf8(field, static_cast<int>(std::find(field, field + Size, '\0') - field)); }
 
@@ -140,7 +146,8 @@ BattleInspection inspectBattle(const GameView& game, int actor, int x, int y, in
         "Choose a living battle actor index");
     if (x == -1) x = game.state.battle.battleRoles[actor].X;
     if (y == -1) y = game.state.battle.battleRoles[actor].Y;
-    require(scene::valid(x, y) && radius >= 0 && radius <= 10, "Battle coordinates/radius out of range");
+    require(scene::valid(x, y) && radius >= 0 && radius <= inspection::maxBattleRadius,
+        "Battle coordinates/radius out of range");
     BattleInspection result{ };
     result.battle = inspectBattleState(game);
     result.actor = actor;
@@ -215,7 +222,8 @@ WorldObservation inspectWorld(const GameView& game, int x, int y, int radius)
 {
     if (x == -1) x = game.state.exploration.worldX;
     if (y == -1) y = game.state.exploration.worldY;
-    require(world::valid(x, y) && radius >= 0 && radius <= 3, "World coordinates/radius out of range");
+    require(world::valid(x, y) && radius >= 0 && radius <= inspection::maxWorldRadius,
+        "World coordinates/radius out of range");
     WorldObservation result{ { x, y }, { y, x } };
     for (int nx = std::max(0, x - radius); nx <= std::min(world::last, x + radius); ++nx)
         for (int ny = std::max(0, y - radius); ny <= std::min(world::last, y + radius); ++ny)
@@ -227,7 +235,7 @@ WorldObservation inspectWorld(const GameView& game, int x, int y, int radius)
 
 SearchObservation searchRecords(const GameView& game, const RecordQuery& query)
 {
-    require(query.offset >= 0 && query.limit > 0 && query.limit <= 100, "Use offset >= 0 and limit 1..100");
+    validatePage(query.offset, query.limit);
     SearchObservation result{ { }, 0, query.offset, query.limit };
     int count = query.kind == RecordKind::Scene ? game.state.campaign.sceneAmount :
         query.kind == RecordKind::Item          ? game.state.campaign.itemCount :
@@ -330,7 +338,7 @@ AuditObservation auditGameData(const GameView& game)
 ScriptObservation inspectScript(const GameView& game, int id, int offset, int limit, bool includeText)
 {
     require(id >= 0 && id < static_cast<int>(game.content.scriptOffsets.size()), "Invalid script ID");
-    require(offset >= 0 && limit > 0 && limit <= 100, "offset >= 0; limit 1..100");
+    validatePage(offset, limit);
     const auto words = game.content.scriptWords(id);
     ScriptObservation result{ id, offset };
     for (int pc = 0; pc < static_cast<int>(words.size());)

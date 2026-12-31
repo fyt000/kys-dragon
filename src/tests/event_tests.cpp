@@ -515,9 +515,9 @@ void island(Game& game, const Scratch& temp, CampaignData& data)
     auto& events = data.sceneEvents[104];
     for (int k = 0; k < int(game.view().content.scriptOffsets.size()); ++k)
     {
-        for (int offset = 0;; offset += 100)
+        for (int offset = 0;; offset += inspection::maxPageSize)
         {
-            const auto script = inspectScript(game.view(), k, offset, 100);
+            const auto script = inspectScript(game.view(), k, offset, inspection::maxPageSize);
             for (const auto& op : script.instructions)
             {
                 const auto& a = op.args;
@@ -531,7 +531,7 @@ void island(Game& game, const Scratch& temp, CampaignData& data)
                 for (size_t field = 0; field < record.size(); ++field)
                     if (fields[field] != event::keepField) record[field] = fields[field];
             }
-            if (offset + 100 >= script.total) break;
+            if (offset + inspection::maxPageSize >= script.total) break;
         }
     }
     events[91][scene::EventTalkScript] = 1084;    // Qiao Feng's friendly route. Li Yuanzhi already has K1083.

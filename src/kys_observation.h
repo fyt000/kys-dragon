@@ -15,6 +15,13 @@ struct GameView;
 struct BattleCommandResolvedEvent;
 struct TRole;
 
+namespace inspection
+{
+inline constexpr int maxPageSize = 100, recordPageSize = 30, scriptPageSize = 20;
+inline constexpr int worldRadius = 1, maxWorldRadius = 3;
+inline constexpr int battleRadius = 5, maxBattleRadius = 10;
+}
+
 // Value observations of the live game. These contain no mutable records,
 // frontend state, or serialization-library types.
 using Coordinates = std::array<int, 2>;
@@ -256,13 +263,13 @@ struct RecordQuery
 {
     RecordKind kind = RecordKind::Item;
     std::string query;
-    int id = -1, offset = 0, limit = 30;
+    int id = -1, offset = 0, limit = inspection::recordPageSize;
 };
 
 struct SearchObservation
 {
     std::vector<RecordObservation> results;
-    int total = 0, offset = 0, limit = 30;
+    int total = 0, offset = 0, limit = inspection::recordPageSize;
 };
 
 struct EntryAudit
@@ -376,12 +383,14 @@ RulesObservation inspectRules(const GameView& game);
 ActiveRulesObservation inspectActiveRules(const GameView& game);
 std::vector<InventoryEntry> inspectInventory(const GameView& game);
 BattleObservation inspectBattleState(const GameView& game);
-BattleInspection inspectBattle(const GameView& game, int actor, int x = -1, int y = -1, int radius = 5);
+BattleInspection inspectBattle(
+    const GameView& game, int actor, int x = -1, int y = -1, int radius = inspection::battleRadius);
 SceneObservation inspectScene(const GameView& game, int scene = -1, bool inactive = false, int x = -1, int y = -1);
-WorldObservation inspectWorld(const GameView& game, int x = -1, int y = -1, int radius = 1);
+WorldObservation inspectWorld(const GameView& game, int x = -1, int y = -1, int radius = inspection::worldRadius);
 SearchObservation searchRecords(const GameView& game, const RecordQuery& query);
 AuditObservation auditGameData(const GameView& game);
-ScriptObservation inspectScript(const GameView& game, int id, int offset = 0, int limit = 20, bool includeText = false);
+ScriptObservation inspectScript(
+    const GameView& game, int id, int offset = 0, int limit = inspection::scriptPageSize, bool includeText = false);
 BattleTurnDecision inspectBattleTurn(const GameView& game, int actor);
 
 StateObservation observeGame(const GameView& game, bool loaded, bool debug);

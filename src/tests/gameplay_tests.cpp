@@ -7,6 +7,7 @@
 #include "kys_event.h"
 #include "kys_exploration.h"
 #include "kys_item_fields.h"
+#include "kys_observation.h"
 #include "kys_queries.h"
 #include "kys_random.h"
 #include "kys_rule_execution.h"
@@ -720,6 +721,39 @@ TEST_CASE("Chinese conversion selects each dictionary from the game or common di
     CHECK(names.convert("侠") == "俠");
     ChineseConversion fresh(*content, ChineseConversion::Target::Traditional);
     CHECK(fresh.convert("侠") == "new");
+}
+
+TEST_CASE("Script pages count instructions across variable word widths and enforce the search limit", "[script]")
+{
+    auto content = std::make_unique<GameContent>();
+    auto& bytes = content->scriptBytes;
+    auto word = [&](int16_t value)
+    {
+        bytes.push_back(uint8_t(value));
+        bytes.push_back(uint8_t(value >> 8));
+    };
+    for (int i = 0; i < inspection::maxPageSize; ++i) word(event::Refresh);
+    word(event::GiveItem);
+    word(7);
+    word(2);
+    word(event::Return);
+    content->scriptOffsets = { int(bytes.size()) };
+    Game game(std::move(content));
+    const auto first = inspectScript(game.view(), 0, 0, inspection::maxPageSize);
+    REQUIRE(first.instructions.size() == inspection::maxPageSize);
+    const auto last = inspectScript(game.view(), 0, int(first.instructions.size()));
+    CHECK(last.total == first.total);
+    REQUIRE(last.instructions.size() == 2);
+    CHECK(last.instructions.front().args == std::vector<int>{ 7, 2 });
+    CHECK(last.instructions.back().pc == last.instructions.front().pc + event::width(event::GiveItem));
+    CHECK(inspectScript(game.view(), 0, last.total).instructions.empty());
+    for (int limit : { 0, inspection::maxPageSize + 1 })
+    {
+        CAPTURE(limit);
+        CHECK_THROWS_AS(inspectScript(game.view(), 0, 0, limit), std::runtime_error);
+        CHECK_THROWS_AS(searchRecords(game.view(), RecordQuery{ .limit = limit }), std::runtime_error);
+    }
+    CHECK_THROWS_AS(inspectScript(game.view(), 0, -1), std::runtime_error);
 }
 
 TEST_CASE("Script and dialogue records validate byte ranges", "[gameplay]")

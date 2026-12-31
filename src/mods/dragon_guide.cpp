@@ -69,7 +69,7 @@ void readRumour(const GameView& game, const BookEvidence& book, GuideEntry& entr
     for (int slot : book.rumourSlots)
         if (events[slot][scene::EventTalkScript] != script) return;
 
-    const auto code = inspectScript(game, script, 0, 100);
+    const auto code = inspectScript(game, script, 0, inspection::maxPageSize);
     if (code.total > int(code.instructions.size())) return;
     std::string text;
     for (const auto& op : code.instructions)
@@ -249,9 +249,9 @@ DragonGuide::DragonGuide(const GameView& game, const std::string& file)
         std::map<std::pair<int, int>, std::set<int>> writes;
         std::set<int> rewards;
         int used = -1, consumed = -1, picture = -1;
-        for (int offset = 0;; offset += 100)
+        for (int offset = 0;; offset += inspection::maxPageSize)
         {
-            const auto page = inspectScript(game, id, offset, 100);
+            const auto page = inspectScript(game, id, offset, inspection::maxPageSize);
             if (offset == 0) itemChecks_[id] = consumedAtEntry(page);
             for (const auto& op : page.instructions)
             {
@@ -280,7 +280,7 @@ DragonGuide::DragonGuide(const GameView& game, const std::string& file)
                 const int talk = initial[a[0] * scene::eventSlots + a[1]][scene::EventTalkScript];
                 if (talk > 0) writes[{ a[0], talk }].insert(a[1]);
             }
-            if (offset + 100 >= page.total) break;
+            if (offset + inspection::maxPageSize >= page.total) break;
         }
         if (isBook(used) && used == consumed && picture > 0)
             for (int i = 0; i < int(initial.size()); ++i)

@@ -170,6 +170,8 @@ struct NavigationResult
     ActionResult outcome;
 };
 
+inline constexpr int maximumStepCount = 100;
+
 struct StepReport
 {
     int moved, requested_steps;

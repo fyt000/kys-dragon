@@ -29,6 +29,41 @@ namespace kysppc
 
 namespace fs = std::filesystem;
 
+namespace
+{
+constexpr int traceCapacity = 160;
+constexpr int defaultAdvanceBudget = 2'048, maximumCommandBudget = 250'000;
+
+// The low four bits of a public decision ID distinguish independent backend
+// counters. Keep these tags stable if PendingDecision alternatives are reordered.
+constexpr unsigned decisionTagBits = 4;
+enum class DecisionTag : uint64_t
+{
+    None = 0,
+    Choice = 1,
+    Number = 2,
+    Text = 3,
+    Aim = 4,
+    CharacterName = 5,
+    StartingStats = 6,
+    Roster = 7,
+    BattleCommand = 8
+};
+
+template <class T> constexpr DecisionTag decisionTag()
+{
+    if constexpr (std::is_same_v<T, ScriptChoiceDecision>) return DecisionTag::Choice;
+    if constexpr (std::is_same_v<T, ScriptNumberDecision>) return DecisionTag::Number;
+    if constexpr (std::is_same_v<T, ScriptTextDecision>) return DecisionTag::Text;
+    if constexpr (std::is_same_v<T, ScriptAimDecision>) return DecisionTag::Aim;
+    if constexpr (std::is_same_v<T, CharacterNameDecision>) return DecisionTag::CharacterName;
+    if constexpr (std::is_same_v<T, StartingStatsDecision>) return DecisionTag::StartingStats;
+    if constexpr (std::is_same_v<T, BattleRosterDecision>) return DecisionTag::Roster;
+    if constexpr (std::is_same_v<T, BattleCommandDecision>) return DecisionTag::BattleCommand;
+    return DecisionTag::None;
+}
+}
+
 struct ChoiceDecision
 {
     std::string kind = "choice", title;
@@ -84,7 +119,7 @@ struct ActionResponse
     std::vector<BattleEffect> effects;
     StateChanges changes;
     std::vector<std::array<int, 3>> trace;
-    std::string trace_format = "[script, word_offset, opcode]; last 160 instructions";
+    std::string trace_format = std::format("[script, word_offset, opcode]; last {} instructions", traceCapacity);
     JsonValue action_result;
     std::optional<std::string> error;
     std::optional<bool> execution_failed;
@@ -162,31 +197,20 @@ class Session final
 
     static uint64_t decisionId(const PendingDecision& pending)
     {
-        const uint64_t kind = std::visit(
+        return std::visit(
             [](const auto& value) -> uint64_t
             {
                 using T = std::decay_t<decltype(value)>;
-                if constexpr (std::is_same_v<T, ScriptChoiceDecision>)
-                    return 1;
-                else if constexpr (std::is_same_v<T, ScriptNumberDecision>)
-                    return 2;
-                else if constexpr (std::is_same_v<T, ScriptTextDecision>)
-                    return 3;
-                else if constexpr (std::is_same_v<T, ScriptAimDecision>)
-                    return 4;
-                else if constexpr (std::is_same_v<T, CharacterNameDecision>)
-                    return 5;
-                else if constexpr (std::is_same_v<T, StartingStatsDecision>)
-                    return 6;
-                else if constexpr (std::is_same_v<T, BattleRosterDecision>)
-                    return 7;
-                else if constexpr (std::is_same_v<T, BattleCommandDecision>)
-                    return 8;
-                else
+                if constexpr (std::is_same_v<T, std::monostate>)
                     return 0;
+                else
+                {
+                    constexpr auto tag = decisionTag<T>();
+                    static_assert(tag != DecisionTag::None && uint64_t(tag) < (1u << decisionTagBits));
+                    return (uint64_t(value.id) << decisionTagBits) | uint64_t(tag);
+                }
             },
             pending);
-        return kind ? backendDecisionId(pending) * 16 + kind : 0;
     }
 
     uint64_t answerId(const JsonValue& args, const PendingDecision& pending) const
@@ -271,19 +295,19 @@ class Session final
                 if (animationObserver->captures(value)) animation.push_back(std::move(value));
     }
 
-    void drain(unsigned budget = 250000)
+    void drain(unsigned budget = maximumCommandBudget)
     {
         collect(ownedGame.advanceAutomatic({ 0 }).events);
         while (budget && hasAutomaticWork(ownedGame.state()))
         {
-            auto advanced = ownedGame.advanceAutomatic({ std::min(budget, 256u) });
+            auto advanced = ownedGame.advanceAutomatic({ std::min(budget, WorkBudget::batchSize) });
             collect(std::move(advanced.events));
             if (!advanced.work) break;
             budget -= advanced.work;
         }
     }
 
-    template <class Operation> JsonValue perform(Operation operation, unsigned budget = 250000)
+    template <class Operation> JsonValue perform(Operation operation, unsigned budget = maximumCommandBudget)
     {
         if (executionFailed) return refuse("Native execution failed; load an explicit save or restart");
         before = observeChangeBaseline(game);
@@ -387,7 +411,7 @@ public:
 
     void instruction(int script, int pc, int opcode)
     {
-        if (trace.size() >= 160) trace.erase(trace.begin());
+        if (trace.size() >= traceCapacity) trace.erase(trace.begin());
         trace.push_back({ script, pc, opcode });
     }
 
@@ -423,24 +447,25 @@ public:
             require(kinds.contains(kind), "kind must be item/scene/role/magic");
             return toJson(searchRecords(game,
                 { kinds.at(kind), string(args, "query"), integer(args, "id"), integer(args, "offset", 0),
-                    integer(args, "limit", 30) }));
+                    integer(args, "limit", inspection::recordPageSize) }));
         }
         if (method == "inspect_battle")
         {
             const int actor
                 = ownedGame.state().battle.battleControl ? ownedGame.state().battle.battleControl->actor : 0;
             return toJson(inspectBattle(game, integer(args, "actor", actor), integer(args, "x"), integer(args, "y"),
-                integer(args, "radius", 5)));
+                integer(args, "radius", inspection::battleRadius)));
         }
         if (method == "inspect_scene")
             return toJson(inspectScene(game, integer(args, "scene"), integer(args, "include_inactive", 0) != 0,
                 integer(args, "x"), integer(args, "y")));
         if (method == "inspect_world")
-            return toJson(inspectWorld(game, integer(args, "x"), integer(args, "y"), integer(args, "radius", 1)));
+            return toJson(inspectWorld(
+                game, integer(args, "x"), integer(args, "y"), integer(args, "radius", inspection::worldRadius)));
         if (method == "audit") return toJson(auditGameData(game));
         if (method == "inspect_script")
             return toJson(inspectScript(game, integer(args, "id"), integer(args, "offset", 0),
-                integer(args, "limit", 20), integer(args, "include_text", 0) != 0));
+                integer(args, "limit", inspection::scriptPageSize), integer(args, "include_text", 0) != 0));
         if (method == "item_choices") return toJson(ownedGame.itemChoices(integer(args, "item")));
         if (method == "party_choices")
         {
@@ -490,8 +515,9 @@ public:
         }
         if (method == "advance")
         {
-            const int budget = integer(args, "instructions", 2048);
-            require(budget >= 1 && budget <= 250000, "instructions must be 1..250000");
+            const int budget = integer(args, "instructions", defaultAdvanceBudget);
+            require(budget >= 1 && budget <= maximumCommandBudget,
+                "instructions must be 1.." + std::to_string(maximumCommandBudget));
             return perform(
                 []
                 {
@@ -598,6 +624,13 @@ JsonValue tools()
     JsonValue num = obj({ { "type", "integer" } }), str = obj({ { "type", "string" } }),
               flag = obj({ { "type", "boolean" } });
     JsonArray out;
+    auto range = [](int minimum, int maximum, std::optional<int> initial = { })
+    {
+        auto property = obj({ { "type", "integer" }, { "minimum", minimum }, { "maximum", maximum } });
+        if (initial) property["default"] = *initial;
+        return property;
+    };
+    const auto direction = range(0, facing::count - 1);
     auto add = [&](const char* n, const char* d, JsonValue s)
     {
         out.push_back(obj({ { "name", n }, { "description", d }, { "inputSchema", s } }));
@@ -608,37 +641,40 @@ JsonValue tools()
     add("state", "Compact native state, party stats, inventory, pending decision and battle roster.", schema({ }));
     add("advance",
         "Advance bounded automatic backend work without choosing an answer. Use when state.automatic_work is true.",
-        schema({ { "instructions", num } }));
+        schema({ { "instructions", range(1, maximumCommandBudget, defaultAdvanceBudget) } }));
     add("rules",
         "Read active progression/combat profiles, caps, XP thresholds and growth rules. Configuration is in mod kysmod.ini [rules].",
         schema({ }));
     add("search",
         "Find IDs by display or stored name substring. kind=item/scene/role/magic. Specify id for raw fields, item effects, "
         "requirements and equipment eligibility. Overridden roles also return stored_name on ID lookup. Paginated.",
-        schema({ { "kind", str }, { "query", str }, { "id", num }, { "offset", num }, { "limit", num } }));
+        schema({ { "kind", str }, { "query", str }, { "id", num }, { "offset", num },
+            { "limit", range(1, inspection::maxPageSize, inspection::recordPageSize) } }));
     add("inspect_scene",
         "Sparse event slots, actual map tiles, script IDs, gates, entries/exits/jumps. Optional x,y adds one tile's six layers and "
         "keyboard passability; include_inactive=1 adds raw records. Native xy axes; data_xy swaps for guide/editor.",
         schema({ { "scene", num }, { "include_inactive", num }, { "x", num }, { "y", num } }));
     add("inspect_world",
-        "Read world tiles around internal x,y (default current), radius0..3 (default1). Shows terrain, building anchor, actual entrance "
+        "Read world tiles around internal x,y (default current), with the supplied radius. Shows terrain, building anchor, actual entrance "
         "scene and native keyboard passability without moving or changing ship state.",
-        schema({ { "x", num }, { "y", num }, { "radius", num } }));
+        schema({ { "x", num }, { "y", num },
+            { "radius", range(0, inspection::maxWorldRadius, inspection::worldRadius) } }));
     add("inspect_battle",
         "Read active battle terrain/occupancy, legal native reachable tiles with movement costs and selected actor skills/current magic "
-        "ranges. actor defaults to pending actor; x,y center defaults to actor; radius0..10(default5). Does not advance turns or RNG.",
-        schema({ { "actor", num }, { "x", num }, { "y", num }, { "radius", num } }));
+        "ranges. actor defaults to pending actor; x,y center defaults to actor; radius is measured in tiles. Does not advance turns or RNG.",
+        schema({ { "actor", num }, { "x", num }, { "y", num },
+            { "radius", range(0, inspection::maxBattleRadius, inspection::battleRadius) } }));
     add("navigate",
         "Walk to internal x,y. World uses native keyboard passability (0..479); scenes use native path/height rules (0..63). Stops on "
         "entries, step triggers, exits and jumps. Check reached.",
         schema({ { "x", num }, { "y", num } }));
     add("step",
-        "Native keyboard steps, count 1..100 (default 1). direction 0=x-1, 1=y+1, 2=y-1, 3=x+1. Scene keyboard uses native passability "
+        "Native keyboard steps. direction 0=x-1, 1=y+1, 2=y-1, 3=x+1. Scene keyboard uses native passability "
         "without mouse-path height filtering. Stops on events/transitions/obstacles.",
-        schema({ { "direction", num }, { "count", num } }));
+        schema({ { "direction", direction }, { "count", range(1, maximumStepCount, 1) } }));
     add("face",
         "Face direction 0=x-1,1=y+1,2=y-1,3=x+1 without pathfinding. Then interact with slot omitted to test current-facing dispatch.",
-        schema({ { "direction", num } }));
+        schema({ { "direction", direction } }));
     add("interact",
         "With slot: walk adjacent to actual event map tile, face it and dispatch native talk/owned-item trigger, stopping on intervening "
         "events. Omit slot: dispatch from current position/facing without navigation. item optional. Script IDs are not event slots.",
@@ -674,8 +710,8 @@ JsonValue tools()
         schema({ { "action", str }, { "actor", num }, { "recipient", num } }));
     add("dismiss", "Dismiss a party member through the native mod leave event.", schema({ { "role", num } }));
     add("checkpoint",
-        "Save/load a complete original packed r/s/d slot (1..11), shared with GUI and browser. Saving requires idle world/scene; active scripts, battles and decisions block saving. Loading initializes a fresh runtime RNG; fixed growth metadata remains in role records. --save-dir overrides the mod save directory.",
-        schema({ { "action", str }, { "slot", num } }));
+        "Save/load a complete original packed r/s/d slot, shared with GUI and browser. Saving requires idle world/scene; active scripts, battles and decisions block saving. Loading initializes a fresh runtime RNG; fixed growth metadata remains in role records. --save-dir overrides the mod save directory.",
+        schema({ { "action", str }, { "slot", range(1, autoSaveSlot) } }));
     add("audit",
         "Read-only current-data audit for control characters in item names, blocked/invalid entry candidates and invalid event script "
         "references. Candidates need investigation.",
@@ -683,7 +719,8 @@ JsonValue tools()
     add("inspect_script",
         "Read native event bytecode without executing it. Paginated instructions with word offset/opcode/args. include_text=1 expands "
         "dialogue for guide comparisons. Negative terminators may have other branch blocks after them.",
-        schema({ { "id", num }, { "offset", num }, { "limit", num }, { "include_text", num } }));
+        schema({ { "id", num }, { "offset", num },
+            { "limit", range(1, inspection::maxPageSize, inspection::scriptPageSize) }, { "include_text", num } }));
     add("debug",
         "Explicit opt-in debug shortcut; requires --debug. Teleport, mutate a role Data[field], or invoke a script. Result marks evidence "
         "as debug.",

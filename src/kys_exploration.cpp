@@ -605,9 +605,9 @@ NavigationResult Exploration::travel(int scene)
 StepReport Exploration::steps(int direction, int count)
 {
     StepReport result{ 0, count };
-    if (count < 1 || count > 100)
+    if (count < 1 || count > maximumStepCount)
     {
-        result.outcome = rejectAction("Step count must be 1..100");
+        result.outcome = rejectAction("Step count must be 1.." + std::to_string(maximumStepCount));
         return result;
     }
     for (int index = 0; index < count; ++index)

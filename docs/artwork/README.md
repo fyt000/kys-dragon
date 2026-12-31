@@ -45,6 +45,7 @@ python -B -m tools.hd numbered build/original-ids output/numbered --biomes game-
 
 | 本地原稿 | 列 × 行 | 图格与用途 |
 | --- | --- | --- |
+| `set-bei-chou-dos.png` | 3 × 4 | 北丑，参照 DOS HDGRP 256。首格朝右用于 4125，镜像用于 K693 的 3610。其余 11 格按 SMP 3703–3718 首次出现的顺序排列，重复帧沿用原版顺序。 |
 | `set-scene-abbess.png` | 2 × 2 | 灭绝师太 2679、2681，峨眉弟子 2698（镜像 2699），程英 3622（镜像 3060） |
 | `set-scene-swordswomen.png` | 2 × 2 | 岳灵珊 3509（镜像 3571）、3583，定闲和座椅茶几整图（拆为 2857、2858），末格不用 |
 | `set-scene-emei-mei.png` | 2 × 1 | 峨眉弟子背面 2701，梅超风 3553 |

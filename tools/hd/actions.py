@@ -353,6 +353,29 @@ def performers(seq, paintings):
         seq.emit(j,sp)
 
 
+def bei_chou_dance(seq, sheet):
+    poses = split_grid(sheet, 3, 4)
+    next(poses)  # The first cell is the village idle pose.
+    # Sole centres measured after scaling to 224 px. Keep each supporting
+    # shoe on its own mark, even as the lifted leg changes the crop width.
+    left, right = 96 - 14, 96 + 14
+    soles = {
+        3703: (65, right), 3704: (62, right), 3705: (60, right), 3708: (69, right),
+        3709: (38, left), 3710: (34, left), 3711: (42, left), 3714: (38, left),
+        3716: (66, right), 3717: (69, right), 3718: (38, left),
+    }
+    frames = {}
+    for sid, pose in zip(dict.fromkeys(seq.alias.values()), poses, strict=True):
+        width = round(224 * pose.width / pose.height)
+        body = pose.resize((width, 224), Image.Resampling.LANCZOS)
+        canvas = Image.new("RGBA", (192, 224))
+        source, target = soles[sid]
+        canvas.alpha_composite(body, (target - source, 0))
+        frames[sid] = contact(Sprite(canvas, 24, 60, 4), width=.49, depth=.32)
+    for j in seq.steps:
+        seq.emit(j, frames[seq.alias[j]])
+
+
 def bake_actions(data,out,masters,font):
     from .gates import bake_gates
     from .motion_props import motion_props
@@ -365,7 +388,9 @@ def bake_actions(data,out,masters,font):
     reclining(Sequence(data,out,2577),paintings)
     for n in (2734,2861,2875,2884,2892,2931,2987,3063,3080,3098,3158,3171,3194,3302,3703):
         seq = Sequence(data,out,n)
-        if n in TABLES:
+        if n == 3703 and (masters / "set-bei-chou-dos.png").is_file():
+            bei_chou_dance(seq, masters / "set-bei-chou-dos.png")
+        elif n in TABLES:
             on_table(seq,paintings,read)
         else:
             performers(seq,paintings)

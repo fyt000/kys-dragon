@@ -81,10 +81,24 @@ def village(data, out, masters, kits):
         sp = registered(candle(furniture[4],frame), 52, 149)
         add_scene(out, sid, contact(sp), "village")
 
+    village_actors(data, out, masters)
+
+
+def village_actors(data, out, masters):
     actors = split_grid(masters / "village-characters.png", 4, 2)
+    path = masters / "set-bei-chou-dos.png"
+    redraws = {}
+    if path.is_file():
+        redraws[4125] = next(split_grid(path, 3, 4))
+        # K693 turns Bei Chou to face left. Fit each facing to its own SMP pivot.
+        redraws[3610] = redraws[4125].transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     for sid, im in zip((2549,4125,3043,3610,3019,3020,2964,1303),actors,strict=True):
+        im = redraws.get(sid, im)
         # The transparent sheet includes all seven complete figures and the
         # closed chest. The original foot shadows occupied the last few rows.
         h = {2549:52,4125:51,3043:48,3610:51,3019:50,3020:50,2964:51,1303:28}[sid]
-        sp = fit(im,data.sprite("scene",sid),height=h,base=3 if sid != 1303 else 0)
+        base = 3 if sid != 1303 else 0
+        if sid in redraws:
+            h, base = 56, 4  # DOS cap to shoe, excluding the dithered shadow.
+        sp = fit(im,data.sprite("scene",sid),height=h,base=base)
         add_scene(out,sid,contact(sp, width=.94, intensity=126, depth=.4), "people",lossless=False)

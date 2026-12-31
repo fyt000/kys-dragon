@@ -166,7 +166,7 @@ def thin_wall(face, ports, *, trim=False):
     u = np.where(plus, x+r, x-r)
     u = ((u+9)*4).astype(int) % 72
     # Only sample the solid margin on a narrow exposed end. Never wrap
-    # the vent, glazing or medallions around the end of a bay.
+    # glazing or medallions around the end of a bay.
     margin = 4 if trim else 17
     u = np.where(plus | minus, u, (np.abs(x)-9+r)*margin/(2*r)).astype(int)
     pixels = np.asarray(Image.fromarray(face.astype(np.uint8)).resize(

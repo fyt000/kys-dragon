@@ -362,7 +362,8 @@ class ArtTests(unittest.TestCase):
                     continue
                 if i < 857:
                     self.assertEqual(entry["image"], records[851 if i < 854 else 854]["image"])
-                self.assertEqual(bool((pixels[:, :, 0] > 150).any()), 857 <= i <= 860, i)
+                # Neither the source grille nor the door pulls belong on solid walls.
+                self.assertFalse((pixels[:, :, 0] > 150).any(), i)
                 self.assertFalse((pixels[:, :, 2] > 150).any(), i)
                 with Image.open(writer.output/entry["occlusion"]) as mask:
                     np.testing.assert_array_equal(np.array(mask.convert("L")), (pixels[:, :, 3] >= 155)*255)

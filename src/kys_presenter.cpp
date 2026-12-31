@@ -42,6 +42,7 @@ struct Presenter::Impl
         uint64_t cacheKey{ };
         std::shared_ptr<SDL_Surface> art;
         std::optional<uint64_t> titleTime;
+        TerrainCache* terrain{ };
     };
 
     struct Glyph
@@ -265,6 +266,7 @@ struct Presenter::Impl
         SDL_Rect source{ };
         SDL_ScaleMode mode = SDL_SCALEMODE_LINEAR;
         TextureHandle texture;
+        bool target{ };
     };
 
     std::array<CachedBlit, 2> cachedBlits;
@@ -938,7 +940,40 @@ struct Presenter::Impl
         return SDL_RenderTexture(renderer, tex, &src, &dst);
     }
 
-    SDL_Texture* cachedBlitTexture(SDL_Renderer* renderer, const Blit& draw)
+    // Occlusion is already resolved on the original depth grid. Keep the
+    // color planes at artwork density, including the transparent battle layer.
+    bool drawTerrain(SDL_Renderer* renderer, const Blit& draw, TextureHandle& target)
+    {
+        const auto& page = *draw.terrain->pending();
+        const int scale = draw.terrain->density;
+        const bool buildings = draw.image == page.buildings;
+        const Uint8 clear = buildings ? Uint8(scale == 1) : Uint8(page.buildings && scale == 1 ? 0 : 255);
+        return renderTo(renderer, target, draw.source.w, draw.source.h,
+            [&]
+            {
+                if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, clear) || !SDL_RenderClear(renderer)) return false;
+                SpriteDraw tile;
+                tile.palette = page.tiles.palette;
+                tile.clip = { 0, 0, draw.source.w / scale, draw.source.h / scale };
+                const int x = page.area.x + draw.source.x / scale, y = page.area.y + draw.source.y / scale;
+                for (const auto& item : page.tiles.draws)
+                {
+                    if (item.building != buildings) continue;
+                    tile.sprite = item.sprite;
+                    tile.hd = item.hd;
+                    tile.x = item.x - x;
+                    tile.y = item.y - y;
+                    if (!drawSpriteOverlay(renderer, tile, tile.clip, float(scale), float(scale)))
+                    {
+                        sprites.flush();
+                        return false;
+                    }
+                }
+                return sprites.flush();
+            });
+    }
+
+    SDL_Texture* cachedBlitTexture(SDL_Renderer* renderer, const Blit& draw, bool terrain)
     {
         if (!draw.cacheKey || !draw.image || draw.source.w <= 0 || draw.source.h <= 0) return nullptr;
         CachedBlit* slot = nullptr;
@@ -958,28 +993,35 @@ struct Presenter::Impl
                 }
         }
         if (!slot) slot = &cachedBlits[0];
+        if (slot->target != terrain)
+        {
+            slot->texture.reset();
+            slot->target = terrain;
+        }
         if (slot->image == draw.image && slot->key == draw.cacheKey && SDL_RectsEqual(&slot->source, &draw.source)
             && slot->mode == draw.mode && slot->texture)
             return slot->texture;
-        if (!slot->texture || slot->texture->w != draw.source.w || slot->texture->h != draw.source.h)
+        slot->key = 0;
+        if (terrain)
         {
-            TextureHandle tex;
-            tex = SDL_CreateTexture(
-                renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, draw.source.w, draw.source.h);
-            if (!tex) return nullptr;
-            slot->texture = std::move(tex);
+            if (!drawTerrain(renderer, draw, slot->texture)) return nullptr;
         }
-        SDL_SetTextureScaleMode(slot->texture, draw.mode);
-        const size_t count = size_t(draw.source.w) * draw.source.h;
-        if (upload.size() < count) upload.resize(count);
-        for (int y = 0; y < draw.source.h; ++y)
+        else
         {
-            const auto* src = static_cast<const Uint8*>(draw.image->pixels) + (draw.source.y + y) * draw.image->pitch
-                + draw.source.x * 4;
-            std::memcpy(upload.data() + size_t(y) * draw.source.w, src, size_t(draw.source.w) * 4);
+            if (!slot->texture || slot->texture->w != draw.source.w || slot->texture->h != draw.source.h)
+            {
+                slot->texture = SDL_CreateTexture(
+                    renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, draw.source.w, draw.source.h);
+                if (!slot->texture) return nullptr;
+            }
+            const size_t count = size_t(draw.source.w) * draw.source.h;
+            if (upload.size() < count) upload.resize(count);
+            for (int y = 0; y < draw.source.h; ++y)
+                std::copy_n(argbRow(draw.image, draw.source.y + y) + draw.source.x, draw.source.w,
+                    upload.data() + size_t(y) * draw.source.w);
+            if (!stats.update(slot->texture, nullptr, upload.data(), draw.source.w * 4)) return nullptr;
         }
-        const SDL_Rect area{ 0, 0, draw.source.w, draw.source.h };
-        if (!stats.update(slot->texture, &area, upload.data(), draw.source.w * 4)) return nullptr;
+        if (!SDL_SetTextureScaleMode(slot->texture, draw.mode)) return nullptr;
         slot->image = draw.image;
         slot->key = draw.cacheKey;
         slot->source = draw.source;
@@ -1417,10 +1459,28 @@ struct Presenter::Impl
             && area.x <= draw.image->w - area.w && area.y <= draw.image->h - area.h;
         TextureHandle temporary;
         SDL_Texture* tex;
+        if (draw.terrain && draw.terrain->pending())
+        {
+            // SDL draws straight-alpha art onto a transparent target. Its
+            // result is premultiplied, so do not apply coverage a second time.
+            auto* layer = cache ? cachedBlitTexture(renderer, draw, true) : nullptr;
+            if (layer && SDL_SetTextureBlendMode(layer, SDL_BLENDMODE_BLEND_PREMULTIPLIED))
+            {
+                const auto rect = asFloat(dst);
+                if (SDL_RenderTexture(renderer, layer, nullptr, &rect))
+                {
+                    stats.path = "terrain";
+                    return true;
+                }
+            }
+            stats.localFallback = "terrain";
+            RasterTimer timer{ stats.rasterNs };
+            draw.terrain->ensureColor();
+        }
         if (draw.art)
             tex = cachedHdTexture(renderer, draw.art);
         else if (cache)
-            tex = cachedBlitTexture(renderer, draw);
+            tex = cachedBlitTexture(renderer, draw, false);
         else
         {
             // A one-shot surface can be indexed or have a color key. Let SDL
@@ -1756,6 +1816,7 @@ struct Presenter::Impl
             SDL_SetSurfaceClipRect(target, &clip);
             if (const auto* draw = std::get_if<Blit>(&command.operation))
             {
+                if (draw->terrain) draw->terrain->ensureColor();
                 if (draw->titleTime) SDL_FillSurfaceRect(target, nullptr, 0xff000000);
                 SDL_BlendMode blend;
                 SDL_Color modulation;
@@ -1888,7 +1949,7 @@ void Presenter::setScaleMode(SDL_ScaleMode mode) { impl_->scaleMode = mode; }
 void Presenter::bindTarget(const SurfaceHandle& screen) { impl_->screen = &screen; }
 
 bool Presenter::blitScaled(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_Surface* target,
-    const SDL_Rect* targetRect, bool filterArt, uint64_t cacheKey)
+    const SDL_Rect* targetRect, bool filterArt, uint64_t cacheKey, TerrainCache* terrain)
 {
     if (!source || !target) { return false; }
     if (!impl_->screen || target != impl_->screen->get())
@@ -1904,7 +1965,8 @@ bool Presenter::blitScaled(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_
     SDL_GetSurfaceColorMod(source, &mod.r, &mod.g, &mod.b);
     SDL_GetSurfaceAlphaMod(source, &mod.a);
     impl_->commands.push_back({ dst, impl_->bounds(),
-        Impl::Blit{ source, src, blend, mod, filterArt ? SDL_SCALEMODE_LINEAR : impl_->scaleMode, cacheKey } });
+        Impl::Blit{ source, src, blend, mod, filterArt ? SDL_SCALEMODE_LINEAR : impl_->scaleMode, cacheKey, { }, { },
+            terrain } });
     return true;
 }
 
@@ -2136,8 +2198,8 @@ bool Presenter::drawAccelerated(SDL_Renderer* renderer, int w, int h, SurfaceHan
     else
     {
         if (std::holds_alternative<Environment*>(first)) return fail("direct-environment");
-        if (!impl_->presentLayers(renderer, w, h)) return fail("layers");
         stats.path = impl_->worldTiles.end ? "world" : "layers";
+        if (!impl_->presentLayers(renderer, w, h)) return fail("layers");
     }
     if (capture)
     {

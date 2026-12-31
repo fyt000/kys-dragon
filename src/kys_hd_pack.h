@@ -204,6 +204,7 @@ struct MapPlan
         int16_t* blocks = nullptr;
         SDL_Surface* buildings = nullptr;
         int16_t emptyBlock = 0;
+        bool depthOnly = false;
     };
 
     std::vector<Tile> draws;
@@ -249,10 +250,24 @@ public:
 
     uint64_t surfaceRevision() const { return surfaceRev; }
 
+    // When SDL draws the colors, retain the same resolved tiles for camera
+    // changes and for a software retry if a render target cannot be made.
+    struct Page
+    {
+        MapPlan tiles;
+        SDL_Rect area;
+        SDL_Surface *ground, *buildings;
+        int16_t* blocks;
+    };
+
+    const Page* pending() const { return deferred ? &*deferred : nullptr; }
+
+    void ensureColor();
+
     void resolve(
         MapPlan& plan, HdPack& hd, SDL_Rect area, int originX, int originY, const uint8_t* palette, bool decorated);
     SDL_Rect render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildings, int16_t* blocks, const uint8_t* palette,
-        SDL_Rect view, int originX, int originY, Environment* environment = nullptr);
+        SDL_Rect view, int originX, int originY, Environment* environment = nullptr, bool gpu = false);
 
 private:
     struct EventSlot
@@ -265,6 +280,8 @@ private:
     std::vector<Placement> placements, previous;
     uint64_t generation{ }, layout{ }, surfaceRev{ };
     TileBatch batch;
+    std::optional<Page> deferred;
+    void rasterize(const Page& page, Environment* environment, bool depthOnly);
     SDL_Rect viewport{ };
     bool decorated = false;
 };

@@ -547,6 +547,7 @@ void HdPack::trim()
 
 void TerrainCache::configure(int w, int h, int pixelsPerUnit)
 {
+    deferred.reset();
     // Classic retains the original full-map depth grid. HD samples only a
     // padded window, so even a 4x pack does not need a 4x full-map surface.
     density = pixelsPerUnit;
@@ -562,6 +563,7 @@ void TerrainCache::begin(bool animated)
         placements.swap(previous);
     else
     {
+        deferred.reset();
         ++layout;
         viewport = { };
     }
@@ -799,19 +801,20 @@ bool MapPlan::Tile::touchesWorldPatch(SDL_Rect area) const
 
 void MapPlan::queue(TileBatch& batch, const Target& target, Environment* environment, const HdDraw* actor) const
 {
-    const auto& [ground, area, density, clips, blocks, buildings, emptyBlock] = target;
+    const auto& [ground, area, density, clips, blocks, buildings, emptyBlock, depthOnly] = target;
     for (const auto& clip : clips)
     {
         if (!clip.w || !clip.h) continue;
-        SDL_FillSurfaceRect(ground, &clip, blocks && !(buildings && density == 1) ? 0xff000000 : 0);
+        if (!depthOnly) SDL_FillSurfaceRect(ground, &clip, blocks && !(buildings && density == 1) ? 0xff000000 : 0);
         if (blocks)
             for (int y = clip.y; y < clip.y + clip.h; ++y)
                 std::fill_n(blocks + y * ground->w + clip.x, clip.w, buildings ? -1 : emptyBlock);
     }
     // The original battle building plane starts at alpha 1.
-    if (buildings) SDL_FillSurfaceRect(buildings, nullptr, density == 1 ? 0x01000000 : 0);
+    if (buildings && !depthOnly) SDL_FillSurfaceRect(buildings, nullptr, density == 1 ? 0x01000000 : 0);
     SpriteDraw draw;
     draw.terrain = true;
+    draw.depthOnly = depthOnly;
     draw.blockScale = density;
     draw.blockWidth = ground->w;
     draw.blockHeight = ground->h;
@@ -833,6 +836,7 @@ void MapPlan::queue(TileBatch& batch, const Target& target, Environment* environ
     };
     const auto stamp = [&](const Tile& tile)
     {
+        if (depthOnly && !tile.blocks) return;
         draw.x = tile.x - area.x;
         draw.y = tile.y - area.y;
         draw.hd = tile.hd;
@@ -889,8 +893,23 @@ void MapPlan::queue(TileBatch& batch, const Target& target, Environment* environ
     if (actor && !inserted) insert();
 }
 
+void TerrainCache::rasterize(const Page& page, Environment* environment, bool depthOnly)
+{
+    const SDL_Rect full{ 0, 0, page.ground->w, page.ground->h };
+    page.tiles.queue(batch,
+        { page.ground, page.area, density, { &full, 1 }, page.blocks, page.buildings, 0, depthOnly }, environment);
+    batch.flush(float(density), float(density));
+}
+
+void TerrainCache::ensureColor()
+{
+    if (!deferred) return;
+    rasterize(*deferred, nullptr, false);
+    deferred.reset();
+}
+
 SDL_Rect TerrainCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildings, int16_t* blocks,
-    const uint8_t* palette, SDL_Rect view, int originX, int originY, Environment* environment)
+    const uint8_t* palette, SDL_Rect view, int originX, int originY, Environment* environment, bool gpu)
 {
     // A cached color layer may include the optional aquatic variants even
     // when the original placements and the camera have not changed.
@@ -903,14 +922,16 @@ SDL_Rect TerrainCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buil
             SDL_Rect{ view.x - (width - view.w) / 2, view.y - (height - view.h) / 2, width, height };
         decorated = environment != nullptr;
         const SDL_Rect area{ viewport.x - originX, viewport.y - originY, width, height };
-        MapPlan plan;
-        resolve(plan, hd, area, originX, originY, palette, decorated);
+        deferred.reset();
+        Page page{ { }, area, ground, buildings, blocks };
+        resolve(page.tiles, hd, area, originX, originY, palette, decorated);
         if (environment) environment->beginScene(width, height, area.x, area.y);
-        const SDL_Rect full{ 0, 0, ground->w, ground->h };
-        plan.queue(batch, { ground, area, density, { &full, 1 }, blocks, buildings }, environment);
-        batch.flush(float(density), float(density));
+        const bool depthOnly = gpu && !environment;
+        rasterize(page, environment, depthOnly);
+        if (depthOnly) deferred = std::move(page);
         ++surfaceRev;
     }
+    if (!gpu) ensureColor();
     if (environment) environment->beginView(view.x - viewport.x, view.y - viewport.y);
     return { (view.x - viewport.x) * density, (view.y - viewport.y) * density, view.w * density, view.h * density };
 }

@@ -599,6 +599,15 @@ void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float 
         {
             if (!sprite.coverage[iy * width + ix]) { continue; }
             const int x = left + ix, y = top + iy;
+            if (draw.terrain && draw.blocks && x >= 0 && y >= 0)
+            {
+                for (int dy = 0; dy < draw.blockScale && y * draw.blockScale + dy < draw.blockHeight; ++dy)
+                    for (int dx = 0; dx < draw.blockScale && x * draw.blockScale + dx < draw.blockWidth; ++dx)
+                        const_cast<int16_t*>(
+                            draw.blocks)[(y * draw.blockScale + dy) * draw.blockWidth + x * draw.blockScale + dx]
+                            = draw.depth;
+                if (draw.depthOnly) continue;
+            }
             int depth = 0;
             if (draw.blocks && !draw.terrain)
             {
@@ -663,14 +672,6 @@ void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float 
                     }
                     row[xx] = color;
                 }
-            }
-            if (draw.terrain && draw.blocks && x >= 0 && y >= 0)
-            {
-                for (int dy = 0; dy < draw.blockScale && y * draw.blockScale + dy < draw.blockHeight; ++dy)
-                    for (int dx = 0; dx < draw.blockScale && x * draw.blockScale + dx < draw.blockWidth; ++dx)
-                        const_cast<int16_t*>(
-                            draw.blocks)[(y * draw.blockScale + dy) * draw.blockWidth + x * draw.blockScale + dx]
-                            = draw.depth;
             }
             if (draw.totalPixels > 0 && ++total >= draw.totalPixels) { return; }
         }

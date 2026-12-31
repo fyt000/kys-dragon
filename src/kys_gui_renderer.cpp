@@ -1072,7 +1072,7 @@ void GuiRenderer::addSceneTile(int num, int px, int py, int depth, DrawLayer lay
         num = 0;
         py -= scene::ceilingLift;
     }
-    TerrainCache::Placement tile{ &gui->sSprites[num], px, py, depth, false, true, layer };
+    TerrainCache::Placement tile{ &gui->sSprites[num], px, py, depth, false, layer != DrawLayer::Ground, layer };
     tile.shiftedCell = shiftedCell;
     gui->terrain.add(tile);
 }
@@ -1768,7 +1768,7 @@ void GuiRenderer::initialScene(const SceneImage& image)
     const auto groundMode = addGround(image.tiles, MapKind::Scene);
 
     // HD expansion already collected the non-raised ground once. Keep the
-    // original second pass in classic mode, including its exact depth writes.
+    // original second pass in classic mode. Level ground starts at depth 0.
     const bool needGround = !gui->hd.hasBase() || preferences.expandGround == 0;
     for (int i1 = 0; needGround && i1 < scene::side; i1++)
     {
@@ -1915,13 +1915,14 @@ void GuiRenderer::blitTerrain(int x, int y, bool battle)
         src = gui->terrain.render(gui->hd, surfaces.mapGround, battle ? surfaces.mapBuildings.get() : nullptr,
             gui->blockImg.data(), gui->aCol, { x, y, dst.w, dst.h }, gui->imageWidth / 2,
             preferences.centerY + iso::stepY,
-            (!battle || preferences.environment.battles()) && gui->environment.active() ? &gui->environment : nullptr);
+            (!battle || preferences.environment.battles()) && gui->environment.active() ? &gui->environment : nullptr,
+            renderStats().hardware());
     }
     gui->blockScreen = { src.x / gui->terrain.density, src.y / gui->terrain.density };
     const auto layer = [&](SDL_Surface* image)
     {
-        gui->presenter.blitScaled(
-            image, &src, surfaces.screen, &dst, gui->hd.hasBase(), gui->terrain.surfaceRevision());
+        gui->presenter.blitScaled(image, &src, surfaces.screen, &dst, gui->hd.hasBase(), gui->terrain.surfaceRevision(),
+            gui->terrain.pending() ? &gui->terrain : nullptr);
     };
     layer(surfaces.mapGround);
     if (battle) layer(surfaces.mapBuildings);

@@ -67,7 +67,8 @@ bool SpriteBatch::pack(SpriteImage& image, SDL_Surface* pixels, SDL_ScaleMode fi
     if (!page.texture)
     {
         page.texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, side, side);
-        if (!page.texture || !SDL_SetTextureBlendMode(page.texture, SDL_BLENDMODE_BLEND)
+        const auto blend = linear ? SDL_BLENDMODE_BLEND_PREMULTIPLIED : SDL_BLENDMODE_BLEND;
+        if (!page.texture || !SDL_SetTextureBlendMode(page.texture, blend)
             || !SDL_SetTextureScaleMode(page.texture, filter))
         {
             page.texture.reset();
@@ -83,15 +84,23 @@ bool SpriteBatch::pack(SpriteImage& image, SDL_Surface* pixels, SDL_ScaleMode fi
     const auto area = page.reserve(w, h, side);
     if (linear)
     {
-        // Extend edge texels so a fractional sample never taps another tile.
+        // Filter color times coverage. Transparent texels can otherwise
+        // draw black seams at fractional scales, notably 4x art at 3x.
         padded.resize(size_t(w) * h);
-        for (int y = 0; y < h; ++y)
         {
-            const auto* src = argbRow(pixels, std::clamp(y - 1, 0, pixels->h - 1));
-            auto* dest = padded.data() + size_t(w) * y;
-            dest[0] = src[0];
-            std::copy_n(src, pixels->w, dest + 1);
-            dest[w - 1] = src[pixels->w - 1];
+            RasterTimer timer{ stats->rasterNs };
+            if (!SDL_PremultiplyAlpha(pixels->w, pixels->h, pixels->format, pixels->pixels, pixels->pitch,
+                    pixels->format, padded.data() + w + 1, w * 4, false))
+                return false;
+            // Extend edges so a fractional sample never taps an adjacent cell.
+            for (int y = 1; y < h - 1; ++y)
+            {
+                auto* dest = padded.data() + size_t(w) * y;
+                dest[0] = dest[1];
+                dest[w - 1] = dest[w - 2];
+            }
+            std::copy_n(padded.data() + w, w, padded.data());
+            std::copy_n(padded.data() + size_t(w) * (h - 2), w, padded.data() + size_t(w) * (h - 1));
         }
         if (!stats->update(page.texture, &area, padded.data(), w * 4)) return false;
     }
@@ -131,7 +140,9 @@ bool SpriteBatch::draw(const SpriteImage& image, SDL_Rect src, SDL_FRect dst, SD
     current = page.texture;
     const float u = float(src.x + image.origin.x) / current->w, v = float(src.y + image.origin.y) / current->h;
     const float r = u + float(src.w) / current->w, b = v + float(src.h) / current->h;
-    const SDL_FColor color{ c.r / 255.f, c.g / 255.f, c.b / 255.f, c.a / 255.f };
+    const float alpha = c.a / 255.f;
+    const float rgb = (image.page >= pagesPerFilter ? alpha : 1.f) / 255.f;
+    const SDL_FColor color{ c.r * rgb, c.g * rgb, c.b * rgb, alpha };
     const int first = int(vertices.size());
     vertices.push_back({ { dst.x, dst.y }, color, { u, v } });
     vertices.push_back({ { dst.x + dst.w, dst.y }, color, { r, v } });

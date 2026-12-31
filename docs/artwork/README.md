@@ -16,7 +16,7 @@ python -B -m tools.hd stage build/original-ids
 | 扩展 | 清单 | 运行参数 |
 | --- | --- | --- |
 | [环境与光照](BIOMES.md) | `biomes/biome.json` | `--biomes PATH` |
-| [移植到 C++ 和 Lua 引擎](PORTING.md) | 编号 PNG 与 `biomes/` | `numbered --biomes PATH` |
+| [高清地图的环境层](PORTING.md) | 编号 PNG 与 `biomes/` | `numbered --biomes PATH` |
 | [战斗角色](COMBAT.md) · [图集登记](fighter-sheets.md) | `fighters/pack.json` | `--fighters PATH` |
 | [头像](../dragon-r-portraits.md) | `portraits/pack.json` | `--portraits PATH` |
 | [招式特效](COMBAT.md#苍龙专用招式特效) | `vfx/pack.json` | `--vfx PATH` |

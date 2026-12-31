@@ -22,20 +22,9 @@ top  = originY +  9 * (i + j) - y - elevation
 
 ## 环境包
 
-用 `python -B -m tools.hd numbered game-data/hd output/numbered --biomes game-data/biomes --zip` 同时导出环境数据。无需启用角色扩展。可加 `--bank scene --ids 569 571 971 1102` 取少量图做测试。输出目录须为新目录。
+可选的 `biomes/` 为场景、战场和大地图提供环境数据，可独立于角色扩展使用。包内的 `biomes/PORTING.md` 介绍哪些属性随图保存、哪些效果取决于摆放位置，`biomes/BIOMES.md` 列出字段和单位。
 
-`catalog.json` 的可选 `biomes` 按图库列出匹配的图号数。只保留本次导出的高清图中同号、同 CRC 的记录，混合材质、起伏和透光图集仍沿用原坐标。仅导出 WMP 时也可独立使用。未收录或本地原图返回 `None`。
-
-```python
-from read_tiles import Tiles
-
-tiles = Tiles(".", "smp")
-wall = tiles.environment(1102)
-if wall:
-    print(wall["material"], wall["family"], wall.get("finish"), wall.get("slope"))
-```
-
-包内 `biomes/BIOMES.md` 列出各字段及坐标单位，`biomes/PORTING.md` 提供两个引擎的接入位置、缓存和 GPU 优化步骤。下方 Python 拼图示例只验证原图、布局和锚点，环境效果见 Dragon 原生参考实现。
+`catalog.json` 的 `biomes` 按图库列出匹配的图号数。只保留本次导出的高清图中同号、同 CRC 的记录。混合材质、起伏和透光图集仍沿用原坐标。仅导出 WMP 时也可独立使用。
 
 ## 头像
 

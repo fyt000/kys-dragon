@@ -763,6 +763,8 @@ void ScriptMachine::instruct_3(std::span<const int16_t> list)
     const int current = inputs().state.exploration.currentScene;
     const int id = list[0] == -2 ? current : list[0];
     const int slot = list[1] == -2 ? inputs().state.control.currentEvent : list[1];
+    // Directly invoked scripts can run without a map event to update.
+    if ((list[0] == -2 && id < 0) || (list[1] == -2 && slot < 0)) return;
     if (size_t(id) >= std::size(inputs().state.campaign.sceneEvents) || unsigned(slot) >= scene::eventSlots)
         throw std::runtime_error("Invalid scene event in instruction 3");
     auto& tiles = records.sceneTiles(id)[scene::Event];

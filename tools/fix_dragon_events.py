@@ -1,19 +1,16 @@
 """Correct Dragon DOS 1.2 island invitations, quest events and the rescue battle."""
 
-from argparse import ArgumentParser
 from hashlib import sha256
 from pathlib import Path
-from struct import Struct, pack, unpack_from
+from struct import pack, unpack_from
 from tempfile import TemporaryDirectory
 
 if __package__:
-    from .fix_shaolin import UnknownScripts
+    from .dragon_scripts import OFFSET, WRITE, UnknownScripts, repair_parser
 else:
-    from fix_shaolin import UnknownScripts
+    from dragon_scripts import OFFSET, WRITE, UnknownScripts, repair_parser
 
 
-OFFSET = Struct("<I")
-WRITE = Struct("<14h")
 # Match entire affected scripts and their source/target handlers. Other scripts
 # (including the independent Shaolin correction) may have changed size.
 CHECKED = (101, 171, 219, 222, 282, 284, 285, 303, 309, 378, 392, 393, 465, 517,
@@ -192,9 +189,7 @@ def repair(game: Path, backup: Path | None = None) -> bool:
 
 
 if __name__ == "__main__":
-    parser = ArgumentParser(description=__doc__)
-    parser.add_argument("game", type=Path)
-    parser.add_argument("--backup", type=Path, help="Apply fixes and save originals in this new directory")
+    parser = repair_parser(__doc__, "directory")
     args = parser.parse_args()
     try:
         if not repair(args.game, args.backup):

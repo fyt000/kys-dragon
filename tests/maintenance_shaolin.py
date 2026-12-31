@@ -1,4 +1,4 @@
-"""The abbot's talk and item actions must remain independent."""
+"""Opt-in checks for the Shaolin repair and staging tools, using synthetic records."""
 
 import struct
 import tempfile
@@ -39,7 +39,7 @@ class ShaolinTests(unittest.TestCase):
         for number in (702, 885):
             struct.pack_into("<h", expected, self.starts[number] + 12, -2)
         self.expected = bytes(expected)
-        temp = tempfile.TemporaryDirectory(dir=Path.cwd())
+        temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.game = self.root / "game"

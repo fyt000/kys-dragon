@@ -1,19 +1,16 @@
 """Preserve the abbot's item event in Dragon DOS 1.2 scripts K702 and K885."""
 
-from argparse import ArgumentParser
 from pathlib import Path
-from struct import Struct
 from tempfile import NamedTemporaryFile
 
-
-class UnknownScripts(ValueError):
-    """The event data does not match this edition of Dragon."""
+if __package__:
+    from .dragon_scripts import OFFSET, WRITE, UnknownScripts, repair_parser
+else:
+    from dragon_scripts import OFFSET, WRITE, UnknownScripts, repair_parser
 
 
 # PCs count signed 16-bit words within the script. Opcode 3 writes a D record.
 # Check both the item hand-in and the two conversations before changing either.
-OFFSET = Struct("<I")
-WRITE = Struct("<14h")
 PRESERVE = -2
 ITEM_WORD = 6
 
@@ -77,9 +74,7 @@ def repair(game: Path, backup: Path | None = None) -> bool:
 
 
 if __name__ == "__main__":
-    parser = ArgumentParser(description=__doc__)
-    parser.add_argument("game", type=Path)
-    parser.add_argument("--backup", type=Path, help="Apply the fix and keep the original in this new file")
+    parser = repair_parser(__doc__, "file")
     args = parser.parse_args()
     try:
         if not repair(args.game, args.backup):

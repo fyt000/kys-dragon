@@ -1,4 +1,4 @@
-"""Check staged DOS 1.2 event data without distributing it or writing to player slots."""
+"""Opt-in maintenance checks for the one-time Dragon DOS 1.2 repair."""
 
 from itertools import accumulate
 import os
@@ -17,9 +17,8 @@ sys.path.insert(0, str(ROOT))
 from tools.fix_dragon_events import (CHECKED, CORRECTED, ORIGINAL, UnknownScripts, check_map,
                                      patched_events, patched_rescue, repair, signature)
 from tools.fix_shaolin import patched_scripts
-from tools.stage_game import stage
 
-GAME = Path(os.getenv("KYS_GAME", ROOT / "game-data")).resolve()
+GAME = Path(os.getenv("KYS_GAME") or ROOT / "game-data").resolve()
 AVAILABLE = (GAME / "kysmod.ini").is_file()
 
 
@@ -53,9 +52,10 @@ def original_events(index, group):
 @unittest.skipUnless(AVAILABLE, "Provide Dragon data with KYS_GAME")
 class DragonEventTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(dir=Path.cwd())
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        # Compare the same canonical destinations as repair(), including Windows short paths.
+        self.root = Path(tmp.name).resolve()
         self.game = self.root / "game"
         for directory in ("resource", "save"):
             (self.game / directory).mkdir(parents=True)
@@ -67,6 +67,17 @@ class DragonEventTests(unittest.TestCase):
         for path, data in zip(self.paths, self.original):
             path.write_bytes(data)
         self.backup = self.root / "original"
+
+    def test_cli_dry_run_never_installs_or_creates_a_backup(self):
+        command = [sys.executable, "-B", ROOT / "tools/fix_dragon_events.py", self.game]
+        for options, status in (([], 0), (["--dry-run"], 0), (["--dry-run", "--backup", self.backup], 2)):
+            with self.subTest(options=options):
+                result = subprocess.run([*command, *options], capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, status, result.stderr)
+                if not status:
+                    self.assertIn("needs correction", result.stdout)
+                self.assertFalse(self.backup.exists())
+                self.assertEqual(tuple(path.read_bytes() for path in self.paths), self.original)
 
     def test_record_offsets_and_installation(self):
         updated = patched_events(*self.original)
@@ -181,13 +192,4 @@ class DragonEventTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 1:
-        unittest.main()
-    if not AVAILABLE:
-        sys.exit(77)
-    with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
-        staged = Path(tmp) / "game"
-        stage(GAME, staged)
-        if repair(staged):
-            raise RuntimeError("Staged scripts still need correction")
-        sys.exit(subprocess.run([sys.argv[1], str(staged)], cwd=tmp).returncode)
+    unittest.main()

@@ -4,11 +4,13 @@ from pathlib import Path
 import shutil
 
 if __package__:
+    from .dragon_scripts import UnknownScripts
     from .fix_dragon_events import corrections
-    from .fix_shaolin import UnknownScripts, patched_scripts
+    from .fix_shaolin import patched_scripts
 else:
+    from dragon_scripts import UnknownScripts
     from fix_dragon_events import corrections
-    from fix_shaolin import UnknownScripts, patched_scripts
+    from fix_shaolin import patched_scripts
 
 BASELINE = ("ranger.idx", "ranger.grp", "allsin.grp", "alldef.grp")
 FOLDERS = ("cc", "fight", "head", "list", "music", "resource", "sound")

@@ -1,4 +1,8 @@
-"""Build a standalone environment layer for original-ID Dragon packs."""
+"""One-time initialization of Dragon's environment metadata.
+
+The original artwork and ID ranges informed these heuristics. Maintain the
+reviewed JSON and atlases per picture, including each new floor tile.
+"""
 from __future__ import annotations
 
 from collections import Counter

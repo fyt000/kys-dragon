@@ -100,7 +100,8 @@ def parser():
     gallery.add_argument("--captures",nargs=4,type=Path,metavar=("ORIGINAL","FIGHTERS","VFX","EXTRAS"))
     gallery.add_argument("--flags",type=Path,help="private list of additional fighter art checks")
     gallery.add_argument("--kits",type=Path,help="show published poses for review, including rejected matches")
-    kit = commands.add_parser("biomes",help="export a standalone environment kit for an HD baseline")
+    # Used once for the original Dragon kit. No longer part of the build or export workflow.
+    kit = commands.add_parser("biomes")
     kit.add_argument("pack",type=Path)
     kit.add_argument("destination",type=Path)
     kit.add_argument("--masters",type=Path,default=Path("assets/masters"))
@@ -126,6 +127,7 @@ def parser():
     combine = commands.add_parser("merge")
     combine.add_argument("destination", type=Path)
     combine.add_argument("sources", nargs="+", type=Path)
+    commands.metavar = "{" + ",".join(name for name in commands.choices if name != "biomes") + "}"
     return p
 
 

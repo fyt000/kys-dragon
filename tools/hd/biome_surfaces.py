@@ -1,4 +1,8 @@
-"""Bake the visual properties of the registered artwork once, independent of any map."""
+"""Initial surface estimates for the original Dragon artwork.
+
+Assess new tiles individually in the reviewed kit. These rules only describe
+the paintings used for the one-time bake.
+"""
 from __future__ import annotations
 
 import numpy as np

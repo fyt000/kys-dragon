@@ -23,13 +23,14 @@ python -B -m tools.hd stage build/original-ids
 
 ## 构建和导出
 
-完整构建需自备 `assets/masters` 原稿、Reimagined 资源和中文字体。输出使用新目录。仅使用现有包可跳过前两条命令。
+构建高清图片需自备 `assets/masters` 原稿、Reimagined 资源和中文字体。已有图片包可跳过第一条命令。输出使用新目录。
+
+环境标注沿用审校过的 `game-data/biomes`。新增或重画的地块须[逐图评估](PORTING.md)，直接维护对应的 JSON 记录和图集。
 
 ```powershell
 python -B -m tools.hd bake build/original-ids --kits path/to/kits --font path/to/font.ttf
-python -B -m tools.hd biomes build/original-ids output/biomes --kits path/to/kits --zip
 python -B -m tools.hd export build/original-ids output/native.zip
-python -B -m tools.hd numbered build/original-ids output/numbered --biomes output/biomes --zip
+python -B -m tools.hd numbered build/original-ids output/numbered --biomes game-data/biomes --zip
 ```
 
 原生 ZIP 根目录为 `hd/`。[编号导出](NUMBERED.md)提供 PNG 和锚点，`--bank world` 限定大地图。省略 `--biomes` 可单独导出图片。环境数据独立于 `--dragon` 的动作和变体扩展。`--fill-local` 会混入本地原图，与纯美术 ZIP 互斥。

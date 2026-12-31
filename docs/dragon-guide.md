@@ -59,8 +59,9 @@ $opening + $queries | ./build/Release/kys_cli.exe --mod game-data --save-dir bui
 
 场景字段 `talk/item/step` 对应规则的 `talk/use/step`。脚本 `offset` 按指令分页，`pc` 按 16 位字计数。
 
-[攻略测试](../src/tests/guide_tests.cpp)列出发书点、传闻、书架和开局提示。可追加新目录保存截图。
+[规则测试](../src/tests/guide_rules_tests.cpp)用临时生成的数据检查字段和编号，在默认测试中运行。[攻略集成测试](../src/tests/guide_tests.cpp)读取已初始化的游戏副本，核对发书点、传闻、书架和开局提示。可追加新目录保存截图。
 
 ```powershell
+./build.ps1 -IntegrationTests
 ./build/Release/kys_guide_tests.exe game-data examples/dragon-guide.json
 ```

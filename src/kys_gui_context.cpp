@@ -74,6 +74,7 @@ GuiSession::GuiSession(Game& game) : view(game.view()), owner(game)
 void GuiSession::frame()
 {
     input.touch.frame();
+    audio.poll();
     const auto now = SDL_GetTicks();
     const auto location = view.state.control.location;
     // Decorative time keeps moving while gameplay waits in a modal. Scripted
@@ -122,7 +123,7 @@ void GuiSession::initialize(bool phoneMode)
 #endif
     preferences.phoneMode = phoneMode;
 
-    initializePresentation(view, preferences, render, audio);
+    initializePresentation(view, preferences, render);
 
     // 初始化 TTF
     render.initializeWindow();
@@ -132,15 +133,15 @@ void GuiSession::initialize(bool phoneMode)
     SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, std::to_string(hz).c_str());
 #endif
 
-    audio.setVolume(preferences.volume, preferences.soundVolume);
     audio.initialize(view.content.appPath, view.content.appPathCommon);
+    audio.setVolume(preferences.volume, preferences.soundVolume);
 }
 
 // ---- 游戏开始画面 ----
 
 UiTask<void> GuiSession::start()
 {
-    audio.playMusic(preferences.startMusic, -1);
+    audio.playMusic(preferences.startMusic);
     owner.beginAction(ReturnToTitleAction{ });
 
     render.requestFrame();
@@ -376,7 +377,7 @@ UiTask<void> GuiSession::playBattleStarted(const BattleStartedEvent& started)
     render.prepareBattleMap(started.scene);
     previousBattleMusic = audio.currentMusic();
     audio.stopMusic();
-    audio.playMusic(started.music, -1);
+    audio.playMusic(started.music);
     render.prepareBattleAssets(started.scene);
 }
 
@@ -455,7 +456,7 @@ UiTask<void> GuiSession::playBattleAction(const BattleActionAnimationEvent& acti
         });
     for (; frame <= action.end; ++frame)
     {
-        if (!recordBattleFrame && frame == action.soundAt && action.sound >= 0) audio.playAttackSound(action.sound, 0);
+        if (!recordBattleFrame && frame == action.soundAt && action.sound >= 0) audio.playAttackSound(action.sound);
         co_await battleFrame(preferences.battleSpeed);
     }
 }
@@ -463,13 +464,7 @@ UiTask<void> GuiSession::playBattleAction(const BattleActionAnimationEvent& acti
 UiTask<void> GuiSession::playBattleEffect(const BattleEffectEvent& effect)
 {
     const auto timeline = effectTimeline(view.content, effect);
-    const auto aim
-        = render.getPositionOnScreen(effect.scene.aimX, effect.scene.aimY, preferences.centerX, preferences.centerY);
-    const auto camera = render.getPositionOnScreen(
-        effect.scene.cameraX, effect.scene.cameraY, preferences.centerX, preferences.centerY);
-    if (!recordBattleFrame)
-        audio.playSound(effect.effect, 0, aim.x - camera.x, camera.y - aim.y,
-            -((effect.scene.aimX + effect.scene.aimY) - (effect.scene.cameraX + effect.scene.cameraY)) * 9);
+    if (!recordBattleFrame) audio.playSound(effect.effect);
     int tick = 0;
     auto frameBackground = render.background(
         [&]
@@ -674,9 +669,9 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
                 co_await fade(cue.out);
         }
         else if constexpr (std::is_same_v<T, MusicEvent>)
-            audio.playMusic(cue.track, -1);
+            audio.playMusic(cue.track);
         else if constexpr (std::is_same_v<T, SoundEvent>)
-            audio.playAttackSound(cue.sound, 0);
+            audio.playAttackSound(cue.sound);
         else if constexpr (std::is_same_v<T, DelayEvent>)
             co_await delay(std::chrono::milliseconds(std::max(0, cue.milliseconds)));
         else if constexpr (std::is_same_v<T, PaletteWriteEvent>) { render.writePalette(cue); }
@@ -777,7 +772,7 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
         {
             render.clearBattlePortraits();
             audio.stopMusic();
-            audio.playMusic(cue.music >= 0 ? cue.music : previousBattleMusic, -1);
+            audio.playMusic(cue.music >= 0 ? cue.music : previousBattleMusic);
         }
         else if constexpr (std::is_same_v<T, BattleProgressEvent>)
         {

@@ -1,7 +1,6 @@
 #include "kys_presenter.h"
 #include "kys_gui_resources.h"
 #include "kys_gui_preferences.h"
-#include "kys_audio.h"
 #include "kys_hd_pack.h"
 #include "kys_sprite.h"
 #include "kys_travel_camera.h"
@@ -2013,8 +2012,7 @@ TEST_CASE("Standing poses keep their map anchors", "[rendering]")
     preferences.resolutionY = 450;
     GuiDisplayState display;
     GuiAnimationState animation;
-    AudioPlayer audio;
-    GuiRenderer render({ view.state, *content }, display, animation, preferences, audio);
+    GuiRenderer render({ view.state, *content }, display, animation, preferences);
     render.loadInterfaceAssets();
     render.initializeSurfaces();
     BattleSceneImage start;

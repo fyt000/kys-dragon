@@ -198,8 +198,8 @@ bool GuiInput::handleLifecycleEvent(uint32_t type)
 {
     switch (type)
     {
-    case SDL_EVENT_DID_ENTER_FOREGROUND: audio.playMusic(audio.currentMusic(), -1, 0); return true;
-    case SDL_EVENT_DID_ENTER_BACKGROUND: audio.stopMusic(0); return true;
+    case SDL_EVENT_DID_ENTER_FOREGROUND: audio.resumeMusic(); return true;
+    case SDL_EVENT_DID_ENTER_BACKGROUND: audio.pauseMusic(); return true;
     default: return false;
     }
 }

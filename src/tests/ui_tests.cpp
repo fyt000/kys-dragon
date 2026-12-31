@@ -418,7 +418,7 @@ struct InputFixture
     AudioPlayer audio;
     GuiAnimationState animation;
     GuiDisplayState display;
-    GuiRenderer render{ game.view(), display, animation, preferences, audio };
+    GuiRenderer render{ game.view(), display, animation, preferences };
     GuiInput input{ render, preferences, audio };
     GuiSessionCallbacks callbacks;
     GuiMenus menus{ game, render, input, preferences, audio, callbacks };
@@ -1753,6 +1753,65 @@ TEST_CASE_METHOD(SdlEvents, "Rendering frames release their resources", "[ui]")
         other.stop();
         owner.stop();
     }
+}
+
+TEST_CASE_METHOD(SdlEvents, "Music waits for the foreground and stops without resuming a stale request", "[ui][audio]")
+{
+    REQUIRE(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
+    dragon_test::Scratch scratch;
+    std::filesystem::create_directory(scratch.dir / "music");
+    std::filesystem::create_directory(scratch.dir / "sound");
+    // SDL_mixer detects the file contents. Supply eight silent PCM frames even
+    // for the numbered music paths, without a codec, soundfont or game files.
+    static constexpr char silence[]
+        = "RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0"
+          "\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0"
+          "data\x08\0\0\0\x80\x80\x80\x80\x80\x80\x80\x80";
+    for (const char* file : { "music/1.mp3", "music/2.mp3", "sound/e01.wav", "sound/atk01.wav" })
+    {
+        std::ofstream out(scratch.dir / file, std::ios::binary);
+        REQUIRE(out.write(silence, sizeof(silence) - 1).good());
+    }
+    const auto root = scratch.dir.string() + "/";
+    AudioPlayer audio;
+    audio.initialize(root, root);
+    audio.setVolume(30, 30);
+    audio.playMusic(1);
+    UNSCOPED_INFO(SDL_GetError());
+    REQUIRE(audio.currentMusic() == 1);
+    audio.pauseMusic();
+    audio.playMusic(2);
+    audio.poll();
+    CHECK(audio.currentMusic() == 1);
+    audio.resumeMusic();
+    CHECK(audio.currentMusic() == 2);
+    audio.playMusic(-1);
+    audio.pauseMusic();
+    audio.playMusic(3);    // Missing file
+    audio.resumeMusic();
+    CHECK(audio.currentMusic() == 2);
+
+    audio.pauseMusic();
+    audio.playMusic(1);
+    audio.stopMusic();
+    audio.resumeMusic();
+    CHECK(audio.currentMusic() == -1);
+    audio.setVolume(0, 30);
+    audio.playMusic(2);
+    CHECK(audio.currentMusic() == -1);
+    audio.setVolume(30, 30);
+    audio.poll();
+    CHECK(audio.currentMusic() == 2);
+
+    for (int i = 0; i < 12; ++i)
+    {
+        audio.playSound(1);
+        audio.playAttackSound(1);
+    }
+    audio.initialize(root, root);
+    CHECK(audio.currentMusic() == -1);
+    audio.playMusic(1);
+    CHECK(audio.currentMusic() == 1);
 }
 
 TEST_CASE_METHOD(SdlEvents, "Input tracks window lifecycle events", "[ui]")

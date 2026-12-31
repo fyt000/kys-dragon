@@ -2,8 +2,11 @@
 #include "kys_resource_handle.h"
 #include "filefunc.h"
 #include <SDL3_mixer/SDL_mixer.h>
+#include <array>
 #include <format>
-#include <vector>
+#include <span>
+#include <string_view>
+#include <utility>
 #ifdef __EMSCRIPTEN__
 #include "kys_web.h"
 #include <emscripten.h>
@@ -32,96 +35,59 @@ EM_JS(void, watchAudioFocus, (MIX_Mixer* mixer), {
 });
 #endif
 
+namespace
+{
+// Numbered resources use independent DOS banks. Effects and attacks share a mixer pool.
+constexpr size_t musicSlots = 200, effectSlots = 300, attackSlots = 200, soundTracks = 10;
+constexpr int sampleRate = 22'500, fadeInMs = 50, loopForever = -1;
+
+struct MixerSession
+{
+    bool initialized = MIX_Init();
+
+    ~MixerSession()
+    {
+        if (initialized) MIX_Quit();
+    }
+};
+}
+
 struct AudioPlayer::Impl
 {
-    std::vector<AudioHandle> music, eSound, aSound;
-    AudioHandle fileMusic;
+    // Destroy the mixer and its borrowed tracks before the clips, then shut down SDL_mixer.
+    MixerSession session;
+    std::array<AudioHandle, musicSlots> music;
+    std::array<AudioHandle, effectSlots> effects;
+    std::array<AudioHandle, attackSlots> attacks;
     MixerHandle mixer;
     MIX_Track* musicTrack = nullptr;
-    MIX_Track* sfxTracks[10] = { };
-    int sfxNextTrack = 0;
-    int nowMusic = -1;
-    int pendingTrack = -1, pendingTimes = -1, pendingFromBeginning = 1;
-    int volume = 30, soundVolume = 30;
-    bool initialized = false;
+    std::array<MIX_Track*, soundTracks> sfxTracks{ };
+    size_t nextTrack = 0;
+    int nowMusic = -1, pendingTrack = -1;
+    bool musicMuted = false, paused = false;
     std::string appPath, commonPath;
+
+    ~Impl()
+    {
+#ifdef __EMSCRIPTEN__
+        if (mixer) watchAudioFocus(nullptr);
+#endif
+    }
+
+    MIX_Audio* loadMusic(int number) const;
+    void playEffect(std::span<AudioHandle> bank, std::string_view prefix, int number);
 };
 
-AudioPlayer::AudioPlayer() : impl_(std::make_unique<Impl>()) { }
+AudioPlayer::AudioPlayer() = default;
+AudioPlayer::~AudioPlayer() = default;
 
-AudioPlayer::~AudioPlayer()
+int AudioPlayer::currentMusic() const { return impl_ ? impl_->nowMusic : -1; }
+
+MIX_Audio* AudioPlayer::Impl::loadMusic(int number) const
 {
-    reset();
-    if (impl_->initialized) MIX_Quit();
-}
-
-void AudioPlayer::configure(size_t music, size_t effects, size_t attacks)
-{
-    impl_->music.resize(music);
-    impl_->eSound.resize(effects);
-    impl_->aSound.resize(attacks);
-}
-
-size_t AudioPlayer::musicCount() const { return impl_->music.size(); }
-
-size_t AudioPlayer::soundCount() const { return impl_->eSound.size(); }
-
-int AudioPlayer::currentMusic() const { return impl_->nowMusic; }
-
-bool AudioPlayer::available() const { return impl_->mixer.get() != nullptr; }
-
-void AudioPlayer::reset()
-{
-#ifdef __EMSCRIPTEN__
-    if (impl_->mixer) watchAudioFocus(nullptr);
-#endif
-    // The mixer owns its tracks, which borrow audio from the caches.
-    impl_->mixer.reset();
-    impl_->musicTrack = nullptr;
-    for (auto& track : impl_->sfxTracks) track = nullptr;
-    impl_->sfxNextTrack = 0;
-    for (auto& audio : impl_->music) audio.reset();
-    for (auto& audio : impl_->eSound) audio.reset();
-    for (auto& audio : impl_->aSound) audio.reset();
-    impl_->fileMusic.reset();
-    impl_->pendingTrack = -1;
-}
-
-std::string AudioPlayer::resolveResource(const char* name) const
-{
-    auto path = impl_->appPath + name;
-    return filefunc::fileExist(path) ? path : impl_->commonPath + name;
-}
-
-void AudioPlayer::poll()
-{
-#ifdef __EMSCRIPTEN__
-    if (impl_->pendingTrack >= 0 && webMusicReady(impl_->pendingTrack))
-    {
-        const int track = impl_->pendingTrack;
-        impl_->pendingTrack = -1;
-        playMusic(track, impl_->pendingTimes, impl_->pendingFromBeginning);
-    }
-#endif
-}
-
-MIX_Track* AudioPlayer::acquireSfxTrack(MIX_Audio* audio)
-{
-    if (!audio) { return nullptr; }
-    int idx = impl_->sfxNextTrack;
-    impl_->sfxNextTrack++;
-    if (impl_->sfxNextTrack > 9) { impl_->sfxNextTrack = 0; }
-    if (!MIX_SetTrackAudio(impl_->sfxTracks[idx], audio)) { return nullptr; }
-    return impl_->sfxTracks[idx];
-}
-
-// ---- 音频 ----
-
-MIX_Audio* AudioPlayer::loadMusicAudio(int number)
-{
-    auto path = impl_->appPath + "music/" + std::to_string(number) + ".mp3";
+    auto path = appPath + "music/" + std::to_string(number) + ".mp3";
     if (filefunc::fileExist(path)) { return MIX_LoadAudio(nullptr, path.c_str(), false); }
-    path = impl_->appPath + "music/" + std::to_string(number) + ".mid";
+    path = appPath + "music/" + std::to_string(number) + ".mid";
     if (!filefunc::fileExist(path)) { return nullptr; }
     auto io = SDL_IOFromFile(path.c_str(), "rb");
     if (!io) { return nullptr; }
@@ -129,7 +95,8 @@ MIX_Audio* AudioPlayer::loadMusicAudio(int number)
     SDL_SetPointerProperty(properties, MIX_PROP_AUDIO_LOAD_IOSTREAM_POINTER, io);
     SDL_SetBooleanProperty(properties, MIX_PROP_AUDIO_LOAD_CLOSEIO_BOOLEAN, true);
     SDL_SetStringProperty(properties, MIX_PROP_AUDIO_DECODER_STRING, "fluidsynth");
-    auto soundfont = resolveResource("music/mid.sf2");
+    auto soundfont = appPath + "music/mid.sf2";
+    if (!filefunc::fileExist(soundfont)) soundfont = commonPath + "music/mid.sf2";
     SDL_SetStringProperty(properties, "SDL_mixer.decoder.fluidsynth.soundfont_path", soundfont.c_str());
     auto synthProperties = SDL_CreateProperties();
     SDL_SetNumberProperty(synthProperties, "synth.lock-memory", 0);
@@ -142,142 +109,105 @@ MIX_Audio* AudioPlayer::loadMusicAudio(int number)
 
 void AudioPlayer::initialize(std::string appPath, std::string commonPath)
 {
-    reset();
+    impl_.reset();
+    impl_ = std::make_unique<Impl>();
+    if (!impl_->session.initialized) return;
     impl_->appPath = std::move(appPath);
     impl_->commonPath = std::move(commonPath);
-    if (!impl_->initialized) impl_->initialized = MIX_Init();
-    if (!impl_->initialized) { return; }
-    SDL_AudioSpec spec;
-    spec.freq = 22500;
-    spec.format = SDL_AUDIO_S16;
-    spec.channels = 2;
+    const SDL_AudioSpec spec{ SDL_AUDIO_S16, 2, sampleRate };
     impl_->mixer = MIX_CreateMixerDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
     if (!impl_->mixer) return;
 #ifdef __EMSCRIPTEN__
     watchAudioFocus(impl_->mixer);
 #endif
     impl_->musicTrack = MIX_CreateTrack(impl_->mixer);
-    for (int i = 0; i < 10; i++) { impl_->sfxTracks[i] = MIX_CreateTrack(impl_->mixer); }
-    impl_->sfxNextTrack = 0;
+    for (auto& track : impl_->sfxTracks) track = MIX_CreateTrack(impl_->mixer);
 }
 
 void AudioPlayer::setVolume(int music, int sound)
 {
-    impl_->volume = music;
-    impl_->soundVolume = sound;
-
-    if (impl_->musicTrack) { MIX_SetTrackGain(impl_->musicTrack, (float)impl_->volume / 100.0f); }
-    for (MIX_Track* track : impl_->sfxTracks)
-    {
-        if (track) { MIX_SetTrackGain(track, (float)impl_->soundVolume / 100.0f); }
-    }
+    if (!impl_) return;
+    impl_->musicMuted = music <= 0;
+    if (impl_->musicTrack) MIX_SetTrackGain(impl_->musicTrack, music / 100.0f);
+    for (auto* track : impl_->sfxTracks)
+        if (track) MIX_SetTrackGain(track, sound / 100.0f);
 }
 
-void AudioPlayer::playMusic(int musicNum, int times, int fromBeginning)
+void AudioPlayer::playMusic(int number)
 {
-    if (!impl_->mixer) { return; }
-    if (!impl_->musicTrack) { return; }
-    if (musicNum < 0 || musicNum >= (int)impl_->music.size()) { return; }
-    if (impl_->volume <= 0) { return; }
+    if (!impl_ || !impl_->musicTrack || size_t(number) >= impl_->music.size()) return;
+    impl_->pendingTrack = number;
+    poll();
+}
+
+void AudioPlayer::poll()
+{
+    if (!impl_ || impl_->pendingTrack < 0 || impl_->paused || impl_->musicMuted) return;
+    const int number = impl_->pendingTrack;
 #ifdef __EMSCRIPTEN__
-    if (!webMusicReady(musicNum))
-    {
-        impl_->pendingTrack = musicNum;
-        impl_->pendingTimes = times;
-        impl_->pendingFromBeginning = fromBeginning;
-        return;
-    }
-    impl_->pendingTrack = -1;
+    if (!webMusicReady(number)) return;
 #endif
-    if (!impl_->music[musicNum]) { impl_->music[musicNum] = loadMusicAudio(musicNum); }
-    if (!impl_->music[musicNum]) { return; }
-    int loops = (times == -1) ? -1 : 0;
-    MIX_StopTrack(impl_->musicTrack, 0);
-    // Reattaching the current MIDI file destroys and rebuilds the synth
-    // and reloads the entire soundfont. Keep the decoder across restarts.
-    auto* audio = impl_->music[musicNum].get();
-    if (MIX_GetTrackAudio(impl_->musicTrack) != audio && !MIX_SetTrackAudio(impl_->musicTrack, audio)) return;
-    if (fromBeginning == 1) { MIX_SetTrackPlaybackPosition(impl_->musicTrack, 0); }
-    MIX_SetTrackGain(impl_->musicTrack, (float)impl_->volume / 100.0f);
-    MIX_SetTrackLoops(impl_->musicTrack, loops);
-    SDL_PropertiesID id = SDL_CreateProperties();
-    SDL_SetNumberProperty(id, MIX_PROP_PLAY_FADE_IN_MILLISECONDS_NUMBER, 50);
-    SDL_SetNumberProperty(id, MIX_PROP_PLAY_LOOPS_NUMBER, loops);
-    MIX_PlayTrack(impl_->musicTrack, id);
-    SDL_DestroyProperties(id);
-    impl_->nowMusic = musicNum;
-}
-
-void AudioPlayer::playMusic(const char* filename, int times)
-{
-    if (!impl_->mixer) { return; }
-    if (!impl_->musicTrack) { return; }
-    if (impl_->volume <= 0) { return; }
-    MIX_Audio* audio = MIX_LoadAudio(nullptr, filename, false);
-    if (!audio) { return; }
-    MIX_StopTrack(impl_->musicTrack, 0);
-    MIX_SetTrackAudio(impl_->musicTrack, nullptr);
-    impl_->fileMusic = audio;
-    MIX_SetTrackAudio(impl_->musicTrack, audio);
-    MIX_SetTrackGain(impl_->musicTrack, (float)impl_->volume / 100.0f);
-    int loops = (times == -1) ? -1 : 0;
-    MIX_SetTrackLoops(impl_->musicTrack, loops);
-    SDL_PropertiesID id = SDL_CreateProperties();
-    SDL_SetNumberProperty(id, MIX_PROP_PLAY_FADE_IN_MILLISECONDS_NUMBER, 50);
-    SDL_SetNumberProperty(id, MIX_PROP_PLAY_LOOPS_NUMBER, loops);
-    MIX_PlayTrack(impl_->musicTrack, id);
-    SDL_DestroyProperties(id);
-}
-
-void AudioPlayer::stopMusic(int fromBeginning)
-{
     impl_->pendingTrack = -1;
+    auto& clip = impl_->music[number];
+    if (!clip) clip = impl_->loadMusic(number);
+    if (!clip) return;
 
-    if (impl_->musicTrack)
-    {
-        MIX_StopTrack(impl_->musicTrack, 0);
-        if (fromBeginning == 1) { MIX_SetTrackPlaybackPosition(impl_->musicTrack, 0); }
-    }
+    auto* track = impl_->musicTrack;
+    // Reattaching a MIDI clip rebuilds the synth and reloads its soundfont.
+    if (MIX_GetTrackAudio(track) != clip.get() && !MIX_SetTrackAudio(track, clip)) return;
+    const auto options = SDL_CreateProperties();
+    SDL_SetNumberProperty(options, MIX_PROP_PLAY_FADE_IN_MILLISECONDS_NUMBER, fadeInMs);
+    SDL_SetNumberProperty(options, MIX_PROP_PLAY_LOOPS_NUMBER, loopForever);
+    if (MIX_PlayTrack(track, options)) impl_->nowMusic = number;
+    SDL_DestroyProperties(options);
 }
 
-void AudioPlayer::playSound(int soundNum, int times)
+void AudioPlayer::stopMusic()
 {
-    if (soundNum < 0 || soundNum >= (int)impl_->eSound.size()) { return; }
-    if (!impl_->eSound[soundNum])
-    {
-        auto path = impl_->appPath + std::format("sound/e{:02d}.wav", soundNum);
-        impl_->eSound[soundNum] = MIX_LoadAudio(nullptr, path.c_str(), false);
-    }
-    if (!impl_->eSound[soundNum]) { return; }
-    MIX_Track* trk = acquireSfxTrack(impl_->eSound[soundNum]);
-    if (trk)
-    {
-        MIX_SetTrackGain(trk, (float)impl_->soundVolume / 100.0f);
-        MIX_PlayTrack(trk, 0);
-    }
+    if (!impl_) return;
+    impl_->pendingTrack = -1;
+    impl_->nowMusic = -1;
+    if (impl_->musicTrack) MIX_StopTrack(impl_->musicTrack, 0);
 }
 
-void AudioPlayer::playSound(int soundNum) { playSound(soundNum, 0); }
-
-void AudioPlayer::playSound(int soundNum, int times, int x, int y, int z) { playSound(soundNum, times); }
-
-void AudioPlayer::playAttackSound(int soundNum, int times)
+void AudioPlayer::pauseMusic()
 {
-    if (soundNum < 0 || soundNum >= (int)impl_->aSound.size()) { return; }
-    if (!impl_->aSound[soundNum])
+    if (!impl_) return;
+    impl_->paused = true;
+    if (impl_->nowMusic >= 0) MIX_PauseTrack(impl_->musicTrack);
+}
+
+void AudioPlayer::resumeMusic()
+{
+    if (!impl_ || !impl_->paused) return;
+    impl_->paused = false;
+    if (impl_->nowMusic >= 0) MIX_ResumeTrack(impl_->musicTrack);
+    poll();
+}
+
+void AudioPlayer::Impl::playEffect(std::span<AudioHandle> bank, std::string_view prefix, int number)
+{
+    if (!mixer || size_t(number) >= bank.size()) return;
+    auto& clip = bank[number];
+    if (!clip)
     {
-        auto path = impl_->appPath + std::format("sound/atk{:02d}.wav", soundNum);
-        impl_->aSound[soundNum] = MIX_LoadAudio(nullptr, path.c_str(), false);
+        const auto path = std::format("{}sound/{}{:02d}.wav", appPath, prefix, number);
+        clip = MIX_LoadAudio(nullptr, path.c_str(), false);
+        if (!clip) return;
     }
-    if (!impl_->aSound[soundNum]) { return; }
-    int loops = (times == -1) ? -1 : 0;
-    MIX_Track* trk = acquireSfxTrack(impl_->aSound[soundNum]);
-    if (trk)
-    {
-        MIX_SetTrackGain(trk, (float)impl_->soundVolume / 100.0f);
-        MIX_SetTrackLoops(trk, loops);
-        MIX_PlayTrack(trk, 0);
-    }
+    auto* track = sfxTracks[nextTrack];
+    nextTrack = (nextTrack + 1) % sfxTracks.size();
+    if (track && MIX_SetTrackAudio(track, clip)) MIX_PlayTrack(track, 0);
+}
+
+void AudioPlayer::playSound(int number)
+{
+    if (impl_) impl_->playEffect(impl_->effects, "e", number);
+}
+
+void AudioPlayer::playAttackSound(int number)
+{
+    if (impl_) impl_->playEffect(impl_->attacks, "atk", number);
 }
 
 }    // namespace kysppc

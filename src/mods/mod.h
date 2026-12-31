@@ -27,7 +27,6 @@ struct PresentationDefaults
 {
     std::optional<std::string> title;
     std::optional<int> titleX, titleY, startMusic;
-    int musicCount = 200;
 };
 
 // A resolved mod owns its rules, data compatibility and character setup.

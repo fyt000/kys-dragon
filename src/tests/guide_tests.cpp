@@ -100,14 +100,14 @@ void menu(Game& game, const std::string& file, const fs::path& captures, std::st
     AudioPlayer audio;
     GuiAnimationState animation;
     GuiDisplayState display;
-    GuiRenderer render{ game.view(), display, animation, preferences, audio };
+    GuiRenderer render{ game.view(), display, animation, preferences };
     GuiInput input{ render, preferences, audio };
     GuiSessionCallbacks callbacks;
     GuiMenus menus{ game, render, input, preferences, audio, callbacks };
     preferences.artwork = "";
     preferences.resolutionX = 800;
     preferences.resolutionY = 450;
-    initializePresentation(game.view(), preferences, render, audio);
+    initializePresentation(game.view(), preferences, render);
     render.initializeSurfaces();
     render.initialFonts();
     menus.enableGuide(file);

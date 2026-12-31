@@ -396,7 +396,7 @@ UiTask<void> GuiExplorationInput::walkMap(GameLocation location)
                     if (pos.currentScene >= 0 && pos.exitSceneMusicNum >= 0)
                     {
                         audio.stopMusic();
-                        audio.playMusic(pos.exitSceneMusicNum, -1);
+                        audio.playMusic(pos.exitSceneMusicNum);
                     }
                 }
                 break;
@@ -442,7 +442,7 @@ UiTask<void> GuiExplorationInput::showSceneName(int snum)
     if (scene.EntranceMusic >= 0)
     {
         audio.stopMusic();
-        audio.playMusic(scene.EntranceMusic, -1);
+        audio.playMusic(scene.EntranceMusic);
     }
     co_await input.tasks().delay(std::chrono::milliseconds(500));
 }

@@ -1,6 +1,5 @@
 #include "kys_gui_renderer.h"
 #include "kys_frame_timing.h"
-#include "kys_audio.h"
 #include "kys_bands.h"
 #include "kys_battle_gui.h"
 #include "kys_gui_preferences.h"
@@ -37,14 +36,9 @@
 namespace kysppc
 {
 
-GuiRenderer::GuiRenderer(GameView source, GuiDisplayState& display, GuiAnimationState& clock, GuiPreferences& settings,
-    AudioPlayer& player) :
-    display(display),
-    preferences(settings),
-    audio(player),
-    view(source),
-    animation(clock),
-    gui(std::make_unique<Data>())
+GuiRenderer::GuiRenderer(
+    GameView source, GuiDisplayState& display, GuiAnimationState& clock, GuiPreferences& settings) :
+    display(display), preferences(settings), view(source), animation(clock), gui(std::make_unique<Data>())
 {
 }
 
@@ -169,7 +163,6 @@ void GuiRenderer::presentFrame()
     // Wake stationary UI once on a source change or after a failed read's cooldown.
     if (EM_ASM_INT({ return Module.artworkRefreshDue() ? 1 : 0; })) requestFrame();
 #endif
-    audio.poll();
     if (mapTransitionActive())
     {
         // A new modal (including the quit prompt) always takes priority.

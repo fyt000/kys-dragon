@@ -19,7 +19,6 @@ namespace kysppc
 enum class GroundMode;
 enum class ArtworkStatus;
 enum class Weather;
-class AudioPlayer;
 struct BattleEffectMask;
 struct GuiBattleAim;
 struct GuiPreferences;
@@ -56,8 +55,7 @@ struct BattleFrame
 class GuiRenderer
 {
 public:
-    GuiRenderer(GameView view, GuiDisplayState& display, GuiAnimationState& animation, GuiPreferences& preferences,
-        AudioPlayer& audio);
+    GuiRenderer(GameView view, GuiDisplayState& display, GuiAnimationState& animation, GuiPreferences& preferences);
     ~GuiRenderer();
     SceneImage sceneImage() const;
     void drawTitleMenu(const ui::List& layout, int active);
@@ -202,7 +200,6 @@ private:
     void ensureTerrainResolution();
     GuiDisplayState& display;
     GuiPreferences& preferences;
-    AudioPlayer& audio;
     GameView view;
     GuiAnimationState& animation;
     struct Data;

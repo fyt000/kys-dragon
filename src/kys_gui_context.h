@@ -57,7 +57,7 @@ private:
     AudioPlayer audio;
     GuiAnimationState animation;
     GuiDisplayState display;
-    GuiRenderer render{ view, display, animation, preferences, audio };
+    GuiRenderer render{ view, display, animation, preferences };
     GuiInput input{ render, preferences, audio };
     GuiSessionCallbacks callbacks;
     GuiMenus menus{ owner, render, input, preferences, audio, callbacks };

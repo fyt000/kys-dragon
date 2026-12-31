@@ -37,8 +37,7 @@ public:
     bool clearPreviousEventTile(int targetScene, int currentScene) const override
     { return targetScene == currentScene; }
 
-    PresentationDefaults presentationDefaults() const override
-    { return { "蒼龍逐日 · KYS Dragon", 170, 278, { }, 200 }; }
+    PresentationDefaults presentationDefaults() const override { return { "蒼龍逐日 · KYS Dragon", 170, 278, { } }; }
 
     bool requiresTransformation(int item) const override
     {

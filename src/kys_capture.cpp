@@ -196,7 +196,7 @@ public:
             gui->setWorldZoom(zoom);
             gui->preferences.resolutionX = width;
             gui->preferences.resolutionY = height;
-            initializePresentation(gui->view, gui->preferences, gui->render, gui->audio);
+            initializePresentation(gui->view, gui->preferences, gui->render);
             gui->render.initializeCapture(captureRenderer);
         }
         auto& renderer = gui->render;

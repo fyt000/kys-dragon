@@ -1,5 +1,4 @@
 #include "kys_frontend.h"
-#include "kys_audio.h"
 #include "kys_content.h"
 #include "kys_gui_preferences.h"
 #include "kys_gui_renderer.h"
@@ -11,7 +10,7 @@
 namespace kysppc
 {
 
-void initializePresentation(const GameView& view, GuiPreferences& preferences, GuiRenderer& render, AudioPlayer& audio)
+void initializePresentation(const GameView& view, GuiPreferences& preferences, GuiRenderer& render)
 {
     preferences.load(view.content.appPath + "kysmod.ini");
     render.loadInterfaceAssets();
@@ -20,7 +19,6 @@ void initializePresentation(const GameView& view, GuiPreferences& preferences, G
     preferences.titlePosition
         = { defaults.titleX.value_or(preferences.centerX - 45), defaults.titleY.value_or(preferences.centerY - 95) };
     preferences.startMusic = defaults.startMusic.value_or(preferences.startMusic);
-    audio.configure(defaults.musicCount, 300, 200);
 }
 
 int visualRandom() { return std::rand(); }

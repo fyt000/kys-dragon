@@ -56,7 +56,8 @@ int GuiExplorationInput::updateSteering(Walking& walking, int& tick)
     const bool world = view.state.control.location == 0;
     const int height = world ?
         0 :
-        view.state.campaign.sceneTiles[pos.currentScene][4][pos.sceneX][pos.sceneY] - animation.camera.heightOffset();
+        view.state.campaign.sceneTiles[pos.currentScene][scene::Elevation][pos.sceneX][pos.sceneY]
+            - animation.camera.heightOffset();
     // The character stays at the pivot while the terrain pans underneath.
     auto heading = input.steering.direction(preferences.centerX, preferences.centerY - height, SDL_GetTicks());
     if (!heading)
@@ -83,7 +84,7 @@ void GuiExplorationInput::planWalk(int x, int y, bool approach)
     const auto& pos = view.state.exploration;
     const bool world = view.state.control.location == 0;
     const TPosition start = world ? TPosition{ pos.worldX, pos.worldY } : TPosition{ pos.sceneX, pos.sceneY };
-    path->plan(start, { x, y }, world ? 480 : 64, approach,
+    path->plan(start, { x, y }, world ? world::side : scene::side, approach,
         [&](int fromX, int fromY, int toX, int toY)
         {
             return world ? worldPathTilePassable(view, toX, toY) : canWalkInScene(view, fromX, fromY, toX, toY);
@@ -115,7 +116,7 @@ UiTask<StepResult> GuiExplorationInput::stepGuiGame(int direction, StepMode mode
                 pos.worldX - x, pos.worldY - y, 0, preferences.walkSpeed, first, input.steering.active());
         else if (where == 1)
         {
-            const auto& height = view.state.campaign.sceneTiles[scene][4];
+            const auto& height = view.state.campaign.sceneTiles[scene][scene::Elevation];
             animation.camera.step(pos.sceneX - x, pos.sceneY - y, height[pos.sceneX][pos.sceneY] - height[x][y],
                 preferences.walkSpeed2, first, input.steering.active());
         }
@@ -167,18 +168,19 @@ TPosition GuiExplorationInput::sceneTouch(float x, float y) const
     const auto& events = view.state.campaign.sceneEvents[pos.currentScene];
     // A finger usually lands above an NPC's feet. Prefer a directly hit
     // event, then the closest visible interactive sprite in the same column.
-    if (unsigned(tile.x) < 64 && unsigned(tile.y) < 64 && layers[3][tile.x][tile.y] >= 0) return tile;
+    if (scene::valid(tile.x, tile.y) && layers[scene::Event][tile.x][tile.y] >= 0) return tile;
     const auto shift = render.cameraShift();
     float best = 1;
-    for (int id = 0; id < 200; ++id)
+    for (int id = 0; id < scene::eventSlots; ++id)
     {
         const auto& object = events[id];
-        const int tx = object[10], ty = object[9];
-        if (unsigned(tx) >= 64 || unsigned(ty) >= 64 || layers[3][tx][ty] != id || object[2] < 0 || object[5] <= 0)
+        const int tx = object[scene::EventX], ty = object[scene::EventY];
+        if (!scene::valid(tx, ty) || layers[scene::Event][tx][ty] != id || object[scene::EventTalkScript] < 0
+            || object[scene::EventPicture] <= 0)
             continue;
         const auto p = render.getPositionOnScreen(tx, ty, pos.sceneX, pos.sceneY);
         const float dx = (x - p.x - shift.x) / 12;
-        const float dy = (y - p.y - shift.y + layers[4][tx][ty] + 18) / 20;
+        const float dy = (y - p.y - shift.y + layers[scene::Elevation][tx][ty] + 18) / 20;
         const float score = dx * dx + dy * dy;
         if (score < best)
         {
@@ -520,15 +522,16 @@ UiTask<int> GuiExplorationInput::walkInScene()
                         walking = Walking::Path;
                         auto [axp, ayp] = action->fromTouch() ? sceneTouch(action->x, action->y) :
                                                                 render.mapTileAt(action->x, action->y);
-                        if (ayp >= 0 && ayp <= 63 && axp >= 0 && axp <= 63)
+                        if (scene::valid(axp, ayp))
                         {
                             const auto& pos = view.state.exploration;
-                            const int id = view.state.campaign.sceneTiles[pos.currentScene][3][axp][ayp];
-                            const bool event = id >= 0 && id < 200;
+                            const int id = view.state.campaign.sceneTiles[pos.currentScene][scene::Event][axp][ayp];
+                            const bool event = unsigned(id) < scene::eventSlots;
                             const bool approach = event
                                 && (!canWalkInScene(view, axp, ayp)
                                     || (action->fromTouch()
-                                        && view.state.campaign.sceneEvents[pos.currentScene][id][2] >= 0));
+                                        && view.state.campaign.sceneEvents[pos.currentScene][id][scene::EventTalkScript]
+                                            >= 0));
                             if (event && abs(axp - pos.sceneX) + abs(ayp - pos.sceneY) == 1)
                             {
                                 const int d = axp < pos.sceneX ? 0 : axp > pos.sceneX ? 3 : ayp < pos.sceneY ? 2 : 1;

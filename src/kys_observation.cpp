@@ -174,15 +174,16 @@ SceneObservation inspectScene(const GameView& game, int id, bool inactive, int x
         { scene.EntranceX, scene.EntranceY }, { scene.MainEntranceY1, scene.MainEntranceX1 }, { }, scene.JumpScene,
         { scene.JumpX1, scene.JumpY1 }, { scene.JumpX2, scene.JumpY2 } };
     for (int index = 0; index < 3; ++index) result.exits[index] = { scene.ExitX[index], scene.ExitY[index] };
-    for (int slot = 0; slot < 200; ++slot)
+    for (int slot = 0; slot < scene::eventSlots; ++slot)
     {
         const auto& event = game.state.campaign.sceneEvents[id][slot];
-        if (!inactive && event[2] <= 0 && event[3] <= 0 && event[4] <= 0 && event[5] <= 0) continue;
-        SceneEventObservation entry{ slot, { event[10], event[9] }, { }, event[0], event[2], event[3], event[4],
-            event[5] };
+        SceneEventObservation entry{ slot, { event[scene::EventX], event[scene::EventY] }, { },
+            event[scene::EventBlocking], event[scene::EventTalkScript], event[scene::EventItemScript],
+            event[scene::EventStepScript], event[scene::EventPicture] };
+        if (!inactive && entry.talk <= 0 && entry.item <= 0 && entry.step <= 0 && entry.sprite <= 0) continue;
         for (int nx = 0; nx < scene::side; ++nx)
             for (int ny = 0; ny < scene::side; ++ny)
-                if (game.state.campaign.sceneTiles[id][3][nx][ny] == slot) entry.tiles.push_back({ nx, ny });
+                if (game.state.campaign.sceneTiles[id][scene::Event][nx][ny] == slot) entry.tiles.push_back({ nx, ny });
         if (inactive) entry.raw = fields(event);
         result.events.push_back(std::move(entry));
     }
@@ -193,7 +194,8 @@ SceneObservation inspectScene(const GameView& game, int id, bool inactive, int x
         tile.xy = { x, y };
         tile.data_xy = { y, x };
         tile.keyboard_passable = sceneTilePassable(game, id, x, y);
-        for (int layer = 0; layer < 6; ++layer) tile.layers[layer] = game.state.campaign.sceneTiles[id][layer][x][y];
+        for (int layer = 0; layer < scene::PlaneCount; ++layer)
+            tile.layers[layer] = game.state.campaign.sceneTiles[id][layer][x][y];
         result.tile = std::move(tile);
     }
     return result;
@@ -304,9 +306,10 @@ AuditObservation auditGameData(const GameView& game)
         else if (!sceneTilePassable(game, scene, x, y))
             result.entry_candidates.push_back({ scene, recordName(game.state.campaign.scenes[scene].Name), { x, y },
                 "entry tile blocked; investigate triggers and exits before classifying",
-                game.state.campaign.sceneTiles[scene][1][x][y], game.state.campaign.sceneTiles[scene][3][x][y] });
-        for (int slot = 0; slot < 200; ++slot)
-            for (int trigger = 2; trigger <= 4; ++trigger)
+                game.state.campaign.sceneTiles[scene][scene::Building][x][y],
+                game.state.campaign.sceneTiles[scene][scene::Event][x][y] });
+        for (int slot = 0; slot < scene::eventSlots; ++slot)
+            for (int trigger = scene::EventTalkScript; trigger <= scene::EventStepScript; ++trigger)
                 if (game.state.campaign.sceneEvents[scene][slot][trigger]
                     >= static_cast<int>(game.content.scriptOffsets.size()))
                     result.invalid_script_references.push_back(
@@ -408,14 +411,12 @@ ChangeBaseline observeChangeBaseline(const GameView& game)
             std::begin(game.state.campaign.roles[id].Data), std::end(game.state.campaign.roles[id].Data));
     for (int id = 0; id < game.state.campaign.itemCount; ++id)
         result.quantities.push_back(game.campaign.itemQuantity(id));
-    for (int scene = 0; scene < game.state.campaign.sceneAmount; ++scene)
-        for (int slot = 0; slot < 200; ++slot)
-        {
-            std::array<int16_t, 11> event;
-            std::copy(std::begin(game.state.campaign.sceneEvents[scene][slot]),
-                std::end(game.state.campaign.sceneEvents[scene][slot]), event.begin());
-            result.events.push_back(event);
-        }
+    result.events.reserve(game.state.campaign.sceneAmount * scene::eventSlots);
+    for (int id = 0; id < game.state.campaign.sceneAmount; ++id)
+    {
+        const auto& events = game.state.campaign.sceneEvents[id];
+        result.events.insert(result.events.end(), std::begin(events), std::end(events));
+    }
     return result;
 }
 
@@ -439,15 +440,12 @@ StateChanges inspectChanges(const GameView& game, const ChangeBaseline& before)
         }
     }
     for (int scene = 0; scene < game.state.campaign.sceneAmount; ++scene)
-        for (int slot = 0; slot < 200; ++slot)
+        for (int slot = 0; slot < scene::eventSlots; ++slot)
         {
-            int index = scene * 200 + slot;
-            if (index < static_cast<int>(before.events.size())
-                && !std::equal(before.events[index].begin(), before.events[index].end(),
-                    game.state.campaign.sceneEvents[scene][slot]))
-                result.events.push_back({ scene, slot,
-                    { std::begin(game.state.campaign.sceneEvents[scene][slot]),
-                        std::end(game.state.campaign.sceneEvents[scene][slot]) } });
+            const auto& current = game.state.campaign.sceneEvents[scene][slot];
+            const size_t index = scene * scene::eventSlots + slot;
+            if (index < before.events.size() && before.events[index] != current)
+                result.events.push_back({ scene, slot, fields(current) });
         }
     return result;
 }

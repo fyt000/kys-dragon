@@ -88,24 +88,29 @@ int instruct_42(ScriptStateView state, int jump1, int jump2)
 }
 
 int instruct_55(ScriptStateView state, int en, int Value, int jump1, int jump2)
-{ return (state.campaign.sceneEvents[state.exploration.currentScene][en][2] == Value) ? jump1 : jump2; }
+{
+    return state.campaign.sceneEvents[state.exploration.currentScene][en][scene::EventTalkScript] == Value ? jump1 :
+                                                                                                             jump2;
+}
 
 int instruct_60(ScriptStateView state, int snum, int en, int pic, int jump1, int jump2)
 {
     if (snum == -2) { snum = state.exploration.currentScene; }
-    if (state.campaign.sceneEvents[snum][en][5] == pic || state.campaign.sceneEvents[snum][en][6] == pic
-        || state.campaign.sceneEvents[snum][en][7] == pic)
-    {
-        return jump1;
-    }
-    return jump2;
+    const auto& event = state.campaign.sceneEvents[snum][en];
+    return event[scene::EventPicture] == pic || event[scene::EventFirstFrame] == pic
+            || event[scene::EventLastFrame] == pic ?
+        jump1 :
+        jump2;
 }
 
 int instruct_61(ScriptStateView state, int jump1, int jump2)
 {
     for (int i = 11; i <= 24; i++)
     {
-        if (state.campaign.sceneEvents[state.exploration.currentScene][i][5] != 4664) { return jump2; }
+        if (state.campaign.sceneEvents[state.exploration.currentScene][i][scene::EventPicture] != 4664)
+        {
+            return jump2;
+        }
     }
     return jump1;
 }

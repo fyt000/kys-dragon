@@ -20,17 +20,17 @@ constexpr int dx[]{ -1, 0, 0, 1 }, dy[]{ 0, 1, -1, 0 };
 
 int openDoor(const ExplorationView& game, int x, int y)
 {
-    if (x <= 0 || x >= 480 || y <= 0 || y >= 480) return -1;
+    if (x <= 0 || x >= world::side || y <= 0 || y >= world::side) return -1;
     const int scene = game.derived.entrance[x][y];
     return scene >= 0 && checkCanEnter(game, scene) ? scene : -1;
 }
 }
 
-bool Exploration::beginEvent(int event, int column, bool allowZero)
+bool Exploration::beginEvent(int event, scene::EventField trigger)
 {
-    if (event < 0 || event >= 200) return false;
-    const int script = inputs().state.campaign.sceneEvents[data_->currentScene][event][column];
-    if (script < 0 || (!allowZero && script == 0)) return false;
+    if (unsigned(event) >= scene::eventSlots) return false;
+    const int script = inputs().state.campaign.sceneEvents[data_->currentScene][event][trigger];
+    if (script < 0 || (trigger == scene::EventStepScript && script == 0)) return false;
     transfer_.script = ScriptInvocation{ script, -1, true };
 
     transfer_.event = event;
@@ -77,9 +77,9 @@ ActionResult evaluateInteraction(const ExplorationView& game, int item)
 
 void Exploration::rebuildEntrances()
 {
-    for (int i = 0; i < 480; i++)
+    for (int i = 0; i < world::side; i++)
     {
-        for (int j = 0; j < 480; j++) { data_->entrance[i][j] = -1; }
+        for (int j = 0; j < world::side; j++) { data_->entrance[i][j] = -1; }
     }
 
     for (int i = 0; i < campaign_.view().sceneAmount; i++)
@@ -88,7 +88,7 @@ void Exploration::rebuildEntrances()
         auto add = [&](int x, int y)
         {
             // A missing world entrance is recorded as (0, 0).
-            if (x > 0 && x < 480 && y > 0 && y < 480) data_->entrance[x][y] = i;
+            if (x > 0 && x < world::side && y > 0 && y < world::side) data_->entrance[x][y] = i;
         };
         add(scene.MainEntranceX1, scene.MainEntranceY1);
         add(scene.MainEntranceX2, scene.MainEntranceY2);
@@ -202,8 +202,9 @@ StepResult Exploration::step(int direction, StepMode mode)
     data_->cameraY = data_->sceneY;
     if (inputs().state.control.currentEvent < 0)
         data_->sceneRolePic = inputs().content.beginWalkPic + data_->sceneFacing * 7 + data_->sceneStep;
-    int event = inputs().state.campaign.sceneTiles[data_->currentScene][3][data_->sceneX][data_->sceneY];
-    result.event = beginEvent(event, 4, false);
+    const int event
+        = inputs().state.campaign.sceneTiles[data_->currentScene][scene::Event][data_->sceneX][data_->sceneY];
+    result.event = beginEvent(event, scene::EventStepScript);
     if (!result.event) result.transition = resolveTransition();
     if (result.event || result.transition)
         result.outcome.status = ActionStatus::Interrupted;
@@ -224,8 +225,9 @@ InteractionReport Exploration::interact(int item)
     else
     {
         const int x = data_->sceneX + dx[data_->sceneFacing], y = data_->sceneY + dy[data_->sceneFacing];
-        if (x >= 0 && x < 64 && y >= 0 && y < 64)
-            result.interacted = beginEvent(inputs().state.campaign.sceneTiles[data_->currentScene][3][x][y], 2, true);
+        if (scene::valid(x, y))
+            result.interacted = beginEvent(
+                inputs().state.campaign.sceneTiles[data_->currentScene][scene::Event][x][y], scene::EventTalkScript);
     }
     return result;
 }
@@ -241,13 +243,12 @@ ActionResult evaluateTeleport(const ExplorationView& game, const TeleportAction&
     {
         const auto& scene = game.state.campaign.scenes[action.scene];
         if (!checkCanEnter(game, action.scene)) return rejectAction("Entry denied by the scene gate");
-        if (scene.EntranceX < 0 || scene.EntranceX >= 64 || scene.EntranceY < 0 || scene.EntranceY >= 64)
-            return rejectAction("Invalid scene entrance");
-        if (scene.MainEntranceX1 <= 0 || scene.MainEntranceX1 >= 480 || scene.MainEntranceY1 <= 0
-            || scene.MainEntranceY1 >= 480)
+        if (!scene::valid(scene.EntranceX, scene.EntranceY)) return rejectAction("Invalid scene entrance");
+        if (scene.MainEntranceX1 <= 0 || scene.MainEntranceX1 >= world::side || scene.MainEntranceY1 <= 0
+            || scene.MainEntranceY1 >= world::side)
             return rejectAction("Scene has no world entrance");
     }
-    else if (action.x < 0 || action.x >= 480 || action.y < 0 || action.y >= 480)
+    else if (action.x < 0 || action.x >= world::side || action.y < 0 || action.y >= world::side)
         return rejectAction("Teleport coordinates must be 0..479");
     return { };
 }
@@ -267,14 +268,14 @@ int returnSide(const ExplorationView& game, int doorX, int doorY)
         if (open(doorX + dx[d], doorY + dy[d])) sides[count++] = d;
     if (count <= 1) return count ? sides[0] : -1;
 
-    std::vector<bool> seen(480 * 480);
+    std::vector<bool> seen(world::side * world::side);
     std::vector<int> area;
     size_t largest = 0;
     int best = -1;
     for (int i = 0; i < count; ++i)
     {
         const int side = sides[i];
-        const int start = (doorX + dx[side]) * 480 + doorY + dy[side];
+        const int start = (doorX + dx[side]) * world::side + doorY + dy[side];
         if (seen[start]) continue;
         area.clear();
         area.push_back(start);
@@ -284,7 +285,7 @@ int returnSide(const ExplorationView& game, int doorX, int doorY)
             const int v = area[head];
             for (int d = 0; d < 4; ++d)
             {
-                const int x = v / 480 + dx[d], y = v % 480 + dy[d], next = x * 480 + y;
+                const int x = v / world::side + dx[d], y = v % world::side + dy[d], next = x * world::side + y;
                 if (!open(x, y) || seen[next]) continue;
                 seen[next] = true;
                 area.push_back(next);
@@ -294,7 +295,7 @@ int returnSide(const ExplorationView& game, int doorX, int doorY)
                 && std::all_of(sides + 1, sides + count,
                     [&](int d)
                     {
-                        return seen[(doorX + dx[d]) * 480 + doorY + dy[d]];
+                        return seen[(doorX + dx[d]) * world::side + doorY + dy[d]];
                     }))
                 return side;
         }
@@ -372,13 +373,17 @@ bool Exploration::advanceEntry(bool scriptsActive)
     else if (data_->sceneEntry->stage == SceneEntryStage::StandingEvent)
     {
         data_->sceneEntry->stage = SceneEntryStage::Complete;
-        int event = inputs().state.campaign.sceneTiles[data_->currentScene][3][data_->sceneX][data_->sceneY];
-        if (event >= 0 && inputs().state.campaign.sceneEvents[data_->currentScene][event][4] > 0)
+        const auto& campaign = inputs().state.campaign;
+        const int event = campaign.sceneTiles[data_->currentScene][scene::Event][data_->sceneX][data_->sceneY];
+        const int script = unsigned(event) < scene::eventSlots ?
+            campaign.sceneEvents[data_->currentScene][event][scene::EventStepScript] :
+            -1;
+        if (script > 0)
         {
             transfer_.event = event;
             data_->cameraX = data_->sceneX;
             data_->cameraY = data_->sceneY;
-            transfer_.script = ScriptInvocation{ inputs().state.campaign.sceneEvents[data_->currentScene][event][4] };
+            transfer_.script = ScriptInvocation{ script };
         }
     }
     else
@@ -396,11 +401,10 @@ NavigationResult Exploration::navigateScene(int tx, int ty)
     if (!availability.accepted) return { false, { }, { }, { }, availability };
     if (inputs().state.control.location != 1)
         return { false, { }, { }, { }, rejectAction("Scene navigation requires a scene") };
-    if (tx < 0 || tx >= 64 || ty < 0 || ty >= 64)
-        return { false, { }, { }, { }, rejectAction("Coordinates must be 0..63") };
-    int previous[4096];
+    if (!scene::valid(tx, ty)) return { false, { }, { }, { }, rejectAction("Coordinates must be 0..63") };
+    int previous[scene::cells];
     std::fill(std::begin(previous), std::end(previous), -1);
-    int start = data_->sceneX * 64 + data_->sceneY, goal = tx * 64 + ty;
+    const int start = scene::index(data_->sceneX, data_->sceneY), goal = scene::index(tx, ty);
     std::queue<int> q;
     q.push(start);
     previous[start] = start;
@@ -408,12 +412,12 @@ NavigationResult Exploration::navigateScene(int tx, int ty)
     {
         int v = q.front();
         q.pop();
-        int x = v / 64, y = v % 64;
+        int x = v / scene::side, y = v % scene::side;
         for (int d = 0; d < 4; ++d)
         {
             int nx = x + dx[d], ny = y + dy[d];
-            if (nx < 0 || nx >= 64 || ny < 0 || ny >= 64) { continue; }
-            int n = nx * 64 + ny;
+            if (!scene::valid(nx, ny)) { continue; }
+            const int n = scene::index(nx, ny);
             if (previous[n] < 0 && canWalkInScene(inputs(), x, y, nx, ny))
             {
                 previous[n] = v;
@@ -428,7 +432,7 @@ NavigationResult Exploration::navigateScene(int tx, int ty)
     std::reverse(path.begin(), path.end());
     for (int v : path)
     {
-        int nx = v / 64, ny = v % 64;
+        int nx = v / scene::side, ny = v % scene::side;
         int direction = nx < data_->sceneX ? 0 : ny > data_->sceneY ? 1 : ny < data_->sceneY ? 2 : 3;
         auto step = this->step(direction, StepMode::Path);
         if (!step.moved || step.transition || step.event) return { false, { }, { }, "native scene path", step.outcome };
@@ -442,18 +446,18 @@ NavigationResult Exploration::navigateWorld(int tx, int ty, int destinationScene
     if (!availability.accepted) return { false, { }, { }, { }, availability };
     if (inputs().state.control.location != 0)
         return { false, { }, { }, { }, rejectAction("World navigation requires the world map") };
-    if (tx < 0 || tx >= 480 || ty < 0 || ty >= 480)
+    if (tx < 0 || tx >= world::side || ty < 0 || ty >= world::side)
         return { false, { }, { }, { }, rejectAction("World coordinates must be 0..479") };
-    std::vector<int> previous(480 * 480, -1);
+    std::vector<int> previous(world::side * world::side, -1);
     std::queue<int> q;
-    int start = data_->worldX * 480 + data_->worldY, goal = -1, entryFace = -1;
+    int start = data_->worldX * world::side + data_->worldY, goal = -1, entryFace = -1;
     previous[start] = start;
     q.push(start);
     while (!q.empty())
     {
         int v = q.front();
         q.pop();
-        int x = v / 480, y = v % 480;
+        int x = v / world::side, y = v % world::side;
         if (destinationScene < 0 && x == tx && y == ty)
         {
             goal = v;
@@ -464,7 +468,8 @@ NavigationResult Exploration::navigateWorld(int tx, int ty, int destinationScene
             for (int d = 0; d < 4; ++d)
             {
                 int ex = x + dx[d], ey = y + dy[d];
-                if (ex >= 0 && ex < 480 && ey >= 0 && ey < 480 && data_->entrance[ex][ey] == destinationScene)
+                if (ex >= 0 && ex < world::side && ey >= 0 && ey < world::side
+                    && data_->entrance[ex][ey] == destinationScene)
                 {
                     goal = v;
                     entryFace = d;
@@ -476,8 +481,8 @@ NavigationResult Exploration::navigateWorld(int tx, int ty, int destinationScene
         for (int d = 0; d < 4; ++d)
         {
             int nx = x + dx[d], ny = y + dy[d];
-            if (nx < 0 || nx >= 480 || ny < 0 || ny >= 480) { continue; }
-            int n = nx * 480 + ny;
+            if (nx < 0 || nx >= world::side || ny < 0 || ny >= world::side) { continue; }
+            int n = nx * world::side + ny;
             // A step can enter a scene either before or after moving.
             if (previous[n] >= 0) continue;
             const int door = openDoor(inputs(), nx, ny);
@@ -498,7 +503,11 @@ NavigationResult Exploration::navigateWorld(int tx, int ty, int destinationScene
     int steps = 0;
     for (int v : path)
     {
-        int x = v / 480, y = v % 480, d = x < data_->worldX ? 0 : y > data_->worldY ? 1 : y < data_->worldY ? 2 : 3;
+        int x = v / world::side, y = v % world::side,
+            d = x < data_->worldX ? 0 :
+            y > data_->worldY     ? 1 :
+            y < data_->worldY     ? 2 :
+                                    3;
         ++steps;
         auto step = this->step(d);
         if (step.transition)
@@ -529,7 +538,8 @@ InteractionReport Exploration::approachEvent(int slot, int item)
     if (!availability.accepted) return { false, slot, item, "approach event", availability };
     if (inputs().state.control.location != 1)
         return { false, slot, item, "approach event", rejectAction("Interaction requires a scene") };
-    if (slot < -1 || slot >= 200) return { false, slot, item, "approach event", rejectAction("Invalid event slot") };
+    if (slot < -1 || slot >= scene::eventSlots)
+        return { false, slot, item, "approach event", rejectAction("Invalid event slot") };
     if (item >= 0)
     {
         auto eligibility = evaluateItemUse(inputs(), UseItemAction{ item });
@@ -539,8 +549,8 @@ InteractionReport Exploration::approachEvent(int slot, int item)
     // Approach the closest reachable adjacent tile, using the actual event map.
     int best = 10000, bx = -1, by = -1, ex = -1, ey = -1;
     // Distances come from a single BFS; no teleporting through blocked objects.
-    int dist[64][64];
-    std::fill(&dist[0][0], &dist[0][0] + 4096, -1);
+    scene::Grid dist;
+    for (auto& row : dist) std::ranges::fill(row, -1);
     std::queue<TPosition> q;
     q.push({ data_->sceneX, data_->sceneY });
     dist[data_->sceneX][data_->sceneY] = 0;
@@ -551,7 +561,7 @@ InteractionReport Exploration::approachEvent(int slot, int item)
         for (int d = 0; d < 4; ++d)
         {
             int x = p.x + dx[d], y = p.y + dy[d];
-            if (x < 0 || x >= 64 || y < 0 || y >= 64) { continue; }
+            if (!scene::valid(x, y)) { continue; }
             if (dist[x][y] < 0 && canWalkInScene(inputs(), p.x, p.y, x, y))
             {
                 dist[x][y] = dist[p.x][p.y] + 1;
@@ -559,16 +569,16 @@ InteractionReport Exploration::approachEvent(int slot, int item)
             }
         }
     }
-    for (int x = 0; x < 64; ++x)
+    for (int x = 0; x < scene::side; ++x)
     {
-        for (int y = 0; y < 64; ++y)
+        for (int y = 0; y < scene::side; ++y)
         {
-            if (inputs().state.campaign.sceneTiles[data_->currentScene][3][x][y] == slot)
+            if (inputs().state.campaign.sceneTiles[data_->currentScene][scene::Event][x][y] == slot)
             {
                 for (int d = 0; d < 4; ++d)
                 {
                     int ax = x + dx[d], ay = y + dy[d];
-                    if (ax < 0 || ax >= 64 || ay < 0 || ay >= 64) { continue; }
+                    if (!scene::valid(ax, ay)) { continue; }
                     if (dist[ax][ay] >= 0 && dist[ax][ay] < best)
                     {
                         best = dist[ax][ay];

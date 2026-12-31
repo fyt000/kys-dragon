@@ -93,7 +93,7 @@ private:
     const GameContent& content_;
     Campaign& campaign_;
     std::unique_ptr<ExplorationData> data_;
-    bool beginEvent(int event, int column, bool allowZero);
+    bool beginEvent(int event, scene::EventField trigger);
     bool checkEntrance();
     NavigationResult navigateScene(int x, int y);
     NavigationResult navigateWorld(int x, int y, int destinationScene = -1);

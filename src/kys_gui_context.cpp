@@ -1005,22 +1005,14 @@ UiTask<void> GuiSession::playSceneAnimation(const SceneAnimationEvent& animation
     };
     if (animation.kind == SceneAnimationKind::Pictures)
     {
-        if (animation.sprites.empty()) co_return;
-        const auto& first = animation.sprites.front();
-        const int count = std::max(0, first.end - first.begin + 1);
-        for (int frame = 0; frame <= count; ++frame)
+        for (int frame = 0; frame <= animation.lastStep; ++frame)
         {
             for (const auto& sprite : animation.sprites)
             {
                 if (sprite.event < 0)
                     image.picture = (sprite.begin + frame) / 2;
-                else if (size_t(sprite.event) < std::size(image.objects))
-                {
-                    auto& object = image.objects[sprite.event];
-                    object[scene::EventPicture] = sprite.begin + frame;
-                    if (sprite.fullRange)
-                        object[scene::EventFirstFrame] = object[scene::EventLastFrame] = object[scene::EventPicture];
-                }
+                else if (unsigned(sprite.event) < scene::eventSlots)
+                    sprite.apply(image.objects[sprite.event], frame);
             }
             render.initialScene(image);
             co_await draw(20);

@@ -431,10 +431,9 @@ ScriptAdvanceResult ScriptMachine::advance()
         break;
     case 3:
     {
-        std::vector<int> list(13);
-        for (int j = 0; j < 13; j++) { list[j] = e[i + 1 + j]; }
-        instruct_3(list);
-        i += 14;
+        static_assert(eventWidths[3] == 3 + scene::EventFieldCount);
+        instruct_3(std::span(e).subspan(i + 1, eventWidths[3] - 1));
+        i += eventWidths[3];
         break;
     }
     case 4:
@@ -758,24 +757,23 @@ void ScriptMachine::instruct_2(int inum, int amount)
         inputs().state.control.location == 2 });
 }
 
-void ScriptMachine::instruct_3(std::vector<int> list)
+void ScriptMachine::instruct_3(std::span<const int16_t> list)
 {
     const ScriptCampaignAccess records((*campaign_));
-    if (list[0] == -2) { list[0] = inputs().state.exploration.currentScene; }
-    if (list[1] == -2) { list[1] = inputs().state.control.currentEvent; }
-    if (list[11] == -2) { list[11] = records.sceneEvents(list[0])[list[1]][9]; }
-    if (list[12] == -2) { list[12] = records.sceneEvents(list[0])[list[1]][10]; }
-    if (mods::active(inputs()).clearPreviousEventTile(list[0], inputs().state.exploration.currentScene))
-    {
-        records.sceneTiles(
-            list[0])[3][records.sceneEvents(list[0])[list[1]][10]][records.sceneEvents(list[0])[list[1]][9]] = -1;
-    }
-    for (int i = 0; i <= 10; i++)
-    {
-        if (list[2 + i] != -2) { records.sceneEvents(list[0])[list[1]][i] = list[2 + i]; }
-    }
-    records.sceneTiles(list[0])[3][records.sceneEvents(list[0])[list[1]][10]][records.sceneEvents(list[0])[list[1]][9]]
-        = list[1];
+    const int current = inputs().state.exploration.currentScene;
+    const int id = list[0] == -2 ? current : list[0];
+    const int slot = list[1] == -2 ? inputs().state.control.currentEvent : list[1];
+    if (size_t(id) >= std::size(inputs().state.campaign.sceneEvents) || unsigned(slot) >= scene::eventSlots)
+        throw std::runtime_error("Invalid scene event in instruction 3");
+    auto& tiles = records.sceneTiles(id)[scene::Event];
+    auto& event = records.sceneEvents(id)[slot];
+    if (mods::active(inputs()).clearPreviousEventTile(id, current)
+        && scene::valid(event[scene::EventX], event[scene::EventY]))
+        tiles[event[scene::EventX]][event[scene::EventY]] = -1;
+    for (size_t i = 0; i < event.size(); ++i)
+        if (list[2 + i] != -2) event[i] = list[2 + i];
+    if (scene::valid(event[scene::EventX], event[scene::EventY]))
+        tiles[event[scene::EventX]][event[scene::EventY]] = slot;
 }
 
 void ScriptMachine::instruct_8(int musicnum) { exploration_->setExitMusic(musicnum); }
@@ -866,23 +864,15 @@ void ScriptMachine::instruct_26(int snum, int en, int add1, int add2, int add3)
 {
     const ScriptCampaignAccess records((*campaign_));
     if (snum == -2) { snum = inputs().state.exploration.currentScene; }
-    records.sceneEvents(snum)[en][2] += add1;
-    records.sceneEvents(snum)[en][3] += add2;
-    records.sceneEvents(snum)[en][4] += add3;
+    auto& event = records.sceneEvents(snum)[en];
+    event[scene::EventTalkScript] += add1;
+    event[scene::EventItemScript] += add2;
+    event[scene::EventStepScript] += add3;
     if (snum == inputs().state.exploration.currentScene) { events_->emplace_back(SceneRefreshEvent{ }); }
 }
 
 void ScriptMachine::instruct_27(int en, int beginpic, int endpic)
-{
-    const ScriptCampaignAccess records((*campaign_));
-    events_->emplace_back(SceneAnimationEvent{ std::make_unique<SceneImage>(captureSceneImage(inputs().state)),
-        SceneAnimationKind::Pictures, 0, 0, 0, 0, { { en, beginpic, endpic, true } } });
-    const int finalPicture = std::max(beginpic, endpic + 1);
-    if (en == -1)
-        exploration_->setPicture(finalPicture / 2);
-    else
-        for (int i = 5; i <= 7; ++i) records.sceneEvents(inputs().state.exploration.currentScene)[en][i] = finalPicture;
-}
+{ animatePictures(endpic, { { en, beginpic, true } }); }
 
 int ScriptMachine::instruct_29(int rnum, int r1, int r2, int jump1, int jump2)
 { return mods::active(inputs()).attackRequirementMet(campaign_->view().roles[rnum].Attack, r1, r2) ? jump1 : jump2; }
@@ -960,16 +950,9 @@ void ScriptMachine::instruct_38(int snum, int layernum, int oldpic, int newpic)
 {
     const ScriptCampaignAccess records((*campaign_));
     if (snum == -2) { snum = inputs().state.exploration.currentScene; }
-    for (int i1 = 0; i1 < 64; i1++)
-    {
-        for (int i2 = 0; i2 < 64; i2++)
-        {
-            if (records.sceneTiles(snum)[layernum][i1][i2] == oldpic)
-            {
-                records.sceneTiles(snum)[layernum][i1][i2] = newpic;
-            }
-        }
-    }
+    for (auto& row : records.sceneTiles(snum)[layernum])
+        for (auto& tile : row)
+            if (tile == oldpic) tile = newpic;
     if (snum == inputs().state.exploration.currentScene) { events_->emplace_back(SceneRefreshEvent{ }); }
 }
 
@@ -987,52 +970,41 @@ void ScriptMachine::instruct_41(int rnum, int inum, int amount)
 
 int ScriptMachine::instruct_43(int inum, int jump1, int jump2) { return instruct_18(inum, jump1, jump2); }
 
-void ScriptMachine::instruct_44(int enum1, int beginpic1, int endpic1, int enum2, int beginpic2, int endpic2)
+void ScriptMachine::instruct_44(int enum1, int beginpic1, int endpic1, int enum2, int beginpic2, int)
 {
-    const ScriptCampaignAccess records((*campaign_));
-    if (enum1 == -1) { enum1 = inputs().state.control.currentEvent; }
-    if (enum2 == -1) { enum2 = inputs().state.control.currentEvent; }
-    records.sceneTiles(inputs()
-            .state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum1][10]]
-                                            [records.sceneEvents(inputs().state.exploration.currentScene)[enum1][9]]
-        = enum1;
-    records.sceneTiles(inputs()
-            .state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum2][10]]
-                                            [records.sceneEvents(inputs().state.exploration.currentScene)[enum2][9]]
-        = enum2;
-    events_->emplace_back(SceneAnimationEvent{ std::make_unique<SceneImage>(captureSceneImage(inputs().state)),
-        SceneAnimationKind::Pictures, 0, 0, 0, 0,
-        { { enum1, beginpic1, endpic1 - beginpic1 + beginpic1 },
-            { enum2, beginpic2, endpic1 - beginpic1 + beginpic2 } } });
-    int count = std::max(0, endpic1 - beginpic1 + 1);
-    records.sceneEvents(inputs().state.exploration.currentScene)[enum1][5] = beginpic1 + count;
-    records.sceneEvents(inputs().state.exploration.currentScene)[enum2][5] = beginpic2 + count;
+    if (enum1 == -1) enum1 = inputs().state.control.currentEvent;
+    if (enum2 == -1) enum2 = inputs().state.control.currentEvent;
+    animatePictures(endpic1, { { enum1, beginpic1 }, { enum2, beginpic2 } });
 }
 
-void ScriptMachine::instruct_44e(
-    int enum1, int beginpic1, int endpic1, int enum2, int beginpic2, int enum3, int beginpic3)
+void ScriptMachine::animatePictures(int end, std::vector<SceneSpriteAnimation> sprites)
 {
-    const ScriptCampaignAccess records((*campaign_));
-    records.sceneTiles(inputs()
-            .state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum1][10]]
-                                            [records.sceneEvents(inputs().state.exploration.currentScene)[enum1][9]]
-        = enum1;
-    records.sceneTiles(inputs()
-            .state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum2][10]]
-                                            [records.sceneEvents(inputs().state.exploration.currentScene)[enum2][9]]
-        = enum2;
-    records.sceneTiles(inputs()
-            .state.exploration.currentScene)[3][records.sceneEvents(inputs().state.exploration.currentScene)[enum3][10]]
-                                            [records.sceneEvents(inputs().state.exploration.currentScene)[enum3][9]]
-        = enum3;
-    events_->emplace_back(SceneAnimationEvent{ std::make_unique<SceneImage>(captureSceneImage(inputs().state)),
-        SceneAnimationKind::Pictures, 0, 0, 0, 0,
-        { { enum1, beginpic1, endpic1 - beginpic1 + beginpic1 }, { enum2, beginpic2, endpic1 - beginpic1 + beginpic2 },
-            { enum3, beginpic3, endpic1 - beginpic1 + beginpic3 } } });
-    int count = std::max(0, endpic1 - beginpic1 + 1);
-    records.sceneEvents(inputs().state.exploration.currentScene)[enum1][5] = beginpic1 + count;
-    records.sceneEvents(inputs().state.exploration.currentScene)[enum2][5] = beginpic2 + count;
-    records.sceneEvents(inputs().state.exploration.currentScene)[enum3][5] = beginpic3 + count;
+    const ScriptCampaignAccess records(*campaign_);
+    const int id = inputs().state.exploration.currentScene;
+    // Synchronized events are bound to their map cells before the snapshot.
+    // The first sprite sets the duration, including the original final step.
+    if (sprites.size() > 1)
+    {
+        auto& tiles = records.sceneTiles(id)[scene::Event];
+        for (const auto& sprite : sprites)
+        {
+            if (unsigned(sprite.event) >= scene::eventSlots) continue;
+            const auto& event = records.sceneEvents(id)[sprite.event];
+            const int x = event[scene::EventX], y = event[scene::EventY];
+            if (scene::valid(x, y)) tiles[x][y] = sprite.event;
+        }
+    }
+    const int lastStep = std::max(0, end - sprites.front().begin + 1);
+    auto image = std::make_unique<SceneImage>(captureSceneImage(inputs().state));
+    for (const auto& sprite : sprites)
+    {
+        if (sprite.event == -1)
+            exploration_->setPicture((sprite.begin + lastStep) / 2);
+        else if (unsigned(sprite.event) < scene::eventSlots)
+            sprite.apply(records.sceneEvents(id)[sprite.event], lastStep);
+    }
+    events_->emplace_back(SceneAnimationEvent{
+        std::move(image), SceneAnimationKind::Pictures, 0, 0, 0, 0, std::move(sprites), lastStep });
 }
 
 void ScriptMachine::instruct_45(int rnum, int speed)
@@ -1098,7 +1070,7 @@ void ScriptMachine::instruct_56(int repute)
     campaign_->changeRoleStat(0, RoleStat::Repute, repute);
     if (campaign_->view().roles[0].Repute > 200 && campaign_->view().roles[0].Repute - repute <= 200)
     {
-        std::vector<int> list = { 70, 11, 0, 11, 0x3A4, -1, -1, 0x1F20, 0x1F20, 0x1F20, 0, 18, 21 };
+        constexpr int16_t list[]{ 70, 11, 0, 11, 0x3A4, -1, -1, 0x1F20, 0x1F20, 0x1F20, 0, 18, 21 };
         instruct_3(list);
     }
 }
@@ -1106,7 +1078,7 @@ void ScriptMachine::instruct_56(int repute)
 void ScriptMachine::instruct_57()
 {
     instruct_27(-1, 3832 * 2, 3844 * 2);
-    instruct_44e(2, 3845 * 2, 3873 * 2, 3, 3874 * 2, 4, 3903 * 2);
+    animatePictures(3873 * 2, { { 2, 3845 * 2 }, { 3, 3874 * 2 }, { 4, 3903 * 2 } });
 }
 
 void ScriptMachine::instruct_59()

@@ -66,8 +66,8 @@ PackedCampaign readPackedCampaign(
     const auto offsets = readPackedRecordLayout(content);
     const int scenes = (offsets[3] - offsets[2]) / sizeof(TScene);
     const auto paths = recordPaths(directory, slot);
-    const std::array<uintmax_t, 3> sizes{ static_cast<uintmax_t>(offsets[5]), uintmax_t(scenes) * 49152,
-        uintmax_t(scenes) * 4400 };
+    const std::array<uintmax_t, 3> sizes{ static_cast<uintmax_t>(offsets[5]), uintmax_t(scenes) * sizeof(scene::Tiles),
+        uintmax_t(scenes) * sizeof(scene::EventTable) };
     // Check all files before decoding. Checked reads also catch later truncation.
     std::array<std::ifstream, 3> inputs;
     for (size_t i = 0; i < paths.size(); ++i)
@@ -141,8 +141,8 @@ void writePackedCampaign(const GameView& game, const fs::path& directory, int sl
         const std::array<const void*, 5> sections{ s.campaign.roles, s.campaign.items, s.campaign.scenes,
             s.campaign.magics, s.campaign.shops };
         for (size_t i = 0; i < sections.size(); ++i) writeBytes(outputs[0], sections[i], offsets[i + 1] - offsets[i]);
-        writeBytes(outputs[1], s.campaign.sceneTiles, size_t(s.campaign.sceneAmount) * 49152);
-        writeBytes(outputs[2], s.campaign.sceneEvents, size_t(s.campaign.sceneAmount) * 4400);
+        writeBytes(outputs[1], s.campaign.sceneTiles, size_t(s.campaign.sceneAmount) * sizeof(scene::Tiles));
+        writeBytes(outputs[2], s.campaign.sceneEvents, size_t(s.campaign.sceneAmount) * sizeof(scene::EventTable));
         for (auto& output : outputs)
         {
             output.close();

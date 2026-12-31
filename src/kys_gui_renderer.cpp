@@ -1495,7 +1495,7 @@ TPosition GuiRenderer::mapTileAt(float px, float py) const
     const auto& pos = view.state.exploration;
     if (onWorldMap()) return worldView().tileAt(px, py, cameraShift(), pos.worldX, pos.worldY);
     return sceneTileAt(px, py, { preferences.centerX, preferences.centerY }, cameraShift(), pos.sceneX, pos.sceneY,
-        view.state.campaign.sceneTiles[pos.currentScene][4]);
+        view.state.campaign.sceneTiles[pos.currentScene][scene::Elevation]);
 }
 
 void GuiRenderer::drawMapCursor(TPosition tile)
@@ -1505,7 +1505,7 @@ void GuiRenderer::drawMapCursor(TPosition tile)
     if (!world && !scene::valid(tile.x, tile.y)) return;
     auto position
         = getPositionOnScreen(tile.x, tile.y, world ? pos.worldX : pos.sceneX, world ? pos.worldY : pos.sceneY);
-    const int rise = world ? 0 : view.state.campaign.sceneTiles[pos.currentScene][4][tile.x][tile.y];
+    const int rise = world ? 0 : view.state.campaign.sceneTiles[pos.currentScene][scene::Elevation][tile.x][tile.y];
     position.y -= rise;
     const auto pan = cameraShift();
     SDL_Point center{ position.x + pan.x + groundCenter.x, position.y + pan.y + groundCenter.y }, viewport{ };

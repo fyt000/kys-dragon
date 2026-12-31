@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <span>
 #include "kys_presentation_events.h"
 
 #include "kys_continuation.h"
@@ -79,7 +80,7 @@ public:
     void instruct_0();
     void instruct_1(int talknum, int headnum, int dismode);
     void instruct_2(int inum, int amount);
-    void instruct_3(std::vector<int> list);
+    void instruct_3(std::span<const int16_t> list);
     void instruct_8(int musicnum);
     void instruct_10(int rnum);
     void instruct_12();
@@ -109,7 +110,6 @@ public:
     void instruct_41(int rnum, int inum, int amount);
     int instruct_43(int inum, int jump1, int jump2);
     void instruct_44(int enum1, int beginpic1, int endpic1, int enum2, int beginpic2, int endpic2);
-    void instruct_44e(int enum1, int beginpic1, int endpic1, int enum2, int beginpic2, int enum3, int beginpic3);
     void instruct_45(int rnum, int speed);
     void instruct_46(int rnum, int mp);
     void instruct_47(int rnum, int attack);
@@ -164,6 +164,7 @@ private:
     const GameContent& content_;
     std::unique_ptr<ScriptData> data_;
     ScriptAdvanceResult advanceTournament(ScriptFrame& frame);
+    void animatePictures(int end, std::vector<SceneSpriteAnimation> sprites);
     void beginScriptShop();
     ScriptReturned finishScriptFrame();
     bool yieldExtendedScriptInput(const std::vector<int>& args);

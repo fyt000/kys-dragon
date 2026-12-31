@@ -1167,10 +1167,10 @@ void packTests()
     cache.selectTiles(std::span{ &sheet, 1 }, group, tiles, 2, 0, MapKind::Scene);
     cache.finish();
     const auto layout = cache.layoutRevision();
-    int16_t objects[200][11]{ };
+    scene::EventTable objects{ };
     auto eventFrame = [&](int word)
     {
-        objects[4][5] = int16_t(word);
+        objects[4][scene::EventPicture] = int16_t(word);
         cache.updateEvents(group, objects);
         const auto src = cache.render(pack, MapKind::Scene, palette.data(), { 0, 16, 8, 8 }, { 2, 0 });
         return pixel(ground, src.x + 4, src.y + 4);

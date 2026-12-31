@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <utility>
 
@@ -53,19 +54,27 @@ namespace scene
 {
 constexpr int side = 64, last = side - 1, cells = side * side;
 using Grid = int16_t[side][side];
-using EventTable = int16_t[200][11];
 
 // The original event table stores the last frame before the first, and Y before X.
 enum EventField
 {
     EventBlocking = 0,
+    EventTalkScript = 2,
     EventItemScript = 3,
+    EventStepScript = 4,
     EventPicture = 5,
     EventLastFrame = 6,
     EventFirstFrame = 7,
+    EventFrameOffset = 8,
     EventY = 9,
-    EventX = 10
+    EventX = 10,
+    EventFieldCount
 };
+
+constexpr int eventSlots = 200;
+using EventRecord = std::array<int16_t, EventFieldCount>;
+using EventTable = EventRecord[eventSlots];
+static_assert(sizeof(EventTable) == 4400);    // One scene in alldef.grp
 
 // The original scene renderer substitutes a raised black tile for this marker.
 constexpr int ceilingMarker = 1941, ceilingLift = 50;
@@ -80,6 +89,9 @@ enum Plane
     UpperElevation = 5,
     PlaneCount
 };
+
+using Tiles = Grid[PlaneCount];
+static_assert(sizeof(Tiles) == 49152);    // One scene in allsin.grp
 
 constexpr bool valid(int i, int j) { return unsigned(i) < side && unsigned(j) < side; }
 

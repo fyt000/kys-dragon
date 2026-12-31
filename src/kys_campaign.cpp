@@ -147,7 +147,11 @@ void Campaign::nameCharacter(std::string_view name, std::string_view home, bool 
 void Campaign::initializeSceneAnimation(int scene)
 {
     for (auto& event : state_->sceneEvents[scene])
-        if (event[7] < event[6]) event[5] = event[7] + (event[8] * 2) % (event[6] - event[7] + 2);
+    {
+        const int first = event[scene::EventFirstFrame], last = event[scene::EventLastFrame];
+        if (first < last)
+            event[scene::EventPicture] = first + (event[scene::EventFrameOffset] * 2) % (last - first + 2);
+    }
 }
 
 void Campaign::setMagicAttack(int magic, int level, int value) { state_->magics[magic].Attack[level] = value; }

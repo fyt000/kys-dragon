@@ -235,7 +235,7 @@ struct SceneImage
 {
     int scene = -1, x = 0, y = 0, cameraX = 0, cameraY = 0;
     int face = 0, step = 0, picture = 0, event = -1;
-    scene::Grid tiles[scene::PlaneCount]{ };
+    scene::Tiles tiles{ };
     scene::EventTable objects{ };
 };
 enum class SceneAnimationKind
@@ -247,8 +247,14 @@ enum class SceneAnimationKind
 
 struct SceneSpriteAnimation
 {
-    int event, begin, end;
+    int event, begin;
     bool fullRange = false;
+
+    void apply(scene::EventRecord& object, int step) const
+    {
+        object[scene::EventPicture] = begin + step;
+        if (fullRange) object[scene::EventFirstFrame] = object[scene::EventLastFrame] = object[scene::EventPicture];
+    }
 };
 
 struct SceneAnimationEvent
@@ -257,6 +263,7 @@ struct SceneAnimationEvent
     SceneAnimationKind kind;
     int fromX = 0, fromY = 0, toX = 0, toY = 0;
     std::vector<SceneSpriteAnimation> sprites;
+    int lastStep = 0;
 };
 
 using PresentationEvent = std::variant<DialogueEvent, ScriptInstructionEvent, SceneRefreshEvent, SceneEnteredEvent,

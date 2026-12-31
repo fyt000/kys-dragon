@@ -1,6 +1,7 @@
 #pragma once
 
 #include "kys_game.h"
+#include "kys_map_geometry.h"
 #include <array>
 #include <map>
 #include <optional>
@@ -121,8 +122,9 @@ struct SceneEventObservation
 struct SceneTileObservation
 {
     Coordinates xy, data_xy;
-    std::array<int, 6> layers;
-    std::array<std::string, 6> layer_names{ "ground", "building", "decoration", "event", "height", "building_height" };
+    std::array<int, scene::PlaneCount> layers;
+    std::array<std::string, scene::PlaneCount> layer_names{ "ground", "building", "decoration", "event", "height",
+        "building_height" };
     bool keyboard_passable;
 };
 
@@ -388,7 +390,7 @@ struct ChangeBaseline
 {
     std::vector<std::vector<int16_t>> roles;
     std::vector<int> quantities;
-    std::vector<std::array<int16_t, 11>> events;
+    std::vector<scene::EventRecord> events;
 };
 
 ChangeBaseline observeChangeBaseline(const GameView& game);

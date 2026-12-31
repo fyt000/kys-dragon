@@ -2033,26 +2033,29 @@ void toggleCachedLotus(Kit& kit)
     cache.begin(false);
     cache.add({ &plant.sprite, 0, 0, 42, false, true, DrawLayer::Building });
     cache.finish();
-    auto ground = image(cache.width * 2, cache.height * 2, base);
-    std::vector<int16_t> blocks(ground->w * ground->h);
     std::array<uint8_t, 768> palette{ };
     auto render = [&](Environment* layer)
     {
-        cache.render(hd, ground.get(), nullptr, blocks.data(), palette.data(), { -40, -22, 80, 45 }, 0, 0, layer);
-        return pixels(ground.get());
+        cache.render(hd, MapKind::Scene, palette.data(), { -40, -22, 80, 45 }, { }, layer);
+        return pixels(cache.ground());
     };
     auto original = render(nullptr);
-    const auto depth = blocks;
+    const auto count = cache.ground()->w * cache.ground()->h;
+    const std::vector<int16_t> depth(cache.depth(), cache.depth() + count);
+    const auto unchanged = [&]
+    {
+        return std::equal(depth.begin(), depth.end(), cache.depth());
+    };
     require(std::count(depth.begin(), depth.end(), 42) == 16 * 14, "Original footprint for test plant");
-    require(render(&env) != original && blocks == depth, "Lotus must change color but preserve original depth");
+    require(render(&env) != original && unchanged(), "Lotus must change color but preserve original depth");
     auto options = kit.options;
     options.enabled = false;
     env.setOptions(options);
-    require(render(nullptr) == original && blocks == depth, "Disabling the kit must restore every cached pixel");
+    require(render(nullptr) == original && unchanged(), "Disabling the kit must restore every cached pixel");
     options.enabled = true;
     options.details = false;
     env.setOptions(options);
-    require(render(&env) == original && blocks == depth, "Disabling artwork must restore the original plant");
+    require(render(&env) == original && unchanged(), "Disabling artwork must restore the original plant");
 }
 
 void worldRelief(Kit& kit)

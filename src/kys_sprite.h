@@ -52,6 +52,10 @@ struct HdDraw
     int coarseWidth = 0, coarseHeight = 0;
     int blockScale = 1;
     bool terrain = false, depthOnly = false;
+
+    // The original format packs an unobscured fade in the high byte.
+    // Values >= 100 instead clip pixels strictly behind a foreground tile.
+    int fade(bool covered) const { return covered ? (alpha < 100 ? alpha : 0) : ((alpha >> 8) & 255); }
 };
 
 struct SpriteDraw : HdDraw

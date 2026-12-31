@@ -1122,8 +1122,7 @@ void packTests()
     TerrainCache cache;
     cache.configure(8, 8, 2);
     pack.setDensity(cache.density);
-    auto ground = surface(cache.width * 2, cache.height * 2);
-    std::vector<int16_t> depth(ground->w * ground->h);
+    auto* ground = cache.ground();
     std::array<uint8_t, 768> palette{ };
     auto run = [&](DrawLayer layer)
     {
@@ -1131,9 +1130,18 @@ void packTests()
         cache.add({ &group[1], 2, 18, 12, false, true, layer });
         cache.selectTiles(std::span{ &sheet, 1 }, group, tiles, 2, 0, MapKind::Scene);
         cache.finish();
-        const auto src = cache.render(pack, ground, nullptr, depth.data(), palette.data(), { 0, 16, 8, 8 }, 2, 0);
+        const auto src = cache.render(pack, MapKind::Scene, palette.data(), { 0, 16, 8, 8 }, { 2, 0 });
         return pixel(ground, src.x + 4, src.y + 4);
     };
+    cache.begin(false);
+    cache.add({ &group[1], 2, 18, 12, false, true, DrawLayer::Building });
+    cache.finish();
+    const auto view = cache.render(pack, MapKind::Scene, palette.data(), { 0, 16, 8, 8 }, { 2, 0 }, nullptr, true);
+    const auto offset = (view.y + 4) * ground->w + view.x + 4;
+    check(!ground->pixels && cache.depth()[offset] == 12, "GPU terrain needs only the exact depth grid");
+    cache.ensureColor();
+    check(pixel(ground, view.x + 4, view.y + 4) == 0xff804020 && cache.depth()[offset] == 12,
+        "Software fallback reuses the resolved tiles");
     check(run(DrawLayer::Building) == 0xff20aa60, "Use the connected picture on the correct layer");
     cache.begin(false);
     cache.add({ &group[1], 2, 18, 12, false, true, DrawLayer::Building });
@@ -1146,7 +1154,7 @@ void packTests()
     {
         objects[4][5] = int16_t(word);
         cache.updateEvents(group, objects);
-        const auto src = cache.render(pack, ground, nullptr, depth.data(), palette.data(), { 0, 16, 8, 8 }, 2, 0);
+        const auto src = cache.render(pack, MapKind::Scene, palette.data(), { 0, 16, 8, 8 }, { 2, 0 });
         return pixel(ground, src.x + 4, src.y + 4);
     };
     check(eventFrame(0) == 0xff20aa60, "Hidden event leaves the connected base visible");

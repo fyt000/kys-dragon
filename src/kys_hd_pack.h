@@ -256,9 +256,13 @@ public:
     {
         MapPlan tiles;
         SDL_Rect area;
-        SDL_Surface *ground, *buildings;
-        int16_t* blocks;
     };
+
+    SDL_Surface* ground() const { return base.image; }
+
+    SDL_Surface* buildings() const { return battle ? upper.image.get() : nullptr; }
+
+    const int16_t* depth() const { return blocks.empty() ? nullptr : blocks.data(); }
 
     const Page* pending() const { return deferred ? &*deferred : nullptr; }
 
@@ -266,8 +270,8 @@ public:
 
     void resolve(
         MapPlan& plan, HdPack& hd, SDL_Rect area, int originX, int originY, const uint8_t* palette, bool decorated);
-    SDL_Rect render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildings, int16_t* blocks, const uint8_t* palette,
-        SDL_Rect view, int originX, int originY, Environment* environment = nullptr, bool gpu = false);
+    SDL_Rect render(HdPack& hd, MapKind kind, const uint8_t* palette, SDL_Rect view, SDL_Point origin,
+        Environment* environment = nullptr, bool gpu = false);
 
 private:
     struct EventSlot
@@ -276,6 +280,19 @@ private:
         int event, y;
     };
 
+    // The GPU uses just the dimensions and clip of each plane. Only
+    // software painting allocates a full set of color pixels.
+    struct Plane
+    {
+        std::unique_ptr<Uint32[]> pixels;
+        SurfaceHandle image;
+        void configure(int w, int h);
+        void allocate();
+    };
+
+    Plane base, upper;
+    bool battle{ };
+    std::vector<int16_t> blocks;
     std::vector<EventSlot> events;
     std::vector<Placement> placements, previous;
     uint64_t generation{ }, layout{ }, surfaceRev{ };

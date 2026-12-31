@@ -590,7 +590,12 @@ struct Presenter::Impl
 
     static bool spriteOccluded(const SpriteDraw& d, SDL_Rect bounds)
     {
-        if (!d.blocks) return false;
+        if (!d.blocks || !d.alpha) return false;
+        const bool equalAffects = d.fade(true) != d.fade(false);
+        const auto obscures = [&](int depth)
+        {
+            return depth > d.depth || (equalAffects && depth == d.depth);
+        };
         const int left = bounds.x, top = bounds.y;
         const int right = left + bounds.w, bottom = top + bounds.h;
         const int x0 = std::max(0, (std::max(d.clip.x, left) + d.blockX) * d.blockScale);
@@ -640,13 +645,13 @@ struct Presenter::Impl
                 const int fy0 = std::max(y0, cy << 4), fy1 = std::min(y1, (cy + 1) << 4);
                 for (int cx = cx0; cx <= cx1; ++cx)
                 {
-                    if (crow[cx] < d.depth) continue;
+                    if (!obscures(crow[cx])) continue;
                     const int fx0 = std::max(x0, cx << 4), fx1 = std::min(x1, (cx + 1) << 4);
                     for (int y = fy0; y < fy1; ++y)
                     {
                         const auto* row = d.blocks + size_t(y) * d.blockWidth;
                         for (int x = fx0; x < fx1; ++x)
-                            if (row[x] >= d.depth && opaqueAt(x, y)) return true;
+                            if (obscures(row[x]) && opaqueAt(x, y)) return true;
                     }
                 }
             }
@@ -656,7 +661,7 @@ struct Presenter::Impl
         {
             const auto* row = d.blocks + size_t(y) * d.blockWidth;
             for (int x = x0; x < x1; ++x)
-                if (row[x] >= d.depth && opaqueAt(x, y)) return true;
+                if (obscures(row[x]) && opaqueAt(x, y)) return true;
         }
         return false;
     }
@@ -946,8 +951,8 @@ struct Presenter::Impl
     {
         const auto& page = *draw.terrain->pending();
         const int scale = draw.terrain->density;
-        const bool buildings = draw.image == page.buildings;
-        const Uint8 clear = buildings ? Uint8(scale == 1) : Uint8(page.buildings && scale == 1 ? 0 : 255);
+        const bool buildings = draw.image == draw.terrain->buildings();
+        const Uint8 clear = buildings ? Uint8(scale == 1) : Uint8(draw.terrain->buildings() && scale == 1 ? 0 : 255);
         return renderTo(renderer, target, draw.source.w, draw.source.h,
             [&]
             {
@@ -1367,7 +1372,7 @@ struct Presenter::Impl
         if (SDL_RectsEqual(&visible, &clipped) && !d.totalPixels && (hd || (d.sprite->id && !d.accent))
             && !spriteOccluded(d, bounds))
         {
-            const int fade = !d.blocks ? (d.alpha < 100 ? d.alpha : 0) : ((d.alpha >> 8) & 255);
+            const int fade = d.fade(!d.blocks);
             const auto opacity = Uint8(std::clamp(255 * (100 - fade) / 100, 0, 255));
             const SDL_FRect dst{ bounds.x * sx, bounds.y * sy, hd ? h.source.w * sx / h.scale : bounds.w * sx,
                 hd ? h.source.h * sy / h.scale : bounds.h * sy };
@@ -1949,7 +1954,7 @@ void Presenter::setScaleMode(SDL_ScaleMode mode) { impl_->scaleMode = mode; }
 void Presenter::bindTarget(const SurfaceHandle& screen) { impl_->screen = &screen; }
 
 bool Presenter::blitScaled(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_Surface* target,
-    const SDL_Rect* targetRect, bool filterArt, uint64_t cacheKey, TerrainCache* terrain)
+    const SDL_Rect* targetRect, bool filterArt, uint64_t cacheKey)
 {
     if (!source || !target) { return false; }
     if (!impl_->screen || target != impl_->screen->get())
@@ -1965,8 +1970,7 @@ bool Presenter::blitScaled(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_
     SDL_GetSurfaceColorMod(source, &mod.r, &mod.g, &mod.b);
     SDL_GetSurfaceAlphaMod(source, &mod.a);
     impl_->commands.push_back({ dst, impl_->bounds(),
-        Impl::Blit{ source, src, blend, mod, filterArt ? SDL_SCALEMODE_LINEAR : impl_->scaleMode, cacheKey, { }, { },
-            terrain } });
+        Impl::Blit{ source, src, blend, mod, filterArt ? SDL_SCALEMODE_LINEAR : impl_->scaleMode, cacheKey } });
     return true;
 }
 
@@ -2048,6 +2052,19 @@ void Presenter::sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport)
         return;
     }
     impl_->commands.push_back({ { }, impl_->bounds(), std::move(draw), viewport });
+}
+
+void Presenter::terrain(TerrainCache& map, SDL_Rect source)
+{
+    const auto filter = map.density > 1 ? SDL_SCALEMODE_LINEAR : impl_->scaleMode;
+    const SDL_Rect dst{ 0, 0, impl_->screen->get()->w, impl_->screen->get()->h };
+    for (auto* image : { map.ground(), map.buildings() })
+    {
+        if (!image) continue;
+        Impl::Blit layer{ image, source, SDL_BLENDMODE_BLEND, { 255, 255, 255, 255 }, filter, map.surfaceRevision() };
+        layer.terrain = &map;
+        impl_->commands.push_back({ dst, impl_->bounds(), std::move(layer) });
+    }
 }
 
 void Presenter::finishWorldTiles(SDL_Point pixelSize, SDL_ScaleMode filter)

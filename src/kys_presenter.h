@@ -24,7 +24,8 @@ public:
     void bindTarget(const SurfaceHandle& screen);
     bool blit(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_Surface* target, SDL_Rect* targetRect);
     bool blitScaled(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_Surface* target, const SDL_Rect* targetRect,
-        bool filterArt = false, uint64_t cacheKey = 0, TerrainCache* terrain = nullptr);
+        bool filterArt = false, uint64_t cacheKey = 0);
+    void terrain(TerrainCache& map, SDL_Rect source);
     bool fill(SDL_Surface* target, const SDL_Rect* rect, Uint32 color);
     void rectangle(SDL_Rect rect, Uint32 inside, Uint32 frame, int alpha, bool framed);
     void panel(SDL_Rect rect, ui::Panel style, Uint8 edges = ui::AllEdges);

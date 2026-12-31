@@ -545,6 +545,21 @@ void HdPack::trim()
     }
 }
 
+void TerrainCache::Plane::configure(int w, int h)
+{
+    image = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_ARGB8888, nullptr, 0);
+    if (!image) throw std::runtime_error(SDL_GetError());
+    pixels.reset();
+}
+
+void TerrainCache::Plane::allocate()
+{
+    if (pixels) return;
+    pixels = std::make_unique_for_overwrite<Uint32[]>(size_t(image->w) * image->h);
+    image->pitch = image->w * int(sizeof(Uint32));
+    image->pixels = pixels.get();
+}
+
 void TerrainCache::configure(int w, int h, int pixelsPerUnit)
 {
     deferred.reset();
@@ -553,6 +568,9 @@ void TerrainCache::configure(int w, int h, int pixelsPerUnit)
     density = pixelsPerUnit;
     width = w + (density == 1 ? 0 : 4 * iso::tileWidth);
     height = h + (density == 1 ? 0 : 4 * iso::tileHeight);
+    base.configure(width * density, height * density);
+    upper.configure(width * density, height * density);
+    blocks.clear();
     viewport = { };
 }
 
@@ -895,9 +913,15 @@ void MapPlan::queue(TileBatch& batch, const Target& target, Environment* environ
 
 void TerrainCache::rasterize(const Page& page, Environment* environment, bool depthOnly)
 {
-    const SDL_Rect full{ 0, 0, page.ground->w, page.ground->h };
-    page.tiles.queue(batch,
-        { page.ground, page.area, density, { &full, 1 }, page.blocks, page.buildings, 0, depthOnly }, environment);
+    if (!depthOnly)
+    {
+        base.allocate();
+        if (battle) upper.allocate();
+    }
+    const SDL_Rect full{ 0, 0, ground()->w, ground()->h };
+    blocks.resize(size_t(full.w) * full.h);
+    page.tiles.queue(
+        batch, { ground(), page.area, density, { &full, 1 }, blocks.data(), buildings(), 0, depthOnly }, environment);
     batch.flush(float(density), float(density));
 }
 
@@ -908,12 +932,14 @@ void TerrainCache::ensureColor()
     deferred.reset();
 }
 
-SDL_Rect TerrainCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildings, int16_t* blocks,
-    const uint8_t* palette, SDL_Rect view, int originX, int originY, Environment* environment, bool gpu)
+SDL_Rect TerrainCache::render(HdPack& hd, MapKind kind, const uint8_t* palette, SDL_Rect view, SDL_Point origin,
+    Environment* environment, bool gpu)
 {
     // A cached color layer may include the optional aquatic variants even
     // when the original placements and the camera have not changed.
-    if (decorated != bool(environment) || (environment && !environment->hasScene())) viewport = { };
+    if (battle != (kind == MapKind::Battle) || decorated != bool(environment)
+        || (environment && !environment->hasScene()))
+        viewport = { };
     if (!viewport.w || view.x < viewport.x || view.y < viewport.y || view.x + view.w > viewport.x + width
         || view.y + view.h > viewport.y + height)
     {
@@ -921,10 +947,11 @@ SDL_Rect TerrainCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buil
             SDL_Rect{ 0, 0, width, height } :
             SDL_Rect{ view.x - (width - view.w) / 2, view.y - (height - view.h) / 2, width, height };
         decorated = environment != nullptr;
-        const SDL_Rect area{ viewport.x - originX, viewport.y - originY, width, height };
+        battle = kind == MapKind::Battle;
+        const SDL_Rect area{ viewport.x - origin.x, viewport.y - origin.y, width, height };
         deferred.reset();
-        Page page{ { }, area, ground, buildings, blocks };
-        resolve(page.tiles, hd, area, originX, originY, palette, decorated);
+        Page page{ { }, area };
+        resolve(page.tiles, hd, area, origin.x, origin.y, palette, decorated);
         if (environment) environment->beginScene(width, height, area.x, area.y);
         const bool depthOnly = gpu && !environment;
         rasterize(page, environment, depthOnly);

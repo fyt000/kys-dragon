@@ -18,7 +18,7 @@ namespace kysppc
 {
 struct SurfaceResources
 {
-    SurfaceHandle titleBackdrop, screen, mapGround, mapBuildings;
+    SurfaceHandle titleBackdrop, screen;
     std::shared_ptr<SDL_Surface> titleCover, titleLabels, overview;
     bool titleLabelsLoaded = false;
     std::map<int, std::shared_ptr<SDL_Surface>> itemSurface, headSurface, classicHeads;
@@ -87,7 +87,6 @@ public:
     uint8_t aCol1[769] = { };
     uint8_t aCol2[769] = { };
 
-    std::vector<int16_t> blockImg;    // 场景和战场的遮挡信息
     TPosition blockScreen;
 
     ResourceHandle<SDL_Palette, SDL_DestroyPalette> palette;

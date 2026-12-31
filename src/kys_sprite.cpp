@@ -179,7 +179,7 @@ void executeHd(
             const auto* mask = !h.occlusion ? nullptr :
                 raster                      ? raster->coverage.data() + v * raster->width :
                                               argbRow(h.occlusion.get(), v);
-            auto* dst = argbRow(target, y);
+            auto* dst = d.depthOnly ? nullptr : argbRow(target, y);
             for (int x = x0; x < x1; ++x)
             {
                 const int u = x - ox;
@@ -202,7 +202,7 @@ void executeHd(
         const auto* next = v + 1 < h.source.h ? argbRow(h.image.get(), h.source.y + v + 1) + h.source.x : src;
         const auto* mask
             = h.occlusion ? argbRow(h.occlusion.get(), std::min(v + int(fy >= 128), h.source.h - 1)) : nullptr;
-        auto* dst = argbRow(target, y);
+        auto* dst = d.depthOnly ? nullptr : argbRow(target, y);
         const int blockY = d.terrain ? y : int((y + .5f) * by) + d.blockY * d.blockScale;
         for (int x = x0; x < x1; ++x)
         {
@@ -229,7 +229,7 @@ void executeHd(
             {
                 const int depth = block ? *block : 0;
                 if (d.alpha >= 100 && depth > d.depth) continue;
-                const int fade = !d.blocks || depth >= d.depth ? (d.alpha < 100 ? d.alpha : 0) : ((d.alpha >> 8) & 255);
+                const int fade = d.fade(!d.blocks || depth >= d.depth);
                 if (fade > 0 && fade <= 100) opacity = opacity * (100 - fade) / 100;
                 if (d.shadow || d.mixAlpha)
                 {
@@ -633,10 +633,7 @@ void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float 
                 g = (draw.mixAlpha * ((draw.mixColor >> 8) & 255) + (100 - draw.mixAlpha) * g) / 100;
                 b = (draw.mixAlpha * (draw.mixColor & 255) + (100 - draw.mixAlpha) * b) / 100;
             }
-            const bool occluded = !draw.blocks || depth >= draw.depth;
-            const int alpha = draw.terrain ? 0 :
-                occluded                   ? (draw.alpha < 100 ? draw.alpha : 0) :
-                                             ((draw.alpha >> 8) & 255);
+            const int alpha = draw.terrain ? 0 : draw.fade(!draw.blocks || depth >= draw.depth);
             for (int yy = std::max(clip.y, int(std::round(y * sy)));
                 yy < std::min(clip.y + clip.h, int(std::round((y + 1) * sy))); ++yy)
             {

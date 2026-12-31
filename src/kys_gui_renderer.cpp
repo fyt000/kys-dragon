@@ -287,7 +287,6 @@ std::optional<int> GuiRenderer::drawSprite(
     if (num < 0 || num >= int(pictures.size())) { return std::nullopt; }
     SDL_Surface* target = gui->surfaces().screen;
     const auto viewport = options.viewport;
-    const auto* blocks = options.useDepth ? gui->blockImg.data() : nullptr;
     if (!target) { return std::nullopt; }
     SpriteDraw draw;
     draw.sprite = &pictures[num];
@@ -308,39 +307,34 @@ std::optional<int> GuiRenderer::drawSprite(
     draw.depth = options.depth;
     draw.mixColor = options.mixColor;
     draw.mixAlpha = options.mixAlpha;
-    draw.blocks = blocks;
-    if (options.useDepth)
+    const bool battleScroll = gui->scrolling && view.state.control.location == 2;
+    if (options.useDepth && battleScroll)
     {
+        const auto depth = gui->map.battleDepth();
+        draw.blocks = depth.blocks;
+        draw.coarseBlocks = depth.coarseBlocks;
+        draw.blockScale = depth.scale;
+        draw.blockWidth = depth.width;
+        draw.blockHeight = depth.height;
+        draw.coarseWidth = depth.coarseWidth;
+        draw.coarseHeight = depth.coarseHeight;
+        draw.blockX = depth.offset.x;
+        draw.blockY = depth.offset.y;
+    }
+    else if (options.useDepth)
+    {
+        draw.blocks = gui->terrain.depth();
+        // A standalone pose can be requested before the first map. Its
+        // visible pixels use the same fade as an unobstructed fighter.
+        if (!draw.blocks) draw.alpha = draw.fade(false);
         draw.blockX = gui->blockScreen.x;
         draw.blockY = gui->blockScreen.y;
-        draw.blockWidth = gui->imageWidth;
-        draw.blockHeight = gui->imageHeight;
+        draw.blockScale = gui->terrain.density;
+        draw.blockWidth = gui->terrain.ground()->w;
+        draw.blockHeight = gui->terrain.ground()->h;
     }
     if (gui->hd.hasBase() || draw.sprite->hd)
     {
-        const bool battleScroll = gui->scrolling && view.state.control.location == 2;
-        if (blocks && battleScroll)
-        {
-            const auto depthInfo = gui->map.battleDepth();
-            if (depthInfo.blocks)
-            {
-                draw.blocks = depthInfo.blocks;
-                draw.coarseBlocks = depthInfo.coarseBlocks;
-                draw.blockScale = depthInfo.scale;
-                draw.blockWidth = depthInfo.width;
-                draw.blockHeight = depthInfo.height;
-                draw.coarseWidth = depthInfo.coarseWidth;
-                draw.coarseHeight = depthInfo.coarseHeight;
-                draw.blockX = depthInfo.offset.x;
-                draw.blockY = depthInfo.offset.y;
-            }
-        }
-        else if (blocks && gui->hd.hasBase())
-        {
-            draw.blockScale = gui->terrain.density;
-            draw.blockWidth = gui->surfaces().mapGround->w;
-            draw.blockHeight = gui->surfaces().mapGround->h;
-        }
         const bool world = &pictures == &gui->mSprites;
         const auto dx = px - preferences.centerX, dy = py - preferences.centerY;
         const auto [i, j] = iso::cell(dx, dy);
@@ -899,7 +893,6 @@ void GuiRenderer::initializeSurfaces()
 
 void GuiRenderer::ensureTerrainResolution()
 {
-    int w = gui->imageWidth, h = gui->imageHeight;
     if (gui->hd.enabled())
     {
         int outputWidth = preferences.resolutionX, outputHeight = preferences.resolutionY;
@@ -909,20 +902,15 @@ void GuiRenderer::ensureTerrainResolution()
         gui->hd.setDensity(next);
         // A standalone combat pack still filters its sprites for the display.
         // Keep the classic map dimensions and 1:1 depth coordinates in that case.
-        if (gui->surfaces().mapGround && (!gui->hd.hasBase() || next == gui->terrain.density)) return;
         if (gui->hd.hasBase())
         {
+            if (gui->terrain.ground() && next == gui->terrain.density) return;
             invalidateMap();
-            gui->surfaces().mapBuildings.reset();
             gui->terrain.configure(screenWidth(), screenHeight(), next);
-            w = gui->terrain.width * gui->terrain.density;
-            h = gui->terrain.height * gui->terrain.density;
+            return;
         }
     }
-    if (!gui->hd.hasBase()) gui->terrain.configure(w, h, 1);
-    gui->surfaces().mapGround = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
-    if (!gui->surfaces().mapGround) { throw std::runtime_error(SDL_GetError()); }
-    gui->blockImg.resize(size_t(w) * h, 0);
+    if (!gui->terrain.ground()) gui->terrain.configure(gui->imageWidth, gui->imageHeight, 1);
 }
 
 void GuiRenderer::setCaptureTime(uint64_t timeMs)
@@ -1656,10 +1644,11 @@ uint32_t GuiRenderer::sceneDepthCrc() const
 {
     // Captures have always serialized depth by column. Keep that contract
     // while the hot color and depth loops both walk consecutive rows.
-    const auto& map = gui->surfaces().mapGround;
+    const auto& map = gui->terrain.ground();
     if (!map) return 0;
     const auto [depth, stride] = gui->scrolling ? gui->map.previewDepth(map->w, map->h) :
-                                                  std::pair<const int16_t*, int>{ gui->blockImg.data(), map->w };
+                                                  std::pair<const int16_t*, int>{ gui->terrain.depth(), map->w };
+    if (!depth) return 0;
     std::vector<int16_t> column(map->h);
     uint32_t crc = 0;
     for (int x = 0; x < map->w; ++x)
@@ -1725,8 +1714,8 @@ void GuiRenderer::drawRoleOnScene(const SceneImage& image, int cx, int cy)
     int alpha = 100;
     if (gui->hd.hasBase() && image.event < 0 && size_t(pic) < gui->sSprites.size() && gui->sSprites[pic].hd)
     {
-        const auto& map = gui->surfaces().mapGround;
-        alpha = sceneActorAlpha(pos.x + gui->blockScreen.x, foot + gui->blockScreen.y, depth, gui->blockImg.data(),
+        const auto& map = gui->terrain.ground();
+        alpha = sceneActorAlpha(pos.x + gui->blockScreen.x, foot + gui->blockScreen.y, depth, gui->terrain.depth(),
             map->w, map->h, gui->terrain.density);
     }
     drawSceneActor(pic, pos.x, foot, alpha, depth);
@@ -1736,7 +1725,7 @@ void GuiRenderer::initialScene() { initialScene(sceneImage()); }
 
 void GuiRenderer::initialScene(const SceneImage& image)
 {
-    if (!gui->surfaces().mapGround) { return; }
+    if (!gui->terrain.ground()) { return; }
 
     ensureEnvironment();
     ensureMapTiles(MapKind::Scene);
@@ -1906,26 +1895,15 @@ GroundMode GuiRenderer::addGround(const scene::Grid* tiles, MapKind kind)
 
 void GuiRenderer::blitTerrain(int x, int y, bool battle)
 {
-    auto& surfaces = gui->surfaces();
-    gui->presenter.clear(surfaces.screen);
-    const SDL_Rect dst{ 0, 0, screenWidth(), screenHeight() };
-    SDL_Rect src;
-    {
-        RasterTimer timer{ gui->presenter.stats.rasterNs };
-        src = gui->terrain.render(gui->hd, surfaces.mapGround, battle ? surfaces.mapBuildings.get() : nullptr,
-            gui->blockImg.data(), gui->aCol, { x, y, dst.w, dst.h }, gui->imageWidth / 2,
-            preferences.centerY + iso::stepY,
-            (!battle || preferences.environment.battles()) && gui->environment.active() ? &gui->environment : nullptr,
-            renderStats().hardware());
-    }
+    gui->presenter.clear(gui->surfaces().screen);
+    const SDL_Rect view{ x, y, screenWidth(), screenHeight() };
+    const SDL_Point origin{ gui->imageWidth / 2, preferences.centerY + iso::stepY };
+    const bool lit = gui->environment.active() && (!battle || preferences.environment.battles());
+    RasterTimer timer{ gui->presenter.stats.rasterNs };
+    const auto src = gui->terrain.render(gui->hd, battle ? MapKind::Battle : MapKind::Scene, gui->aCol, view, origin,
+        lit ? &gui->environment : nullptr, renderStats().hardware());
     gui->blockScreen = { src.x / gui->terrain.density, src.y / gui->terrain.density };
-    const auto layer = [&](SDL_Surface* image)
-    {
-        gui->presenter.blitScaled(image, &src, surfaces.screen, &dst, gui->hd.hasBase(), gui->terrain.surfaceRevision(),
-            gui->terrain.pending() ? &gui->terrain : nullptr);
-    };
-    layer(surfaces.mapGround);
-    if (battle) layer(surfaces.mapBuildings);
+    gui->presenter.terrain(gui->terrain, src);
 }
 
 // ---- 战场绘制 ----
@@ -1952,7 +1930,7 @@ void GuiRenderer::drawBfieldWithoutRole()
 {
     if (gui->activeScene >= 0 || gui->mapDirty) { initialBFieldImage(); }
 
-    if (!gui->surfaces().mapGround) { return; }
+    if (!gui->terrain.ground()) { return; }
     loadBfieldPart(view.state.battle.battleCursorX, view.state.battle.battleCursorY);
 }
 
@@ -2029,13 +2007,7 @@ void GuiRenderer::initialBFieldImage()
 void GuiRenderer::initialBFieldImage(const BattleMapImage& map)
 {
     ensureEnvironment();
-    if (!gui->surfaces().mapGround) { return; }
-    if (!gui->surfaces().mapBuildings)
-    {
-        const auto& ground = gui->surfaces().mapGround;
-        gui->surfaces().mapBuildings = SDL_CreateSurface(ground->w, ground->h, SDL_PIXELFORMAT_ARGB8888);
-        if (!gui->surfaces().mapBuildings) throw std::runtime_error(SDL_GetError());
-    }
+    if (!gui->terrain.ground()) { return; }
     gui->activeScene = -1;
     gui->mapDirty = false;
     gui->battleSnapshotPrepared = false;
@@ -2077,7 +2049,7 @@ void GuiRenderer::loadBfieldPart(int cx, int cy, MapView mode)
     battleCamera.x = cx;
     battleCamera.y = cy;
     gui->scrolling = false;
-    if (!gui->surfaces().mapGround || !gui->surfaces().screen) { return; }
+    if (!gui->terrain.ground() || !gui->surfaces().screen) { return; }
     if (gui->renderer && gui->hd.hasBase() && preferences.environment.battles() && gui->environment.active())
     {
         const int w = screenWidth(), h = screenHeight();

@@ -2053,6 +2053,29 @@ void TravelCamera::worldTravel(bool backgroundJobs)
         == WorldDraw::Fallback);
 }
 
+TEST_CASE("Numbered biome tiles use the bank and ID and require matching geometry", "[environment]")
+{
+    Kit kit;
+    kit.manifest.insert(kit.manifest.rfind(']'), R"(,{"id":24,"kind":4,"mask":[0,0,2,1]})");
+    kit.write(kit.manifest);
+    kit.surfaces(R"({"id":24,"source":123,"family":"shore"})");
+    biome::Kit materials(kit.root.string());
+    HdRecord tile;
+    tile.id = 24;
+    tile.source = 99;
+    tile.numberedTile = true;
+    tile.scale = 4;
+    tile.width = 2;
+    tile.height = 1;
+    const auto* shore = materials.get(&tile, MapKind::Scene);
+    REQUIRE(shore);
+    CHECK(shore->surface.family == "shore");
+    CHECK(materials.get(&tile, MapKind::Battle) == shore);
+    CHECK_FALSE(materials.get(&tile, MapKind::World));
+    ++tile.width;
+    CHECK_FALSE(materials.get(&tile, MapKind::Scene));
+}
+
 TEST_CASE("Environmental layers retain the correct tile owners", "[environment]")
 {
     Kit kit;
@@ -2318,7 +2341,10 @@ TEST_CASE("Scene player shadows follow the character", "[environment]")
     env.open(options);
     auto moon = render(false, false), standing = render(true, false), gone = render(false, false);
     // Sample just below the boots, then outside the short contact patch.
-    const auto greenAt = [](const Image& im, int y) { return int(pixel(im.get(), 152, y) >> 8 & 255); };
+    const auto greenAt = [](const Image& im, int y)
+    {
+        return int(pixel(im.get(), 152, y) >> 8 & 255);
+    };
     REQUIRE(greenAt(standing, 116) < greenAt(moon, 116) * .85);
     REQUIRE(greenAt(standing, 126) == greenAt(moon, 126));
     REQUIRE(greenAt(gone, 116) == greenAt(moon, 116));
@@ -3416,7 +3442,7 @@ void paneSurfaces(Kit& kit)
     options.weather = Weather::Clear;
     options.light = Sunlight::Night;
     for (std::string_view invalid :
-        { R"({"id":20,"source":19,"family":"chalk"})",
+        { R"({"id":999,"family":"chalk"})",
             R"({"id":20,"source":20,"family":"chalk","size":[2,2],"sole":1,"contact":[1,1],"pane":[2047,0,2,2]})",
             R"({"id":20,"source":20,"family":"chalk","size":[2,2],"sole":1,"contact":[1,1]})",
             R"({"id":20,"source":20,"family":"chalk","opening":256})",
@@ -3591,17 +3617,16 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
     REQUIRE_THROWS_AS(env.open(options), std::runtime_error);
     kit.save("embers", image(512, 512, 0xff962023));
     for (const auto* name : { "slate", "ochre", "crag" }) kit.save(name, image(512, 512, 0xff454d56));
-    for (std::string_view bad :
-        { R"({"id":16,"source":15,"finish":"slate"})", R"({"id":16,"source":16,"finish":"stone"})",
-            R"({"id":16,"source":16,"finish":"unknown"})", R"({"id":16,"source":16,"finish":"hotRock"})",
-            R"({"id":20,"source":20,"finish":"paper","slope":0})", R"({"id":6,"source":6,"finish":"paper","slope":1})",
-            R"({"id":3,"source":3,"finish":"wood"},{"id":3,"source":3,"finish":"carpet"})" })
+    for (std::string_view bad : { R"({"id":999,"finish":"slate"})", R"({"id":16,"source":16,"finish":"stone"})",
+             R"({"id":16,"source":16,"finish":"unknown"})", R"({"id":16,"source":16,"finish":"hotRock"})",
+             R"({"id":20,"source":20,"finish":"paper","slope":0})", R"({"id":6,"source":6,"finish":"paper","slope":1})",
+             R"({"id":3,"source":3,"finish":"wood"},{"id":3,"source":3,"finish":"carpet"})" })
     {
         manifest(bad);
         REQUIRE_THROWS_AS(env.open(options), std::runtime_error);
     }
-    manifest(R"({"id":3,"source":3,"finish":"stone"},
-                {"id":16,"source":16,"finish":"slate"},
+    manifest(R"({"id":3,"finish":"stone"},
+                {"id":16,"source":15,"finish":"slate"},
                 {"id":17,"source":17,"finish":"slateFace"},
                 {"id":18,"source":18,"finish":"hearth"},
                 {"id":19,"source":19,"finish":"ochre"},

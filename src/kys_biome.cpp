@@ -94,7 +94,7 @@ void addFinishes(const std::vector<Interior>& input, std::vector<Binding>& bank)
         }
         auto& b = bank[item.id];
         const int kind = pane(finish) ? Wall : caveFloor(finish) || caveFace(finish) ? Cave : Floor;
-        if (b.id != item.id || b.source != item.source || b.kind != kind || b.mask[2] || b.finish != Finish::Plain
+        if (b.id != item.id || b.kind != kind || b.mask[2] || b.finish != Finish::Plain
             || (pane(finish) ? (!b.window || (item.slope != 1 && item.slope != -1)) : item.slope != 0))
         {
             throw std::runtime_error("Mismatched or duplicate interior binding");
@@ -118,12 +118,11 @@ template <class Channel> void Fields::load(const std::string& path, std::vector<
 
 const Binding* Kit::get(const HdRecord* record, MapKind map) const
 {
-    // Dragon's scenery WMP records share SMP bytes and IDs. A mod may
-    // supply its own WMP table. Both paths check the actual source CRC.
+    // A dedicated battle table replaces the shared scene table as a whole.
     const auto& bank = map == MapKind::World ? world : map == MapKind::Battle && !battle.empty() ? battle : scene;
     if (!record || size_t(record->id) >= bank.size()) { return nullptr; }
     const auto& b = bank[record->id];
-    if (b.id < 0 || b.source != record->source) { return nullptr; }
+    if (b.id != record->id || (!record->numberedTile && b.source != record->source)) { return nullptr; }
     const auto fits = [&](int w, int h)
     {
         return !w || (w * record->scale == K * record->width && h * record->scale == K * record->height);
@@ -143,10 +142,9 @@ void Kit::bind(const std::vector<Material>& input, std::vector<Binding>& output,
     {
         const auto& [x, y, w, h] = item.mask;
         const auto& [rx, ry, rw, rh] = item.relief;
-        if (item.id < 0 || item.id > 16383 || item.source > UINT32_MAX || item.kind < 0 || item.kind >= Count || x < 0
-            || y < 0 || w < 0 || h < 0 || x > masks->w - w || y > masks->h - 1 - h || ((w == 0) != (h == 0))
-            || (!w && (x || y)) || rx < 0 || ry < 0 || rw < 0 || rh < 0 || ((rw == 0) != (rh == 0))
-            || (!rw && (rx || ry))
+        if (item.id < 0 || item.id > 16383 || item.kind < 0 || item.kind >= Count || x < 0 || y < 0 || w < 0 || h < 0
+            || x > masks->w - w || y > masks->h - 1 - h || ((w == 0) != (h == 0)) || (!w && (x || y)) || rx < 0
+            || ry < 0 || rw < 0 || rh < 0 || ((rw == 0) != (rh == 0)) || (!rw && (rx || ry))
             || (rw
                 && (!relief || !worldMap || rx > relief->w - rw || ry > relief->h - rh
                     || (item.kind != Object && item.kind != Tree) || w))
@@ -193,8 +191,8 @@ void Kit::addSurfaces(std::vector<Surface>& input, std::vector<Binding>& bank)
         const auto [w, h] = s.size;
         const auto [x, y, pw, ph] = s.pane;
         const auto [start, rise] = s.face;
-        if (b.id != s.id || b.source != s.source || b.surface.id >= 0 || s.family.empty() || w < 0 || w > 8192 || h < 0
-            || h > 8192 || (!w) != (!h) || (w ? s.sole < 0 || s.sole >= h : s.sole != -1)
+        if (b.id != s.id || b.surface.id >= 0 || s.family.empty() || w < 0 || w > 8192 || h < 0 || h > 8192
+            || (!w) != (!h) || (w ? s.sole < 0 || s.sole >= h : s.sole != -1)
             || (s.gloss && b.kind != Floor && b.kind != Paving) || (s.opening && !pane(b.finish))
             || (s.petals && b.kind != Tree) || (s.mount && (b.kind != Object || b.radius)))
         {

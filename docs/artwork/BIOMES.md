@@ -1,20 +1,20 @@
 # 苍龙环境包格式（第 1 版）
 
-环境包为高清基础图叠加材质、光照和装饰。桌面、网页和 CLI 自动读取 `game-data/hd/pack.json` 和 `game-data/biomes/biome.json`，缺少环境包时只画基础图。
+环境包为高清基础图叠加材质、光照和装饰。桌面、网页、Android 和 CLI 自动读取 `resource/pack.json` 和同一游戏目录中的 `biomes/biome.json`，缺少环境包时只画基础图。旧版独立地图包仍可从 `hd/pack.json` 加载。移植时先读包内的 `biomes/AGENTS.md`。
 
 设计思路和标注示例见[高清地图的环境层](PORTING.md)。
 
 ## 读取 biome.json
 
 1. 保留原图锚点、碰撞、高度和深度。逻辑地块 36 × 18，纹理密度 4，锚点从左上角起按逻辑像素计。
-2. 按图号 `id` 查 `world`（MMAP）、`scene`（SMP）或 `battle`（WMP），核对 `source` 与原记录的无符号 CRC32。仅当 `battle` 缺失或为空且 WMP 原记录匹配时才回退到 `scene`。WMP 无高度层。跳过未知或过期绑定，回退图可见像素遮挡下层效果。
+2. 按图号 `id` 查 `world`（MMAP）、`scene`（SMP）或 `battle`（WMP）。编号图的 `source` 仅作可选的出处记录。仅当 `battle` 缺失或为空时整表借用 `scene`。WMP 无高度层。跳过缺号或尺寸不符的绑定，回退图可见像素遮挡下层效果。
 3. `kind` 索引 `materials`。混合材质改读 `masks.png` 中 `mask` 矩形（左、上、宽、高），尺寸与高清图一致。用最近邻采样，RGB 三通道编码相同，末行开头应为 0–15。
 
 材质 0–15 依次为 `none`、`grass`、`sand`、`snow`、`water`、`soil`、`paving`、`floor`、`cave`、`wall`、`tree`、`object`、`person`、`rock`、`road`、`lily`。0 保留原色。地板和洞穴挡雨雪，人物按脚下材质判断遮蔽。
 
 ## 读取 surfaces.json
 
-可选文件，`version=1`、`density=2`。按图库、`id`、`source` 合并。`family` 按画稿分组，例如 `brick`、`bamboo`、`column`、`gate`、`cabinet`、`marshGround`。混合材质仍逐像素读取 `mask`。
+可选文件，`version=1`、`density=2`。按图库和 `id` 合并。`family` 按画稿分组，例如 `brick`、`bamboo`、`column`、`gate`、`cabinet`、`marshGround`。混合材质仍逐像素读取 `mask`。
 
 静物缺少接地标注时仍会遮挡后景，但不投影。引擎不再从图号、锚点或颜色猜测墙饰、泥沼和花树。人物和 `family=events` 的动态物件按当前帧的轮廓确定落脚点。
 
@@ -33,7 +33,7 @@
 
 ## 房间与洞穴
 
-可选的 `interiors.json` 含 `version=1`、`scene` 数组，可加 `battle` 数组和布尔值 `basalt`。每行含 `id`、`source`、`finish`，须唯一且匹配对应单一材质与 CRC。窗户另需 `slope`。
+可选的 `interiors.json` 含 `version=1`、`scene` 数组，可加 `battle` 数组和布尔值 `basalt`。每行含 `id`、`finish`，须唯一且匹配对应单一材质。窗户另需 `slope`。
 
 | 材质 | `finish` | 约束 |
 | --- | --- | --- |

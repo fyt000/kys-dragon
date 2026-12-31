@@ -1,5 +1,20 @@
+BasedOnStyle: WebKit
+ColumnLimit: 120
+LineEnding: LF
+SeparateDefinitionBlocks: Always
+MaxEmptyLinesToKeep: 1
 
-BraceWrapping: 
+# Keep formatting mechanical, including for platform-specific header order.
+InsertBraces: false
+RemoveSemicolon: false
+SortIncludes: Never
+SortUsingDeclarations: Never
+BreakStringLiterals: false
+FixNamespaceComments: false
+ReflowComments: false
+
+BreakBeforeBraces: Custom
+BraceWrapping:
   AfterEnum: true
   AfterStruct: true
   SplitEmptyFunction: true
@@ -18,10 +33,7 @@ SpacesInLineCommentPrefix:
   Minimum: 0
   Maximum: -1
 
-#AlignArrayOfStructures: None 
-#BracedInitializerIndentWidth: true
-#CommentPragmas:  '^[^ ]'
-AlignEscapedNewlines: DontAlign 
+AlignEscapedNewlines: DontAlign
 AlignTrailingComments: true
 AllowAllConstructorInitializersOnNextLine: true
 AllowShortBlocksOnASingleLine: Always
@@ -30,26 +42,20 @@ AllowShortIfStatementsOnASingleLine: true
 AllowShortLambdasOnASingleLine: None
 AllowShortLoopsOnASingleLine: true
 AlwaysBreakBeforeMultilineStrings: true
-BasedOnStyle: Webkit
 BreakBeforeBinaryOperators: All
-BreakBeforeBraces: Custom
 BreakBeforeTernaryOperators: false
 BreakConstructorInitializers: AfterColon
 ConstructorInitializerAllOnOneLineOrOnePerLine: true
 Cpp11BracedListStyle: false
 DerivePointerAlignment: false
 EmptyLineBeforeAccessModifier: LogicalBlock
-FixNamespaceComments: true
 IndentExternBlock: NoIndent
 IndentWidth: 4
-InsertBraces: true
 KeepEmptyLinesAtTheStartOfBlocks: false
 LambdaBodyIndentation: Signature
 NamespaceIndentation: None
 PointerAlignment: Left
 ReferenceAlignment: Left
-RemoveSemicolon: true
-SeparateDefinitionBlocks: Leave
 SpaceBeforeCpp11BracedList: false
 SpaceInEmptyBlock: false
 SpacesBeforeTrailingComments: 4

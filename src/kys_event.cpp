@@ -2,6 +2,7 @@
 #include "kys_content.h"
 #include "kys_text.h"
 #include "kys_view.h"
+#include <stdexcept>
 
 namespace kysppc
 {
@@ -24,6 +25,8 @@ std::string readTalk(const GameContent& content, int talknum)
 bool eventShowsPicture(ScriptStateView state, int sceneId, int slot, int picture)
 {
     if (sceneId == event::currentTarget) sceneId = state.exploration.currentScene;
+    if (unsigned(sceneId) >= std::size(state.campaign.sceneEvents) || unsigned(slot) >= scene::eventSlots)
+        throw std::runtime_error("Invalid scene event in picture check");
     const auto& record = state.campaign.sceneEvents[sceneId][slot];
     return record[scene::EventPicture] == picture || record[scene::EventFirstFrame] == picture
         || record[scene::EventLastFrame] == picture;

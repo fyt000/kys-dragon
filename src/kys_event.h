@@ -90,9 +90,6 @@ enum Opcode : int16_t
 constexpr int currentTarget = -2, keepField = -2;
 constexpr int editTargetWords = 2;
 
-// Both the interpreter and the script inspector have already validated width.
-inline auto editFields(const auto& args) { return std::span{ args }.subspan(editTargetWords); }
-
 // Length includes the opcode. Negative words terminate a frame but are
 // still individual words when disassembling a whole record.
 constexpr int width(int opcode)
@@ -104,6 +101,21 @@ constexpr int width(int opcode)
     if (opcode < 0) return 1;
     return opcode <= Sound ? widths[opcode] : 0;
 }
+
+// Both the interpreter and the script inspector have already validated width.
+inline auto editFields(const auto& args)
+{
+    constexpr int fieldCount = width(EditEvent) - 1 - editTargetWords;
+    return std::span{ args }.template subspan<editTargetWords, fieldCount>();
+}
+
+// DOS 50 is overloaded. Above the extension range its operands are five
+// inventory IDs followed by the same success/failure jumps as other branches.
+constexpr int lastExtension = 128, branchWords = 2;
+constexpr int requiredItems = width(Extended) - 1 - branchWords;
+
+inline int branchOffset(std::span<const int16_t> operands, bool pass)
+{ return operands.last<branchWords>()[pass ? 0 : 1]; }
 }
 
 std::string readTalk(const GameContent& content, int talknum);

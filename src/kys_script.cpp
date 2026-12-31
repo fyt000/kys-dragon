@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -166,7 +167,8 @@ ActionResult ScriptMachine::answer(const AnswerScriptChoice& reply)
     case ScriptChoiceEffect::Branch:
     {
         const auto& frame = continuation.frames.back();
-        jump = frame.words[frame.pc + (reply.index == 1 ? 1 : 2)];
+        const auto operands = std::span(frame.words).subspan(frame.pc + 1, event::branchWords);
+        jump = event::branchOffset(operands, reply.index == 1);
         break;
     }
     case ScriptChoiceEffect::StoreIndex: data_.x50[decision.destination] = reply.index + 1; break;
@@ -296,7 +298,7 @@ ScriptAdvanceResult ScriptMachine::advance()
     // following instruction. A pending decision keeps the original pc.
     auto branch = [&](bool pass)
     {
-        next += args.last<2>()[pass ? 0 : 1];
+        next += event::branchOffset(args, pass);
     };
     auto ask = [&](std::string title, std::string no, std::string yes)
     {
@@ -316,7 +318,7 @@ ScriptAdvanceResult ScriptMachine::advance()
             DialogueEvent{ readTalk(view_.content, args[0]), args[1], args[2], frame.script, args[0] });
         break;
     case event::GiveItem: giveItem(args[0], args[1]); break;
-    case event::EditEvent: editEvent(args); break;
+    case event::EditEvent: editEvent(args[0], args[1], event::editFields(args)); break;
     case event::IfUsingItem: branch(state.control.currentItem == args[0]); break;
     case event::AskBattle: ask("是否與之戰鬥？", "取消", "戰鬥"); break;
     case event::Battle:
@@ -384,7 +386,9 @@ ScriptAdvanceResult ScriptMachine::advance()
     case event::AddAptitude: addAptitude(args[0], args[1]); break;
     case event::SetMagic: setMagic(args[0], args[1], args[2], args[3]); break;
     case event::IfSexOrResult:
-        branch(args[0] > 255 ? data_.x50[scriptWord::result] == 0 : records.roles[0].Sexual == args[0]);
+        // Operands larger than a byte select the previous comparison's result.
+        branch(args[0] > std::numeric_limits<uint8_t>::max() ? data_.x50[scriptWord::result] == 0 :
+                                                               records.roles[0].Sexual == args[0]);
         break;
     case event::AddEthics: addEthics(args[0]); break;
     case event::ReplaceTile: replaceTile(args[0], args[1], args[2], args[3]); break;
@@ -409,8 +413,8 @@ ScriptAdvanceResult ScriptMachine::advance()
     case event::AddHP: increaseStat(args[0], &TRole::MaxHP, args[1], "生命增加"); break;
     case event::SetMPType: campaign_.setRoleStat(args[0], &TRole::MPType, args[1]); break;
     case event::Extended:
-        if (mods::active(view_).instruction50UsesItemCheck(args[0]))
-            branch(std::ranges::all_of(args.first<5>(), hasItem));
+        if (args[0] > event::lastExtension)
+            branch(std::ranges::all_of(args.first<event::requiredItems>(), hasItem));
         else
             executeExtended(args, next);
         break;
@@ -425,7 +429,9 @@ ScriptAdvanceResult ScriptMachine::advance()
         break;
     case event::OpenScenes: openScenes(); break;
     case event::IfTalkScript:
-        branch(records.sceneEvents[state.exploration.currentScene][args[0]][scene::EventTalkScript] == args[1]);
+        branch(
+            ScriptCampaignAccess(campaign_).sceneEvent(state.exploration.currentScene, args[0])[scene::EventTalkScript]
+            == args[1]);
         break;
     case event::AddRepute: addRepute(args[0]); break;
     case event::AnimateGate: animateGate(); break;
@@ -436,7 +442,7 @@ ScriptAdvanceResult ScriptMachine::advance()
     case event::IfPicture: branch(eventShowsPicture(state, args[0], args[1], args[2])); break;
     case event::IfBooksPlaced:
     {
-        const auto& objects = records.sceneEvents[state.exploration.currentScene];
+        const auto& objects = ScriptCampaignAccess(campaign_).sceneEvents(state.exploration.currentScene);
         constexpr int firstBook = 11, bookCount = 14, placedPicture = 4664;
         branch(std::ranges::all_of(std::span(objects).subspan<firstBook, bookCount>(),
             [](const auto& record)
@@ -505,23 +511,19 @@ void ScriptMachine::announceItem(int inum, int amount)
         view_.state.control.location == GameLocation::Battle });
 }
 
-void ScriptMachine::editEvent(std::span<const int16_t> list)
+void ScriptMachine::editEvent(int targetScene, int targetSlot, std::span<const int16_t, scene::EventFieldCount> fields)
 {
-    static_assert(event::width(event::EditEvent) == 1 + event::editTargetWords + scene::EventFieldCount);
     const ScriptCampaignAccess records(campaign_);
     const int current = view_.state.exploration.currentScene;
-    const int id = list[0] == event::currentTarget ? current : list[0];
-    const int slot = list[1] == event::currentTarget ? view_.state.control.currentEvent : list[1];
+    const int id = targetScene == event::currentTarget ? current : targetScene;
+    const int slot = targetSlot == event::currentTarget ? view_.state.control.currentEvent : targetSlot;
     // Directly invoked scripts can run without a map event to update.
-    if ((list[0] == event::currentTarget && id < 0) || (list[1] == event::currentTarget && slot < 0)) return;
-    if (size_t(id) >= std::size(view_.state.campaign.sceneEvents) || unsigned(slot) >= scene::eventSlots)
-        throw std::runtime_error("Invalid scene event in instruction 3");
-    auto& tiles = records.sceneTiles(id)[scene::Event];
-    auto& event = records.sceneEvents(id)[slot];
+    if ((targetScene == event::currentTarget && id < 0) || (targetSlot == event::currentTarget && slot < 0)) return;
+    auto& event = records.sceneEvent(id, slot);
+    auto& tiles = records.scenePlane(id, scene::Event);
     if (mods::active(view_).clearPreviousEventTile(id, current)
         && scene::valid(event[scene::EventX], event[scene::EventY]))
         tiles[event[scene::EventX]][event[scene::EventY]] = -1;
-    const auto fields = event::editFields(list);
     for (size_t i = 0; i < event.size(); ++i)
         if (fields[i] != event::keepField) event[i] = fields[i];
     if (scene::valid(event[scene::EventX], event[scene::EventY]))
@@ -565,17 +567,17 @@ void ScriptMachine::offsetScripts(int snum, int en, int add1, int add2, int add3
     if (snum == view_.state.exploration.currentScene) { events_.emplace_back(SceneRefreshEvent{ }); }
 }
 
-void ScriptMachine::walkPlayer(int x1, int y1, int x2, int y2)
+void ScriptMachine::walkPlayer(int y1, int x1, int y2, int x2)
 {
     events_.emplace_back(SceneAnimationEvent{
-        std::make_unique<SceneImage>(captureSceneImage(view_.state)), SceneAnimationKind::Walk, y1, x1, y2, x2 });
-    if (y2 != y1)
-        exploration_.setFacing(y2 > y1 ? facing::PositiveX : facing::NegativeX);
-    else if (x2 != x1)
-        exploration_.setFacing(x2 > x1 ? facing::PositiveY : facing::NegativeY);
-    exploration_.setScenePosition(y2, x2);
+        std::make_unique<SceneImage>(captureSceneImage(view_.state)), SceneAnimationKind::Walk, x1, y1, x2, y2 });
+    if (x2 != x1)
+        exploration_.setFacing(x2 > x1 ? facing::PositiveX : facing::NegativeX);
+    else if (y2 != y1)
+        exploration_.setFacing(y2 > y1 ? facing::PositiveY : facing::NegativeY);
+    exploration_.setScenePosition(x2, y2);
     exploration_.resetStep();
-    exploration_.setCamera(y2, x2);
+    exploration_.setCamera(x2, y2);
     exploration_.setPicture(walk::picture(view_.state.exploration.sceneFacing));
 }
 
@@ -682,21 +684,31 @@ void ScriptMachine::increaseStat(int role, int16_t TRole::* stat, int amount, co
 
 void ScriptMachine::openScenes()
 {
-    for (int i = 0; i <= 100; i++) { campaign_.setSceneEntryCondition(i, SceneAccess::Open); }
-    campaign_.setSceneEntryCondition(2, SceneAccess::SpeedGate);
-    campaign_.setSceneEntryCondition(38, SceneAccess::SpeedGate);
-    campaign_.setSceneEntryCondition(75, SceneAccess::Locked);
-    campaign_.setSceneEntryCondition(80, SceneAccess::Locked);
+    // Instruction 54 only changes the original scene range, even on larger maps.
+    constexpr int lastScene = 100;
+    constexpr int speedGates[]{ 2, 38 }, locked[]{ 75, 80 };
+    for (int i = 0; i <= lastScene; ++i) campaign_.setSceneEntryCondition(i, SceneAccess::Open);
+    for (int i : speedGates) campaign_.setSceneEntryCondition(i, SceneAccess::SpeedGate);
+    for (int i : locked) campaign_.setSceneEntryCondition(i, SceneAccess::Locked);
 }
 
 void ScriptMachine::addRepute(int repute)
 {
+    constexpr int threshold = 200;
+    const int previous = campaign_.view().roles[0].Repute;
     campaign_.changeRoleStat(0, &TRole::Repute, repute);
-    if (campaign_.view().roles[0].Repute > 200 && campaign_.view().roles[0].Repute - repute <= 200)
-    {
-        constexpr int16_t list[]{ 70, 11, 0, 11, 0x3A4, -1, -1, 0x1F20, 0x1F20, 0x1F20, 0, 18, 21 };
-        editEvent(list);
-    }
+    if (repute <= 0 || previous > threshold || campaign_.view().roles[0].Repute <= threshold) return;
+
+    // Instruction 56 installs a fixed event only on crossing the threshold.
+    constexpr int targetScene = 70, targetSlot = 11;
+    scene::EventRecord fields{ };
+    fields[scene::EventUnknown] = targetSlot;
+    fields[scene::EventTalkScript] = 932;
+    fields[scene::EventItemScript] = fields[scene::EventStepScript] = -1;
+    fields[scene::EventPicture] = fields[scene::EventLastFrame] = fields[scene::EventFirstFrame] = 7968;
+    fields[scene::EventX] = 21;
+    fields[scene::EventY] = 18;
+    editEvent(targetScene, targetSlot, fields);
 }
 
 void ScriptMachine::animateGate()

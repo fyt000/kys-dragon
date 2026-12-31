@@ -66,8 +66,6 @@ public:
 
     virtual bool attackRequirementMet(int attack, int minimum, int maximum) const;
 
-    virtual bool instruction50UsesItemCheck(int instruction) const { return instruction > 128; }
-
     virtual bool eventUsesWorldPictures(GameLocation location, int event) const
     { return location != GameLocation::Scene; }
 

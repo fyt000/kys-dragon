@@ -86,7 +86,7 @@ private:
     void showExtendedDialogue(int head, int talk, int name, int style);
     void announceItem(int item, int amount);
     void giveItem(int item, int amount);
-    void editEvent(std::span<const int16_t> args);
+    void editEvent(int targetScene, int targetSlot, std::span<const int16_t, scene::EventFieldCount> fields);
     void joinParty(int role);
     void restParty();
     void gameOver();

@@ -1039,6 +1039,76 @@ TEST_CASE("Event edits preserve untouched channels and move the map marker", "[g
     CHECK(map[9][8] == 3);
 }
 
+TEST_CASE("Reputation installs the DOS event once on crossing above 200", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    const auto& state = f->campaign.view();
+    const auto& record = state.sceneEvents[70][11];
+    f->start({ 56, 200, 7 });
+    f->advance();
+    CHECK(record == scene::EventRecord{ });
+    f->start({ 56, 1, 7 });
+    f->advance();
+    CHECK(record == scene::EventRecord{ 0, 11, 0x3a4, -1, -1, 0x1f20, 0x1f20, 0x1f20, 0, 18, 21 });
+    CHECK(state.sceneTiles[70][scene::Event][21][18] == 11);
+    // A later gain must preserve any script edits made in the meantime.
+    f->start({ 26, 70, 11, 1, 0, 0, 56, 2, 7 });
+    f->advance();
+    CHECK(state.roles[0].Repute == 203);
+    CHECK(record[scene::EventTalkScript] == 933);
+}
+
+TEST_CASE("Open scenes preserves the four DOS access exceptions and later maps", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    for (int id : { 0, 100, 101 }) f->campaign.setSceneEntryCondition(id, SceneAccess::Locked);
+    f->start({ 54, 7 });
+    f->advance();
+    const auto& scenes = f->campaign.view().scenes;
+    for (int id : { 0, 100 }) CHECK(scenes[id].EnCondition == SceneAccess::Open);
+    for (int id : { 2, 38 }) CHECK(scenes[id].EnCondition == SceneAccess::SpeedGate);
+    for (int id : { 75, 80, 101 }) CHECK(scenes[id].EnCondition == SceneAccess::Locked);
+}
+
+TEST_CASE("DOS 50 distinguishes extensions from a five-item branch at the operand boundary", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    auto data = std::make_unique<CampaignData>();
+    data->inventory = { { 129, 1 }, { 2, 1 }, { 3, 1 }, { 4, 1 }, { 5, 0 } };
+    f->campaign.restore(std::move(*data));
+    f->start({ 50, 128, 2, 3, 4, 5, 0, 8,                       // Unsupported extension, no jump.
+        50, 0, 1, 10, 0, 0, 0, 0, 50, 129, 2, 3, 4, 5, 8, 0,    // All five slots exist, including an empty stack.
+        50, 0, 2, 20, 0, 0, 0, 0, 50, 129, 2, 3, 4, 6, 8, 0,    // Missing the fifth slot.
+        50, 0, 3, 30, 0, 0, 0, 0, 7 });
+    f->advance();
+    CHECK(f->data.x50[1] == 10);
+    CHECK(f->data.x50[2] == 0);
+    CHECK(f->data.x50[3] == 30);
+}
+
+TEST_CASE("Script walks decode Y before X for the player, camera and animation", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    f->start({ 30, 4, 7, 4, 11, 7 });
+    f->advance();
+    CHECK(f->map.sceneX == 11);
+    CHECK(f->map.sceneY == 4);
+    CHECK(f->map.cameraX == 11);
+    CHECK(f->map.cameraY == 4);
+    CHECK(f->map.sceneFacing == facing::PositiveX);
+    const auto animation = std::ranges::find_if(f->events,
+        [](const auto& event)
+        {
+            return std::holds_alternative<SceneAnimationEvent>(event);
+        });
+    REQUIRE(animation != f->events.end());
+    const auto& walk = std::get<SceneAnimationEvent>(*animation);
+    CHECK(walk.fromX == 7);
+    CHECK(walk.fromY == 4);
+    CHECK(walk.toX == 11);
+    CHECK(walk.toY == 4);
+}
+
 TEST_CASE("Script decisions resume at the next instruction or branch", "[gameplay][script]")
 {
     auto f = std::make_unique<ScriptFixture>();

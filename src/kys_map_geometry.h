@@ -134,6 +134,7 @@ using Grid = int16_t[side][side];
 enum EventField
 {
     EventBlocking = 0,
+    EventUnknown = 1,    // Preserved in DOS edits but not interpreted by the engine.
     EventTalkScript = 2,
     EventItemScript = 3,
     EventStepScript = 4,

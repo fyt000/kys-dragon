@@ -952,10 +952,11 @@ struct MapScroll::Impl
         }
         next.settings = settings;
         next.lights.strips.clear();
-        next.deferredLights = !settings.fixedTime && settings.details;
-        // Fixed captures composite directly at output resolution. During play
-        // only the slow ripples and lighting wait for the next terrain page.
-        if (settings.fixedTime)
+        // The software reference composites rain before a lightning flash.
+        // GPU captures retain the same overlay passes as live playback.
+        const bool overlays = settings.gpuLayers || !settings.fixedTime;
+        next.deferredLights = overlays && settings.details;
+        if (!overlays)
             next.rain.reset();
         else if (!next.rain)
             next.rain.emplace();
@@ -1285,6 +1286,20 @@ MapScroll::BattleDepth MapScroll::battleDepth() const
     return { terrain.blocks.data(), terrain.coarseBlocks.empty() ? nullptr : terrain.coarseBlocks.data(),
         terrain.bounds.w * impl->scale, terrain.bounds.h * impl->scale, terrain.coarseW, terrain.coarseH, impl->scale,
         { impl->battleView.x - terrain.bounds.x, impl->battleView.y - terrain.bounds.y } };
+}
+
+std::pair<const int16_t*, int> MapScroll::previewDepth(int width, int height) const
+{
+    // Preview cameras finish synchronously. A moving page can have a
+    // worker writing the next terrain into the same raster.
+    if (!impl || !impl->front.page || impl->next.page || impl->background.prepared != impl->front.page)
+        throw std::logic_error("Map preview depth unavailable");
+    const auto& page = impl->background;
+    const int stride = page.surface->w;
+    if (page.blocks.empty() || width > stride || height > page.surface->h)
+        throw std::logic_error("Invalid map preview depth size");
+    const int x = (stride - width) / 2, y = (page.surface->h - height) / 2;
+    return { page.blocks.data() + y * stride + x, stride };
 }
 
 void MapScroll::addBattleEffect(int x, int y, const EffectAccent& accent)

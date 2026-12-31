@@ -115,12 +115,10 @@ void menu(Game& game, const std::string& file, const fs::path& captures, std::st
     render.initializeSurfaces();
     render.initialFonts();
     menus.enableGuide(file);
-    std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface(
-        SDL_CreateSurface(800, 450, SDL_PIXELFORMAT_ARGB8888), SDL_DestroySurface);
-    check(bool(surface), SDL_GetError());
+    SurfaceHandle surface;
     auto frame = [&](const char* name)
     {
-        render.captureFrame(surface.get());
+        render.captureFrame(surface);
         if (!captures.empty())
             check(IMG_SavePNG(surface.get(), (captures / name).string().c_str()), "save guide capture");
         const auto* pixels = static_cast<const char*>(surface->pixels);

@@ -264,7 +264,7 @@ struct Presenter::Impl
     SDL_Rect uploaded{ }, previousActor{ }, stagingUploaded{ }, stagingTarget{ };
     SDL_Point textureOrigin{ }, stagingOrigin{ };
     int textureLimit{ }, stagingRowsDone{ }, stagingSliceRows{ };
-    bool stagingReady{ }, gpuActive{ };
+    bool stagingReady{ }, pageActive{ };
 
     struct StagePage
     {
@@ -2061,7 +2061,7 @@ void Presenter::stageMapPage(SDL_Surface* page, SDL_Rect view, uint64_t revision
 { impl_->stageRequest = { page, view, revision }; }
 
 bool Presenter::canStagePage(uint64_t revision) const
-{ return impl_->gpuActive && (!revision || impl_->stagingFailedRevision != revision); }
+{ return impl_->pageActive && (!revision || impl_->stagingFailedRevision != revision); }
 
 bool Presenter::pageStaged(uint64_t revision) const
 { return revision && impl_->stagingRevision == revision && impl_->stagingReady; }
@@ -2122,7 +2122,7 @@ void Presenter::shutdown()
     impl_->stagingFailedRevision = 0;
     impl_->stagingUploaded = { };
     impl_->stagingReady = false;
-    impl_->gpuActive = false;
+    impl_->pageActive = false;
     impl_->stageRequest = { };
     impl_->battleContacts = { };
     impl_->textureLimit = 0;
@@ -2198,27 +2198,41 @@ void Presenter::releaseFrame()
     impl_->heldSlot = nullptr;
 }
 
+bool Presenter::drawAccelerated(SDL_Renderer* renderer, int w, int h, SurfaceHandle* capture)
+{
+    impl_->pageActive = false;
+    if (impl_->commands.empty()) return false;
+    const auto& first = impl_->commands.front().operation;
+    const auto* map = std::get_if<Impl::MapPage>(&first);
+    if (map)
+    {
+        if (!impl_->presentPage(renderer, *map, w, h)) return false;
+    }
+    else if (const auto* base = std::get_if<Impl::Blit>(&first))
+    {
+        if (!impl_->presentBlit(renderer, *base, w, h)) return false;
+    }
+    else
+        return false;
+    if (capture)
+    {
+        // Read before swapping the hidden back buffer. Keep SDL's surface
+        // directly so encoding doesn't need a second full-frame copy.
+        *capture = SDL_RenderReadPixels(renderer, nullptr);
+        if (!*capture || (*capture)->w != w || (*capture)->h != h) return false;
+    }
+    impl_->pageActive = map != nullptr;
+    impl_->commands.clear();
+    impl_->battleContacts = { };
+    return true;
+}
+
 bool Presenter::present(SDL_Renderer* renderer)
 {
-    if (impl_->commands.empty()) { return false; }
+    if (impl_->commands.empty()) return false;
     int w, h;
-    if (!SDL_GetRenderOutputSize(renderer, &w, &h) || w <= 0 || h <= 0) { return false; }
-    impl_->gpuActive = false;
-    if (const auto* map = std::get_if<Impl::MapPage>(&impl_->commands.front().operation);
-        map && impl_->presentPage(renderer, *map, w, h))
-    {
-        impl_->gpuActive = true;
-        impl_->commands.clear();
-        impl_->battleContacts = { };
-        return true;
-    }
-    if (const auto* base = std::get_if<Impl::Blit>(&impl_->commands.front().operation);
-        base && impl_->presentBlit(renderer, *base, w, h))
-    {
-        impl_->commands.clear();
-        impl_->battleContacts = { };
-        return true;
-    }
+    if (!SDL_GetRenderOutputSize(renderer, &w, &h) || w <= 0 || h <= 0) return false;
+    if (drawAccelerated(renderer, w, h)) return true;
     if (!impl_->output || !impl_->texture || impl_->output->w != w || impl_->output->h != h)
     {
         impl_->output = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);

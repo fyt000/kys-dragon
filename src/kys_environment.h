@@ -61,6 +61,8 @@ struct EnvironmentOptions
     // The scrolling renderer may pause waves and particles while its
     // map is hidden. Sun position still follows the presentation clock.
     std::optional<uint64_t> motionTime;
+    // Keep lamp and rain batches on the presenter even at a fixed capture time.
+    bool gpuLayers = false;
     // Frozen on the resident page so small crops never resample the biome.
     std::optional<Forecast> pageForecast;
     bool parse(int& index, int argc, char** argv);

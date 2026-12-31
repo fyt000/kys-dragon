@@ -65,15 +65,14 @@ public:
     TPosition cameraShift() const { return animation.camera.shift(); }
 
     void drawMMap();
+    enum class MapView
+    {
+        Gameplay,
+        Preview
+    };
     void drawScene();
-    void drawScene(const SceneImage& image);
-    void drawSceneView(const SceneImage& image);
+    void drawScene(const SceneImage& image, MapView mode = MapView::Gameplay);
     uint32_t sceneDepthCrc() const;
-    void drawSceneWithoutRole();
-    void drawSceneWithoutRole(int cx, int cy);
-    void drawRoleOnScene();
-    void drawRoleOnScene(int cx, int cy);
-    void drawRoleOnScene(const SceneImage& image, int cx, int cy);
     void initialScene();
     void initialScene(int onlyvisible);
     void initialScene(const SceneImage& image, int onlyvisible);
@@ -90,13 +89,11 @@ public:
     void initialBFieldImage();
     void initialBFieldImage(const BattleMapImage& map);
     void initialBFieldPosition(const BattleMapImage& map, int x, int y);
-    void loadBfieldPart(int cx, int cy);
+    void loadBfieldPart(int cx, int cy, MapView mode = MapView::Gameplay);
     int drawBattleCursor(const GuiBattleAim& request, int aimX, int aimY);
     void drawProgress();
     void drawProgress(std::span<const TBattleRole> actors);
     void drawProgress(std::span<const TBattleRole> actors, bool progressMode);
-    void initialSceneOnePosition(int x, int y, int x1, int y1, int w, int h, int depth);
-    void initialSceneOnePosition(const SceneImage& image, int x, int y, int x1, int y1, int w, int h, int depth);
     void readTiles();
     void ensureMapTiles(MapKind tiles);
     void prefetchPortraits(int head);
@@ -136,8 +133,10 @@ public:
     int screenHeight();
     int displayRefreshRate() const;
     void initializeWindow();
+    bool initializeCaptureRenderer();
     void initializeSurfaces();
-    void captureFrame(SDL_Surface* output);
+    void setCaptureTime(uint64_t timeMs);
+    std::string_view captureFrame(SurfaceHandle& output);
     void updateEnvironment(std::string notice = { });
     Weather currentWeather() const;
     void loadInterfaceAssets();
@@ -163,6 +162,8 @@ private:
     std::optional<int> drawSprite(const SpriteGroup& pictures, int num, int px, int py, const SpriteOptions& options);
     void drawMPic(int num, int px, int py);
     void drawSceneActor(int num, int px, int py, int alpha, int depth);
+    void drawRoleOnScene(const SceneImage& image, int cx, int cy);
+    void initialSceneOnePosition(const SceneImage& image, int x, int y, int x1, int y1, int w, int h, int depth);
     int drawStandingFighter(
         const BattleActorImage& image, int face, TPosition pos, int alpha, int depth, uint32_t mixColor, int mixAlpha);
     void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int depth,
@@ -177,6 +178,7 @@ private:
     void drawWorldTiles();
     void paintFloor();
     void drawWorldLabels();
+    int mapDensity(MapView mode);
     TPosition battleCamera{ };
     void blitTerrain(int x, int y, bool battle, bool buildings = false);
     void ensureTerrainResolution();

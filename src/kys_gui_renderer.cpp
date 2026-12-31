@@ -819,7 +819,7 @@ void GuiRenderer::prepareBattleAssets(const BattleStartedEvent& started)
 
 void GuiRenderer::initializeWindow()
 {
-    gui->initializeVideo();
+    if (!gui->initializeVideo()) throw std::runtime_error(SDL_GetError());
 
     // 初始化视频
     srand((unsigned)time(nullptr));
@@ -860,6 +860,26 @@ void GuiRenderer::initializeWindow()
     initializeSurfaces();
 }
 
+bool GuiRenderer::initializeCaptureRenderer()
+{
+    if (!gui->initializeVideo()) return false;
+    const int w = preferences.resolutionX, h = preferences.resolutionY;
+    WindowHandle window;
+    window = SDL_CreateWindow("KYS capture", w, h, SDL_WINDOW_HIDDEN);
+    if (!window) return false;
+    RendererHandle renderer;
+    renderer = SDL_CreateRenderer(window, nullptr);
+    if (!renderer) return false;
+    const char* name = SDL_GetRendererName(renderer);
+    if (!name || std::string_view(name) == "software") return SDL_SetError("No accelerated SDL renderer available");
+    int width, height;
+    if (!SDL_GetRenderOutputSize(renderer, &width, &height)) return false;
+    if (width != w || height != h) return SDL_SetError("Capture output is %dx%d, expected %dx%d", width, height, w, h);
+    gui->window = std::move(window);
+    gui->renderer = std::move(renderer);
+    return true;
+}
+
 int GuiRenderer::displayRefreshRate() const
 {
     if (gui && gui->window)
@@ -875,6 +895,7 @@ int GuiRenderer::displayRefreshRate() const
 
 void GuiRenderer::initializeSurfaces()
 {
+    preferences.environment.gpuLayers = gui->renderer != nullptr;
     gui->initializeFonts();
     gui->mutex = SDL_CreateMutex();
     if (!gui->mutex) throw std::runtime_error(SDL_GetError());
@@ -914,12 +935,33 @@ void GuiRenderer::ensureTerrainResolution()
     gui->blockImg.resize(size_t(w) * h, 0);
 }
 
-void GuiRenderer::captureFrame(SDL_Surface* output)
+void GuiRenderer::setCaptureTime(uint64_t timeMs)
 {
-    SDL_FillSurfaceRect(output, nullptr, 0xff000000);
+    // MapScroll can relight a fixed-time page without rebuilding its tiles.
+    auto& sky = preferences.environment;
+    if (sky.fixedTime == timeMs) return;
+    sky.fixedTime = timeMs;
+    gui->environment.setOptions(sky);
+}
+
+std::string_view GuiRenderer::captureFrame(SurfaceHandle& output)
+{
+    const int w = preferences.resolutionX, h = preferences.resolutionY;
+    if (gui->renderer) SDL_PumpEvents();
     repaint();
-    gui->presenter.execute(output);
+    std::string_view backend = "cpu";
+    if (gui->renderer && gui->presenter.drawAccelerated(gui->renderer, w, h, &output))
+        backend = SDL_GetRendererName(gui->renderer);
+    else
+    {
+        if (!output || output->w != w || output->h != h || output->format != SDL_PIXELFORMAT_ARGB8888)
+            output = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
+        if (!output) throw std::runtime_error(SDL_GetError());
+        SDL_FillSurfaceRect(output, nullptr, 0xff000000);
+        gui->presenter.execute(output);
+    }
     gui->hd.trim();
+    return backend;
 }
 
 void GuiRenderer::updateEnvironment(std::string notice)
@@ -1619,13 +1661,13 @@ TPosition GuiRenderer::calLtPosOnImageByCenter(int cx, int cy)
 
 void GuiRenderer::drawScene() { drawScene(sceneImage()); }
 
-void GuiRenderer::drawSceneView(const SceneImage& image)
+int GuiRenderer::mapDensity(MapView mode)
 {
-    // A capture viewpoint has no player. Keep the real events and terrain,
-    // including the same ordering and clipping used by scripted cameras.
-    initialScene(image, 0);
-    drawSceneWithoutRole(image.cameraX, image.cameraY);
-    gui->presenter.environment(gui->environment);
+    // Compare identical depth samples with the unlit preview at any output size.
+    if (mode == MapView::Preview) return gui->terrain.density;
+    int width = preferences.resolutionX, height = preferences.resolutionY;
+    SDL_GetRenderOutputSize(gui->renderer, &width, &height);
+    return mapScale(width, height, screenWidth(), screenHeight());
 }
 
 uint32_t GuiRenderer::sceneDepthCrc() const
@@ -1634,36 +1676,37 @@ uint32_t GuiRenderer::sceneDepthCrc() const
     // while the hot color and depth loops both walk consecutive rows.
     const auto& map = gui->surfaces().mapGround;
     if (!map) return 0;
+    const auto [depth, stride] = gui->scrolling ? gui->map.previewDepth(map->w, map->h) :
+                                                  std::pair<const int16_t*, int>{ gui->blockImg.data(), map->w };
     std::vector<int16_t> column(map->h);
     uint32_t crc = 0;
     for (int x = 0; x < map->w; ++x)
     {
-        for (int y = 0; y < map->h; ++y) column[y] = gui->blockImg[y * map->w + x];
+        for (int y = 0; y < map->h; ++y) column[y] = depth[y * stride + x];
         crc = SDL_crc32(crc, column.data(), column.size() * sizeof(int16_t));
     }
     return crc;
 }
 
-void GuiRenderer::drawScene(const SceneImage& image)
+void GuiRenderer::drawScene(const SceneImage& image, MapView mode)
 {
-    if (gui->activeScene != image.scene || gui->mapDirty) { initialScene(image, 0); }
+    const bool preview = mode == MapView::Preview;
+    if (preview || gui->activeScene != image.scene || gui->mapDirty) { initialScene(image, 0); }
     else if (gui->sceneAnimationDirty) { initialScene(image, 1); }
 
     gui->scrolling = false;
     // Dialogue and scripted cameras use the same resident page as walking.
     // An event at the player's tile may already supply the character art.
-    const bool scripted = image.event >= 0;
-    const bool replaced = scripted && size_t(image.event) < std::size(image.objects)
-        && image.objects[image.event][10] == image.x && image.objects[image.event][9] == image.y
-        && image.objects[image.event][5] > 0;
+    const bool scripted = preview || image.event >= 0;
+    const bool hidePlayer = preview
+        || (scripted && size_t(image.event) < std::size(image.objects) && image.objects[image.event][10] == image.x
+            && image.objects[image.event][9] == image.y && image.objects[image.event][5] > 0);
     const int cx = scripted ? image.cameraX : image.x, cy = scripted ? image.cameraY : image.y;
     const auto pan = scripted ? TPosition{ } : cameraShift();
     if (gui->renderer && gui->hd.hasBase() && gui->environment.active())
     {
         const int w = screenWidth(), h = screenHeight();
-        int width = preferences.resolutionX, height = preferences.resolutionY;
-        SDL_GetRenderOutputSize(gui->renderer, &width, &height);
-        const int density = mapScale(width, height, w, h);
+        const int density = mapDensity(mode);
         const int pic
             = scripted && image.picture > 0 ? image.picture : view.content.beginWalkPic + image.face * 7 + image.step;
         const int rise
@@ -1675,7 +1718,7 @@ void GuiRenderer::drawScene(const SceneImage& image)
         gui->map.setOverlayOpen(display.hasOverlay());
         gui->scrolling = gui->map.drawScene(gui->terrain, gui->sSprites, gui->hd, gui->environment,
             preferences.environment, gui->presenter, { gui->imageWidth / 2, preferences.centerY + iso::stepY },
-            gui->aCol, cx, cy, replaced ? -1 : pic, calBlock(image.x, image.y), rise, pan, w, h, density, actor);
+            gui->aCol, cx, cy, hidePlayer ? -1 : pic, calBlock(image.x, image.y), rise, pan, w, h, density, actor);
         gui->hd.setDensity(gui->terrain.density);
         if (gui->scrolling)
         {
@@ -1685,24 +1728,10 @@ void GuiRenderer::drawScene(const SceneImage& image)
     }
     const auto lt = calLtPosOnImageByCenter(cx, cy);
     loadScenePart(lt.x - pan.x, lt.y - pan.y);
-    if (!replaced) drawRoleOnScene(image, cx, cy);
+    if (!hidePlayer) drawRoleOnScene(image, cx, cy);
     gui->presenter.environment(gui->environment);
     paintFloor();
 }
-
-void GuiRenderer::drawSceneWithoutRole()
-{ drawSceneWithoutRole(view.state.exploration.sceneX, view.state.exploration.sceneY); }
-
-void GuiRenderer::drawSceneWithoutRole(int cx, int cy)
-{
-    if (!gui->surfaces().mapGround) { return; }
-    TPosition lt = calLtPosOnImageByCenter(cx, cy);
-    loadScenePart(lt.x, lt.y);
-}
-
-void GuiRenderer::drawRoleOnScene() { drawRoleOnScene(view.state.exploration.sceneX, view.state.exploration.sceneY); }
-
-void GuiRenderer::drawRoleOnScene(int cx, int cy) { drawRoleOnScene(sceneImage(), cx, cy); }
 
 void GuiRenderer::drawRoleOnScene(const SceneImage& image, int cx, int cy)
 {
@@ -1836,9 +1865,6 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
 }
 
 // 匹配Pascal版: InitialSceneOnePosition(i1, i2, x1, y1, w, h, depth, temp)
-void GuiRenderer::initialSceneOnePosition(int x, int y, int x1, int y1, int w, int h, int depth)
-{ initialSceneOnePosition(sceneImage(), x, y, x1, y1, w, h, depth); }
-
 void GuiRenderer::initialSceneOnePosition(
     const SceneImage& image, int x, int y, int x1, int y1, int w, int h, int depth)
 {
@@ -2131,7 +2157,7 @@ void GuiRenderer::initialBFieldPosition(const BattleMapImage& map, int x, int y)
     }
 }
 
-void GuiRenderer::loadBfieldPart(int cx, int cy)
+void GuiRenderer::loadBfieldPart(int cx, int cy, MapView mode)
 {
     battleCamera.x = cx;
     battleCamera.y = cy;
@@ -2140,9 +2166,7 @@ void GuiRenderer::loadBfieldPart(int cx, int cy)
     if (gui->renderer && gui->hd.hasBase() && preferences.environment.battles() && gui->environment.active())
     {
         const int w = screenWidth(), h = screenHeight();
-        int width = preferences.resolutionX, height = preferences.resolutionY;
-        SDL_GetRenderOutputSize(gui->renderer, &width, &height);
-        const int density = mapScale(width, height, w, h);
+        const int density = mapDensity(mode);
         gui->presenter.clear(gui->surfaces().screen);
         gui->hd.setDensity(density);
         gui->map.setOverlayOpen(display.hasOverlay());

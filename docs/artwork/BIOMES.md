@@ -125,15 +125,18 @@
 
 每次捕获使用新目录。用相同分辨率和机位比较 `sceneView.depthCrc` 或 `battleView.depthCrc`。基准图加 `--no-biomes`，去掉环境参数。
 
+默认 `--capture-renderer auto` 在隐藏窗口中使用桌面渲染器，缺少图形驱动或某帧需要软件绘制时自动用 CPU。测 GPU 时指定 `--capture-renderer gpu`，任何一帧不能加速都会报错。用 `--capture-renderer cpu` 可在无显示设备的环境中运行，也适合逐像素回归。不同后端的纹理采样和混色可能略有差异。
+
 ```powershell
 ./build/Release/kys_cli.exe --mod game-data --save-dir tmp/isolated-saves --run examples/village.jsonl --capture tmp/huashan --steps 3 --scene-views=57 --scene-at 14,36 --size 1280x720 --light night --weather clear --at-ms 2200
 ./build/Release/kys_cli.exe --mod game-data --save-dir tmp/isolated-saves --run examples/village.jsonl --capture tmp/pond-rain --steps 14 --size 1600x900 --light night --weather rain --at-ms 2300 --ambient-frames 125 --interval-ms 40
 ./build/Release/kys_cli.exe --mod game-data --save-dir tmp/isolated-saves --run examples/village.jsonl --capture tmp/scene-tour --steps 3 --size 960x540 --scene-views
 ./build/Release/kys_cli.exe --mod game-data --save-dir tmp/isolated-saves --run examples/village.jsonl --capture tmp/interiors --steps 3 --scene-views=1,14,16,65,72 --battle-views=28 --at-ms 2100
-./build/Release/kys_cli.exe --mod game-data --save-dir tmp/isolated-saves --run examples/world.jsonl --capture tmp/timings --steps 33,50 --world-view standard --size 1280x720 --light night --weather clear --at-ms 2200 --benchmark-frames 96
+./build/Release/kys_cli.exe --mod game-data --save-dir tmp/isolated-saves --run examples/world.jsonl --capture tmp/timings --capture-renderer gpu --steps 33,50 --world-view standard --size 1280x720 --light night --weather clear --at-ms 2200 --benchmark-frames 96
 ```
 
 - `--ambient-frames` 含首帧，最多 600 帧，默认间隔 80 ms。固定游戏状态，表现时间写入 `frames.jsonl`。
 - `--scene-views`、`--battle-views` 遍历只读机位，可加 `=ID,ID`。编号从零开始，战场用布局号，如战斗 151 对应 28。`--scene-at X,Y` 指定场景机位，两轴均为 0–63。
-- `--benchmark-route` 单独运行，逐步记录 `drawMs`。`--benchmark-frames N` 用 1–600 帧测缓存命中和失效，在 `timings.jsonl` 记录中位数和 P95。均只计 CPU 绘制。
+- `--benchmark-route` 单独运行，沿途复用缓存并逐步记录 `drawMs`。`--benchmark-frames N` 用 1–600 帧分别测缓存命中和强制重建，在 `timings.jsonl` 记录中位数和 P95。耗时包括绘制和 GPU 读回，排除编码与写盘。
+- `frames.jsonl` 和 `timings.jsonl` 的 `renderer` 记录实际后端，如 `direct3d11` 或 `cpu`。同一组计时混用后端时标为 `mixed`。GPU 模式仍由 CPU 构建地形、材质和光照缓存。
 - `python -B -m tools.hd review-biomes output/biomes output/environment` 生成对照图集。可加 `--movies`（需 FFmpeg 和 libx264）。

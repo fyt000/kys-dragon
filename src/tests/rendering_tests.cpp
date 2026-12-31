@@ -951,11 +951,11 @@ void acceleratedEffects(const char* driver)
     actor.mixColor = 0xff122559;
     actor.mixAlpha = 23;
     executeSprite(actor, reference, 2, 2);
-    auto verify = [&]
+    auto verify = [&](SDL_Surface* capture = nullptr)
     {
         SurfaceHandle raw, shot;
-        raw = SDL_RenderReadPixels(renderer, nullptr);
-        shot = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_ARGB8888);
+        if (!capture) raw = SDL_RenderReadPixels(renderer, nullptr);
+        shot = SDL_ConvertSurface(capture ? capture : raw.get(), SDL_PIXELFORMAT_ARGB8888);
         check(shot && shot->w == 128 && shot->h == 96, "Read accelerated frame");
         int maxDiff = 0;
         for (int y = 0; y < 96; ++y)
@@ -971,8 +971,9 @@ void acceleratedEffects(const char* driver)
     p.mapPage(page, { 0, 0, 128, 96 }, nullptr, { }, { }, 1, { }, 0, nullptr, &lamps, view);
     p.sprite(s, screen);
     p.sprite(actor, screen);
-    check(p.present(renderer) && p.canStagePage(), "Particle frame fell back to software");
-    verify();
+    SurfaceHandle capture;
+    check(p.drawAccelerated(renderer, 128, 96, &capture) && p.canStagePage(), "Particle frame fell back to software");
+    verify(capture);
     check(p.repeatFrame(renderer), "Replay the composed battle frame");
     verify();
     // A map with only deferred lighting normally skips the render target.
@@ -1006,8 +1007,9 @@ void acceleratedEffects(const char* driver)
     verify();
     p.blitScaled(page, nullptr, screen, &view, true, 1);
     p.sprite(s, screen);
-    check(p.present(renderer), "Present an accented sprite over a cached battle background");
-    verify();
+    check(p.drawAccelerated(renderer, 128, 96, &capture) && !p.canStagePage(),
+        "Capture an accented sprite over a cached battle background");
+    verify(capture);
     p.shutdown();
 }
 
@@ -1702,6 +1704,8 @@ void standingPoseTests()
     content->appPath = root.string() + "/";
     content->beginBattleRolePic = 1;
     GuiPreferences preferences;
+    preferences.resolutionX = 800;
+    preferences.resolutionY = 450;
     GuiDisplayState display;
     GuiAnimationState animation;
     AudioPlayer audio;
@@ -1713,7 +1717,7 @@ void standingPoseTests()
     start.scene.actors[0].role.AmiFrameNum[2] = 2;
     start.scene.actors[1].role.HeadNum = 1;
     render.prepareBattleAssets(start);
-    auto output = surface(800, 450);
+    SurfaceHandle output;
     auto capture = [&](int head, int face)
     {
         auto background = render.background(
@@ -1721,7 +1725,7 @@ void standingPoseTests()
             {
                 render.drawBattleActorImage(start.scene.actors[head], 1, 1, 1, 1, face);
             });
-        render.captureFrame(output);
+        check(render.captureFrame(output) == "cpu", "Surface-only capture must report software rendering");
         return pixel(output, preferences.centerX, preferences.centerY) & 0xffffff;
     };
     check(capture(1, 0) == 0xff0000, "standing pose works without a fight archive");

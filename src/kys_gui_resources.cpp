@@ -7,11 +7,10 @@ namespace kysppc
 
 GuiRenderer::Data::Data() : surfaces_(std::make_unique<SurfaceResources>()) { presenter.bindTarget(surfaces_->screen); }
 
-void GuiRenderer::Data::initializeVideo()
+bool GuiRenderer::Data::initializeVideo()
 {
-    if (subsystems_.video) return;
-    if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
-    subsystems_.video = true;
+    if (!subsystems_.video) subsystems_.video = SDL_Init(SDL_INIT_VIDEO);
+    return subsystems_.video;
 }
 
 void GuiRenderer::Data::initializeFonts()

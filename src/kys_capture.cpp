@@ -141,6 +141,13 @@ static BattleSceneImage battleView(const GameContent& content, int id)
 class NativeCapture final : public CommandObserver
 {
 public:
+    enum class Renderer
+    {
+        Auto,
+        Gpu,
+        Cpu
+    };
+    Renderer captureRenderer = Renderer::Auto;
     fs::path output;
     std::set<int> steps, sceneIds, battleIds;
     std::optional<SDL_Point> sceneAt;
@@ -196,31 +203,38 @@ public:
             gui->preferences.resolutionY = height;
             gui->menus.readFiles();
             gui->menus.setModVersion();
+            if (captureRenderer != Renderer::Cpu)
+            {
+                const bool available = gui->render.initializeCaptureRenderer();
+                if (!available && captureRenderer == Renderer::Gpu)
+                    throw std::runtime_error(std::format("Cannot initialize GPU capture: {}", SDL_GetError()));
+            }
             gui->render.initializeSurfaces();
             gui->render.initialFonts();
-            surface.reset(SDL_CreateSurface(width, height, SDL_PIXELFORMAT_ARGB8888));
-            if (!surface) throw std::runtime_error(SDL_GetError());
         }
         auto& renderer = gui->render;
         // readFiles mounts the same game-local kit as the desktop. Freeze
         // its clock before the first draw, including after a route step.
-        auto sky = gui->preferences.environment;
-        if (!sky.directory.empty())
-        {
-            sky.fixedTime = environment.fixedTime.value_or(0);
-            gui->setEnvironment(sky);
-            renderer.updateEnvironment();
-        }
-        else if (ambientFrames > 1)
-            throw std::runtime_error("Ambient frames require a biome kit");
+        const auto& sky = gui->preferences.environment;
+        const auto firstTime = environment.fixedTime.value_or(0);
+        renderer.setCaptureTime(firstTime);
+        if (sky.directory.empty() && ambientFrames > 1) throw std::runtime_error("Ambient frames require a biome kit");
         std::srand(step);    // Presentation-only flashes use visualRandom().
         std::string timing;
+        auto draw = [&]
+        {
+            const auto backend = renderer.captureFrame(surface);
+            if (captureRenderer == Renderer::Gpu && backend == "cpu")
+                throw std::runtime_error(std::format(
+                    "GPU capture failed at step {}. Use --capture-renderer auto to allow software rendering.", step));
+            return backend;
+        };
         auto capture =
             [&](const std::string& suffix, const SceneImage* scene = nullptr, const BattleSceneImage* battle = nullptr)
         {
             const auto name = std::format("{:04}{}.{}", step, suffix, bmp ? "bmp" : "png");
             const auto start = std::chrono::steady_clock::now();
-            renderer.captureFrame(surface.get());
+            const auto backend = draw();
             const auto elapsed = std::chrono::steady_clock::now() - start;
             const auto file = (output / name).string();
             const bool saved
@@ -228,8 +242,8 @@ public:
             if (!saved) throw std::runtime_error(std::format("Cannot save {}: {}", name, SDL_GetError()));
             report << std::format(
                 "{{\"file\":\"{}\",\"step\":{},\"tool\":\"{}\",\"location\":{},\"rng\":{},"
-                "\"width\":{},\"height\":{}",
-                name, step, tool, state.control.location, state.random, width, height)
+                "\"width\":{},\"height\":{},\"renderer\":\"{}\"",
+                name, step, tool, state.control.location, state.random, width, height, backend)
                    << timing;
             if (route)
                 report << std::format(",\"drawMs\":{:.3f}", std::chrono::duration<double, std::milli>(elapsed).count());
@@ -281,12 +295,7 @@ public:
                 gui->recordBattleFrame = [&](int delay)
                 {
                     if (delay <= 0) delay = static_cast<int>(UiLoop::frameInterval.count());
-                    if (sky.battles())
-                    {
-                        sky.fixedTime = (environment.fixedTime.value_or(0) + elapsedMs) % 86400000;
-                        gui->setEnvironment(sky);
-                        renderer.updateEnvironment();
-                    }
+                    if (sky.battles()) renderer.setCaptureTime((firstTime + elapsedMs) % 86400000);
                     timing = std::format(
                         ",\"timeMs\":{},\"durationMs\":{},\"kind\":\"{}\",\"event\":{},\"frame\":{},\"map\":{}",
                         elapsedMs, delay, info.kind, sequence, frame, info.scene->map);
@@ -385,27 +394,27 @@ public:
                 for (const bool rebuild : { false, true })
                 {
                     std::vector<double> samples;
+                    std::string_view backend;
                     for (int n = 0; n < benchmarkFrames; ++n)
                     {
                         if (rebuild) renderer.invalidateMap();
                         const auto start = std::chrono::steady_clock::now();
-                        renderer.captureFrame(surface.get());
+                        const auto used = draw();
                         const auto elapsed = std::chrono::steady_clock::now() - start;
+                        backend = n && backend != used ? "mixed" : used;
                         samples.push_back(std::chrono::duration<double, std::milli>(elapsed).count());
                     }
                     std::ranges::sort(samples);
                     timings << std::format(
-                        "{{\"step\":{},\"rebuild\":{},\"frames\":{},\"medianMs\":{:.3f},\"p95Ms\":{:.3f}}}\n", step,
-                        rebuild, benchmarkFrames, samples[samples.size() / 2],
+                        "{{\"step\":{},\"rebuild\":{},\"frames\":{},\"renderer\":\"{}\",\"medianMs\":{:.3f},\"p95Ms\":{:.3f}}}\n",
+                        step, rebuild, benchmarkFrames, backend, samples[samples.size() / 2],
                         samples[(samples.size() * 95 - 1) / 100]);
                 }
                 if (!timings) throw std::runtime_error("Cannot write capture timings");
             }
             for (int n = 1; (state.control.location != 2 || sky.battles()) && n < ambientFrames; ++n)
             {
-                sky.fixedTime = (*sky.fixedTime + interval) % 86400000;
-                gui->setEnvironment(sky);
-                renderer.updateEnvironment();
+                renderer.setCaptureTime((*sky.fixedTime + interval) % 86400000);
                 capture(std::format("-ambient-{:04}", n));
             }
         }
@@ -413,9 +422,8 @@ public:
         {
             if (!sceneIds.empty() && *sceneIds.rbegin() >= state.campaign.sceneAmount)
                 throw std::runtime_error("Scene view ID outside the active campaign");
-            sky.fixedTime = environment.fixedTime.value_or(0);
-            gui->setEnvironment(sky);
-            renderer.updateEnvironment();
+            renderer.setCaptureTime(firstTime);
+            renderer.invalidateMap();
             for (int id = 0; id < state.campaign.sceneAmount; ++id)
             {
                 if (!sceneIds.empty() && !sceneIds.contains(id)) continue;
@@ -428,7 +436,7 @@ public:
                 auto layer = renderer.background(
                     [&]
                     {
-                        renderer.drawSceneView(image);
+                        renderer.drawScene(image, GuiRenderer::MapView::Preview);
                     });
                 capture(std::format("-scene-{:03}", id), &image);
             }
@@ -436,9 +444,7 @@ public:
         }
         if (battleViews && state.control.campaignStarted)
         {
-            sky.fixedTime = environment.fixedTime.value_or(0);
-            gui->setEnvironment(sky);
-            renderer.updateEnvironment();
+            renderer.setCaptureTime(firstTime);
             if (view.content.battleFieldOffsets.empty()) throw std::runtime_error("No battle layouts to capture");
             if (!battleIds.empty() && size_t(*battleIds.rbegin()) >= view.content.battleFieldOffsets.size())
                 throw std::runtime_error("Battle view ID outside the active layouts");
@@ -453,7 +459,7 @@ public:
                     [&]
                     {
                         renderer.prepareBattleMap(image);
-                        renderer.loadBfieldPart(image.cameraX, image.cameraY);
+                        renderer.loadBfieldPart(image.cameraX, image.cameraY, GuiRenderer::MapView::Preview);
                     });
                 capture(std::format("-battle-{:03}", id), nullptr, &image);
             }
@@ -558,7 +564,7 @@ private:
 
     int64_t elapsedMs = 0;
     std::unique_ptr<GuiSession> gui;
-    SurfacePtr surface;
+    SurfaceHandle surface;
     SceneImage lastScene{ };
     int lastLocation = -1;
     std::ofstream report;
@@ -578,6 +584,19 @@ int runDesktopCli(int argc, char** argv)
             const std::string_view key(argv[i]);
             if (key == "--capture" && i + 1 < argc)
                 observer.output = argv[++i];
+            else if (key == "--capture-renderer" && i + 1 < argc)
+            {
+                const std::string_view value(argv[++i]);
+                if (value == "auto")
+                    observer.captureRenderer = NativeCapture::Renderer::Auto;
+                else if (value == "gpu")
+                    observer.captureRenderer = NativeCapture::Renderer::Gpu;
+                else if (value == "cpu")
+                    observer.captureRenderer = NativeCapture::Renderer::Cpu;
+                else
+                    throw std::runtime_error("Use --capture-renderer auto|gpu|cpu");
+                options = true;
+            }
             else if (key == "--hd" && i + 1 < argc && !observer.artwork)
             {
                 observer.artwork = argv[++i];
@@ -678,7 +697,7 @@ int runDesktopCli(int argc, char** argv)
             {
                 if (key == "--help")
                     std::cout
-                        << "Desktop CLI accepts --capture NEW_DIRECTORY [--steps 3,6,11] [--size 1600x900] [--motion | --battle-playback [--bmp]] [--item-sheets] [--portrait-sheets] [--hd DIRECTORY | --classic] "
+                        << "Desktop CLI accepts --capture NEW_DIRECTORY [--capture-renderer auto|gpu|cpu] [--steps 3,6,11] [--size 1600x900] [--motion | --battle-playback [--bmp]] [--item-sheets] [--portrait-sheets] [--hd DIRECTORY | --classic] "
                         << "[--world-view wide|standard|close] " << CombatArtwork::usage << " "
                         << EnvironmentOptions::usage
                         << " [--ambient-frames N --interval-ms N] [--scene-views[=0,16] [--scene-at X,Y]] [--battle-views[=0,28]] [--benchmark-frames N | --benchmark-route]\n";

@@ -3,6 +3,7 @@
 #include "kys_records.h"
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace kysppc
@@ -55,6 +56,8 @@ public:
         const EnvironmentOptions& settings, Presenter& presenter, TPosition origin, const uint8_t* palette, int cx,
         int cy, int width, int height, int scale);
     BattleDepth battleDepth() const;
+    // Center crop and row stride of a completed, stationary map preview.
+    std::pair<const int16_t*, int> previewDepth(int width, int height) const;
     void addBattleFighter(SpriteDraw& draw, std::span<const std::array<float, 2>> feet);
     void addBattleEffect(int x, int y, const EffectAccent& accent);
     Forecast forecast() const;

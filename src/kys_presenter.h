@@ -47,6 +47,9 @@ public:
     void clear(SDL_Surface* target);
     void shutdown();
     void execute(SDL_Surface* target);
+    // Leaves the commands queued for software drawing if the driver or
+    // frame cannot use the texture path.
+    bool drawAccelerated(SDL_Renderer* renderer, int width, int height, SurfaceHandle* capture = nullptr);
     bool present(SDL_Renderer* renderer);
     bool holdFrame();
     bool repeatFrame(SDL_Renderer* renderer);
@@ -59,11 +62,4 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-
-struct SurfaceDeleter
-{
-    void operator()(SDL_Surface* surface) const { SDL_DestroySurface(surface); }
-};
-
-using SurfacePtr = std::unique_ptr<SDL_Surface, SurfaceDeleter>;
 }    //namespace kysppc

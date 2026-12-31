@@ -48,7 +48,7 @@ public:
     ~Data();
     Data(const Data&) = delete;
     Data& operator=(const Data&) = delete;
-    void initializeVideo();
+    bool initializeVideo();
     void initializeFonts();
     void releaseSurfaces();
 

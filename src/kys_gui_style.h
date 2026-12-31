@@ -86,4 +86,18 @@ struct List
         return (int(py) - y - pad) / step;
     }
 };
+
+struct Grid
+{
+    int x, y, columns, rows, width, height;
+
+    SDL_Rect cell(int index) const
+    { return { x + index % columns * width, y + index / columns * height, width, height }; }
+
+    int hit(float px, float py) const
+    {
+        if (px < x || py < y || px >= x + columns * width || py >= y + rows * height) return -1;
+        return (int(py) - y) / height * columns + (int(px) - x) / width;
+    }
+};
 }    // namespace kysppc::ui

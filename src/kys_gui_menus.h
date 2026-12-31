@@ -46,11 +46,9 @@ public:
 
     GuiMenus(const GuiMenus&) = delete;
     GuiMenus& operator=(const GuiMenus&) = delete;
-    UiTask<int> commonMenu(int x, int y, int w, std::span<const std::string> menuString, int default_ = 0,
-        std::function<void(int)> fn = { });
-    UiTask<int> menu(int x, int y, int w, std::vector<std::string> options, int default_ = 0,
-        std::function<void(int)> fn = { }, std::span<const Uint32> colors = { });
-    UiTask<int> commonMenu2(int x, int y, int w, std::span<const std::string, 2> menuString);
+    // Callers retain labels and colors in their coroutine until the menu returns.
+    UiTask<int> menu(int x, int y, int w, std::span<const std::string> options, int selected = 0,
+        std::span<const Uint32> colors = { });
     UiTask<int> commonGridMenu(int x, int y, int cols, int cellW, int maxShowRows,
         std::span<const std::string> menuString, std::span<const bool> disabled = { });
     UiTask<void> menuEsc();
@@ -82,7 +80,6 @@ public:
     UiTask<BattleCommand> selectGuiBattleCommand(int actor);
     UiTask<GuiBattleAimResult> selectGuiBattleAim(const GuiBattleAim& request);
     UiTask<int> waitAnyKey();
-    UiTask<int> key();
     UiTask<void> quitConfirm();
 
 private:

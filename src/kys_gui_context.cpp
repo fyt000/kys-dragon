@@ -1,4 +1,5 @@
 #include "kys_gui_context.h"
+#include "kys_menu_cursor.h"
 #include "kys_item_fields.h"
 #include "kys_assets.h"
 #include "kys_draw.h"
@@ -150,10 +151,10 @@ UiTask<void> GuiSession::start()
     animation.mainMapStep = 0;
 
     const ui::List layout{ preferences.titlePosition.x - 24, preferences.titlePosition.y - 22, 132, 3, 32, 10 };
-    int menu = 0;
+    ui::MenuCursor cursor(layout.rows);
     auto paintTitle = [&]
     {
-        if (view.state.control.location == GameLocation::Title) { render.drawTitleMenu(layout, menu); }
+        if (view.state.control.location == GameLocation::Title) { render.drawTitleMenu(layout, cursor.selected()); }
     };
     auto titleLayer = render.layer(paintTitle);
 
@@ -162,68 +163,40 @@ UiTask<void> GuiSession::start()
 #ifdef __EMSCRIPTEN__
     EM_ASM({ Module.gameReady($0, $1); }, render.screenWidth(), render.screenHeight());
 #endif
-    bool selected = false;
     const UiBindings controls{ .navigation = UiNavigation::Release };
     while (auto action = co_await input.nextAction(controls))
     {
-        switch (action->kind)
+        const int previous = cursor.selected();
+        const auto choice = cursor.apply(*action, layout.hit(action->x, action->y));
+        if (previous != cursor.selected()) render.requestFrame();
+        if (!choice || *choice < 0) continue;
+        switch (*choice)
         {
-        case UiActionKind::Navigate:
-            menu = (menu + action->dy + 3) % 3;
-            render.requestFrame();
-            break;
-        case UiActionKind::Confirm:
-            if (!action->fromPointer())
-                selected = true;
-            else if (const int row = layout.hit(action->x, action->y); row >= 0)
+        case 2: co_return;
+        case 1:
+            titleLayer.hide();
+            if (co_await menus.menuSlots(GuiMenus::SlotMenu::TitleLoad) >= 0)
             {
-                selected = true;
-                menu = row;
+                if (view.state.control.location == GameLocation::Scene)
+                    // A restored save does not emit SceneEnteredEvent.
+                    co_await exploration.showSceneName(view.state.exploration.currentScene);
+                co_await exploration.walk();
             }
             break;
-        case UiActionKind::PointerMove:
-            if (const int hovered = layout.hit(action->x, action->y); hovered >= 0)
-            {
-                if (hovered != menu)
-                {
-                    menu = hovered;
-                    render.requestFrame();
-                }
-            }
-            break;
-        default: break;
-        }
-        if (selected)
-        {
-            switch (menu)
-            {
-            case 2: co_return;
-            case 1:
-                titleLayer.hide();
-                if (co_await menus.menuSlots(GuiMenus::SlotMenu::TitleLoad) >= 0)
-                {
-                    if (view.state.control.location == GameLocation::Scene)
-                        // A restored save does not emit SceneEnteredEvent.
-                        co_await exploration.showSceneName(view.state.exploration.currentScene);
-                    co_await exploration.walk();
-                }
-                break;
-            case 0: titleLayer.hide();
+        case 0: titleLayer.hide();
 #ifdef __EMSCRIPTEN__
-                // This optional prefetch includes the entire biome kit.
-                if (!preferences.environment.directory.empty()) EM_ASM({ Module.preparePlay(); });
+            // This optional prefetch includes the entire biome kit.
+            if (!preferences.environment.directory.empty()) EM_ASM({ Module.preparePlay(); });
 #endif
-                if (co_await startNewGame()) co_await exploration.walk();
-                break;
-            }
-#ifdef __EMSCRIPTEN__
-            EM_ASM({ Module.cancelPlay(); });
-#endif
-            owner.beginAction(ReturnToTitleAction{ });
-            titleLayer.show(paintTitle);
-            render.requestFrame();
-            selected = false;
+            if (co_await startNewGame()) co_await exploration.walk();
+            break;
         }
+#ifdef __EMSCRIPTEN__
+        EM_ASM({ Module.cancelPlay(); });
+#endif
+        owner.beginAction(ReturnToTitleAction{ });
+        titleLayer.show(paintTitle);
+        render.requestFrame();
     }
     co_return;
 }
@@ -343,7 +316,7 @@ UiTask<int> GuiSession::menu(std::vector<std::string> options, int selected)
     for (const auto& option : options) width = std::max(width, drawLength(option) * 10 + 32);
     const int height = 18 + int(options.size()) * 28;
     co_return co_await menus.menu(
-        preferences.centerX - width / 2, preferences.centerY - height / 2, width, std::move(options), selected);
+        preferences.centerX - width / 2, preferences.centerY - height / 2, width, options, selected);
 }
 
 UiTask<void> GuiSession::animate(SceneAnimationEvent animation) { co_await playSceneAnimation(animation); }
@@ -395,7 +368,7 @@ UiTask<void> GuiSession::playItemChange(const ItemChangeEvent& change)
     };
     auto itemChangeLayer = render.layer(itemChangePaint);
     render.requestFrame();
-    co_await menus.key();
+    co_await menus.waitAnyKey();
     itemChangeLayer.hide();
     render.requestFrame();
 }
@@ -457,7 +430,7 @@ UiTask<void> GuiSession::playRoleProgress(const RoleProgressEvent& progress)
     auto progressLayer = render.layer(progressPaint);
     render.requestFrame();
     if (progress.acknowledge)
-        co_await menus.key();
+        co_await menus.waitAnyKey();
     else
         co_await delay(std::chrono::milliseconds(500));
 }
@@ -624,7 +597,7 @@ UiTask<void> GuiSession::answerScriptChoice(ScriptChoiceDecision decision)
 {
     if (decision.effect == ScriptChoiceEffect::StoreKey)
     {
-        int key = co_await menus.key();
+        int key = co_await menus.waitAnyKey();
         switch (key)
         {
         case SDLK_LEFT: key = 154; break;
@@ -693,7 +666,7 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
                 };
                 auto skillLayer = render.layer(skillPaint);
                 render.requestFrame();
-                co_await menus.key();
+                co_await menus.waitAnyKey();
                 render.requestFrame();
             }
         }
@@ -746,7 +719,7 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
                             "地球上又多了一失蹤人口", { x + 12, 367, 292, 28 }, ui::ivory, 19, ui::Align::Center);
                     });
                 render.requestFrame();
-                co_await menus.key();
+                co_await menus.waitAnyKey();
             }
         }
         else if constexpr (std::is_same_v<T, ScriptInstructionEvent>) { }
@@ -882,7 +855,7 @@ UiTask<int> GuiSession::chooseGuiPartyMember(const std::vector<PartyMemberChoice
             if (field) line += std::format(" {:4d}", view.state.campaign.roles[member.role].*field);
         options.push_back(std::move(line));
     }
-    const int index = co_await menus.commonMenu(112, 70, 280, options);
+    const int index = co_await menus.menu(112, 70, 280, options);
     co_return index >= 0 && index < static_cast<int>(members.size()) ? members[index].role : -1;
 }
 
@@ -896,7 +869,7 @@ UiTask<bool> GuiSession::confirmGuiItem(const std::string& title)
         });
     render.requestFrame();
     const std::string options[]{ "取消", "繼續" };
-    co_return co_await menus.commonMenu(112, 70, 88, options) == 1;
+    co_return co_await menus.menu(112, 70, 88, options) == 1;
 }
 
 UiTask<ActionResult> GuiSession::useGuiItem(int item)
@@ -1047,7 +1020,7 @@ UiTask<void> GuiSession::playScriptNotice(const ScriptNoticeEvent& notice)
     };
     auto noticeLayer = render.layer(noticePaint);
     render.requestFrame();
-    co_await menus.key();
+    co_await menus.waitAnyKey();
     noticeLayer.hide();
     render.requestFrame();
 }
@@ -1352,7 +1325,7 @@ UiTask<void> GuiSession::playEnding(const EndingEvent& ending)
         }
         else if (str[i] != '\n') { line += str[i]; }
     }
-    co_await menus.key();
+    co_await menus.waitAnyKey();
 }
 
 UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialogue)

@@ -1,5 +1,6 @@
 #include "kys_gui_menus.h"
 #include "kys_gui_input.h"
+#include "kys_menu_cursor.h"
 #include "kys_assets.h"
 #include "kys_item_fields.h"
 #include "kys_draw.h"
@@ -57,252 +58,75 @@ const char* areaLabel(AttackArea area)
     }
     return "?";
 }
+
+UiTask<int> choose(GuiInput& input, GuiRenderer& render, ui::MenuCursor& cursor, const auto& layout,
+    std::span<const bool> disabled = { }, UiBindings bindings = { })
+{
+    while (auto action = co_await input.nextAction(bindings))
+    {
+        const int selected = cursor.selected(), first = cursor.first();
+        const auto result = cursor.apply(*action, layout.hit(action->x, action->y));
+        if (result && (*result < 0 || size_t(*result) >= disabled.size() || !disabled[*result])) co_return *result;
+        if (selected != cursor.selected() || first != cursor.first()) render.requestFrame();
+    }
+    co_return -1;
 }
 
-// ---- 菜单系统 ----
-
-// 保留Pascal版的按键、鼠标悬停和左右键行为，等待通过Asio挂起。
-
-UiTask<int> GuiMenus::commonMenu(
-    int x, int y, int w, std::span<const std::string> options, int selected, std::function<void(int)> fn)
-{ co_return co_await menu(x, y, w, std::vector<std::string>(options.begin(), options.end()), selected, std::move(fn)); }
-
-UiTask<int> GuiMenus::menu(int x, int y, int w, std::vector<std::string> options, int default_,
-    std::function<void(int)> fn, std::span<const Uint32> colors)
+void drawScrollBar(GuiRenderer& render, const ui::MenuCursor& cursor, int x, int y, int step)
 {
-    auto touchMode = input.touch.enter(TouchMode::Menu);
+    if (cursor.rows() >= cursor.totalRows()) return;
+    const int height = cursor.rows() * step;
+    render.fill(
+        { x, y + height * cursor.topRow() / cursor.totalRows(), 2, height * cursor.rows() / cursor.totalRows() },
+        ui::bronze, 85);
+}
+}
+
+UiTask<int> GuiMenus::menu(
+    int x, int y, int w, std::span<const std::string> options, int selected, std::span<const Uint32> colors)
+{
     if (options.empty()) co_return -1;
-    const int max = static_cast<int>(options.size()) - 1;
-    int menu = std::clamp(default_, 0, max);
-    const int rows = std::clamp((render.screenHeight() - 50) / 28, 1, std::min(max + 1, 14));
+    auto touchMode = input.touch.enter(TouchMode::Menu);
+    const int rows = std::clamp((render.screenHeight() - 50) / 28, 1, std::min(int(options.size()), 14));
+    ui::MenuCursor cursor(ui::MenuCursor::Navigation::List, int(options.size()), 1, rows, selected);
     w = std::clamp(w, 76, render.screenWidth() - 32);
     const ui::List layout{ std::clamp(x, 16, render.screenWidth() - 16 - w),
         std::clamp(y, 16, render.screenHeight() - 34 - rows * 28), w, rows };
-    int first = std::max(0, menu - rows + 1);
-    auto hit = [&](float px, float py)
-    {
-        const int row = layout.hit(px, py);
-        return row < 0 ? -1 : first + row;
-    };
-    auto showCommonMenu = [&]
-    {
-        render.list(layout, std::span{ options }.subspan(first, rows), menu - first, w < 90 ? 21 : 19,
-            colors.subspan(std::min(colors.size(), size_t(first))));
-        if (rows <= max)
-        {
-            const int h = rows * layout.step;
-            render.fill({ layout.x + w - 7, layout.y + layout.pad + h * first / (max + 1), 2, h * rows / (max + 1) },
-                ui::bronze, 85);
-        }
-    };
-    auto showCommonMenuLayer = render.layer(
+    auto layer = render.layer(
         [&]
         {
-            showCommonMenu();
-            if (fn) { fn(menu); }
+            render.list(layout, options.subspan(cursor.first(), rows), cursor.selected() - cursor.first(),
+                w < 90 ? 21 : 19, colors.subspan(std::min(colors.size(), size_t(cursor.first()))));
+            drawScrollBar(render, cursor, layout.x + w - 7, layout.y + layout.pad, layout.step);
         });
-    render.requestFrame();
-
-    auto finishCommonMenu = [&](int result)
-    {
-        input.setKey(0);
-        input.setButton(0);
-        return result;
-    };
-
-    while (auto action = co_await input.nextAction())
-    {
-        switch (action->kind)
-        {
-        case UiActionKind::Scroll:
-            first = std::clamp(first + action->dy, 0, max + 1 - rows);
-            menu = std::clamp(menu, first, first + rows - 1);
-            render.requestFrame();
-            break;
-        case UiActionKind::Navigate:
-            menu = (menu + action->dy + max + 1) % (max + 1);
-            first = std::clamp(first, std::max(0, menu - rows + 1), menu);
-            render.requestFrame();
-            break;
-        case UiActionKind::Confirm:
-            if (action->fromPointer())
-            {
-                const int selected = hit(action->x, action->y);
-                if (selected < 0) break;
-                menu = selected;
-            }
-            co_return finishCommonMenu(menu);
-        case UiActionKind::Cancel: co_return finishCommonMenu(-1);
-        case UiActionKind::PointerMove:
-            if (const int selected = hit(action->x, action->y); selected >= 0 && selected != menu)
-            {
-                menu = selected;
-                render.requestFrame();
-            }
-            break;
-        default: break;
-        }
-    }
-    co_return finishCommonMenu(-1);
-}
-
-// 仅有两个选项的横排选单 - 严格按Pascal版
-UiTask<int> GuiMenus::commonMenu2(int x, int y, int w, std::span<const std::string, 2> menuString)
-{
-    auto touchMode = input.touch.enter(TouchMode::Menu);
-
-    int menu = 0;
-    const int half = w / 2;
-    auto hit = [&](float px, float py)
-    {
-        if (px < x || px >= x + half * 2 || py < y || py >= y + 34) return -1;
-        return (int(px) - x) / half;
-    };
-    auto showCommonMenu2 = [&]
-    {
-        render.panel({ x, y, half * 2, 34 }, ui::Panel::Caption);
-        for (int i = 0; i < 2; ++i)
-        {
-            SDL_Rect cell{ x + i * half + 3, y + 3, half - 6, 28 };
-            if (i == menu) render.panel(cell, ui::Panel::Focus);
-            render.label(menuString[i], cell, i == menu ? ui::light : ui::paper, 18, ui::Align::Center);
-        }
-    };
-    auto showCommonMenu2Layer = render.layer(showCommonMenu2);
-    render.requestFrame();
-
-    auto finishCommonMenu2 = [&](int result)
-    {
-        input.setKey(0);
-        input.setButton(0);
-        return result;
-    };
-
-    while (auto action = co_await input.nextAction())
-    {
-        switch (action->kind)
-        {
-        case UiActionKind::Navigate:
-            if (action->dx)
-            {
-                menu = 1 - menu;
-                render.requestFrame();
-            }
-            break;
-        case UiActionKind::Confirm:
-            if (action->fromPointer())
-            {
-                const int selected = hit(action->x, action->y);
-                if (selected < 0) break;
-                menu = selected;
-            }
-            co_return finishCommonMenu2(menu);
-        case UiActionKind::Cancel: co_return finishCommonMenu2(-1);
-        case UiActionKind::PointerMove:
-            if (const int selected = hit(action->x, action->y); selected >= 0 && selected != menu)
-            {
-                menu = selected;
-                render.requestFrame();
-            }
-            break;
-        default: break;
-        }
-    }
-    co_return finishCommonMenu2(-1);
+    co_return co_await choose(input, render, cursor, layout);
 }
 
 UiTask<int> GuiMenus::commonGridMenu(int x, int y, int cols, int cellW, int maxShowRows,
     std::span<const std::string> menuString, std::span<const bool> disabled)
 {
+    if (menuString.empty()) co_return -1;
     auto touchMode = input.touch.enter(TouchMode::Menu);
-    const int maxItem = static_cast<int>(menuString.size()) - 1;
-
-    if (maxItem < 0) { co_return -1; }
-    int menu = 0, topRow = 0;
-    const int totalRows = (maxItem + cols) / cols;
-    maxShowRows = std::min(totalRows, maxShowRows);
-    auto hit = [&](float px, float py)
-    {
-        if (px < x || px >= x + cols * cellW || py < y + 3 || py >= y + 3 + maxShowRows * 22) return -1;
-        const int item = (topRow + (int(py) - y - 3) / 22) * cols + (int(px) - x) / cellW;
-        return item <= maxItem ? item : -1;
-    };
-
-    auto showGrid = [&]()
-    {
-        render.panel({ x - 7, y - 5, cols * cellW + 14, maxShowRows * 22 + 16 });
-        if (totalRows > maxShowRows)
+    ui::MenuCursor cursor(ui::MenuCursor::Navigation::Grid, int(menuString.size()), cols, maxShowRows);
+    const ui::Grid layout{ x, y + 3, cols, cursor.rows(), cellW, 22 };
+    auto layer = render.layer(
+        [&]
         {
-            const int h = maxShowRows * 22;
-            render.fill(
-                { x + cols * cellW, y + 3 + h * topRow / totalRows, 2, h * maxShowRows / totalRows }, ui::bronze, 85);
-        }
-        for (int r = 0; r < maxShowRows; ++r)
-            for (int c = 0; c < cols; ++c)
+            render.panel({ x - 7, y - 5, cols * cellW + 14, layout.rows * layout.height + 16 });
+            drawScrollBar(render, cursor, x + cols * cellW, layout.y, layout.height);
+            for (int i = cursor.first(); i < cursor.end(); ++i)
             {
-                const int idx = (topRow + r) * cols + c;
-                if (idx > maxItem) break;
-                const bool locked = size_t(idx) < disabled.size() && disabled[idx];
-                const SDL_Rect cell{ x + c * cellW, y + 3 + r * 22, cellW, 22 };
-                if (idx == menu) render.panel(cell, ui::Panel::Focus);
-                render.label(menuString[idx], cell,
-                    locked          ? 0x9c938a :
-                        idx == menu ? ui::light :
-                                      ui::ivory,
+                const bool locked = size_t(i) < disabled.size() && disabled[i];
+                const auto cell = layout.cell(i - cursor.first());
+                if (i == cursor.selected()) render.panel(cell, ui::Panel::Focus);
+                render.label(menuString[i], cell,
+                    locked                     ? 0x9c938a :
+                        i == cursor.selected() ? ui::light :
+                                                 ui::ivory,
                     17, ui::Align::Center);
             }
-    };
-    auto showGridLayer = render.layer(showGrid);
-    render.requestFrame();
-
-    while (auto action = co_await input.nextAction())
-    {
-        switch (action->kind)
-        {
-        case UiActionKind::Scroll:
-            topRow = std::clamp(topRow + action->dy, 0, totalRows - maxShowRows);
-            menu = std::clamp(menu, topRow * cols, std::min(maxItem, (topRow + maxShowRows) * cols - 1));
-            render.requestFrame();
-            break;
-        case UiActionKind::Navigate:
-        case UiActionKind::PageSelection:
-        {
-            int previous = menu;
-            const bool page = action->kind == UiActionKind::PageSelection;
-            menu = std::clamp(menu + action->dx + action->dy * cols * (page ? maxShowRows : 1), 0, maxItem);
-            if (page) topRow = std::clamp(topRow + action->dy * maxShowRows, 0, std::max(0, totalRows - maxShowRows));
-            topRow = std::clamp(topRow, std::max(0, menu / cols - maxShowRows + 1), menu / cols);
-            if (menu != previous) render.requestFrame();
-            break;
-        }
-        case UiActionKind::Cancel: input.cleanKeyValue(); co_return -1;
-        case UiActionKind::Confirm:
-            if (action->fromPointer())
-            {
-                const int selected = hit(action->x, action->y);
-                if (selected < 0) break;
-                if (selected != menu)
-                {
-                    menu = selected;
-                    render.requestFrame();
-                }
-            }
-            if (static_cast<size_t>(menu) < disabled.size() && disabled[menu]) break;
-            input.cleanKeyValue();
-            co_return menu;
-        case UiActionKind::PointerMove:
-            if (const int selected = hit(action->x, action->y); selected >= 0 && selected != menu)
-            {
-                menu = selected;
-                render.requestFrame();
-            }
-            break;
-        default: break;
-        }
-    }
-    input.setKey(0);
-    input.setButton(0);
-    co_return -1;
+        });
+    co_return co_await choose(input, render, cursor, layout, disabled);
 }
 
 UiTask<void> GuiMenus::menuEsc()
@@ -330,7 +154,7 @@ UiTask<void> GuiMenus::menuEsc()
     while (i >= 0)
     {
         childOpen = false;
-        i = co_await menu(24, 34, 78, menuStr, i, { }, colors);
+        i = co_await menu(24, 34, 78, menuStr, i, colors);
         childOpen = true;
         switch (i)
         {
@@ -347,7 +171,7 @@ UiTask<void> GuiMenus::menuEsc()
             if (view.state.control.location == GameLocation::World)
             {
                 std::string transportMenu[] = { "地圖", "列表" };
-                int i2 = co_await commonMenu(112, 34, 78, transportMenu);
+                int i2 = co_await menu(112, 34, 78, transportMenu);
                 childOpen = false;
                 int i1 = 0;
                 if (i2 == 0) { i1 = co_await teleport(); }
@@ -442,7 +266,7 @@ UiTask<int> GuiMenus::selectGuiItem()
     int menu = 0;
     while (menu >= 0)
     {
-        menu = co_await this->menu(xm, ym, 108, menuString, menu, { }, colors);
+        menu = co_await this->menu(xm, ym, 108, menuString, menu, colors);
 
         if (menu < 0) co_return -1;
         if (menu == std::ssize(categories))
@@ -464,19 +288,13 @@ UiTask<int> GuiMenus::selectGuiItem()
             const int rows = battle ? 3 : 5;
             constexpr int left = 112, top = 34, gridX = left + 18, gridY = top + 66;
             constexpr int width = columns * pitch + 36;
-            const int visible = std::clamp((amount + columns - 1) / columns, 1, rows);
-            int selected = 0, first = 0, requested = -1;
-            auto hit = [&](float px, float py)
-            {
-                if (px < gridX || py < gridY || px >= gridX + columns * pitch || py >= gridY + visible * pitch)
-                    return -1;
-                const int index = first + (int(py) - gridY) / pitch * columns + (int(px) - gridX) / pitch;
-                return index < amount ? index : -1;
-            };
+            ui::MenuCursor cursor(ui::MenuCursor::Navigation::Inventory, amount, columns, rows);
+            const ui::Grid layout{ gridX, gridY, columns, cursor.rows(), pitch, pitch };
+            int requested = -1;
             auto draw = [&]
             {
                 using enum ui::Align;
-                const int bottom = gridY + visible * pitch;
+                const int bottom = gridY + layout.rows * pitch;
                 render.panel({ left, top, width, bottom + 15 - top });
                 if (!amount)
                 {
@@ -484,6 +302,7 @@ UiTask<int> GuiMenus::selectGuiItem()
                     render.label("暫無物品", { gridX, top + 46, width - 36, 40 }, ui::muted, 18, Center);
                     return;
                 }
+                const int selected = cursor.selected(), first = cursor.first();
                 const auto& entry = view.state.campaign.inventory[itemSlots[selected]];
                 const auto& item = view.state.campaign.items[entry.Number];
                 const auto name = cp950toutf8(item.Name, sizeof(item.Name));
@@ -504,7 +323,7 @@ UiTask<int> GuiMenus::selectGuiItem()
                     18, Right);
                 render.label(description, { gridX, top + 35, width - 36, 23 }, ui::paper, 17);
                 render.fill({ gridX, gridY - 5, width - 36, 1 }, ui::rule, 48);
-                const int end = std::min(amount, first + rows * columns);
+                const int end = cursor.end();
                 if (first != requested)
                 {
                     requested = first;
@@ -513,67 +332,18 @@ UiTask<int> GuiMenus::selectGuiItem()
                 Uint64 deadline = 0;
                 for (int i = first; i < end; ++i)
                 {
-                    const int x = gridX + (i - first) % columns * pitch;
-                    const int y = gridY + (i - first) / columns * pitch;
-                    render.drawIPic(view.state.campaign.inventory[itemSlots[i]].Number, x + 3, y + 3,
+                    const auto cell = layout.cell(i - first);
+                    render.drawIPic(view.state.campaign.inventory[itemSlots[i]].Number, cell.x + 3, cell.y + 3,
                         usesAssetBundles() ? &deadline : nullptr);
-                    if (i == selected) render.panel({ x + 1, y + 1, 44, 44 }, ui::Panel::Cursor);
+                    if (i == selected)
+                        render.panel({ cell.x + 1, cell.y + 1, cell.w - 2, cell.h - 2 }, ui::Panel::Cursor);
                 }
-                if (amount > columns * rows)
-                {
-                    const int lines = (amount + columns - 1) / columns;
-                    render.fill({ left + width - 12, gridY + first / columns * rows * pitch / lines, 2,
-                                    rows * rows * pitch / lines },
-                        ui::bronze, 85);
-                }
+                drawScrollBar(render, cursor, left + width - 12, gridY, pitch);
                 if (item.ItemType > ItemCategory::Story) drawItemDetails(entry.Number, left, bottom + 24, width);
             };
             auto layer = render.layer(draw);
-            while (auto action = co_await input.nextAction())
-            {
-                if (action->kind == UiActionKind::Cancel) break;
-                if (!amount)
-                {
-                    if (action->kind == UiActionKind::Confirm) break;
-                    continue;
-                }
-                const bool pointer = action->fromPointer() || action->kind == UiActionKind::PointerMove;
-                const int index = hit(action->x, action->y);
-                if (action->kind == UiActionKind::Scroll)
-                {
-                    const int lastRow = std::max(0, (amount + columns - 1) / columns - rows);
-                    first = std::clamp(first / columns + action->dy, 0, lastRow) * columns;
-                    selected = std::clamp(selected, first, std::min(amount - 1, first + columns * rows - 1));
-                    render.requestFrame();
-                    continue;
-                }
-                if (action->kind == UiActionKind::Confirm)
-                {
-                    if (pointer && index < 0) continue;
-                    co_return view.state.campaign.inventory[itemSlots[pointer ? index : selected]].Number;
-                }
-                int next = selected;
-                if (action->kind == UiActionKind::PointerMove && index >= 0) next = index;
-                if (action->kind == UiActionKind::Navigate)
-                {
-                    if (action->dx)
-                    {
-                        const int start = selected / columns * columns;
-                        const int length = std::min(columns, amount - start);
-                        next = start + (selected - start + length + action->dx) % length;
-                    }
-                    else if (selected / columns + action->dy >= 0
-                        && selected / columns + action->dy <= (amount - 1) / columns)
-                        next = std::min(amount - 1, selected + action->dy * columns);
-                }
-                if (action->kind == UiActionKind::PageSelection)
-                    next = std::clamp(selected + action->dy * columns * rows, 0, amount - 1);
-                if (next == selected) continue;
-                selected = next;
-                first = std::clamp(
-                    first, std::max(0, selected / columns - rows + 1) * columns, selected / columns * columns);
-                render.requestFrame();
-            }
+            const int selected = co_await choose(input, render, cursor, layout);
+            if (selected >= 0) co_return view.state.campaign.inventory[itemSlots[selected]].Number;
         }
 
         if (battle) break;
@@ -675,7 +445,7 @@ UiTask<void> GuiMenus::menuLeave()
         name.append(std::max(0, 8 - drawLength(name)), ' ');
         labels.push_back(std::format("{}{:>4}", name, view.state.campaign.roles[member.role].Level));
     }
-    const int menu = co_await commonMenu(80, 65, 125, labels);
+    const int menu = co_await this->menu(80, 65, 125, labels);
     if (menu >= 0)
     {
         const auto result = owner.dismiss(members[menu].role);
@@ -687,9 +457,7 @@ UiTask<void> GuiMenus::menuLeave()
     co_return;
 }
 
-UiTask<int> GuiMenus::waitAnyKey() { co_return co_await key(); }
-
-UiTask<int> GuiMenus::key()
+UiTask<int> GuiMenus::waitAnyKey()
 {
     input.cleanKeyValue();
     while (co_await input.nextEvent())
@@ -714,7 +482,7 @@ UiTask<void> GuiMenus::quitConfirm()
             render.dimScreen(50);
         });
     std::string menuStr[2] = { "取消", "確認" };
-    if (co_await commonMenu(preferences.centerX - 48, preferences.centerY - 37, 96, menuStr) == 1) { requestQuit(); }
+    if (co_await menu(preferences.centerX - 48, preferences.centerY - 37, 96, menuStr) == 1) { requestQuit(); }
     dimmer.hide();
     render.requestFrame();
 
@@ -976,7 +744,7 @@ UiTask<int> GuiMenus::menuSystem()
     while (i >= 0)
     {
         childOpen = false;
-        i = co_await commonMenu(112, 34, 78, word, i);
+        i = co_await menu(112, 34, 78, word, i);
         childOpen = true;
         switch (i)
         {
@@ -1039,7 +807,7 @@ UiTask<int> GuiMenus::menuSlots(SlotMenu mode)
     }
     if (title) render.requestFrame();
     const int selected
-        = co_await commonMenu(title ? preferences.centerX - 164 : 200, title ? 62 : 34, title ? 328 : 298, labels);
+        = co_await menu(title ? preferences.centerX - 164 : 200, title ? 62 : 34, title ? 328 : 298, labels);
     if (selected < 0) co_return -1;
 
     const int slot = selected + 1;
@@ -1070,7 +838,7 @@ UiTask<void> GuiMenus::menuQuit()
     std::string menuStr[2];
     menuStr[0] = "取消";
     menuStr[1] = "確認";
-    int menu = co_await commonMenu(200, 34, 78, menuStr);
+    int menu = co_await this->menu(200, 34, 78, menuStr);
     if (menu == 1)
     {
         owner.beginAction(ReturnToTitleAction{ });
@@ -1336,17 +1104,17 @@ UiTask<int> GuiMenus::selectTeamMembers()
     const auto roster = owner.battleRoster();
     if (!roster) co_return 0;
 
-    int result = 0, max = static_cast<int>(roster->entries.size()) + 1, menu = 0;
-    int allMask = 0;
-    std::string menuStr[9];
-    for (size_t index = 0; index < roster->entries.size(); ++index)
+    int result = 0, allMask = 0;
+    std::vector<std::string> labels{ "全員參戰" };
+    for (const auto& entry : roster->entries)
     {
-        menuStr[index + 1] = roster->entries[index].name;
-        allMask |= 1 << roster->entries[index].slot;
+        labels.push_back(entry.name);
+        allMask |= 1 << entry.slot;
     }
-    menuStr[0] = "全員參戰";
-    menuStr[max] = "開始戰鬥";
-    const ui::List layout{ preferences.centerX - 104, 108, 208, max + 1, 29 };
+    const int start = int(labels.size());
+    labels.emplace_back("開始戰鬥");
+    const ui::List layout{ preferences.centerX - 104, 108, 208, int(labels.size()), 29 };
+    ui::MenuCursor cursor(layout.rows);
     auto showMultiMenu = [&]
     {
         auto box = layout.bounds();
@@ -1355,43 +1123,32 @@ UiTask<int> GuiMenus::selectTeamMembers()
         render.panel(box);
         render.label("選擇參戰人物", { box.x, box.y + 8, box.w, 25 }, ui::light, 19, ui::Align::Center);
         render.fill({ box.x + 16, box.y + 36, box.w - 32, 1 }, ui::rule, 46);
-        for (int i = 0; i <= max; ++i)
+        for (int i = 0; i < layout.rows; ++i)
         {
             const auto row = layout.row(i);
-            if (i == menu) render.panel(row, ui::Panel::Focus);
-            render.label(menuStr[i], { row.x + 15, row.y, 130, row.h }, i == menu ? ui::light : ui::ivory);
-            if (i > 0 && i < max && (result & (1 << roster->entries[i - 1].slot)))
+            if (i == cursor.selected()) render.panel(row, ui::Panel::Focus);
+            render.label(labels[i], { row.x + 15, row.y, 130, row.h }, i == cursor.selected() ? ui::light : ui::ivory);
+            if (i > 0 && i < start && (result & (1 << roster->entries[i - 1].slot)))
                 render.label("參戰", { row.x + 136, row.y, 48, row.h }, ui::bronze, 16, ui::Align::Right);
         }
     };
     auto showMultiMenuLayer = render.layer(showMultiMenu);
 
-    render.requestFrame();
     const UiBindings controls{ .navigation = UiNavigation::Release };
-    while (auto action = co_await input.nextAction(controls))
+    for (;;)
     {
-        const int row = layout.hit(action->x, action->y);
-        if (action->kind == UiActionKind::Navigate)
-            menu = (menu + action->dy + max + 1) % (max + 1);
-        else if (action->kind == UiActionKind::PointerMove && row >= 0)
-            menu = row;
-        else if (action->kind == UiActionKind::Confirm && (!action->fromPointer() || row >= 0))
+        const int choice = co_await choose(input, render, cursor, layout, { }, controls);
+        if (choice < 0) continue;    // A battle needs a roster.
+        if (choice == start)
         {
-            if (action->fromPointer()) menu = row;
-            if (menu == max)
-            {
-                if (result) break;
-            }
-            else if (menu > 0)
-                result ^= 1 << roster->entries[menu - 1].slot;
-            else
-                result = result < allMask ? allMask : 0;
+            if (result) co_return result;
         }
+        else if (choice > 0)
+            result ^= 1 << roster->entries[choice - 1].slot;
         else
-            continue;
+            result = result == allMask ? 0 : allMask;
         render.requestFrame();
     }
-    co_return result;
 }
 
 UiTask<BattleCommand> GuiMenus::selectGuiBattleCommand(int actor)
@@ -1521,8 +1278,8 @@ UiTask<BattleAction> GuiMenus::battleMenu(int bnum)
     for (auto entry : menuItems)
         if (evaluateBattleAction(view, bnum, BattleCommand{ entry.action }, false).available) actions.push_back(entry);
     if (actions.empty()) co_return BattleAction::Cancel;
-    int menu = 0;
     const ui::List layout{ 28, 76, 88, int(actions.size()), 31, 10 };
+    ui::MenuCursor cursor(layout.rows);
     const auto round = std::format("回合 {}", view.state.battle.battleRound);
     auto layer = render.layer(
         [&]
@@ -1536,15 +1293,15 @@ UiTask<BattleAction> GuiMenus::battleMenu(int bnum)
             for (int i = 0; i < layout.rows; ++i)
             {
                 const auto row = layout.row(i);
-                if (i == menu) render.panel(row, ui::Panel::Focus);
-                render.label(actions[i].label, row, i == menu ? ui::light : actions[i].color, 22, ui::Align::Center);
+                if (i == cursor.selected()) render.panel(row, ui::Panel::Focus);
+                render.label(actions[i].label, row, i == cursor.selected() ? ui::light : actions[i].color, 22,
+                    ui::Align::Center);
             }
             showSimpleStatus(view.state.battle.battleRoles[bnum].rnum, render.screenWidth() - 198, box.y);
         });
     const UiBindings controls{ .navigation = UiNavigation::Release };
     while (auto action = co_await input.nextAction(controls))
     {
-        if (action->kind == UiActionKind::Cancel) break;
         const int row = layout.hit(action->x, action->y);
         if (action->fromTouch() && row < 0
             && (action->kind == UiActionKind::Confirm || action->kind == UiActionKind::Inspect))
@@ -1554,18 +1311,10 @@ UiTask<BattleAction> GuiMenus::battleMenu(int bnum)
                 battleTouch(action->x, action->y, battle.battleCursorX, battle.battleCursorY, true));
             continue;
         }
-        if (action->kind == UiActionKind::Confirm)
-        {
-            if (!action->fromPointer()) co_return actions[menu].action;
-            if (row >= 0) co_return actions[row].action;
-        }
-        if (action->kind == UiActionKind::Navigate)
-            menu = (menu + action->dy + layout.rows) % layout.rows;
-        else if (action->kind == UiActionKind::PointerMove && row >= 0 && row != menu)
-            menu = row;
-        else
-            continue;
-        render.requestFrame();
+        const int previous = cursor.selected();
+        if (const auto choice = cursor.apply(*action, row))
+            co_return *choice < 0 ? BattleAction::Cancel : actions[*choice].action;
+        if (cursor.selected() != previous) render.requestFrame();
     }
     co_return BattleAction::Cancel;
 }
@@ -1702,7 +1451,7 @@ UiTask<int> GuiMenus::selectMagicSlot(int rnum)
     const auto slots = learnedMagicSlots(view.state, rnum);
     if (slots.empty()) co_return -1;
     const ui::List layout{ 28, 44, 188, int(slots.size()), 30 };
-    int menu = 0;
+    ui::MenuCursor cursor(layout.rows);
     auto layer = render.layer(
         [&]
         {
@@ -1711,36 +1460,20 @@ UiTask<int> GuiMenus::selectMagicSlot(int rnum)
             {
                 const auto& move = view.state.campaign.magics[role.Magic[slots[i]]];
                 const auto row = layout.row(i);
-                if (i == menu)
+                if (i == cursor.selected())
                 {
                     render.panel(row, ui::Panel::Focus);
                     render.panel({ row.x + 2, row.y + 8, 12, 14 }, ui::Panel::SkillMark);
                 }
                 render.label(cp950toutf8(move.Name, sizeof(move.Name)), { row.x + 17, row.y, 125, row.h },
-                    i == menu ? ui::light : ui::technique, 19);
+                    i == cursor.selected() ? ui::light : ui::technique, 19);
                 render.label(std::to_string(magicLevel(role.MagLevel[slots[i]])), { row.x + 142, row.y, 24, row.h },
                     ui::bronze, 19, ui::Align::Right);
             }
         });
     const UiBindings controls{ .navigation = UiNavigation::Release };
-    while (auto action = co_await input.nextAction(controls))
-    {
-        if (action->kind == UiActionKind::Cancel) break;
-        const int row = layout.hit(action->x, action->y);
-        if (action->kind == UiActionKind::Confirm)
-        {
-            if (!action->fromPointer()) co_return slots[menu];
-            if (row >= 0) co_return slots[row];
-        }
-        if (action->kind == UiActionKind::Navigate)
-            menu = (menu + action->dy + layout.rows) % layout.rows;
-        else if (action->kind == UiActionKind::PointerMove && row >= 0 && row != menu)
-            menu = row;
-        else
-            continue;
-        render.requestFrame();
-    }
-    co_return -1;
+    const int choice = co_await choose(input, render, cursor, layout, { }, controls);
+    co_return choice < 0 ? -1 : slots[choice];
 }
 
 UiTask<bool> GuiMenus::teamModeMenu(std::vector<BattleAutoMode>& choices)

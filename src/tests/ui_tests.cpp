@@ -1,4 +1,5 @@
 #include "kys_ui.h"
+#include "kys_menu_cursor.h"
 #include "kys_walk_input.h"
 #include "kys_walk_path.h"
 #include "kys_item_fields.h"
@@ -22,6 +23,7 @@
 #include <asio/use_awaitable.hpp>
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -1344,24 +1346,31 @@ TEST_CASE_METHOD(SdlEvents, "Scene handoff keeps the opening and gate exit respo
     }
 }
 
-TEST_CASE_METHOD(SdlEvents, "Menus consume only the intended input", "[ui]")
+struct MenuFixture : SdlEvents
 {
     InputFixture fixture;
-    fixture.preferences.resolutionX = fixture.render.screenWidth();
-    fixture.preferences.resolutionY = fixture.render.screenHeight();
-    auto& ui = fixture.input.tasks();
-    auto& menus = fixture.menus;
-    const std::string options[] = { "First", "Second", "Third", "Fourth", "Fifth" };
-    const bool disabled[] = { false, true, false, false, false };
+    UiLoop& ui = fixture.input.tasks();
+    GuiMenus& menus = fixture.menus;
+    const std::array<std::string, 5> options{ "First", "Second", "Third", "Fourth", "Fifth" };
     int result = -2;
-    auto open = [&](UiTask<int> task)
+
+    MenuFixture()
+    {
+        fixture.preferences.resolutionX = fixture.render.screenWidth();
+        fixture.preferences.resolutionY = fixture.render.screenHeight();
+    }
+
+    ~MenuFixture() { ui.stop(); }
+
+    void open(UiTask<int> task)
     {
         result = -2;
         ui.start(menuResult(std::move(task), result));
         UNSCOPED_INFO("menu opens and awaits input");
         REQUIRE(ui.iterate());
-    };
-    auto pointer = [&](float x, float y, uint32_t type = SDL_EVENT_MOUSE_BUTTON_UP)
+    }
+
+    void pointer(float x, float y, uint32_t type = SDL_EVENT_MOUSE_BUTTON_UP)
     {
         SDL_Event event{ };
         event.type = type;
@@ -1377,21 +1386,41 @@ TEST_CASE_METHOD(SdlEvents, "Menus consume only the intended input", "[ui]")
             event.button.y = y;
         }
         fixture.input.enqueueEvent(event);
-    };
+    }
 
-    open(menus.commonMenu(100, 100, 100, options));
+    static SDL_Event finger(Uint32 type, float x, float y, SDL_FingerID id = 1, Uint64 time = 1)
+    {
+        SDL_Event event{ };
+        event.type = type;
+        event.tfinger.timestamp = time;
+        event.tfinger.fingerID = id;
+        event.tfinger.x = x / 800;
+        event.tfinger.y = y / 450;
+        return event;
+    }
+
+    void tap(float x, float y, Uint64 duration = 0)
+    {
+        fixture.input.enqueueEvent(finger(SDL_EVENT_FINGER_DOWN, x, y));
+        fixture.input.enqueueEvent(finger(SDL_EVENT_FINGER_UP, x, y, 1, 1 + duration));
+    }
+};
+
+TEST_CASE_METHOD(MenuFixture, "Lists scroll and wrap without activating their borders", "[ui][menu]")
+{
+    open(menus.menu(100, 100, 100, options));
     // The HD rows have a nine-unit inset and a 28-unit pitch.
     pointer(110, 138);
     UNSCOPED_INFO("basic menu selects the clicked row without preceding motion");
     REQUIRE((!ui.iterate() && result == 1));
-    open(menus.commonMenu(100, 100, 100, options, 2));
+    open(menus.menu(100, 100, 100, options, 2));
     pointer(110, 108);
     UNSCOPED_INFO("a tap on the frame must not activate the first row");
     REQUIRE((ui.iterate() && result == -2));
     pointer(110, 136);
     UNSCOPED_INFO("last pixel of the first menu row still selects it");
     REQUIRE((!ui.iterate() && result == 0));
-    open(menus.commonMenu(100, 100, 100, options, 2));
+    open(menus.menu(100, 100, 100, options, 2));
     pointer(20, 20);
     UNSCOPED_INFO("a click outside the basic menu leaves it open");
     REQUIRE((ui.iterate() && result == -2));
@@ -1399,13 +1428,27 @@ TEST_CASE_METHOD(SdlEvents, "Menus consume only the intended input", "[ui]")
     UNSCOPED_INFO("keyboard confirmation preserves the selected row");
     REQUIRE((!ui.iterate() && result == 2));
 
-    const std::span<const std::string, 2> pair(options, 2);
-    open(menus.commonMenu2(100, 100, 100, pair));
+    std::vector<std::string> longList(27, "Entry");
+    open(menus.menu(100, 34, 100, longList, 26));
+    pointer(115, 42);
+    UNSCOPED_INFO("pointer selects first visible row after scrolling");
+    REQUIRE((!ui.iterate() && result == 13));
+    open(menus.menu(100, 34, 100, longList));
+    enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_UP);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    UNSCOPED_INFO("wrapped keyboard selection reaches the last row");
+    REQUIRE((!ui.iterate() && result == 26));
+}
+
+TEST_CASE_METHOD(MenuFixture, "Grid selection rejects blanks and disabled entries", "[ui][menu]")
+{
+    const std::span<const std::string, 2> pair(options.data(), 2);
+    open(menus.commonGridMenu(100, 100, 2, 50, 1, pair));
     pointer(110, 110, SDL_EVENT_MOUSE_MOTION);
     pointer(175, 110);
     UNSCOPED_INFO("horizontal menu uses click coordinates instead of the earlier hover");
     REQUIRE((!ui.iterate() && result == 1));
-    open(menus.commonMenu2(100, 100, 100, pair));
+    open(menus.commonGridMenu(100, 100, 2, 50, 1, pair));
     pointer(200, 110);
     UNSCOPED_INFO("horizontal menu rejects its outside edge");
     REQUIRE(ui.iterate());
@@ -1414,6 +1457,7 @@ TEST_CASE_METHOD(SdlEvents, "Menus consume only the intended input", "[ui]")
     UNSCOPED_INFO("horizontal hover and keyboard confirmation still work");
     REQUIRE((!ui.iterate() && result == 1));
 
+    const bool disabled[] = { false, true, false, false, false };
     open(menus.commonGridMenu(100, 100, 2, 50, 2, options, disabled));
     pointer(175, 110);
     UNSCOPED_INFO("clicking a disabled grid item cannot activate the prior selection");
@@ -1432,22 +1476,39 @@ TEST_CASE_METHOD(SdlEvents, "Menus consume only the intended input", "[ui]")
     pointer(175, 110);
     UNSCOPED_INFO("grid click selection includes the current scroll offset");
     REQUIRE((!ui.iterate() && result == 3));
+}
 
-    auto finger = [](Uint32 type, float x, float y, SDL_FingerID id = 1, Uint64 time = 1)
+TEST_CASE("Inventory wraps inside each row including the last partial row", "[ui][menu]")
+{
+    using Cursor = ui::MenuCursor;
+    Cursor bag(Cursor::Navigation::Inventory, 8, 3, 2);
+    const auto move = [&](int dx, int dy)
     {
-        SDL_Event event{ };
-        event.type = type;
-        event.tfinger.timestamp = time;
-        event.tfinger.fingerID = id;
-        event.tfinger.x = x / 800;
-        event.tfinger.y = y / 450;
-        return event;
+        REQUIRE_FALSE(bag.apply({ .kind = UiActionKind::Navigate, .dx = dx, .dy = dy }, -1));
     };
-    auto tap = [&](float x, float y, Uint64 duration = 0)
-    {
-        fixture.input.enqueueEvent(finger(SDL_EVENT_FINGER_DOWN, x, y));
-        fixture.input.enqueueEvent(finger(SDL_EVENT_FINGER_UP, x, y, 1, 1 + duration));
-    };
+    move(-1, 0);
+    CHECK(bag.selected() == 2);
+    move(0, 1);
+    CHECK(bag.selected() == 5);
+    move(0, 1);
+    CHECK(bag.selected() == 7);
+    CHECK(bag.first() == 3);
+    move(1, 0);
+    CHECK(bag.selected() == 6);
+    move(0, 1);
+    CHECK(bag.selected() == 6);
+    const UiAction click{ UiActionKind::Confirm, UiActionSource::Pointer };
+    CHECK_FALSE(bag.apply(click, 5));
+    CHECK(bag.apply(click, 1) == 4);
+    CHECK_FALSE(bag.apply({ .kind = UiActionKind::PageSelection, .dy = -1 }, -1));
+    CHECK(bag.first() == 0);
+    CHECK(bag.selected() == 0);
+    Cursor empty(Cursor::Navigation::Inventory, 0, 3, 2);
+    CHECK(empty.apply(click, 0) == -1);
+}
+
+TEST_CASE_METHOD(MenuFixture, "Pinch and cancelled gestures release touch controls", "[ui][menu]")
+{
     TouchInput gestures;
     auto send = [&](Uint32 type, float x, float y, SDL_FingerID id = 1)
     {
@@ -1474,8 +1535,12 @@ TEST_CASE_METHOD(SdlEvents, "Menus consume only the intended input", "[ui]")
     }
     UNSCOPED_INFO("nested controls restore the parent screen");
     REQUIRE(gestures.mode == TouchMode::Title);
+}
+
+TEST_CASE_METHOD(MenuFixture, "Swiping a menu scrolls without confirming a choice", "[ui][menu]")
+{
     fixture.preferences.phoneMode = true;
-    ui.start(menuResult(menus.key(), result));
+    ui.start(menuResult(menus.waitAnyKey(), result));
     UNSCOPED_INFO("waiting for a phone dialogue tap");
     REQUIRE(ui.iterate());
     tap(760, 45);
@@ -1497,19 +1562,10 @@ TEST_CASE_METHOD(SdlEvents, "Menus consume only the intended input", "[ui]")
     REQUIRE((!ui.iterate() && result == 1));
     UNSCOPED_INFO("finished menus release their paint layers");
     REQUIRE(fixture.display.layers.empty());
+}
 
-    fixture.preferences.phoneMode = false;
-    std::vector<std::string> longList(27, "Entry");
-    open(menus.commonMenu(100, 34, 100, longList, 26));
-    pointer(115, 42);
-    UNSCOPED_INFO("pointer selects first visible row after scrolling");
-    REQUIRE((!ui.iterate() && result == 13));
-    open(menus.commonMenu(100, 34, 100, longList));
-    enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_UP);
-    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
-    UNSCOPED_INFO("wrapped keyboard selection reaches the last row");
-    REQUIRE((!ui.iterate() && result == 26));
-
+TEST_CASE_METHOD(MenuFixture, "Battle aiming distinguishes inspection preview and confirmation", "[ui][menu]")
+{
     GuiBattleAim request{ 0, 32, 32, 3 };
     GuiBattleAimResult aim;
     auto chooseTile = [&]() -> UiTask<void>
@@ -1546,7 +1602,11 @@ TEST_CASE_METHOD(SdlEvents, "Menus consume only the intended input", "[ui]")
     tap(418, 234);
     UNSCOPED_INFO("second tap confirms the same tile");
     REQUIRE((!ui.iterate() && aim.accepted && aim.x == 32 && aim.y == 33));
+}
 
+TEST_CASE("Battle previews honor movement and attack geometry", "[ui][menu]")
+{
+    GuiBattleAim request{ 0, 32, 32, 3 };
     request.selection.distance[31][32] = -1;
     UNSCOPED_INFO("Both the range and blocked cells constrain the movement preview");
     REQUIRE((!request.selectable(31, 32) && request.selectable(32, 29) && !request.selectable(32, 28)));
@@ -1556,6 +1616,10 @@ TEST_CASE_METHOD(SdlEvents, "Menus consume only the intended input", "[ui]")
     request.area = AttackArea::Cross;
     UNSCOPED_INFO("A fixed cross allows inspection anywhere on the field");
     REQUIRE((request.selectable(63, 63) && !request.selectable(-1, 32) && !request.selectable(32, 64)));
+}
+
+TEST_CASE("Status and item changes share benefit colors", "[ui][menu]")
+{
     const auto effect = [](int16_t TRole::* field, int delta)
     {
         const auto* found = std::ranges::find(itemEffects, field, &ItemEffectDescriptor::role);

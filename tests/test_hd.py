@@ -31,7 +31,7 @@ from tools.hd.pack import Pack, Writer, write_json
 from tools.hd.palette import INDICES, histogram, report
 from tools.hd.standalone import Tiles
 from tools.hd.surfaces import coordinates, slab_mask
-from tools.hd.travelers import WalkReference, scene_walk
+from tools.hd.travelers import WalkReference, at_sea, on_foot, scene_walk
 from tools.hd.verify_world import ground_coverage, potential_offsets, touching
 from tools.hd.world_atlas import candidates, neighborhood
 from tools.hd.world_map import SIDE, World, depth_offset, placements, sort_buildings
@@ -273,6 +273,32 @@ class ArtTests(unittest.TestCase):
         self.assertEqual(pivot, pose.width // 2)
         self.assertEqual([ref.anchor(i) for i in range(7)], [48, 49, 47, 48, 49, 47, 48])
 
+    def test_world_walk_leaves_ground_transparent(self):
+        data = Source()
+        body = bytes([6, 0, 4, 73, 73, 73, 73])
+        shadow = bytes([6, 0, 4, 114, 114, 114, 114])
+        data.record = HEADER.pack(4, 12, 3, 13) + body * 10 + shadow * 2
+        art = Image.new("RGBA", (16, 40), "red")
+        tile = on_foot(data, 2529, art).image
+        self.assertEqual(tile.size, (16, 48))
+        self.assertEqual(tile.getbbox(), (0, 0, 16, 40))
+        src = data.sprite("world", 2501)
+        ref = WalkReference(src, np.ones((10, 4), dtype=bool), art)
+        walk = on_foot(data, 2501, art, ref)
+        self.assertEqual(walk.image.size, art.size)
+        self.assertEqual((walk.x, walk.y), (src.x, src.y))
+
+    def test_boat_wake_stays_below_actor_threshold(self):
+        data = Source()
+        hull = bytes([6, 0, 4, 73, 73, 73, 73])
+        foam = bytes([6, 0, 4, 62, 62, 62, 62])
+        data.record = HEADER.pack(4, 6, 2, 6) + hull * 4 + foam * 2
+        tile = at_sea(data, 3715, Image.new("RGBA", (16, 16), "brown"))
+        alpha = np.asarray(tile)[:, :, 3]
+        self.assertTrue((alpha[:16] == 255).all())
+        self.assertGreater(alpha[16:].max(), 0)
+        self.assertLess(alpha[16:].max(), 128)
+
     def test_scene_walk_preserves_head_and_foot_line(self):
         # The same palette index marks the hair and the ground shadow.
         data = Source()
@@ -285,6 +311,7 @@ class ArtTests(unittest.TestCase):
         art.paste("brown", (0, 8, 24, 40))
         sprite = scene_walk(data, 2501, art)
         alpha = np.asarray(sprite.image)[:, :, 3]
+        self.assertEqual(sprite.image.size, art.size)
         ys, xs = np.nonzero(alpha > 180)
         self.assertEqual(sprite.scale, 4)
         self.assertEqual((xs.max() + 1 - xs.min(), ys.max() + 1 - ys.min()), (24, 40))

@@ -1096,6 +1096,16 @@ struct Region : Grid
         bool flame;
     };
 
+    // Keep the single traveller's sole in material coordinates. Relighting a
+    // cached page can cross dusk without restamping or growing the pixel grid.
+    SDL_Rect traveller{ };
+
+    void rememberTraveller(const Imprint& actor)
+    {
+        traveller = actor.bounds;
+        traveller.h = actor.sole;
+    }
+
     std::vector<Halo> halos;
     bool blossoms{ }, autumn{ };
     Interiors interiors;
@@ -1258,6 +1268,7 @@ struct Region : Grid
         originX = x * K;
         originY = y * K;
         world = worldMap;
+        traveller = { };
         details = options.details;
         bearing = direction;
         cave.reset();
@@ -1299,6 +1310,7 @@ struct Region : Grid
     {
         if (!d.locate(world)) return;
         d.order = order;
+        if (world && d.kind == Person) rememberTraveller(d);
         if (d.finish == Finish::HotRock) retain = false;
         // Resolve probes in placement order, before concurrent strip replay.
         if (!world && raised(d.kind)) d.sheltered = sampleBelow(d.x * K, (d.y - 5) * K, true, kit) != 0;
@@ -2248,6 +2260,7 @@ struct PlayerPatch
                 actor.finish = floor.finish;
             }
         }
+        map.rememberTraveller(actor);
         map.stamp(actor, kit);
         // Mirror executeSprite's block comparison at each material sample.
         // A partially revealed actor is visible, so decals cannot cover it.
@@ -2272,6 +2285,7 @@ struct PlayerPatch
 
     void restore(Region& map)
     {
+        map.traveller = { };
         if (!landscape)
             for (int v = 0; v < bounds.h; ++v)
                 std::copy_n(saved.data() + v * bounds.w, bounds.w, &map.pixel(bounds.x, bounds.y + v));
@@ -4132,6 +4146,12 @@ void Environment::Impl::render(SDL_Surface* target, float sx, float sy, Forecast
     // while applying the same integer color math to each original texel.
     // Fractional scales and unaligned clips use the same loop one at a time.
     if (!source) source = target;
+    const auto& feet = map.traveller;
+    // Stay inside the existing actor spans (four logical pixels below the
+    // cutout). No extra terrain pass or per-pixel work outside the footprint.
+    const int rx = night && feet.h > 0 ? std::min(feet.w / 2, 11 * K) : 0;
+    const int ry = std::min(rx / 2, 4 * K);
+    const int cx = feet.x + feet.w / 2, cy = feet.y + feet.h - ry / 3;
     auto scan = [&]<int side, bool world>(int y)
     {
         const int iy = std::clamp(viewY + int((y + .5f) * K / sy), 0, map.height - 1);
@@ -4828,6 +4848,23 @@ void Environment::Impl::render(SDL_Surface* target, float sx, float sy, Forecast
             {
                 const auto& c = samples[i];
                 dst[(i / side) * outStride + x + i % side] = rgb(c.r, c.g, c.b);
+            }
+        }
+        if (!ry || begin >= end || iy < cy - ry || iy >= cy + ry) return;
+        const float dy = (iy + .5f - cy) / ry;
+        const int start = side == 2 ? std::max(begin, (cx - rx - viewX) * 2) :
+                                     int(std::lower_bound(xx.begin() + begin, xx.begin() + end, cx - rx) - xx.begin());
+        for (int x = start; x < end; x += side)
+        {
+            const int ix = side == 2 ? viewX + x / 2 : xx[x];
+            if (ix >= cx + rx) break;
+            const int k = material[ix].kind;
+            if (k == Water || (!ground(k) && k != Rock)) continue;
+            const int shade = int(.5f * night * ellipse((ix + .5f - cx) / rx, dy));
+            for (int i = 0; i < side * side; ++i)
+            {
+                auto& color = dst[(i / side) * outStride + x + i % side];
+                color = blend(color, 0, shade);
             }
         }
     };

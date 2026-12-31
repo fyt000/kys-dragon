@@ -5,10 +5,10 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .assemble import split_grid
-from .biome import contact, registered as registered_sprite
+from .biome import registered as registered_sprite
 from .collections import reuse
 from .legacy import Sprite, decode
-from .overworld import indices, registered, soft_contact
+from .overworld import indices, registered
 from .palette import INDICES
 from .terrain import rgba, soften
 
@@ -38,28 +38,16 @@ def world_masks(data, sid):
         shade = (y>=p.shape[0]-7)&(p>=112)&(p<=114)
     drops = (y<src.y-42)&(p>=99)&(p<=104) if sid!=4003 else np.zeros_like(shade)
     body = (p<256)&~shade&~drops
-    return body, shade, drops, p
+    return body, drops, p
 
 
 def on_foot(data,sid,art,reference=None,frame=0):
-    src = data.sprite("world",sid)
-    body, shade, drops, p = world_masks(data, sid)
-    dims = tuple(n*4 for n in src.image.size)
-    tile = Image.new("RGBA",dims,(19,15,10))
-    coverage = soft_contact(shade,.8)
-    tile.putalpha(Image.fromarray(np.uint8(np.minimum(165,coverage*(250 if sid==4003 else 154)))))
     if reference is not None:
         pose, pivot = reference.pose(art)
-        left = src.x * 4 - pivot
-        top = src.y * 4 - reference.anchor(frame)
-        # Move the original shadow with the feet and allow wide strides.
-        shadow_top = top + pose.height - Image.fromarray(body).getbbox()[3] * 4
-        x, y = min(left, 0), min(top, shadow_top)
-        size = max(tile.width, left + pose.width) - x, max(tile.height + shadow_top, top + pose.height) - y
-        canvas = Image.new("RGBA", size)
-        canvas.alpha_composite(tile, (-x, shadow_top - y))
-        canvas.alpha_composite(pose, (left - x, top - y))
-        return registered_sprite(canvas, src.x * 4 - x, src.y * 4 - y)
+        return registered_sprite(pose, pivot, reference.anchor(frame))
+    src = data.sprite("world",sid)
+    body, drops, p = world_masks(data, sid)
+    tile = Image.new("RGBA",tuple(n*4 for n in src.image.size))
     place(tile,art,Image.fromarray(body).getbbox())
     pen = ImageDraw.Draw(tile)
     for row,col in np.argwhere(drops):
@@ -107,8 +95,7 @@ def scene_walk(data, sid, art, reference=None, frame=0):
     if reference is None:
         reference = WalkReference(src, body, art)
     pose, pivot = reference.pose(art)
-    sprite = registered_sprite(pose, pivot, reference.anchor(frame))
-    return contact(sprite, width=.94, intensity=126, depth=.4)
+    return registered_sprite(pose, pivot, reference.anchor(frame))
 
 
 def at_sea(data,sid,art):
@@ -119,7 +106,8 @@ def at_sea(data,sid,art):
     hull = (p<256)&~wake
     dims = (p.shape[1]*4,p.shape[0]*4)
     light = soften(np.where(wake,(73-p)/11,0),dims,.25)
-    alpha = soften(wake,dims,.50)*145+light*100
+    # Keep foam below the renderer’s alpha 128 actor cutoff so it receives water lighting.
+    alpha = soften(wake,dims,.50)*75+light*52
     foam = light[:,:,None]*[124,109,91]+[97,151,164]
     tile = rgba(foam,alpha)
     place(tile,art,Image.fromarray(hull).getbbox())

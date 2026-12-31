@@ -2313,6 +2313,15 @@ TEST_CASE("Scene player shadows follow the character", "[environment]")
     }
     UNSCOPED_INFO("Scene player shadow needs a gradual edge");
     REQUIRE(partial >= 4);
+
+    options.light = Sunlight::Night;
+    env.open(options);
+    auto moon = render(false, false), standing = render(true, false), gone = render(false, false);
+    // Sample just below the boots, then outside the short contact patch.
+    const auto greenAt = [](const Image& im, int y) { return int(pixel(im.get(), 152, y) >> 8 & 255); };
+    REQUIRE(greenAt(standing, 116) < greenAt(moon, 116) * .85);
+    REQUIRE(greenAt(standing, 126) == greenAt(moon, 126));
+    REQUIRE(greenAt(gone, 116) == greenAt(moon, 116));
 }
 
 TEST_CASE("Standing actors keep contact with the ground", "[environment]")

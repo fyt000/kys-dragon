@@ -16,7 +16,6 @@
 #include <cstring>
 #include <filesystem>
 #include <stdexcept>
-#include <unordered_map>
 #include <vector>
 
 namespace kysppc
@@ -2506,7 +2505,6 @@ struct Environment::Impl
     };
 
     std::vector<Pool> pools;
-    std::unordered_map<const HdRecord*, uint32_t> tints;
     Image backdrop;
     bool captured{ }, usesPalette{ };
     int viewX{ }, viewY{ };
@@ -3249,52 +3247,20 @@ void Environment::fighter(SpriteDraw& draw, std::span<const std::array<float, 2>
     }
 }
 
-void Environment::battleEffect(const HdDraw& draw)
+void Environment::battleEffect(int x, int y, const EffectAccent& a)
 {
-    if (!active() || !impl->ready || !impl->combat || !draw.hd.image || !draw.sprite || !draw.sprite->hd) return;
-    const auto& art = *draw.sprite->hd;
-    if (art.accent)
+    if (!active() || !impl->ready || !impl->combat || a.strength <= 0) return;
+    // Baked spark cores can be almost white. Expand channel differences
+    // to retain their hue in reflected light.
+    const int lo = std::min({ red(a.color), green(a.color), blue(a.color) });
+    const int hi = std::max({ red(a.color), green(a.color), blue(a.color) });
+    const int gain = std::clamp(144 / std::max(1, hi - lo), 1, 10);
+    auto tint = [&](int c)
     {
-        const auto& a = *art.accent;
-        // Baked spark cores can be almost white. Retain their hue while
-        // expanding the small channel differences for the reflected light.
-        const int lo = std::min({ red(a.color), green(a.color), blue(a.color) });
-        const int hi = std::max({ red(a.color), green(a.color), blue(a.color) });
-        const int gain = std::clamp(144 / std::max(1, hi - lo), 1, 10);
-        auto tint = [&](int c)
-        {
-            return hi - (hi - c) * gain;
-        };
-        if (a.strength > 0)
-            impl->pools.push_back({ draw.x + std::clamp(a.x, -16, 16), draw.y, std::clamp(a.radius + 12, 24, 56),
-                clamp8(a.strength), rgb(tint(red(a.color)), tint(green(a.color)), tint(blue(a.color))) });
-        return;
-    }
-    // Older packs have one record per EFT frame but no baked accent.
-    // Weight bright, saturated pixels more heavily than white spark cores.
-    auto [it, fresh] = impl->tints.try_emplace(&art);
-    const auto& h = draw.hd;
-    if (fresh)
-    {
-        int64_t r = 0, g = 0, b = 0;
-        for (int y = 0; y < h.source.h; y += std::max(1, h.source.h / 48))
-        {
-            const auto* line = row(h.image.get(), h.source.y + y) + h.source.x;
-            for (int x = 0; x < h.source.w; x += std::max(1, h.source.w / 48))
-            {
-                const auto c = line[x];
-                const int hi = std::max({ red(c), green(c), blue(c) });
-                const int weight = int(c >> 24) * hi * (16 + hi - std::min({ red(c), green(c), blue(c) }));
-                r += int64_t(weight) * red(c);
-                g += int64_t(weight) * green(c);
-                b += int64_t(weight) * blue(c);
-            }
-        }
-        const auto peak = std::max({ r, g, b });
-        if (peak) it->second = rgb(int(r * 255 / peak), int(g * 255 / peak), int(b * 255 / peak));
-    }
-    if (it->second)
-        impl->pools.push_back({ draw.x, draw.y, std::clamp(h.source.w / h.scale / 2, 24, 52), 140, it->second });
+        return hi - (hi - c) * gain;
+    };
+    impl->pools.push_back({ x + std::clamp(a.x, -16, 16), y, std::clamp(a.radius + 12, 24, 56), clamp8(a.strength),
+        rgb(tint(red(a.color)), tint(green(a.color)), tint(blue(a.color))) });
 }
 
 bool Environment::hasFighters() const { return impl && (!impl->fighters.empty() || !impl->pools.empty()); }

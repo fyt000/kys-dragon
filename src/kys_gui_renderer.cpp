@@ -379,16 +379,15 @@ std::optional<int> GuiRenderer::drawSprite(
                 else
                     gui->environment.fighter(draw, *art.feet);
             }
-            if (&pictures == &gui->eSprites)
+            if (&pictures == &gui->eSprites && art.accent)
             {
-                if (art.accent && preferences.combat.extras != CombatArtwork::VfxExtras::Disabled)
-                    draw.accent = &*art.accent;
+                if (preferences.combat.extras != CombatArtwork::VfxExtras::Disabled) draw.accent = &*art.accent;
                 if (preferences.environment.battles())
                 {
                     if (battleScroll)
-                        gui->map.addBattleEffect(draw);
+                        gui->map.addBattleEffect(draw.x, draw.y, *art.accent);
                     else
-                        gui->environment.battleEffect(draw);
+                        gui->environment.battleEffect(draw.x, draw.y, *art.accent);
                 }
             }
         }

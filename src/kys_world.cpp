@@ -1287,10 +1287,10 @@ MapScroll::BattleDepth MapScroll::battleDepth() const
         { impl->battleView.x - terrain.bounds.x, impl->battleView.y - terrain.bounds.y } };
 }
 
-void MapScroll::addBattleEffect(const HdDraw& draw)
+void MapScroll::addBattleEffect(int x, int y, const EffectAccent& accent)
 {
     if (!impl || impl->kind != MapKind::Battle || !impl->front.page) return;
-    impl->underlays[1 - impl->back].light.battleEffect(draw);
+    impl->underlays[1 - impl->back].light.battleEffect(x, y, accent);
 }
 
 void MapScroll::addBattleFighter(SpriteDraw& draw, std::span<const std::array<float, 2>> feet)

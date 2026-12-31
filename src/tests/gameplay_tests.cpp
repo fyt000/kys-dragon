@@ -369,6 +369,122 @@ TEST_CASE("A building click finds a door on the same building", "[travel]")
     CHECK_FALSE(worldWalkTarget(view, { -1, 1 }));
 }
 
+struct BattleBoard
+{
+    BattleData board;
+
+    BattleBoard()
+    {
+        for (auto& row : board.battleField[battle::Actors]) std::ranges::fill(row, -1);
+    }
+
+    TBattleRole& place(int x, int y, BattleTeam team = BattleTeam::Party)
+    {
+        const int id = board.battleRoleCount++;
+        auto& actor = board.battleRoles[id];
+        actor.Team = team;
+        actor.X = x;
+        actor.Y = y;
+        board.battleField[battle::Actors][x][y] = id;
+        return actor;
+    }
+};
+
+TEST_CASE_METHOD(
+    BattleBoard, "Battle terrain distinguishes packed water tiles and buildings from open ground", "[battle]")
+{
+    auto& ground = board.battleField[scene::Ground][0][0];
+    for (const int word : { 358, 381, 448, 464, 522, 1022, 1324, 1348 })
+    {
+        CAPTURE(word);
+        ground = word;
+        CHECK_FALSE(battleTerrainPassable(board, 0, 0));
+    }
+    for (const int word : { 0, 356, 382, 466, 524, 1024, 1350 })
+    {
+        CAPTURE(word);
+        ground = word;
+        CHECK(battleTerrainPassable(board, 0, 0));
+    }
+    board.battleField[scene::Building][0][0] = 1;
+    CHECK_FALSE(battleTerrainPassable(board, 0, 0));
+    CHECK_FALSE(battleTerrainPassable(board, -1, 0));
+    CHECK_FALSE(battleTerrainPassable(board, 0, scene::side));
+}
+
+TEST_CASE_METHOD(BattleBoard, "Only living occupants block movement and enemy contact stops a route", "[battle]")
+{
+    place(0, 0).Step = 2;
+    auto& other = place(1, 1);
+    const auto ally = BattleSelection::movement(board, 0);
+    CHECK(ally.distance[1][1] < 0);
+    CHECK(ally.distance[2][0] == 2);
+    CHECK(ally.adjacent[1][0] == 0);
+
+    other.Team = BattleTeam::Enemy;
+    const auto enemy = BattleSelection::movement(board, 0);
+    CHECK(enemy.distance[1][1] < 0);
+    CHECK(enemy.distance[1][0] == 1);
+    CHECK(enemy.adjacent[1][0] == 1);
+    CHECK(enemy.distance[2][0] < 0);
+
+    other.Dead = 1;
+    const auto fallen = BattleSelection::movement(board, 0);
+    CHECK(fallen.distance[1][1] == 2);
+    CHECK(fallen.distance[2][0] == 2);
+    CHECK(fallen.adjacent[1][0] == 0);
+    place(0, 1, BattleTeam::Enemy);
+    CHECK(BattleSelection::movement(board, 0).distance[2][0] == 2);
+}
+
+TEST_CASE_METHOD(
+    BattleBoard, "Later movement stays inside the original range without changing the live board", "[battle]")
+{
+    auto& actor = place(1, 0);
+    actor.Step = 2;
+    board.battleField[scene::Ground][2][0] = 358;
+    board.battleField[scene::Building][1][1] = 1;
+    const auto first = BattleSelection::movement(board, 0);
+    CHECK(first.distance[0][1] == 2);
+    CHECK(first.initialRange[0][1] == 2);
+    CHECK(first.distance[1][1] < 0);
+    CHECK(first.distance[2][0] < 0);
+    CHECK(board.battleField[battle::Selection][0][1] == 0);
+    CHECK(board.battleField[battle::InitialRange][0][1] == 0);
+
+    actor.Turn = BattleTurn::Moved;
+    board.battleField[battle::InitialRange][0][1] = -1;
+    const auto later = BattleSelection::movement(board, 0);
+    CHECK(later.distance[0][0] == 1);
+    CHECK(later.distance[0][1] < 0);
+    CHECK(later.initialRange[0][1] == -1);
+    CHECK(board.battleField[battle::Selection][0][0] == 0);
+}
+
+TEST_CASE_METHOD(
+    BattleBoard, "Battle targeting uses distance while status inspection uses occupied squares", "[battle]")
+{
+    constexpr int edge = scene::last;
+    auto& actor = place(edge, edge);
+    place(edge - 2, edge - 1, BattleTeam::Enemy);
+    board.battleField[scene::Building][edge - 1][edge] = 1;
+    const auto targets = BattleSelection::targets(board, 0, 2);
+    CHECK(targets.distance[edge][edge] == 0);
+    CHECK(targets.distance[edge - 1][edge] == 0);
+    CHECK(targets.distance[edge - 1][edge - 1] == 0);
+    CHECK(targets.distance[edge - 2][edge - 1] < 0);
+    const auto occupied = BattleSelection::occupied(board);
+    CHECK(occupied.distance[edge][edge] == 0);
+    CHECK(occupied.distance[edge - 1][edge] < 0);
+    CHECK(occupied.distance[edge - 2][edge - 1] == 0);
+
+    CHECK(BattleSelection::targets(board, -1, 2).distance[edge][edge] < 0);
+    CHECK(BattleSelection::movement(board, board.battleRoleCount).distance[0][0] < 0);
+    actor.X = scene::side;
+    CHECK(BattleSelection::targets(board, 0, 2).distance[edge][edge] < 0);
+    CHECK(BattleSelection::movement(board, 0).distance[edge][edge] < 0);
+}
+
 TEST_CASE("Attack effects stop at the board edges", "[gameplay]")
 {
     constexpr BattlePosition origin{ 1, 2 }, aim{ 0, 2 };

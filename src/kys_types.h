@@ -32,6 +32,14 @@ enum class BattleTeam : int16_t
     Enemy = 1
 };
 
+// The script-visible battle record stores a completed turn as 1, movement as 2.
+enum class BattleTurn : int16_t
+{
+    Ready = 0,
+    Complete = 1,
+    Moved = 2
+};
+
 enum class SceneAccess : int16_t
 {
     Open = 0,
@@ -89,13 +97,6 @@ struct BattleActorIndex
 struct RoleId
 {
     int value;
-};
-
-enum class BattleSelectionMode
-{
-    Movement,
-    TargetInRange,
-    Occupied
 };
 
 // This field is one signed word in the packed item record.

@@ -104,7 +104,7 @@ void formations(Game& game, const Scratch& temp, CampaignData& data)
             const auto& a = b.battleRoles[i];
             UNSCOPED_INFO(std::format("battle {} role {} stands on terrain {} at ({},{})", n, a.rnum,
                 b.battleField[scene::Building][a.X][a.Y], a.X, a.Y));
-            REQUIRE(battleTerrainPassable(game.state(), a.X, a.Y));
+            REQUIRE(battleTerrainPassable(game.state().battle, a.X, a.Y));
             if (a.X == requested[i].x && a.Y == requested[i].y) continue;
             const auto [x, y] = requested[i];
             UNSCOPED_INFO("more than one step away from start");

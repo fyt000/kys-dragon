@@ -12,46 +12,75 @@
 namespace kysppc
 {
 
-bool battleTerrainPassable(BattleStateView state, int x, int y)
-{
-    if (!scene::valid(x, y) || state.battle.battleField[scene::Building][x][y] > 0) return false;
-    const int ground = state.battle.battleField[scene::Ground][x][y] / 2;
-    return !((ground >= 179 && ground <= 190) || ground == 261 || ground == 511 || (ground >= 224 && ground <= 232)
-        || (ground >= 662 && ground <= 674));
-}
-
 namespace
 {
-int signof(int value) { return (value > 0) - (value < 0); }
-
-void seekMovement(BattleStateView state, BattleSelection& result, int x, int y, int step, BattleTeam myteam)
+// Battle maps use sprite numbers here. Scene and world collision checks below
+// use the raw (doubled) map words, with different blocked ranges.
+struct TileRange
 {
-    // Pascal movement rules: water and living actors block movement; entering
-    // enemy adjacency ends a route. Subsequent moves retain the first range.
-    struct QNode
-    {
-        int x, y, s;
-    };
+    int first, last;
 
-    std::vector<QNode> queue;
-    queue.push_back({ x, y, 0 });
-    result.distance[x][y] = 0;
+    constexpr bool contains(int tile) const { return first <= tile && tile <= last; }
+};
+
+constexpr TileRange blockedBattleGround[]{ { 179, 190 }, { 224, 232 }, { 261, 261 }, { 511, 511 }, { 662, 674 } };
+constexpr TileRange blockedSceneGround[]{ { 358, 362 }, { 522, 522 }, { 1022, 1022 }, { 1324, 1330 }, { 1348, 1348 } };
+constexpr TileRange blockedWorldGround[]{ { 612, 670 }, { 838, 838 } };
+constexpr TileRange worldWater[]{ { 358, 362 }, { 506, 670 }, { 1016, 1022 } };
+constexpr TileRange blockedPathSurface{ 1692, 1700 };
+constexpr int maxElevationStep = 10;
+
+bool matches(int tile, const auto& ranges)
+{
+    for (auto range : ranges)
+        if (range.contains(tile)) return true;
+    return false;
+}
+
+const TBattleRole* livingActorAt(const BattleData& board, int x, int y)
+{
+    const int id = board.actorAt(x, y);
+    if (id < 0 || id >= board.battleRoleCount || board.battleRoles[id].Dead) return nullptr;
+    return &board.battleRoles[id];
+}
+}
+
+bool battleTerrainPassable(const BattleData& board, int x, int y)
+{
+    return scene::valid(x, y) && board.battleField[scene::Building][x][y] <= 0
+        && !matches(board.battleField[scene::Ground][x][y] / 2, blockedBattleGround);
+}
+
+BattleSelection BattleSelection::movement(const BattleData& board, int actor)
+{
+    BattleSelection result;
+    for (auto& row : result.distance) std::ranges::fill(row, -1);
+    if (actor < 0 || actor >= board.battleRoleCount) return result;
+    const auto& role = board.battleRoles[actor];
+    if (!scene::valid(role.X, role.Y)) return result;
+
+    // Water and living actors block movement. Moving again in the same turn
+    // cannot open a route outside the original range.
+    if (role.Turn != BattleTurn::Ready)
+        std::memcpy(result.initialRange, board.battleField[battle::InitialRange], sizeof(result.initialRange));
+    std::vector<TPosition> queue{ { role.X, role.Y } };
+    result.distance[role.X][role.Y] = 0;
     for (size_t head = 0; head < queue.size(); ++head)
     {
-        const auto cur = queue[head];
-        if (cur.s >= step) break;
+        const auto [x, y] = queue[head];
+        const int distance = result.distance[x][y];
+        if (distance >= role.Step) break;
         TPosition reachable[std::size(battle::stepOffsets)];
         int count = 0;
         bool besideEnemy = false;
         for (auto [dx, dy] : battle::stepOffsets)
         {
-            const int nx = cur.x + dx, ny = cur.y + dy;
+            const int nx = x + dx, ny = y + dy;
             if (!scene::valid(nx, ny)) continue;
-            if (result.distance[nx][ny] < 0 && battleTerrainPassable(state, nx, ny))
+            if (result.distance[nx][ny] < 0 && battleTerrainPassable(board, nx, ny))
             {
-                const int id = state.battle.actorAt(nx, ny);
-                if (id >= 0 && !state.battle.battleRoles[id].Dead)
-                    besideEnemy |= state.battle.battleRoles[id].Team != myteam;
+                if (const auto* occupant = livingActorAt(board, nx, ny))
+                    besideEnemy |= occupant->Team != role.Team;
                 else if (result.initialRange[nx][ny] >= 0)
                     reachable[count++] = { nx, ny };
             }
@@ -61,48 +90,46 @@ void seekMovement(BattleStateView state, BattleSelection& result, int x, int y, 
                 // Retain Pascal's adjacency-marker bounds while avoiding its
                 // possible write outside the field for an invalid neighbor.
                 if (unsigned(ex) >= scene::last || unsigned(ey) >= scene::last) continue;
-                const int id = state.battle.actorAt(ex, ey);
-                if (id >= 0 && !state.battle.battleRoles[id].Dead && state.battle.battleRoles[id].Team != myteam)
+                const auto* occupant = livingActorAt(board, ex, ey);
+                if (occupant && occupant->Team != role.Team)
                 {
                     result.adjacent[nx][ny] = 1;
                     break;
                 }
             }
         }
-        if (besideEnemy && cur.s != 0) continue;
+        // Entering enemy adjacency ends a route, but an actor can leave its starting square.
+        if (besideEnemy && distance != 0) continue;
         for (int i = 0; i < count; ++i)
         {
             const auto [nx, ny] = reachable[i];
-            result.distance[nx][ny] = cur.s + 1;
-            queue.push_back({ nx, ny, cur.s + 1 });
+            result.distance[nx][ny] = distance + 1;
+            queue.push_back(reachable[i]);
         }
     }
-}
+    if (role.Turn == BattleTurn::Ready) std::memcpy(result.initialRange, result.distance, sizeof(result.initialRange));
+    return result;
 }
 
-BattleSelection buildBattleSelection(BattleStateView state, int actor, BattleSelectionMode mode, int step)
+BattleSelection BattleSelection::targets(const BattleData& board, int actor, int range)
 {
     BattleSelection result;
     for (auto& row : result.distance) std::ranges::fill(row, -1);
-    if (actor < 0 || actor >= state.battle.battleRoleCount) return result;
-    const auto& role = state.battle.battleRoles[actor];
+    if (actor < 0 || actor >= board.battleRoleCount) return result;
+    const auto& role = board.battleRoles[actor];
     if (!scene::valid(role.X, role.Y)) return result;
-    if (mode == BattleSelectionMode::Movement)
-    {
-        if (role.Acted != 0)
-            std::memcpy(
-                result.initialRange, state.battle.battleField[battle::InitialRange], sizeof(result.initialRange));
-        seekMovement(state, result, role.X, role.Y, step, role.Team);
-        if (role.Acted == 0) std::memcpy(result.initialRange, result.distance, sizeof(result.initialRange));
-    }
-    else
-    {
-        for (int x = 0; x < scene::side; ++x)
-            for (int y = 0; y < scene::side; ++y)
-                if (mode == BattleSelectionMode::TargetInRange ? std::abs(x - role.X) + std::abs(y - role.Y) <= step :
-                                                                 state.battle.actorAt(x, y) >= 0)
-                    result.distance[x][y] = 0;
-    }
+    for (int x = 0; x < scene::side; ++x)
+        for (int y = 0; y < scene::side; ++y)
+            if (std::abs(x - role.X) + std::abs(y - role.Y) <= range) result.distance[x][y] = 0;
+    return result;
+}
+
+BattleSelection BattleSelection::occupied(const BattleData& board)
+{
+    BattleSelection result;
+    for (int x = 0; x < scene::side; ++x)
+        for (int y = 0; y < scene::side; ++y)
+            if (!livingActorAt(board, x, y)) result.distance[x][y] = -1;
     return result;
 }
 
@@ -119,39 +146,31 @@ std::vector<int> inventorySlots(const CampaignData& campaign, std::optional<Item
     return result;
 }
 
-std::vector<BattleAutoMode> battleAutoModeChoices(BattleStateView state)
+std::vector<BattleAutoMode> battleAutoModeChoices(const BattleData& board)
 {
     std::vector<BattleAutoMode> result;
-    for (int actor = 0; actor < state.battle.battleRoleCount; ++actor)
-        if (state.battle.battleRoles[actor].Team == BattleTeam::Party && !state.battle.battleRoles[actor].Dead)
-            result.push_back({ actor, state.battle.battleRoles[actor].AutoMode });
+    for (int actor = 0; actor < board.battleRoleCount; ++actor)
+        if (board.battleRoles[actor].Team == BattleTeam::Party && !board.battleRoles[actor].Dead)
+            result.push_back({ actor, board.battleRoles[actor].AutoMode });
     return result;
 }
 
-std::vector<int> learnedMagicSlots(const GameStateView& state, int role)
+std::vector<int> learnedMagicSlots(const CampaignData& campaign, int role)
 {
     std::vector<int> result;
-    if (role < 0 || role >= state.campaign.roleCount) return result;
+    if (role < 0 || role >= campaign.roleCount) return result;
     for (int slot = 0; slot < magicSlots; ++slot)
-        if (state.campaign.roles[role].Magic[slot] > 0
-            && state.campaign.roles[role].Magic[slot] < state.campaign.magicCount)
+        if (campaign.roles[role].Magic[slot] > 0 && campaign.roles[role].Magic[slot] < campaign.magicCount)
             result.push_back(slot);
     return result;
-}
-
-namespace
-{
-bool blockedWorldGround(int tile) { return tile == 838 || (tile >= 612 && tile <= 670); }
-
-bool worldWater(int tile)
-{ return (tile >= 358 && tile <= 362) || (tile >= 506 && tile <= 670) || (tile >= 1016 && tile <= 1022); }
 }
 
 WorldStepEvaluation evaluateWorldStep(const ExplorationView& game, int x, int y)
 {
     if (!world::interior(x, y)) return { false, game.state.exploration.inShip };
     const int ground = game.content.earth[x][y];
-    return { game.content.buildX[x][y] == 0 && !blockedWorldGround(ground), int16_t(worldWater(ground)) };
+    return { game.content.buildX[x][y] == 0 && !matches(ground, blockedWorldGround),
+        int16_t(matches(ground, worldWater)) };
 }
 
 bool worldTilePassable(const ExplorationView& game, int x, int y) { return evaluateWorldStep(game, x, y).passable; }
@@ -161,8 +180,8 @@ bool worldPathTilePassable(const ExplorationView& game, int x, int y)
     if (!world::interior(x, y) || game.state.exploration.entrance[x][y] >= 0) return false;
     // Click paths also avoid these surface tiles. Both land and water can be routed over.
     const int surface = game.content.surface[x][y];
-    return game.content.buildX[x][y] <= 0 && !blockedWorldGround(game.content.earth[x][y])
-        && !(surface >= 1692 && surface <= 1700);
+    return game.content.buildX[x][y] <= 0 && !matches(game.content.earth[x][y], blockedWorldGround)
+        && !blockedPathSurface.contains(surface);
 }
 
 std::optional<TPosition> worldWalkTarget(const ExplorationView& game, TPosition tile)
@@ -214,9 +233,7 @@ bool sceneTilePassable(const ExplorationView& game, int id, int x, int y)
     const auto& objects = game.state.campaign.sceneEvents[id];
     const int building = tiles[scene::Building][x][y], event = tiles[scene::Event][x][y];
     if (building || (size_t(event) < std::size(objects) && objects[event][scene::EventBlocking] == 1)) return false;
-    const int ground = tiles[scene::Ground][x][y];
-    return !((ground >= 358 && ground <= 362) || ground == 522 || ground == 1022 || (ground >= 1324 && ground <= 1330)
-        || ground == 1348);
+    return !matches(tiles[scene::Ground][x][y], blockedSceneGround);
 }
 
 bool canWalkInScene(const ExplorationView& game, int x, int y)
@@ -226,7 +243,7 @@ bool canWalkInScene(const ExplorationView& game, int x1, int y1, int x, int y)
 {
     if (!canWalkInScene(game, x, y) || !scene::valid(x1, y1)) return false;
     const auto& elevation = game.state.campaign.sceneTiles[game.state.exploration.currentScene][scene::Elevation];
-    return abs(elevation[x][y] - elevation[x1][y1]) <= 10;
+    return std::abs(elevation[x][y] - elevation[x1][y1]) <= maxElevationStep;
 }
 
 BattleEffectMask buildBattleEffectMask(

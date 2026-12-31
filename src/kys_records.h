@@ -174,7 +174,8 @@ struct TBattleRole
         {
             int16_t rnum;
             BattleTeam Team;
-            int16_t Y, X, Face, Dead, Step, Acted;
+            int16_t Y, X, Face, Dead, Step;
+            BattleTurn Turn;
             int16_t Pic, ShowNumber, UnUse1, UnUse2, UnUse3, ExpGot, Auto;
             int16_t RealSpeed, RealProgress, BHead;
             BattleStrategy AutoMode;
@@ -206,7 +207,7 @@ struct TWarData
 static_assert(sizeof(TRole) == 182 && sizeof(TScene) == 52 && sizeof(TMagic) == 136);
 static_assert(offsetof(TScene, EnCondition) == 18 && offsetof(TBattleRole, Team) == 2);
 static_assert(offsetof(TMagic, HurtType) == 28 && offsetof(TMagic, AttAreaType) == 30);
-static_assert(sizeof(TBattleRole) == 38 && offsetof(TBattleRole, AutoMode) == 36);
+static_assert(sizeof(TBattleRole) == 38 && offsetof(TBattleRole, Turn) == 14 && offsetof(TBattleRole, AutoMode) == 36);
 static_assert(sizeof(TShop) == 30 && sizeof(TWarData) == 186);
 static_assert(sizeof(TItem) == 190 && offsetof(TItem, ItemType) == 82);
 

@@ -15,8 +15,7 @@ std::vector<BattleTile> reachableBattleTiles(const BattleView& game, int actor)
 {
     if (actor < 0 || actor >= game.state.battle.battleRoleCount || game.state.battle.battleRoles[actor].Dead)
         return { };
-    const auto selection = buildBattleSelection(
-        game.state, actor, BattleSelectionMode::Movement, game.state.battle.battleRoles[actor].Step);
+    const auto selection = BattleSelection::movement(game.state.battle, actor);
     std::vector<BattleTile> out;
     for (int x = 0; x < scene::side; ++x)
         for (int y = 0; y < scene::side; ++y)
@@ -128,12 +127,8 @@ BattleActionInfo evaluateBattleAction(const BattleView& game, int actor, const B
     int distance = std::abs(c.x - b.X) + std::abs(c.y - b.Y);
     if (c.action == BattleAction::Move)
     {
-        auto tiles = reachableBattleTiles(game, actor);
-        if (std::none_of(tiles.begin(), tiles.end(),
-                [&](const auto& t)
-                {
-                    return t.x == c.x && t.y == c.y;
-                }))
+        const auto& board = game.state.battle;
+        if (board.actorAt(c.x, c.y) >= 0 || BattleSelection::movement(board, actor).distance[c.x][c.y] <= 0)
             return reject("Unreachable/occupied battle destination");
     }
     else if (c.action == BattleAction::Attack)

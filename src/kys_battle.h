@@ -93,7 +93,8 @@ private:
     void reArrangeBRole();
     BattleResult battleStatus() const;
     void moveBattleActor(int bnum);
-    void calCanSelect(int bnum, BattleSelectionMode mode, int step);
+    void selectMovement(int actor);
+    void selectTargets(int actor, int range);
     void beginBattleAttack(size_t scriptDepth, int bnum, int i, int mnum, int level);
     void attackAction(int bnum, int mnum, int level);
     void emitBattleCaption(std::span<const char> name);

@@ -493,8 +493,12 @@ UiTask<void> GuiMenus::menuStatus()
 
     if (view.state.control.location == GameLocation::Battle)
     {
-        const GuiBattleAim request{ 0, view.state.battle.battleCursorX, view.state.battle.battleCursorY, 32,
-            AttackArea::Point, 0, buildBattleSelection(view.state, 0, BattleSelectionMode::Occupied, 32) };
+        const auto& board = view.state.battle;
+        constexpr int statusRange = 32;
+        const GuiBattleAim request{ .originX = board.battleCursorX,
+            .originY = board.battleCursorY,
+            .range = statusRange,
+            .selection = BattleSelection::occupied(board) };
         const auto aim = co_await selectGuiBattleAim(request);
         if (aim.accepted)
         {
@@ -1314,9 +1318,9 @@ UiTask<BattleCommand> GuiMenus::selectGuiBattleCommand(int actor)
         GuiBattleAim request{ actor, b.X, b.Y, info.range, info.area, info.radius, { }, command.action, magic };
         if (info.needsTarget)
         {
-            const auto mode = command.action == BattleAction::Move ? BattleSelectionMode::Movement :
-                                                                     BattleSelectionMode::TargetInRange;
-            request.selection = buildBattleSelection(view.state, actor, mode, info.range);
+            request.selection = command.action == BattleAction::Move ?
+                BattleSelection::movement(view.state.battle, actor) :
+                BattleSelection::targets(view.state.battle, actor, info.range);
         }
         const auto selected = co_await selectGuiBattleAim(request);
         if (!selected.accepted) co_return BattleCommand{ BattleAction::None };
@@ -1365,7 +1369,7 @@ UiTask<void> GuiMenus::inspectBattleTile(TPosition tile)
                 showStatus(battle.battleRoles[actor].rnum);
             else
                 render.caption(std::format("位置 {}，{}   {}", tile.y, tile.x,
-                                   battleTerrainPassable(view.state, tile.x, tile.y) ? "空地" : "障礙"),
+                                   battleTerrainPassable(battle, tile.x, tile.y) ? "空地" : "障礙"),
                     preferences.centerX - 125, 90, 250);
         });
     render.requestFrame();
@@ -1571,7 +1575,7 @@ UiTask<GuiBattleAimResult> GuiMenus::selectGuiBattleAim(const GuiBattleAim& requ
 UiTask<int> GuiMenus::selectMagicSlot(int rnum)
 {
     const auto& role = view.state.campaign.roles[rnum];
-    const auto slots = learnedMagicSlots(view.state, rnum);
+    const auto slots = learnedMagicSlots(view.state.campaign, rnum);
     if (slots.empty()) co_return -1;
     const ui::List layout{ 28, 44, 188, int(slots.size()), 30 };
     ui::MenuCursor cursor(layout.rows);
@@ -1605,7 +1609,7 @@ UiTask<bool> GuiMenus::teamModeMenu(std::vector<BattleAutoMode>& choices)
     static constexpr const char* labels[]{ "手動", "全攻", "平衡", "混子" };
     constexpr int strategies = int(std::size(labels));
     static_assert(strategies == int(BattleStrategy::Rest) + 1);
-    auto pending = battleAutoModeChoices(view.state);
+    auto pending = battleAutoModeChoices(view.state.battle);
     const int confirm = int(pending.size());
     const ui::List layout{ 28, 44, 204, confirm + 1, std::min(29, 342 / (confirm + 1)) };
     std::vector<std::string> names;

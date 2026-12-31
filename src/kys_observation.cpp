@@ -154,7 +154,7 @@ BattleInspection inspectBattle(const GameView& game, int actor, int x, int y, in
             result.tiles.push_back({ nx, ny, game.state.battle.battleField[scene::Ground][nx][ny],
                 game.state.battle.battleField[scene::Building][nx][ny], game.state.battle.actorAt(nx, ny) });
     const auto& role = game.state.campaign.roles[game.state.battle.battleRoles[actor].rnum];
-    for (int slot : learnedMagicSlots(game.state, game.state.battle.battleRoles[actor].rnum))
+    for (int slot : learnedMagicSlots(game.state.campaign, game.state.battle.battleRoles[actor].rnum))
     {
         const auto& magic = game.state.campaign.magics[role.Magic[slot]];
         int level = magicLevel(role.MagLevel[slot]);

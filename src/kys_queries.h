@@ -11,9 +11,7 @@ namespace kysppc
 struct CampaignData;
 struct RuleView;
 struct ExplorationView;
-struct BattleStateView;
-
-struct GameStateView;
+struct BattleData;
 
 // Query-local scratch. Asking for choices never writes a live BField layer.
 struct BattleSelection
@@ -21,14 +19,17 @@ struct BattleSelection
     scene::Grid distance{ };
     scene::Grid initialRange{ };
     scene::Grid adjacent{ };
+
+    static BattleSelection movement(const BattleData& board, int actor);
+    static BattleSelection targets(const BattleData& board, int actor, int range);
+    static BattleSelection occupied(const BattleData& board);
 };
 
-BattleSelection buildBattleSelection(BattleStateView state, int actor, BattleSelectionMode mode, int step);
-bool battleTerrainPassable(BattleStateView state, int x, int y);
+bool battleTerrainPassable(const BattleData& board, int x, int y);
 std::vector<int> inventorySlots(const CampaignData& campaign, std::optional<ItemCategory> category = std::nullopt);
 std::vector<PartyMemberChoice> partyMembers(RuleView game);
-std::vector<BattleAutoMode> battleAutoModeChoices(BattleStateView state);
-std::vector<int> learnedMagicSlots(const GameStateView& state, int role);
+std::vector<BattleAutoMode> battleAutoModeChoices(const BattleData& board);
+std::vector<int> learnedMagicSlots(const CampaignData& campaign, int role);
 
 struct WorldStepEvaluation
 {

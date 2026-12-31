@@ -26,13 +26,13 @@ namespace
 // Guests can share a party start and some war records place enemies on
 // scenery. Reserve every valid starting square before finding the nearest
 // free ground for each misplaced actor. Keep the ordering deterministic.
-void placeFormation(BattleData& battle, BattleStateView state)
+void placeFormation(BattleData& battle)
 {
     auto& occupied = battle.battleField[battle::Actors];
     for (int i = 0; i < battle.battleRoleCount; ++i)
     {
         const auto& actor = battle.battleRoles[i];
-        if (occupied[actor.X][actor.Y] < 0 && battleTerrainPassable(state, actor.X, actor.Y))
+        if (occupied[actor.X][actor.Y] < 0 && battleTerrainPassable(battle, actor.X, actor.Y))
             occupied[actor.X][actor.Y] = i;
     }
     for (int i = 0; i < battle.battleRoleCount; ++i)
@@ -47,7 +47,7 @@ void placeFormation(BattleData& battle, BattleStateView state)
         {
             const auto p = queue.front();
             queue.pop();
-            if (occupied[p.x][p.y] < 0 && battleTerrainPassable(state, p.x, p.y))
+            if (occupied[p.x][p.y] < 0 && battleTerrainPassable(battle, p.x, p.y))
             {
                 actor.X = p.x;
                 actor.Y = p.y;
@@ -56,7 +56,7 @@ void placeFormation(BattleData& battle, BattleStateView state)
             }
             for (auto [x, y] : { BattlePosition{ p.x - 1, p.y }, { p.x + 1, p.y }, { p.x, p.y - 1 }, { p.x, p.y + 1 } })
             {
-                if (!battleTerrainPassable(state, x, y) || seen[x][y]) continue;
+                if (!battleTerrainPassable(battle, x, y) || seen[x][y]) continue;
                 seen[x][y] = true;
                 queue.push({ x, y });
             }
@@ -124,7 +124,7 @@ void BattleSystem::initialBRole(BattleActorIndex actor, RoleId role, BattleTeam 
     data_.battleRoles[i].Face = team == BattleTeam::Party ? 2 : 1;
     data_.battleRoles[i].Dead = 0;
     data_.battleRoles[i].Step = 0;
-    data_.battleRoles[i].Acted = 0;
+    data_.battleRoles[i].Turn = BattleTurn::Ready;
     data_.battleRoles[i].ExpGot = 0;
     data_.battleRoles[i].Auto = 0;
     data_.battleRoles[i].RealSpeed = 0;
@@ -227,24 +227,27 @@ void BattleSystem::moveBattleActor(int bnum)
     actor.X = data_.battleCursorX = movement.path.back().x;
     actor.Y = data_.battleCursorY = movement.path.back().y;
     occupied[actor.X][actor.Y] = bnum;
-    actor.Acted = 2;
+    actor.Turn = BattleTurn::Moved;
     events_.emplace_back(std::move(movement));
 }
 
-void BattleSystem::calCanSelect(int bnum, BattleSelectionMode mode, int step)
+void BattleSystem::selectMovement(int actor)
 {
-    auto selection = buildBattleSelection(view_.state, bnum, mode, step);
+    const auto selection = BattleSelection::movement(data_, actor);
     std::memcpy(data_.battleField[battle::Selection], selection.distance, sizeof(selection.distance));
-    if (mode == BattleSelectionMode::Movement)
-    {
-        std::memcpy(data_.battleField[battle::InitialRange], selection.initialRange, sizeof(selection.initialRange));
-        std::memcpy(data_.battleField[battle::Adjacent], selection.adjacent, sizeof(selection.adjacent));
-    }
+    std::memcpy(data_.battleField[battle::InitialRange], selection.initialRange, sizeof(selection.initialRange));
+    std::memcpy(data_.battleField[battle::Adjacent], selection.adjacent, sizeof(selection.adjacent));
+}
+
+void BattleSystem::selectTargets(int actor, int range)
+{
+    const auto selection = BattleSelection::targets(data_, actor, range);
+    std::memcpy(data_.battleField[battle::Selection], selection.distance, sizeof(selection.distance));
 }
 
 void BattleSystem::beginBattleAttack(size_t scriptDepth, int bnum, int i, int mnum, int level)
 {
-    if (i < 0 || i >= magicSlots || data_.battleRoles[bnum].Acted != 1) { return; }
+    if (i < 0 || i >= magicSlots || data_.battleRoles[bnum].Turn != BattleTurn::Complete) { return; }
     if (data_.battleAttack) throw std::runtime_error("A battle attack is already executing");
     data_.battleAttack = BattleAttackContinuation{ bnum, i, mnum, level, 0, scriptDepth, BattleAttackStage::Strike };
 }
@@ -329,7 +332,7 @@ void BattleSystem::clearDeadRolePic()
 void BattleSystem::wait(int actor)
 {
     auto* current = data_.battleRoles + actor;
-    current->Acted = 0;
+    current->Turn = BattleTurn::Ready;
     std::rotate(current, current + 1, data_.battleRoles + data_.battleRoleCount);
     rebuildOccupancy(data_);
 }
@@ -436,7 +439,7 @@ void BattleSystem::useSkill(int actor, BattleSkill skill, bool targeted)
     const auto& role = view_.state.campaign.roles[user.rnum];
     const bool poison = skill == BattleSkill::Poison;
     const int ability = poison ? role.UsePoi : skill == BattleSkill::Medicine ? role.Medicine : role.MedPoi;
-    calCanSelect(actor, BattleSelectionMode::TargetInRange, battle::skillRange(ability));
+    selectTargets(actor, battle::skillRange(ability));
     const auto& range = data_.battleField[battle::Selection];
     if (!targeted && poison)
     {
@@ -460,7 +463,7 @@ void BattleSystem::useSkill(int actor, BattleSkill skill, bool targeted)
 
     const int target = data_.actorAt(data_.battleAimX, data_.battleAimY);
     if (target < 0) return;
-    user.Acted = 1;
+    user.Turn = BattleTurn::Complete;
     campaign_.paySkillCost(user.rnum, skill);
     auto& recipient = data_.battleRoles[target];
     if ((recipient.Team != user.Team) != poison) return;
@@ -519,7 +522,7 @@ void BattleSystem::useHiddenWeapon(int actor, int item, bool targeted)
     auto& user = data_.battleRoles[actor];
     const auto& campaign = view_.state.campaign;
     const auto& role = campaign.roles[user.rnum];
-    calCanSelect(actor, BattleSelectionMode::TargetInRange, battle::hiddenWeaponRange(role.HidWeapon));
+    selectTargets(actor, battle::hiddenWeaponRange(role.HidWeapon));
     if (item >= 0 && campaign.items[item].Unknown7 > 0)
     {
         transfer_.script = ScriptInvocation{ campaign.items[item].Unknown7 };
@@ -544,7 +547,7 @@ void BattleSystem::useHiddenWeapon(int actor, int item, bool targeted)
             });
     }
     if (item < 0) return;
-    user.Acted = 1;
+    user.Turn = BattleTurn::Complete;
     if (user.Team == BattleTeam::Party)
         campaign_.changeItemQuantity(item, -1);
     else
@@ -560,7 +563,7 @@ void BattleSystem::useHiddenWeapon(int actor, int item, bool targeted)
 
 void BattleSystem::rest(int bnum)
 {
-    data_.battleRoles[bnum].Acted = 1;
+    data_.battleRoles[bnum].Turn = BattleTurn::Complete;
     battleRules(policy()).rest(*this, bnum);
 }
 
@@ -578,29 +581,31 @@ void BattleSystem::autoBattle(int actor)
     // Keep the chance rolls behind their original conditions and in DOS order.
     if (balanced)
     {
-        if (user.Acted != 1 && role.CurrentHP < role.MaxHP / 5 && random_.next() % 100 < 70)
+        if (user.Turn != BattleTurn::Complete && role.CurrentHP < role.MaxHP / 5 && random_.next() % 100 < 70)
         {
             if (role.Medicine >= 50 && role.PhyPower >= battle::treatmentStamina && random_.next() % 100 < 50)
                 useSkill(actor, BattleSkill::Medicine);
             else
                 autoUseItem(actor, &TItem::AddCurrentHP);
         }
-        if (user.Acted != 1 && role.CurrentMP < role.MaxMP / 5 && random_.next() % 100 < 60)
+        if (user.Turn != BattleTurn::Complete && role.CurrentMP < role.MaxMP / 5 && random_.next() % 100 < 60)
             autoUseItem(actor, &TItem::AddCurrentMP);
-        if (user.Acted != 1 && role.PhyPower < 20 && random_.next() % 100 < 80) autoUseItem(actor, &TItem::AddPhyPower);
+        if (user.Turn != BattleTurn::Complete && role.PhyPower < 20 && random_.next() % 100 < 80)
+            autoUseItem(actor, &TItem::AddPhyPower);
 
-        if (user.Acted != 1 && role.Medicine > 50 && role.PhyPower >= 70 && random_.next() % 100 < 50
+        if (user.Turn != BattleTurn::Complete && role.Medicine > 50 && role.PhyPower >= 70 && random_.next() % 100 < 50
             && approachTarget(actor, AutoTarget::InjuredAlly, 0))
             useSkill(actor, BattleSkill::Medicine);
-        if (user.Acted != 1 && role.MedPoi > 50 && role.PhyPower >= 70 && random_.next() % 100 < 50
+        if (user.Turn != BattleTurn::Complete && role.MedPoi > 50 && role.PhyPower >= 70 && random_.next() % 100 < 50
             && approachTarget(actor, AutoTarget::PoisonedAlly, 0))
             useSkill(actor, BattleSkill::Detox);
-        if (user.Acted != 1 && role.UsePoi > role.Attack && role.PhyPower >= 60 && random_.next() % 100 < 50
+        if (user.Turn != BattleTurn::Complete && role.UsePoi > role.Attack && role.PhyPower >= 60
+            && random_.next() % 100 < 50
             && approachTarget(actor, AutoTarget::LeastResistantEnemy, battle::skillRange(role.UsePoi)))
             useSkill(actor, BattleSkill::Poison);
     }
 
-    if (attacks && user.Acted != 1 && role.HidWeapon > 0 && role.PhyPower >= 30
+    if (attacks && user.Turn != BattleTurn::Complete && role.HidWeapon > 0 && role.PhyPower >= 30
         && (role.HidWeapon > role.Attack
             || std::ranges::none_of(role.Magic,
                 [](int id)
@@ -610,9 +615,9 @@ void BattleSystem::autoBattle(int actor)
         && approachTarget(actor, AutoTarget::WeakestEnemy, 1))
         useHiddenWeapon(actor, -1);
 
-    if (attacks && user.Acted != 1 && role.PhyPower >= battle::attackStamina)
+    if (attacks && user.Turn != BattleTurn::Complete && role.PhyPower >= battle::attackStamina)
     {
-        calCanSelect(actor, BattleSelectionMode::Movement, user.Step);
+        selectMovement(actor);
         AttackSearchResult best;
         int bestSlot = -1, bestLevel = 0;
         for (int slot = 0; slot < magicSlots; ++slot)
@@ -638,11 +643,11 @@ void BattleSystem::autoBattle(int actor)
             setAim(best.target.x, best.target.y);
             const auto& magic = campaign.magics[role.Magic[bestSlot]];
             setEffectMask(magic.AttAreaType, magic.MoveDistance[bestLevel - 1], magic.AttDistance[bestLevel - 1]);
-            user.Acted = 1;
+            user.Turn = BattleTurn::Complete;
             beginBattleAttack(scripts_.frames.size(), actor, bestSlot, role.Magic[bestSlot], bestLevel);
         }
     }
-    if (user.Acted != 1)
+    if (user.Turn != BattleTurn::Complete)
     {
         if (attacks) approachTarget(actor, AutoTarget::NearestEnemy, 1);
         rest(actor);
@@ -669,7 +674,7 @@ void BattleSystem::autoUseItem(int actor, int16_t TItem::* field)
     if (item < 0) return;
     campaign_.consumeItem(
         user.rnum, item, user.Team == BattleTeam::Party ? ItemSource::Party : ItemSource::Personal, false);
-    user.Acted = 1;
+    user.Turn = BattleTurn::Complete;
 }
 
 AttackSearchResult BattleSystem::tryMoveAttack(const AttackSearch& search)
@@ -754,7 +759,7 @@ AttackSearchResult BattleSystem::tryMoveAttack(const AttackSearch& search)
 bool BattleSystem::approachTarget(int actor, AutoTarget goal, int distance)
 {
     const auto& user = data_.battleRoles[actor];
-    calCanSelect(actor, BattleSelectionMode::Movement, user.Step);
+    selectMovement(actor);
     const bool ally = goal == AutoTarget::InjuredAlly || goal == AutoTarget::PoisonedAlly;
     const auto range = [&](int x, int y)
     {
@@ -837,13 +842,13 @@ ActionResult BattleSystem::executeBattleCommand(int actor, const BattleCommand& 
     switch (c.action)
     {
     case BattleAction::Move:
-        calCanSelect(actor, BattleSelectionMode::Movement, b.Step);
+        selectMovement(actor);
         moveBattleActor(actor);
         break;
     case BattleAction::Attack:
     {
         setEffectMask(info.area, info.range, info.radius);
-        b.Acted = 1;
+        b.Turn = BattleTurn::Complete;
         const auto slot = c.magicSlot;
         beginBattleAttack(scripts_.frames.size(), actor, slot, view_.state.campaign.roles[role].Magic[slot],
             magicLevel(view_.state.campaign.roles[role].MagLevel[slot]));
@@ -859,7 +864,7 @@ ActionResult BattleSystem::executeBattleCommand(int actor, const BattleCommand& 
         if (view_.state.campaign.items[item].ItemType == ItemCategory::Consumable)
         {
             campaign_.consumeItem(role, item);
-            b.Acted = 1;
+            b.Turn = BattleTurn::Complete;
         }
         else
             useHiddenWeapon(actor, item, true);
@@ -878,7 +883,7 @@ ActionResult BattleSystem::executeBattleCommand(int actor, const BattleCommand& 
             data_.battleControl->restoreAutoAfterAction = true;
         else
             b.Auto = 0;
-        b.Acted = 1;
+        b.Turn = BattleTurn::Complete;
         break;
     case BattleAction::Auto:
     case BattleAction::AiBattle:
@@ -979,7 +984,7 @@ bool BattleSystem::advanceBattleOperation()
         return true;
     case BattleOperationStage::Roster: return false;
     case BattleOperationStage::Enter:
-        placeFormation(data_, view_.state);
+        placeFormation(data_);
         transfer_.location = GameLocation::Battle;
         for (int actor = 0; actor < data_.battleRoleCount; ++actor)
         {
@@ -1120,7 +1125,7 @@ bool BattleSystem::advanceBattleControl()
         clearDeadRolePic();
         for (int actor = 0; actor < data_.battleRoleCount; ++actor)
         {
-            data_.battleRoles[actor].Acted = 0;
+            data_.battleRoles[actor].Turn = BattleTurn::Ready;
             data_.battleRoles[actor].ShowNumber = 0;
         }
         std::memset(data_.battleField[battle::Effect], 0, sizeof(data_.battleField[battle::Effect]));
@@ -1161,7 +1166,7 @@ bool BattleSystem::advanceBattleControl()
         }
         if (actor.Dead)
         {
-            actor.Acted = 1;
+            actor.Turn = BattleTurn::Complete;
             control.stage = BattleControlStage::AfterAction;
             return true;
         }
@@ -1169,7 +1174,7 @@ bool BattleSystem::advanceBattleControl()
         data_.battleCursorY = actor.Y;
         if (actor.Team == BattleTeam::Party && actor.Auto == 0)
         {
-            if (actor.Acted == 0) control.turnStart = actor;
+            if (actor.Turn == BattleTurn::Ready) control.turnStart = actor;
             control.decision = data_.nextBattleDecision++;
             control.stage = BattleControlStage::Command;
         }
@@ -1178,7 +1183,7 @@ bool BattleSystem::advanceBattleControl()
             control.command = BattleCommand{ BattleAction::AiTurn };
             control.before = captureBattleImages(view_.state);
             autoBattle(control.actor);
-            actor.Acted = 1;
+            actor.Turn = BattleTurn::Complete;
             control.stage = BattleControlStage::AfterAction;
         }
         return true;
@@ -1201,7 +1206,7 @@ bool BattleSystem::advanceBattleControl()
         }
         clearDeadRolePic();
         data_.battleResult = battleStatus();
-        if (data_.battleRoles[control.actor].Acted == 1)
+        if (data_.battleRoles[control.actor].Turn == BattleTurn::Complete)
         {
             ++control.actor;
             control.stage

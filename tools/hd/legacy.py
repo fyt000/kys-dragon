@@ -97,6 +97,30 @@ def decode_indices(raw: bytes) -> np.ndarray:
     return indices
 
 
+def world_tile_info(raw: bytes, row: dict) -> dict | None:
+    """Keep the overview swatch and the opaque cell centres used by worldGround."""
+    if raw.startswith(PNG) or not drawable(raw):
+        return None
+    w, h, x, y = header(raw)
+    # A mod may have recropped the HD artwork. Retain the original registration
+    # in that case so its depth sort and ground checks remain unchanged.
+    if (w * row["scale"], h * row["scale"], x, y) != (row.get("width"), row.get("height"), row["x"], row["y"]):
+        return None
+    pixels = decode_indices(raw)
+    opaque = pixels[pixels < 256]
+    # Original indices are one-based. Sample (dy-dx)*18 and (dx+dy)*9
+    # relative to the same diamond centre as Environment::worldGround.
+    cells = []
+    origin_u, origin_v = x + 1, y + 1 - 8
+    for v in range(origin_v % 9, h, 9):
+        total = (v - origin_v) // 9
+        for u in range(origin_u % 18, w, 18):
+            delta = (u - origin_u) // 18
+            if (total - delta) % 2 == 0 and pixels[v, u] < 256:
+                cells.append([(total - delta) // 2, (total + delta) // 2])
+    return dict(overviewIndex=int(opaque[0]) if opaque.size else -1, coveredCells=cells)
+
+
 def decode(raw: bytes, palette: np.ndarray) -> Sprite | None:
     if not drawable(raw):
         return None

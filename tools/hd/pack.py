@@ -16,7 +16,7 @@ from PIL import Image
 
 from .layout import (SAFE_BANK, SAFE_IMAGE, art_paths, folder as bank_folder, index_path,
                      install_folder, numbered_tile, standard_files)
-from .legacy import GameData, Sprite
+from .legacy import GameData, Sprite, world_tile_info
 
 VERSION = 2
 PORTRAIT_KEY = re.compile(r"[a-z0-9_-]{1,48}")
@@ -117,6 +117,22 @@ def write_changed(path: Path, data: bytes):
 
 def write_json(path, content):
     write_changed(path, (json.dumps(content, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def add_world_samples(index, data):
+    """Keep buried ground dry in ports that don't have the original MMAP archive."""
+    if data is None or index["bank"] != "world":
+        return
+    for row in index["sprites"]:
+        if not numbered_tile("world", row):
+            continue
+        raw = data.raw("world", row["id"])
+        if raw:
+            info = world_tile_info(raw, row)
+            if info is not None:
+                row["world"] = info
+            else:
+                row.pop("world", None)
 
 
 class Writer:
@@ -276,6 +292,7 @@ class Writer:
                 index["tilesets"] = self.tilesets[bank]
             for name, payload in standard_files(index):
                 write_changed(checked_path(self.output, name), payload)
+            add_world_samples(index, self.data)
             write_json(checked_path(self.output, index_path(bank, VERSION)), index)
             banks[bank] = len(entries)
         summary = {"version": VERSION, "label": label, "banks": banks, "logicalTile": [36, 18]}
@@ -458,6 +475,14 @@ class Pack:
                 merge([self], root, self.manifest.get("label", "KYS Dragon"), data)
                 art = Pack(root)
             files = {prefix + "/" + name: checked_path(art.root, name) for name in art.files}
+            if art is self and data is not None and "world" in art.manifest["banks"]:
+                # Upgrade an existing numbered pack without changing the source.
+                name = index_path("world", VERSION)
+                index = read_index(art.root, name)
+                add_world_samples(index, data)
+                path = Path(scratch) / name
+                write_json(path, index)
+                files[prefix + "/" + name] = path
             if prefix == "resource":
                 files["KYS-Dragon-HD.md"] = Path(__file__).resolve().parents[2] / "docs/artwork/KYS-Dragon-HD.md"
             if biomes:

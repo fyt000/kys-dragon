@@ -153,30 +153,6 @@ def unused_stances(source: Path, stances: tuple[int, int]) -> set[int]:
     return {stances[0] + head * 4 + face for head in unused for face in range(4)}
 
 
-def world_tile_info(raw: bytes, row: dict) -> dict | None:
-    """Keep the overview swatch and the opaque cell centres used by worldGround."""
-    if raw.startswith(legacy.PNG) or not legacy.drawable(raw):
-        return None
-    w, h, x, y = legacy.header(raw)
-    # A mod may have recropped the HD artwork. Retain the original registration
-    # in that case so its depth sort and ground checks remain unchanged.
-    if (w * row["scale"], h * row["scale"], x, y) != (row["width"], row["height"], row["x"], row["y"]):
-        return None
-    pixels = legacy.decode_indices(raw)
-    opaque = pixels[pixels < 256]
-    # Original indices are one-based. Sample (dy-dx)*18 and (dx+dy)*9
-    # relative to the same diamond centre as Environment::worldGround.
-    cells = []
-    origin_u, origin_v = x + 1, y + 1 - 8
-    for v in range(origin_v % 9, h, 9):
-        total = (v - origin_v) // 9
-        for u in range(origin_u % 18, w, 18):
-            delta = (u - origin_u) // 18
-            if (total - delta) % 2 == 0 and pixels[v, u] < 256:
-                cells.append([(total - delta) // 2, (total + delta) // 2])
-    return dict(overviewIndex=int(opaque[0]) if opaque.size else -1, coveredCells=cells)
-
-
 def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int, int]):
     """Keep verified HD source signatures and preserve the numbering of empty slots."""
     sizes = {art.name: art.size for art in encoded.values() if art.size}
@@ -249,7 +225,7 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
             row = rows.get(sid)
             if record and row and ((numbered and layout.numbered_tile(bank, row))
                                    or zlib.crc32(record) == row.get("source")):
-                info = world_tile_info(record, row) if bank == "world" else None
+                info = legacy.world_tile_info(record, row) if bank == "world" else None
                 if info is not None:
                     row["world"] = info
                 if bank != "world" or info is not None:

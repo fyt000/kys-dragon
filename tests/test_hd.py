@@ -619,6 +619,31 @@ class ArtTests(unittest.TestCase):
             Image.new("RGBA", (8, 4)).save(both / "smp/8.png")
             self.assertIsNone(Tiles(both).environment(8))
 
+    def test_world_samples_follow_numbered_terrain_into_standalone_exports(self):
+        data = Source()
+        data.record = HEADER.pack(4, 3, 1, 8) + bytes([5, 1, 3, 0, 3, 4, 0, 0])
+        expected = dict(overviewIndex=0, coveredCells=[[0, 0]])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            writer = Writer(data, root / "pack")
+            tile = Image.new("RGBA", (16, 12), "white")
+            writer.add("world", 0, Sprite(tile, 0, 7, 4))
+            del writer.entries["world"][0]["source"]
+            writer.add("world", 2, Sprite(tile, 1, 7, 4))  # recropped
+            writer.finish("world")
+            path = writer.output / "mmap/index.json"
+            original = json.loads(path.read_bytes())
+            self.assertEqual(original["sprites"][0].pop("world"), expected)
+            self.assertNotIn("world", original["sprites"][1])
+            write_json(path, original)  # an older numbered pack
+            Pack(writer.output).export(root / "hd.zip", data=data)
+            with ZipFile(root / "hd.zip") as z:
+                rows = json.loads(z.read("resource/mmap/index.json"))["sprites"]
+                self.assertEqual(rows[0]["world"], expected)
+                self.assertNotIn("world", rows[1])
+                self.assertEqual(z.read("resource/mmap/index.txt"), b"0: 4, 32\n2: 8, 32\n")
+            self.assertEqual(json.loads(path.read_bytes()), original)
+
     def test_numbered_tile_source_is_optional_but_other_banks_still_check_it(self):
         with tempfile.TemporaryDirectory() as temp:
             data = Source()

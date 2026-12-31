@@ -577,6 +577,38 @@ UiTask<void> queuedSteeringRelease(GuiInput& input)
     REQUIRE((!co_await input.nextEvent(10ms) && !input.steering.captured()));
 }
 
+TEST_CASE_METHOD(SdlEvents, "Polling skips ignored keys and returns owned text exactly once", "[ui]")
+{
+    InputFixture fixture;
+    auto& input = fixture.input;
+    auto& ui = input.tasks();
+    auto flow = [&]() -> UiTask<void>
+    {
+        enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_SPACE);    // No action until release.
+        SDL_Event text{ };
+        text.type = SDL_EVENT_TEXT_INPUT;
+        text.text.text = "queued";
+        input.enqueueEvent(text);
+        enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_RIGHT);
+        co_await input.waitWhileIdle(1h);
+        const auto typed = co_await input.nextAction({ }, 0ms);
+        REQUIRE(typed);
+        CHECK(typed->kind == UiActionKind::Text);
+        CHECK(input.text() == "queued");
+        const auto move = co_await input.nextAction({ }, 0ms);
+        REQUIRE(move);
+        CHECK(move->kind == UiActionKind::Navigate);
+        CHECK(input.text().empty());
+        input.enqueueEvent(text);
+        REQUIRE(co_await input.nextEvent());
+        CHECK(input.text() == "queued");
+        REQUIRE_FALSE(co_await input.nextEvent(0ms));
+        CHECK(input.event().type == 0);
+        CHECK(input.text().empty());
+    };
+    runUi(ui, flow());
+}
+
 TEST_CASE_METHOD(SdlEvents, "Input waits respect cancellation and deadlines", "[ui]")
 {
     InputFixture fixture;
@@ -1663,10 +1695,10 @@ TEST_CASE_METHOD(SdlEvents, "Input tracks window lifecycle events", "[ui]")
     {
         SDL_Event event{ };
         event.type = type;
-        input.setEventType(SDL_EVENT_USER);
+        const auto prior = input.event().type;
         input.enqueueEvent(event);
         UNSCOPED_INFO("SDL-thread lifecycle handling is immediate and is not replayed through the UI queue");
-        REQUIRE((ui.iterate() && input.event().type == SDL_EVENT_USER));
+        REQUIRE((ui.iterate() && input.event().type == prior));
         std::jthread worker(
             [&]
             {
@@ -1674,7 +1706,7 @@ TEST_CASE_METHOD(SdlEvents, "Input tracks window lifecycle events", "[ui]")
             });
         worker.join();
         UNSCOPED_INFO("worker lifecycle delivery leaves UI-owned state untouched");
-        REQUIRE(input.event().type == SDL_EVENT_USER);
+        REQUIRE(input.event().type == prior);
         UNSCOPED_INFO("worker lifecycle delivery runs through the UI executor");
         REQUIRE((ui.iterate() && input.event().type == type));
     }

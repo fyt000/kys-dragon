@@ -1,4 +1,5 @@
 #include "kys_gui_context.h"
+#include "kys_frame_timing.h"
 #include "kys_menu_cursor.h"
 #include "kys_item_fields.h"
 #include "kys_assets.h"
@@ -117,7 +118,7 @@ void GuiSession::initialize(bool phoneMode)
     // would drop callbacks on fast displays and on slightly early refreshes.
     input.tasks().setRefreshRate(0);
 #else
-    SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "60");
+    SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, std::to_string(frameTiming::baseHz).c_str());
 #endif
     preferences.phoneMode = phoneMode;
 
@@ -212,8 +213,7 @@ UiTask<bool> GuiSession::acceptStartingStats(bool fixed)
         if (!fixed && px >= left + width + gap && px < left + 2 * width + gap) return 1;
         return -1;
     };
-    int mouseX, mouseY;
-    input.getMouseState(mouseX, mouseY);
+    const auto [mouseX, mouseY] = input.mousePosition();
     int hovered = hit(mouseX, mouseY);
     auto button = [&](int x, int index, const std::string& label)
     {
@@ -347,7 +347,7 @@ UiTask<void> GuiSession::fade(bool out)
     {
         opacity = out ? step * 20 : 100 - step * 20;
         render.requestFrame();
-        co_await delay(std::chrono::milliseconds(16));
+        co_await delay(frameTiming::interval);
     }
 }
 
@@ -527,8 +527,6 @@ UiTask<void> GuiSession::driveGuiGameStep()
         {
             owner.beginAction(InterruptBattleAutoAction{ });
             input.clearAutoEscape();
-            input.setKey(0);
-            input.setButton(0);
         }
     }
     const auto pending = owner.pendingDecision();
@@ -778,13 +776,9 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
             co_await playRoleProgress(cue);
         else if constexpr (std::is_same_v<T, BattleFinishedEvent>)
         {
-            {
-                render.clearBattlePortraits();
-                input.setKey(0);
-                input.setButton(0);
-                audio.stopMusic();
-                audio.playMusic(cue.music >= 0 ? cue.music : previousBattleMusic, -1);
-            }
+            render.clearBattlePortraits();
+            audio.stopMusic();
+            audio.playMusic(cue.music >= 0 ? cue.music : previousBattleMusic, -1);
         }
         else if constexpr (std::is_same_v<T, BattleProgressEvent>)
         {
@@ -1123,7 +1117,6 @@ UiTask<void> GuiSession::dialogue(std::string talkstr, int headnum, int dismode,
 UiTask<int> GuiSession::enterNumber(int minValue, int maxValue, int x, int y, int initialValue)
 {
     auto touchMode = input.touch.enter(TouchMode::Menu);
-    input.cleanKeyValue();
     int value = initialValue;
     if (minValue < -32768) { minValue = -32768; }
     if (maxValue > 32767) { maxValue = 32767; }
@@ -1230,7 +1223,6 @@ UiTask<int> GuiSession::enterNumber(int minValue, int maxValue, int x, int y, in
         }
         // 刷新界面
         render.requestFrame();
-        input.cleanKeyValue();
         // 计算数值变化
         if (sure > 0)
         {
@@ -1260,7 +1252,6 @@ UiTask<int> GuiSession::enterNumber(int minValue, int maxValue, int x, int y, in
         render.requestFrame();
         co_await menus.waitAnyKey();
     }
-    input.cleanKeyValue();
     co_return result;
 }
 
@@ -1383,7 +1374,6 @@ UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialo
     render.requestFrame();
     int len = (int)talkStr.size();
     int i = 0;    // 0-based index in C++
-    input.cleanKeyValue();
     while (true)
     {
         visibleText.clear();

@@ -1,4 +1,5 @@
 #pragma once
+#include "kys_frame_timing.h"
 
 #include <asio/awaitable.hpp>
 #include <asio/cancellation_signal.hpp>
@@ -23,7 +24,8 @@ template <class T = void> using UiTask = asio::awaitable<T>;
 class UiLoop
 {
 public:
-    static constexpr std::chrono::milliseconds frameInterval{ 16 };
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point deadlineAfter(std::chrono::milliseconds timeout);
 
     struct Event
     {
@@ -49,6 +51,7 @@ public:
 
     UiTask<void> delay(std::chrono::milliseconds duration);
     UiTask<std::optional<Event>> nextEvent(std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
+    UiTask<std::optional<Event>> nextEventUntil(Clock::time_point deadline);
     UiTask<void> nextFrame();
 
     void setFrameHandler(std::function<void()> handler) { frameHandler = std::move(handler); }
@@ -63,14 +66,14 @@ public:
 private:
     struct Waiter;
     using Waiters = std::vector<std::weak_ptr<Waiter>>;
-    UiTask<std::optional<Event>> waitFor(Waiters& waiters, std::chrono::milliseconds timeout);
+    UiTask<std::optional<Event>> waitFor(Waiters& waiters, Clock::time_point deadline);
     asio::io_context context{ 1 };
     asio::cancellation_signal cancellation;
     std::deque<Event> events;
     Waiters input, frames;
     std::function<void()> frameHandler;
-    std::chrono::steady_clock::time_point frameTime;
-    int refreshRate = 60;
+    Clock::time_point frameTime;
+    int refreshRate = frameTiming::baseHz;
     bool running = false;
     std::exception_ptr error;
     void poll();

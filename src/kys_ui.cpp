@@ -39,25 +39,34 @@ UiTask<void> UiLoop::delay(std::chrono::milliseconds duration)
 {
     if (duration <= std::chrono::milliseconds::zero()) co_return;
     asio::steady_timer timer(co_await asio::this_coro::executor);
-    timer.expires_after(duration);
+    timer.expires_at(deadlineAfter(duration));
     co_await timer.async_wait(asio::use_awaitable);
 }
 
-UiTask<void> UiLoop::nextFrame() { co_await waitFor(frames, std::chrono::milliseconds::max()); }
+UiLoop::Clock::time_point UiLoop::deadlineAfter(std::chrono::milliseconds timeout)
+{
+    using namespace std::chrono;
+    const auto now = Clock::now();
+    if (timeout <= milliseconds::zero()) return now;
+    if (timeout >= duration_cast<milliseconds>(Clock::time_point::max() - now)) return Clock::time_point::max();
+    return now + timeout;
+}
+
+UiTask<void> UiLoop::nextFrame() { co_await waitFor(frames, Clock::time_point::max()); }
 
 UiTask<std::optional<UiLoop::Event>> UiLoop::nextEvent(std::chrono::milliseconds timeout)
-{ return waitFor(input, timeout); }
+{ co_return co_await nextEventUntil(deadlineAfter(timeout)); }
 
-UiTask<std::optional<UiLoop::Event>> UiLoop::waitFor(Waiters& waiters, std::chrono::milliseconds timeout)
+UiTask<std::optional<UiLoop::Event>> UiLoop::nextEventUntil(Clock::time_point deadline)
+{ return waitFor(input, deadline); }
+
+UiTask<std::optional<UiLoop::Event>> UiLoop::waitFor(Waiters& waiters, Clock::time_point deadline)
 {
     auto executor = co_await asio::this_coro::executor;
     if (&executor.context() != &context || !running)
         throw std::logic_error("UI task must be launched through UiLoop::start");
     auto wait = std::make_shared<Waiter>(executor);
-    if (timeout == std::chrono::milliseconds::max())
-        wait->wake.expires_at(std::chrono::steady_clock::time_point::max());
-    else
-        wait->wake.expires_after(std::max(timeout, std::chrono::milliseconds::zero()));
+    wait->wake.expires_at(deadline);
     std::erase_if(waiters,
         [](const auto& entry)
         {
@@ -86,7 +95,7 @@ void UiLoop::start(UiTask<void> task)
     context.restart();
     error = nullptr;
     running = true;
-    frameTime = std::chrono::steady_clock::now();
+    frameTime = Clock::now();
     asio::co_spawn(context, std::move(task),
         asio::bind_cancellation_slot(cancellation.slot(),
             [this](std::exception_ptr failure)
@@ -162,18 +171,20 @@ void UiLoop::dispatch(SDL_Event event)
     }
 }
 
-void UiLoop::setRefreshRate(int hz) { refreshRate = hz == 0 ? 0 : std::clamp(hz, 60, 240); }
+void UiLoop::setRefreshRate(int hz) { refreshRate = hz == 0 ? 0 : frameTiming::displayHz(hz); }
 
 void UiLoop::poll()
 {
-    for (int i = 0; i < 64 && running && context.poll_one(); ++i) { }
+    // Yield to SDL even when a coroutine continuously posts more work.
+    constexpr int maxHandlersPerPoll = 64;
+    for (int i = 0; i < maxHandlersPerPoll && running && context.poll_one(); ++i) { }
 }
 
 bool UiLoop::iterate()
 {
     try
     {
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = Clock::now();
         const bool frameDue = refreshRate == 0 || now >= frameTime;
         // Only waiters from an earlier SDL iteration can receive this frame.
         auto ready = frameDue ? std::exchange(frames, { }) : decltype(frames){ };
@@ -185,7 +196,7 @@ bool UiLoop::iterate()
                 // Count from the previous deadline. A slightly late callback
                 // must not discard the next refresh. After a stall, allow at
                 // most one shortened interval before resuming the display clock.
-                const auto period = std::chrono::nanoseconds(1'000'000'000 / refreshRate);
+                const auto period = std::chrono::nanoseconds(std::chrono::seconds(1)) / refreshRate;
                 frameTime = std::max(frameTime + period, now + period / 4);
             }
             if (frameHandler) frameHandler();

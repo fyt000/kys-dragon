@@ -1,4 +1,5 @@
 #include "kys_capture.h"
+#include "kys_frame_timing.h"
 #include "kys_battle_control.h"
 #include "kys_commands.h"
 #include "kys_content.h"
@@ -279,7 +280,7 @@ public:
                 int frame = 0;
                 gui->recordBattleFrame = [&](int delay)
                 {
-                    if (delay <= 0) delay = static_cast<int>(UiLoop::frameInterval.count());
+                    if (delay <= 0) delay = static_cast<int>(frameTiming::interval.count());
                     if (sky.battles()) renderer.setCaptureTime((firstTime + elapsedMs) % 86400000);
                     auto timing = std::format(
                         ",\"timeMs\":{},\"durationMs\":{},\"kind\":\"{}\",\"event\":{},\"frame\":{},\"map\":{}",

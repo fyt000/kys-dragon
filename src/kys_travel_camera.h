@@ -1,5 +1,6 @@
 #pragma once
 #include "kys_map_geometry.h"
+#include "kys_frame_timing.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -107,7 +108,7 @@ public:
         fromY = offset.y + iso::y(dx, dy);
         fromHeight = elevation + rise;
         // Both held keys and click paths give the first stride four ticks.
-        const int frames = std::clamp(int(std::ceil(speed * .06)), 1, 12);
+        const int frames = std::clamp(int(std::ceil(speed * frameTiming::ticksPerMs)), 1, 12);
         // At the fastest settings, retain part of a steering stride so a
         // change of direction blends from the last displayed position.
         duration = first ? std::min(frames * walk::firstStepTicks, 8) : std::max(frames, steering ? 2 : 1);
@@ -128,7 +129,7 @@ public:
             started = now;
             newStep = false;
         }
-        const double elapsed = std::min<double>(duration, 1.0 + double(now - started) * 0.06);
+        const double elapsed = std::min<double>(duration, 1.0 + double(now - started) * frameTiming::ticksPerMs);
         const double remaining = 1.0 - elapsed / duration;
         offset = { int(std::lround(fromX * remaining)), int(std::lround(fromY * remaining)) };
         elevation = int(std::lround(fromHeight * remaining));

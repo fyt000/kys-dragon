@@ -1,4 +1,5 @@
 #include "kys_gui_renderer.h"
+#include "kys_frame_timing.h"
 #include "kys_audio.h"
 #include "kys_bands.h"
 #include "kys_battle_gui.h"
@@ -109,12 +110,14 @@ bool GuiRenderer::beginMapTransition()
 
 bool GuiRenderer::mapTransitionActive() const { return gui->travelLayer != 0; }
 
+static constexpr uint64_t mapDissolveMs = 200;
+
 bool GuiRenderer::mapTransitionTimedOut(uint64_t requestedAt) const
 {
-    // Give slow, sliced loads their own watchdog. The 200 ms dissolve
-    // gets its full duration even after a long first terrain upload.
+    // Allow one additional dissolve interval after the first terrain upload.
+    constexpr uint64_t mapLoadTimeoutMs = 5000;
     const auto now = SDL_GetTicks();
-    return gui->travelStart ? now - *gui->travelStart >= 400 : now - requestedAt >= 5000;
+    return gui->travelStart ? now - *gui->travelStart >= 2 * mapDissolveMs : now - requestedAt >= mapLoadTimeoutMs;
 }
 
 void GuiRenderer::endMapTransition()
@@ -207,8 +210,7 @@ void GuiRenderer::presentFrame()
         if (!gui->travelStart) gui->travelStart = now;
         // About twelve frames at 60 Hz, with no brightness jump at either
         // endpoint. Starting the clock here excludes the first map load.
-        constexpr double durationMs = 200.;
-        const double t = std::min(1., double(now - *gui->travelStart) / durationMs);
+        const double t = std::min(1., double(now - *gui->travelStart) / mapDissolveMs);
         const double reveal = t * t * (3 - 2 * t);
         gui->presenter.blendHeldFrame(gui->renderer, Uint8(std::lround(255 * (1 - reveal))));
         if (t >= 1.) endMapTransition();
@@ -821,10 +823,10 @@ int GuiRenderer::displayRefreshRate() const
         if (const auto displayId = SDL_GetDisplayForWindow(gui->window))
         {
             if (const auto* mode = SDL_GetCurrentDisplayMode(displayId); mode && mode->refresh_rate > 0.f)
-                return std::clamp(int(std::lround(mode->refresh_rate)), 60, 240);
+                return frameTiming::displayHz(int(std::lround(mode->refresh_rate)));
         }
     }
-    return 60;
+    return frameTiming::baseHz;
 }
 
 void GuiRenderer::initializeSurfaces()
@@ -1285,7 +1287,7 @@ void GuiRenderer::redraw()
         {
             const SDL_Rect dst{ (screenWidth() - 640) / 2, (screenHeight() - 400) / 2, 640, 400 };
             const auto now = SDL_GetTicks();
-            const int step = std::max(4, 1000 / displayRefreshRate());
+            const int step = 1000 / displayRefreshRate();
             gui->nextTitleFrame = now + uint64_t(step);
             gui->presenter.titleCover(cover, dst, preferences.environment.fixedTime.value_or(now));
             break;

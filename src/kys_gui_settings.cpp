@@ -206,8 +206,6 @@ UiTask<void> GuiMenus::menuSettings()
         if (activate && !row.key) break;
         if (activate || delta) adjustSetting(row, delta);
         render.requestFrame();
-        input.setKey(0);
-        input.setButton(0);
     }
 }
 }    // namespace kysppc

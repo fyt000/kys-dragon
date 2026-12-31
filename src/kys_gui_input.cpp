@@ -1,14 +1,14 @@
 #include "kys_gui_input.h"
+#include "kys_frame_timing.h"
 #include "kys_gui_renderer.h"
 #include "kys_gui_preferences.h"
 #include "kys_audio.h"
 #include "kys_gui_utils.h"
 #include "kys_main.h"
 
+#include <algorithm>
 #include <array>
-#include <cmath>
 #include <string>
-#include <numbers>
 
 namespace kysppc
 {
@@ -32,13 +32,15 @@ UiTask<void> GuiInput::confirmQuit()
     pendingInput.clear();
     if (quitHandler) co_await quitHandler();
     event_ = { };
+    inputText.clear();
 }
 
 UiTask<bool> GuiInput::nextEvent(std::chrono::milliseconds timeout)
+{ co_return co_await nextEventUntil(UiLoop::deadlineAfter(timeout)); }
+
+UiTask<bool> GuiInput::nextEventUntil(UiLoop::Clock::time_point deadline)
 {
     co_await confirmQuit();
-    const bool timed = timeout != std::chrono::milliseconds::max();
-    const auto end = timed ? std::chrono::steady_clock::now() + timeout : std::chrono::steady_clock::time_point::max();
     for (;;)
     {
         std::optional<UiLoop::Event> event;
@@ -48,7 +50,7 @@ UiTask<bool> GuiInput::nextEvent(std::chrono::milliseconds timeout)
             pendingInput.pop_front();
         }
         else
-            event = co_await ui.nextEvent(timeout);
+            event = co_await ui.nextEventUntil(deadline);
         if (quitRequested)
         {
             co_await confirmQuit();
@@ -57,15 +59,10 @@ UiTask<bool> GuiInput::nextEvent(std::chrono::milliseconds timeout)
         if (!event)
         {
             event_ = { };
+            inputText.clear();
             co_return false;
         }
-        if (consumeSteeringRelease(steering, event->value))
-        {
-            if (timed)
-                timeout = std::max(std::chrono::milliseconds::zero(),
-                    std::chrono::ceil<std::chrono::milliseconds>(end - std::chrono::steady_clock::now()));
-            continue;
-        }
+        if (consumeSteeringRelease(steering, event->value)) continue;
         event_ = event->value;
         inputText = std::move(event->text);
         if (event_.type == SDL_EVENT_TEXT_INPUT) event_.text.text = inputText.c_str();
@@ -75,22 +72,15 @@ UiTask<bool> GuiInput::nextEvent(std::chrono::milliseconds timeout)
 
 UiTask<std::optional<UiAction>> GuiInput::nextAction(UiBindings bindings, std::chrono::milliseconds timeout)
 {
-    const bool timed = timeout != std::chrono::milliseconds::max();
-    const auto end = timed ? std::chrono::steady_clock::now() + timeout : std::chrono::steady_clock::time_point::max();
-    for (;;)
+    const auto deadline = UiLoop::deadlineAfter(timeout);
+    while (co_await nextEventUntil(deadline))
     {
-        const auto remaining = timed ?
-            std::max(std::chrono::milliseconds::zero(),
-                std::chrono::duration_cast<std::chrono::milliseconds>(end - std::chrono::steady_clock::now())) :
-            timeout;
-        if (!co_await nextEvent(remaining)) co_return std::nullopt;
         auto translated = action(bindings);
         if (translated.kind != UiActionKind::None) co_return translated;
-        if (timed && timeout > std::chrono::milliseconds::zero() && std::chrono::steady_clock::now() >= end)
-            co_return std::nullopt;
-        // Ignored input does not end a poll, nor extend a timed wait. A zero
-        // timeout still drains already queued events through the shared pump.
+        // Zero-time polls drain queued input. Ignored events never extend a timed wait.
+        if (timeout > std::chrono::milliseconds::zero() && UiLoop::Clock::now() >= deadline) break;
     }
+    co_return std::nullopt;
 }
 
 UiAction GuiInput::action(UiBindings bindings) const
@@ -117,7 +107,7 @@ bool GuiInput::confirmationHeld() const
 
 UiTask<void> GuiInput::delay(std::chrono::milliseconds duration)
 {
-    const auto deadline = std::chrono::steady_clock::now() + duration;
+    const auto deadline = UiLoop::deadlineAfter(duration);
     co_await ui.nextFrame();
     co_await waitUntil(deadline, Wait::Presentation);
 }
@@ -125,26 +115,25 @@ UiTask<void> GuiInput::delay(std::chrono::milliseconds duration)
 UiTask<void> GuiInput::waitForInput(std::chrono::milliseconds duration)
 {
     // Zero-speed ticks use a frame interval instead of a scheduling-only wait.
-    if (duration <= std::chrono::milliseconds::zero()) duration = UiLoop::frameInterval;
-    co_await waitUntil(std::chrono::steady_clock::now() + duration, Wait::Movement);
+    if (duration <= std::chrono::milliseconds::zero()) duration = frameTiming::interval;
+    co_await waitUntil(UiLoop::deadlineAfter(duration), Wait::Movement);
 }
 
 UiTask<void> GuiInput::waitWhileIdle(std::chrono::milliseconds duration)
 {
     if (auto remaining = steering.untilHold(SDL_GetTicks()))
         duration = std::min(duration, std::chrono::milliseconds(*remaining));
-    co_await waitUntil(std::chrono::steady_clock::now() + duration, Wait::Idle);
+    co_await waitUntil(UiLoop::deadlineAfter(duration), Wait::Idle);
 }
 
-UiTask<void> GuiInput::waitUntil(std::chrono::steady_clock::time_point deadline, Wait mode)
+UiTask<void> GuiInput::waitUntil(UiLoop::Clock::time_point deadline, Wait mode)
 {
+    constexpr size_t maxPendingInput = 128;
     for (;;)
     {
         co_await confirmQuit();
-        const auto remaining
-            = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
-        if (remaining <= std::chrono::milliseconds::zero()) co_return;
-        auto event = co_await ui.nextEvent(remaining);
+        if (UiLoop::Clock::now() >= deadline) co_return;
+        auto event = co_await ui.nextEventUntil(deadline);
         if (mode == Wait::Presentation && event) consumeSteeringRelease(steering, event->value);
         if (mode != Wait::Presentation && event && !quitRequested)
         {
@@ -160,7 +149,7 @@ UiTask<void> GuiInput::waitUntil(std::chrono::steady_clock::time_point deadline,
                     continue;
                 }
             }
-            if (pendingInput.size() >= 128) continue;
+            if (pendingInput.size() >= maxPendingInput) continue;
             pendingInput.push_back(std::move(*event));
             // A first step or click should not wait for the idle repaint.
             // Keep held movement paced by its normal walking deadline.
@@ -174,20 +163,18 @@ UiTask<void> GuiInput::waitUntil(std::chrono::steady_clock::time_point deadline,
     }
 }
 
-void GuiInput::getMouseState(int& x, int& y)
+SDL_FPoint GuiInput::mousePosition() const
 {
-    float fx, fy;
-    SDL_GetMouseState(&fx, &fy);
-    x = (int)(fx * render.screenWidth() / preferences.resolutionX + 0.5f);
-    y = (int)(fy * render.screenHeight() / preferences.resolutionY + 0.5f);
+    float x, y;
+    SDL_GetMouseState(&x, &y);
+    return { x * (float(render.screenWidth()) / preferences.resolutionX),
+        y * (float(render.screenHeight()) / preferences.resolutionY) };
 }
 
 TPosition GuiInput::mouseTile() const
 {
-    float px, py;
-    SDL_GetMouseState(&px, &py);
-    return render.mapTileAt(px * (float(render.screenWidth()) / preferences.resolutionX),
-        py * (float(render.screenHeight()) / preferences.resolutionY));
+    const auto [x, y] = mousePosition();
+    return render.mapTileAt(x, y);
 }
 
 bool GuiInput::movementHeld() const
@@ -195,25 +182,6 @@ bool GuiInput::movementHeld() const
     const bool* keys = SDL_GetKeyboardState(nullptr);
     return touch.moving() || keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_RIGHT] || keys[SDL_SCANCODE_UP]
         || keys[SDL_SCANCODE_DOWN];
-}
-
-bool GuiInput::mouseInRegion(int x, int y, int w, int h)
-{
-    int mx, my;
-    getMouseState(mx, my);
-    return mx >= x && mx < x + w && my >= y && my < y + h;
-}
-
-bool GuiInput::mouseInRegion(int x, int y, int w, int h, int& x1, int& y1)
-{
-    getMouseState(x1, y1);
-    return x1 >= x && x1 < x + w && y1 >= y && y1 < y + h;
-}
-
-void GuiInput::cleanKeyValue()
-{
-    event_.key.key = 0;
-    event_.button.button = 0;
 }
 
 // ---- 事件处理 ----

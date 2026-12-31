@@ -1,4 +1,5 @@
 #include "kys_gui_menus.h"
+#include "kys_frame_timing.h"
 #include "kys_gui_input.h"
 #include "kys_menu_cursor.h"
 #include "kys_assets.h"
@@ -459,14 +460,9 @@ UiTask<void> GuiMenus::menuLeave()
 
 UiTask<int> GuiMenus::waitAnyKey()
 {
-    input.cleanKeyValue();
     while (co_await input.nextEvent())
     {
-        if (auto key = input.releasedKey())
-        {
-            input.cleanKeyValue();
-            co_return *key;
-        }
+        if (auto key = input.releasedKey()) co_return *key;
     }
     co_return 0;
 }
@@ -913,8 +909,8 @@ UiTask<int> GuiMenus::teleport()
         }
     };
 
-    int mx, my;
-    input.getMouseState(mx, my);
+    const auto point = input.mousePosition();
+    int mx = int(std::lround(point.x)), my = int(std::lround(point.y));
     const Entrance* hover = entranceAt(mx, my);
     auto overviewLayer = render.layer(
         [&]
@@ -951,7 +947,6 @@ UiTask<int> GuiMenus::teleport()
                     overviewLayer.hide();
                     co_await session.driveGuiGameOperation();
                     if (view.state.control.location == GameLocation::Scene) saveGameSlot(owner, autoSaveSlot);
-                    input.cleanKeyValue();
                     co_return 1;
                 }
             }
@@ -1038,7 +1033,7 @@ UiTask<bool> GuiMenus::enterString(std::string& str, int x, int y, int w, int h)
     {
         const int result = webPollString(str);
         if (result) co_return result == 1;
-        co_await input.delay(std::chrono::milliseconds(16));
+        co_await input.delay(frameTiming::interval);
     }
 #endif
     int drawX = x;

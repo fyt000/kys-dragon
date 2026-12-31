@@ -5,6 +5,7 @@
 #include "kys_dialogue_input.h"
 #include "kys_mouse_steering.h"
 #include "kys_touch.h"
+#include <SDL3/SDL_rect.h>
 #include <chrono>
 #include <deque>
 #include <functional>
@@ -36,8 +37,6 @@ public:
 
     const std::string& text() const { return inputText; }
 
-    bool push() { return SDL_PushEvent(&event_); }
-
     UiLoop& tasks() { return ui; }
 
     UiTask<bool> nextEvent(std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
@@ -52,12 +51,6 @@ public:
     UiTask<void> waitForInput(std::chrono::milliseconds duration);
     UiTask<void> waitWhileIdle(std::chrono::milliseconds duration);
 
-    void setEventType(uint32_t type) { event_.type = type; }
-
-    void setKey(SDL_Keycode key) { event_.key.key = key; }
-
-    void setButton(uint8_t button) { event_.button.button = button; }
-
     void clearAutoEscape() { battleAutoEscapePressed = false; }
 
     bool autoEscape() const { return battleAutoEscapePressed; }
@@ -68,14 +61,11 @@ public:
 
     void resetDialogue() { dialogueAdvance.reset(); }
 
-    void getMouseState(int& x, int& y);
-    void cleanKeyValue();
+    SDL_FPoint mousePosition() const;
     TouchInput touch;
     TPosition mouseTile() const;
     bool movementHeld() const;
     MouseSteering steering;
-    bool mouseInRegion(int x, int y, int w, int h);
-    bool mouseInRegion(int x, int y, int w, int h, int& x1, int& y1);
 
 private:
     void checkBasicEvent();
@@ -91,17 +81,16 @@ private:
         Movement,
         Idle
     };
-    UiTask<void> waitUntil(std::chrono::steady_clock::time_point deadline, Wait mode);
+    UiTask<bool> nextEventUntil(UiLoop::Clock::time_point deadline);
+    UiTask<void> waitUntil(UiLoop::Clock::time_point deadline, Wait mode);
     bool quitRequested = false;
     std::deque<UiLoop::Event> pendingInput;
     std::string inputText;
-    int destinationEvent = -1;
     DialogueAdvanceState dialogueAdvance;
     SDL_Event event_ = { };
     bool battleAutoEscapePressed = false;    // 自动战斗中ESC被按下的标志（防止事件被后续事件覆盖）
     uint32_t joyReturn = 0, joyEscape = 0;
     uint32_t joyLeft = 0, joyRight = 0, joyUp = 0, joyDown = 0;
-    uint32_t joyMouseLeft = 0, joyAxisDelay = 0;
     UiLoop ui{ [this](SDL_Event event)
         {
             // The callback borrows text until dispatch returns. nextEvent owns it afterwards.

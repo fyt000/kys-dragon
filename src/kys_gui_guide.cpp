@@ -351,7 +351,5 @@ UiTask<void> GuiMenus::menuGuide()
         }
         render.requestFrame();
     }
-    input.setKey(0);
-    input.setButton(0);
 }
 }    // namespace kysppc

@@ -5,7 +5,8 @@
 namespace kysppc
 {
 
-GuiRenderer::Data::Data() { presenter.bindTarget(surfaces.screen); }
+GuiRenderer::Data::Data(const GameContent& content) : conversion(content, ChineseConversion::Target::Simplified)
+{ presenter.bindTarget(surfaces.screen); }
 
 bool GuiRenderer::Data::initializeVideo()
 {

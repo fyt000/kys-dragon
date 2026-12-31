@@ -133,7 +133,7 @@ void GuiSession::initialize(bool phoneMode)
     SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, std::to_string(hz).c_str());
 #endif
 
-    audio.initialize(view.content.appPath, view.content.appPathCommon);
+    audio.initialize(view.content.appPath, view.content.resourcePath("music/mid.sf2"));
     audio.setVolume(preferences.volume, preferences.soundVolume);
 }
 

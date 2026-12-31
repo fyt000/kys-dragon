@@ -2,6 +2,7 @@
 #include "kys_battle_control.h"
 #include "kys_campaign.h"
 #include "kys_character.h"
+#include "kys_chinese_conversion.h"
 #include "kys_content_io.h"
 #include "kys_battle.h"
 #include "kys_exploration.h"
@@ -50,7 +51,7 @@ public:
     Exploration exploration{ explorationData_, view(), campaign, presentationEvents };
     BattleSystem battle{ battleData_, view(), scriptData_.scriptContinuation, campaign, random, presentationEvents };
     ScriptMachine scripts{ scriptData_, view(), campaign, random, presentationEvents, exploration, battle, inputs };
-    ChineseConversion conversion;
+    ChineseConversion names{ content, ChineseConversion::Target::Traditional };
 
     Impl(std::unique_ptr<const GameContent> records, GameplayInputs* source) :
         contentStorage_(std::move(records)), inputs(source ? *source : defaults), random(inputs.seed())
@@ -475,7 +476,7 @@ ActionResult Game::answerCreation(const AnswerCharacterName& answer)
     }
     auto& creation = *runtime.control.characterCreation;
     if (!answer.text.empty()) creation.name = answer.text;
-    creation.name = runtime.conversion.toTraditional(view(), creation.name);
+    creation.name = runtime.names.convert(creation.name);
     const auto name = utf8tocp950(creation.name);
     const auto home
         = utf8tocp950(name.size() >= 1 && name.size() <= 7 && creation.name != " " ? creation.name + "居" : "主角的家");

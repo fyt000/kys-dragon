@@ -12,6 +12,7 @@
 #include "kys_main.h"
 #include "kys_presentation.h"
 #include "kys_queries.h"
+#include "kys_text.h"
 #include "mods/mod.h"
 #include "mods/dragon_fighters.h"
 #include "filefunc.h"
@@ -38,7 +39,7 @@ namespace kysppc
 
 GuiRenderer::GuiRenderer(
     GameView source, GuiDisplayState& display, GuiAnimationState& clock, GuiPreferences& settings) :
-    display(display), preferences(settings), view(source), animation(clock), gui(std::make_unique<Data>())
+    display(display), preferences(settings), view(source), animation(clock), gui(std::make_unique<Data>(source.content))
 {
 }
 
@@ -244,7 +245,7 @@ void GuiRenderer::displayImage(const char* fileName, int x, int y)
 {
     std::string name(fileName);
     auto [entry, inserted] = gui->surfaces.images.try_emplace(name);
-    if (inserted) { entry->second = loadSurfaceFromFile(checkFileName(view, name)); }
+    if (inserted) { entry->second = loadSurfaceFromFile(view.content.resourcePath(name)); }
     SDL_Surface* img = entry->second;
     if (!img) { return; }
     if (x < 0) { x = preferences.centerX - img->w / 2; }
@@ -398,8 +399,8 @@ TTF_Font* GuiRenderer::chineseGlyphFont(uint32_t codepoint)
         if (!gui->fullChineseFontAttempted)
         {
             gui->fullChineseFontAttempted = true;
-            gui->fullChineseFont
-                = TTF_OpenFont(checkFileName(view, "resource/chinese-full.ttf").c_str(), preferences.chineseFontSize);
+            gui->fullChineseFont = TTF_OpenFont(
+                view.content.resourcePath("resource/chinese-full.ttf").c_str(), preferences.chineseFontSize);
         }
         if (gui->fullChineseFont) return gui->fullChineseFont;
     }
@@ -449,7 +450,7 @@ void GuiRenderer::textCells(const std::string& word, int xPos, int yPos, Uint32 
     initialFonts();
     if (!gui->chineseFont) { return; }
     std::string text = word;
-    if (preferences.simple) { text = gui->conversion.toSimplified(view, text); }
+    if (preferences.simple) { text = gui->conversion.convert(text); }
 
     uint8_t r, g, b;
     SDL_GetRGB(color, SDL_GetPixelFormatDetails(sur->format), SDL_GetSurfacePalette(sur), &r, &g, &b);
@@ -614,9 +615,9 @@ void GuiRenderer::initialFonts()
 {
     if (gui->chineseFont) { return; }
     gui->chineseFont
-        = TTF_OpenFont(checkFileName(view, preferences.chineseFontPath).c_str(), preferences.chineseFontSize);
+        = TTF_OpenFont(view.content.resourcePath(preferences.chineseFontPath).c_str(), preferences.chineseFontSize);
     gui->englishFont
-        = TTF_OpenFont(checkFileName(view, preferences.englishFontPath).c_str(), preferences.englishFontSize);
+        = TTF_OpenFont(view.content.resourcePath(preferences.englishFontPath).c_str(), preferences.englishFontSize);
 }
 
 void GuiRenderer::advanceMapAnimation(uint64_t now)
@@ -962,7 +963,7 @@ void GuiRenderer::drawTitleMenu(const ui::List& layout, int active)
     if (!cache.titleLabelsLoaded)
     {
         if (const char* name = mods::active(view).titleMenuImage())
-            labels.reset(loadSurfaceFromFile(checkFileName(view, name)), SDL_DestroySurface);
+            labels.reset(loadSurfaceFromFile(view.content.resourcePath(name)), SDL_DestroySurface);
         cache.titleLabelsLoaded = true;
     }
     panel(layout.bounds());
@@ -1275,7 +1276,7 @@ void GuiRenderer::redraw()
         auto& cover = gui->surfaces.titleCover;
         auto& title = gui->surfaces.titleBackdrop;
         if (!cover && !title)
-            cover.reset(loadSurfaceFromFile(checkFileName(view, "resource/open.webp")), SDL_DestroySurface);
+            cover.reset(loadSurfaceFromFile(view.content.resourcePath("resource/open.webp")), SDL_DestroySurface);
         if (cover)
         {
             const SDL_Rect dst{ (screenWidth() - 640) / 2, (screenHeight() - 400) / 2, 640, 400 };
@@ -1291,7 +1292,7 @@ void GuiRenderer::redraw()
             if (!title) break;
             SDL_FillSurfaceRect(title, nullptr, 0xff000000);
             SurfaceHandle image;
-            image = loadSurfaceFromFile(checkFileName(view, "resource/open.png"));
+            image = loadSurfaceFromFile(view.content.resourcePath("resource/open.png"));
             if (image)
             {
                 auto pos = preferences.openPicPosition;

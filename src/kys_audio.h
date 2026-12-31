@@ -12,7 +12,7 @@ public:
     ~AudioPlayer();
     AudioPlayer(const AudioPlayer&) = delete;
     AudioPlayer& operator=(const AudioPlayer&) = delete;
-    void initialize(std::string appPath, std::string commonPath);
+    void initialize(std::string appPath, std::string soundfontPath);
     void playMusic(int track);
     void stopMusic();
     void pauseMusic();

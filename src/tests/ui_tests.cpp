@@ -1774,7 +1774,7 @@ TEST_CASE_METHOD(SdlEvents, "Music waits for the foreground and stops without re
     }
     const auto root = scratch.dir.string() + "/";
     AudioPlayer audio;
-    audio.initialize(root, root);
+    audio.initialize(root, { });
     audio.setVolume(30, 30);
     audio.playMusic(1);
     UNSCOPED_INFO(SDL_GetError());
@@ -1808,7 +1808,7 @@ TEST_CASE_METHOD(SdlEvents, "Music waits for the foreground and stops without re
         audio.playSound(1);
         audio.playAttackSound(1);
     }
-    audio.initialize(root, root);
+    audio.initialize(root, { });
     CHECK(audio.currentMusic() == -1);
     audio.playMusic(1);
     CHECK(audio.currentMusic() == 1);

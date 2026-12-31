@@ -2,6 +2,7 @@
 #include "kys_backend.h"
 #include "kys_battle.h"
 #include "kys_campaign.h"
+#include "kys_chinese_conversion.h"
 #include "kys_content.h"
 #include "kys_exploration.h"
 #include "kys_item_fields.h"
@@ -12,6 +13,7 @@
 #include "test_support.h"
 
 #include <algorithm>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -524,6 +526,34 @@ TEST_CASE("Attack effects stop at the board edges", "[gameplay]")
     CHECK(square.cells[2][2] == 0);
     UNSCOPED_INFO("ignore off-board aim");
     REQUIRE(!hits(buildBattleEffectMask(123, origin, { -1, 2 }, AttackArea::Point, 1)));
+}
+
+TEST_CASE("Chinese conversion selects each dictionary from the game or common directory", "[text]")
+{
+    dragon_test::Scratch scratch;
+    const auto local = scratch.dir / "local", common = scratch.dir / "shared";
+    auto content = std::make_unique<GameContent>();
+    content->appPath = local.generic_string() + "/";
+    content->appPathCommon = common.generic_string() + "/";
+    ChineseConversion names(*content, ChineseConversion::Target::Traditional);
+    ChineseConversion labels(*content, ChineseConversion::Target::Simplified);
+    std::filesystem::create_directories(local / "cc");
+    std::filesystem::create_directories(common / "cc");
+    auto write = [](const std::filesystem::path& path, const char* text)
+    {
+        std::ofstream out(path, std::ios::binary);
+        REQUIRE((out << text).good());
+    };
+    write(common / "cc/STCharacters.txt", "侠\tshared\n");
+    write(local / "cc/STCharacters.txt", "侠\t俠\n");
+    write(common / "cc/STPhrases.txt", "后山\t後山\n");
+    write(common / "cc/TSCharacters.txt", "俠\t侠\n");
+    CHECK(names.convert("侠 / 后山") == "俠 / 後山");
+    CHECK(labels.convert("俠 / 後山") == "侠 / 後山");
+    write(local / "cc/STCharacters.txt", "侠\tnew\n");
+    CHECK(names.convert("侠") == "俠");
+    ChineseConversion fresh(*content, ChineseConversion::Target::Traditional);
+    CHECK(fresh.convert("侠") == "new");
 }
 
 TEST_CASE("Script and dialogue records validate byte ranges", "[gameplay]")

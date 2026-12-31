@@ -65,7 +65,7 @@ struct AudioPlayer::Impl
     size_t nextTrack = 0;
     int nowMusic = -1, pendingTrack = -1;
     bool musicMuted = false, paused = false;
-    std::string appPath, commonPath;
+    std::string appPath, soundfontPath;
 
     ~Impl()
     {
@@ -95,9 +95,7 @@ MIX_Audio* AudioPlayer::Impl::loadMusic(int number) const
     SDL_SetPointerProperty(properties, MIX_PROP_AUDIO_LOAD_IOSTREAM_POINTER, io);
     SDL_SetBooleanProperty(properties, MIX_PROP_AUDIO_LOAD_CLOSEIO_BOOLEAN, true);
     SDL_SetStringProperty(properties, MIX_PROP_AUDIO_DECODER_STRING, "fluidsynth");
-    auto soundfont = appPath + "music/mid.sf2";
-    if (!filefunc::fileExist(soundfont)) soundfont = commonPath + "music/mid.sf2";
-    SDL_SetStringProperty(properties, "SDL_mixer.decoder.fluidsynth.soundfont_path", soundfont.c_str());
+    SDL_SetStringProperty(properties, "SDL_mixer.decoder.fluidsynth.soundfont_path", soundfontPath.c_str());
     auto synthProperties = SDL_CreateProperties();
     SDL_SetNumberProperty(synthProperties, "synth.lock-memory", 0);
     SDL_SetNumberProperty(properties, "SDL_mixer.decoder.fluidsynth.props", synthProperties);
@@ -107,13 +105,13 @@ MIX_Audio* AudioPlayer::Impl::loadMusic(int number) const
     return audio;
 }
 
-void AudioPlayer::initialize(std::string appPath, std::string commonPath)
+void AudioPlayer::initialize(std::string appPath, std::string soundfontPath)
 {
     impl_.reset();
     impl_ = std::make_unique<Impl>();
     if (!impl_->session.initialized) return;
     impl_->appPath = std::move(appPath);
-    impl_->commonPath = std::move(commonPath);
+    impl_->soundfontPath = std::move(soundfontPath);
     const SDL_AudioSpec spec{ SDL_AUDIO_S16, 2, sampleRate };
     impl_->mixer = MIX_CreateMixerDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
     if (!impl_->mixer) return;

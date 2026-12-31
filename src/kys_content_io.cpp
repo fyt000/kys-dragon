@@ -2,6 +2,7 @@
 #include "kys_content_io.h"
 #include "kys_rules.h"
 #include "INIReader.h"
+#include "filefunc.h"
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -12,6 +13,13 @@
 
 namespace kysppc
 {
+std::string GameContent::resourcePath(const std::string& name) const
+{
+    auto path = appPath + name;
+    if (appPath != appPathCommon && !filefunc::fileExist(path)) return appPathCommon + name;
+    return path;
+}
+
 std::string_view GameContent::portraitVariant(int id, const TRole& role) const
 {
     // Read the supplied snapshot. The live campaign may have moved on.

@@ -1,8 +1,10 @@
-#include "kys_view.h"
+#include "kys_campaign_data.h"
+#include "kys_chinese_conversion.h"
+#include "kys_rule_view.h"
 #include "kys_content.h"
 #include "kys_text.h"
 #include "PotConv.h"
-#include "filefunc.h"
+#include "SimpleCC.h"
 #include <cstring>
 #include <string_view>
 
@@ -43,31 +45,21 @@ std::string utf8tocp950(const std::string& str)
     return PotConv::conv(str, "utf-8", "cp950");
 }
 
-std::string ChineseConversion::toTraditional(const GameView& game, const std::string& str)
-{
-    if (!sccS2TLoaded)
-    {
-        sccS2T.init({ checkFileName(game, "cc/STCharacters.txt"), checkFileName(game, "cc/STPhrases.txt") });
-        sccS2TLoaded = true;
-    }
-    return sccS2T.conv(str);
-}
+ChineseConversion::ChineseConversion(const GameContent& content, Target target) : content_(content), target_(target) { }
 
-std::string ChineseConversion::toSimplified(const GameView& game, const std::string& str)
-{
-    if (!sccT2SLoaded)
-    {
-        sccT2S.init({ checkFileName(game, "cc/TSCharacters.txt"), checkFileName(game, "cc/TSPhrases.txt") });
-        sccT2SLoaded = true;
-    }
-    return sccT2S.conv(str);
-}
+ChineseConversion::~ChineseConversion() = default;
 
-std::string checkFileName(const GameView& game, const std::string& f)
+std::string ChineseConversion::convert(const std::string& text)
 {
-    std::string result = game.content.appPath + f;
-    if (!filefunc::fileExist(result)) { result = game.content.appPathCommon + f; }
-    return result;
+    if (!dictionary_)
+    {
+        const std::string prefix = target_ == Target::Traditional ? "cc/ST" : "cc/TS";
+        auto dictionary = std::make_unique<SimpleCC>();
+        dictionary->init(
+            { content_.resourcePath(prefix + "Characters.txt"), content_.resourcePath(prefix + "Phrases.txt") });
+        dictionary_ = std::move(dictionary);
+    }
+    return dictionary_->conv(text);
 }
 
 int utf8follow(char c1)

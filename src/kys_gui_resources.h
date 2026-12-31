@@ -6,7 +6,7 @@
 #include "kys_hd_pack.h"
 #include "kys_world.h"
 #include <SDL3/SDL.h>
-#include "kys_text.h"
+#include "kys_chinese_conversion.h"
 #include "kys_resource_handle.h"
 #include <SDL3_ttf/SDL_ttf.h>
 #include <map>
@@ -45,7 +45,7 @@ struct FpsCounter
 struct GuiRenderer::Data
 {
 public:
-    Data();
+    explicit Data(const GameContent& content);
     ~Data();
     Data(const Data&) = delete;
     Data& operator=(const Data&) = delete;

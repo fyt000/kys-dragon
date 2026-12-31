@@ -3,7 +3,6 @@
 
 #include "kys_rules.h"
 #include "kys_types.h"
-#include <span>
 
 namespace kysppc
 {
@@ -57,15 +56,7 @@ public:
     // Apply visible hero-only presets before confirmation; defer other effects.
     virtual bool applySpecialStartingStats(TRole&, const std::string&) const { return false; }
 
-    virtual const char* partyMenuLabel() const { return "離隊"; }
-
-    virtual const char* partySelectionPrompt() const { return "要求誰離隊？"; }
-
     virtual const char* confirmationPrompt() const { return "请選擇是或者否"; }
-
-    virtual void customizeStatusLabels(std::span<std::string, 22>) const { }
-
-    virtual int statusMenuEvent() const { return -1; }
 
     virtual int battleSpecialEvent() const { return -1; }
 

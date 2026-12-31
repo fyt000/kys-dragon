@@ -31,10 +31,6 @@ GuiSession::GuiSession(Game& game) : view(game.view()), owner(game)
     {
         return driveGuiGameOperation();
     };
-    callbacks.driveGuiGameStep = [this]
-    {
-        return driveGuiGameStep();
-    };
     callbacks.playGuiGameEvents = [this]
     {
         return playGuiGameEvents();

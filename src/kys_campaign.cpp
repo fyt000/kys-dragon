@@ -295,7 +295,7 @@ void Campaign::assignEquipment(int itemNumber, const ItemRecipientChoice& choice
 {
     const int role = choice.member.role;
     auto& item = state_->items[itemNumber];
-    if (choice.requiresTransformation) state_->roles[role].Sexual = transformedSex;
+    if (choice.requiresTransformation) state_->roles[role].Sexual = roleSex::transformed;
 
     // Remove both old links before attaching this item to the new owner.
     if (item.User >= 0) assignedItem(state_->roles[item.User], item) = -1;

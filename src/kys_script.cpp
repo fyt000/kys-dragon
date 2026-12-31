@@ -398,7 +398,7 @@ ScriptAdvanceResult ScriptMachine::advance()
         branch(std::ranges::any_of(records.teamList,
             [&](int role)
             {
-                return role >= 0 && records.roles[role].Sexual == 1;
+                return role >= 0 && records.roles[role].Sexual == roleSex::female;
             }));
         break;
     case event::AnimatePair: animatePair(args); break;

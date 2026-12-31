@@ -59,6 +59,11 @@ enum class BattleStrategy : int16_t
 };
 
 // Keep these as words for the role and item member-pointer tables.
+namespace roleSex
+{
+inline constexpr int16_t male = 0, female = 1, transformed = 2;
+}
+
 namespace mpType
 {
 inline constexpr int16_t yin = 0, yang = 1, balanced = 2;

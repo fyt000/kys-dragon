@@ -333,7 +333,7 @@ ItemUseChoices queryItemUse(const ExplorationView& game, int item)
             if (assign && assignedItem(role, record) >= campaign.itemCount)
                 eligibility = rejectAction("Role has an invalid assigned item");
             const bool transformation = assign && eligibility.accepted
-                && mods::active(game).requiresTransformation(item) && role.Sexual != transformedSex;
+                && mods::active(game).requiresTransformation(item) && role.Sexual != roleSex::transformed;
             result.recipients.push_back({ std::move(member), std::move(eligibility), transformation });
         }
     }

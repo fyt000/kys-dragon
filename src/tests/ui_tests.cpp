@@ -1050,7 +1050,6 @@ TEST_CASE_METHOD(SdlEvents, "Scene handoff keeps the opening and gate exit respo
     GuiExplorationInput exploration{ game, fixture.render, fixture.input, fixture.menus, fixture.preferences,
         fixture.animation, fixture.audio, fixture.callbacks };
     auto& ui = fixture.input.tasks();
-    int result = -1;
     const auto& pos = game.state().exploration;
     fixture.preferences.walkSpeed = 20;
     fixture.preferences.walkSpeed2 = 10;
@@ -1356,7 +1355,8 @@ TEST_CASE_METHOD(SdlEvents, "Scene handoff keeps the opening and gate exit respo
     for (bool byList : { false, true })
     {
         presenting = false;
-        ui.start(menuResult(byList ? fixture.menus.teleportByList() : fixture.menus.teleport(), result));
+        bool arrived = false;
+        ui.start(menuResult(byList ? fixture.menus.teleportByList() : fixture.menus.teleport(), arrived));
         UNSCOPED_INFO("teleport picker opens");
         REQUIRE((ui.iterate() && !fixture.display.layers.empty()));
         if (byList)
@@ -1437,6 +1437,50 @@ struct MenuFixture : SdlEvents
         fixture.input.enqueueEvent(finger(SDL_EVENT_FINGER_UP, x, y, 1, 1 + duration));
     }
 };
+
+TEST_CASE_METHOD(MenuFixture, "Pause menu returns to the selected system action after cancellation", "[ui][menu]")
+{
+    ui.start(menus.menuEsc());
+    REQUIRE(ui.iterate());
+    auto wrapToLast = [&]
+    {
+        enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_UP);
+        enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+        REQUIRE(ui.iterate());
+    };
+    wrapToLast();    // System, with the optional guide disabled.
+    wrapToLast();    // Return to title.
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_ESCAPE);
+    REQUIRE(ui.iterate());
+    CHECK(fixture.game.state().control.location == GameLocation::World);
+
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    REQUIRE(ui.iterate());
+    enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    CHECK_FALSE(ui.iterate());
+    CHECK(fixture.game.state().control.location == GameLocation::Title);
+    CHECK(fixture.display.layers.empty());
+}
+
+TEST_CASE_METHOD(MenuFixture, "Pause menu sends the selected party skill and closes cleanly", "[ui][menu]")
+{
+    std::vector<PartySkill> selected;
+    fixture.callbacks.useGuiPartySkill = [&](PartySkill skill) -> UiTask<ActionResult>
+    {
+        selected.push_back(skill);
+        co_return ActionResult{ };
+    };
+    ui.start(menus.menuEsc());
+    REQUIRE(ui.iterate());
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_ESCAPE);
+    CHECK_FALSE(ui.iterate());
+    CHECK(selected == std::vector<PartySkill>{ PartySkill::Medicine, PartySkill::Detox });
+    CHECK(fixture.display.layers.empty());
+}
 
 TEST_CASE_METHOD(MenuFixture, "Script number entry shares sign and edit keys with the keypad", "[ui][menu][entry]")
 {

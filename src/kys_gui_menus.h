@@ -15,13 +15,14 @@ namespace kysppc
 class AudioPlayer;
 class GuiInput;
 class GuiRenderer;
+class GuiLayer;
 struct GuiPreferences;
 struct SettingsRow;
 
 struct GuiSessionCallbacks
 {
     std::function<void()> resetPresentation;
-    std::function<UiTask<void>()> driveGuiGameOperation, driveGuiGameStep, playGuiGameEvents;
+    std::function<UiTask<void>()> driveGuiGameOperation, playGuiGameEvents;
     std::function<UiTask<void>()> changeMap;
     std::function<UiTask<void>(int)> showSceneName;
     std::function<UiTask<ActionResult>(int)> useGuiItem;
@@ -63,8 +64,6 @@ public:
     void showStatus(int rnum, const TRole& role, int x, int y);
     void showSimpleStatus(int rnum, int x, int y);
     void showSimpleStatus(int rnum, const TRole& role, int x, int y);
-    UiTask<int> menuSystem();
-    UiTask<void> showSaveFailure(const ActionResult& outcome);
     enum class SlotMenu
     {
         Save,
@@ -72,9 +71,8 @@ public:
         TitleLoad
     };
     UiTask<int> menuSlots(SlotMenu mode);
-    UiTask<void> menuQuit();
-    UiTask<int> teleport();
-    UiTask<int> teleportByList();
+    UiTask<bool> teleport();
+    UiTask<bool> teleportByList();
     UiTask<int> enterNumber(ScriptNumberDecision decision);
     UiTask<bool> enterString(std::string& str, int x, int y, int w, int h);
     UiTask<int> selectTeamMembers();
@@ -86,6 +84,10 @@ public:
 private:
     void adjustSetting(const SettingsRow& row, int delta);
     UiTask<void> menuGuide();
+    UiTask<void> menuSystem();
+    UiTask<bool> confirm(int x, int y, int width);
+    UiTask<bool> travelTo(TeleportAction destination, GuiLayer& picker);
+    UiTask<void> showActionFailure(const ActionResult& outcome);
     std::optional<mods::DragonGuide> guide;
     void drawItemDetails(int id, int x, int y, int width);
     UiTask<void> menuLeave();

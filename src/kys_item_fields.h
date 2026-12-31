@@ -12,8 +12,6 @@ inline auto& assignedItem(auto& role, const TItem& item)
     return role.Equip[item.EquipType == 1 ? 1 : 0];
 }
 
-inline constexpr int16_t transformedSex = 2;
-
 struct PracticeProgress
 {
     int level;

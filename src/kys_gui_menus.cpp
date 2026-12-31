@@ -32,6 +32,47 @@ namespace kysppc
 
 namespace
 {
+// Pause menus keep their selection while a child is open. The row position
+// belongs to the list, never to the gameplay action it invokes.
+template <class Action> class MenuPage
+{
+public:
+    explicit MenuPage(int x) : layout_{ x, 34, 78, 0 } { }
+
+    void add(Action action, const char* label, Uint32 color = ui::ivory)
+    {
+        actions_.push_back(action);
+        labels_.emplace_back(label);
+        colors_.push_back(color);
+        layout_.rows = int(actions_.size());
+    }
+
+    UiTask<std::optional<Action>> select(GuiMenus& menus)
+    {
+        selected_ = co_await menus.menu(layout_.x, layout_.y, layout_.w, labels_, selected_, colors_);
+        if (selected_ < 0) co_return std::nullopt;
+        co_return actions_[selected_];
+    }
+
+    GuiLayer show(GuiRenderer& render) const
+    {
+        return render.layer(
+            [this, &render]
+            {
+                render.list(layout_, labels_, selected_, 21, colors_);
+            });
+    }
+
+private:
+    std::vector<Action> actions_;
+    ui::List layout_;
+    std::vector<std::string> labels_;
+    std::vector<Uint32> colors_;
+    int selected_ = 0;
+};
+
+constexpr const char* vitalLabels[]{ "等級", "生命", "內力", "體力" };
+
 struct InventoryPage
 {
     std::optional<ItemCategory> category;
@@ -139,99 +180,79 @@ UiTask<void> GuiMenus::menuEsc()
         render.prefetchPortraits(view.state.campaign.roles[member].HeadNum);
         break;
     }
-    std::vector<std::string> menuStr{ "醫療", "解毒", "物品", "狀態", mods::active(view).partyMenuLabel(), "傳送",
-        "系統" };
-    if (guide) menuStr.emplace_back("攻略");
-    static constexpr Uint32 colors[]{ ui::recovery, ui::recovery, ui::technique };
-
-    int i = 0;
-    bool childOpen = false;
-    auto parentLayer = render.layer(
-        [&]
-        {
-            if (childOpen && (i == 2 || i == 5 || i == 6))
-                render.list({ 24, 34, 78, int(menuStr.size()) }, menuStr, i, 21, colors);
-        });
-    while (i >= 0)
+    enum class Action
     {
-        childOpen = false;
-        i = co_await menu(24, 34, 78, menuStr, i, colors);
-        childOpen = true;
-        switch (i)
+        Medicine,
+        Detox,
+        Inventory,
+        Status,
+        Dismiss,
+        Travel,
+        System,
+        Guide
+    };
+    MenuPage<Action> page(24);
+    page.add(Action::Medicine, "醫療", ui::recovery);
+    page.add(Action::Detox, "解毒", ui::recovery);
+    page.add(Action::Inventory, "物品", ui::technique);
+    page.add(Action::Status, "狀態");
+    page.add(Action::Dismiss, "離隊");
+    page.add(Action::Travel, "傳送");
+    page.add(Action::System, "系統");
+    if (guide) page.add(Action::Guide, "攻略");
+    while (auto action = co_await page.select(*this))
+    {
+        switch (*action)
         {
-        case 0: co_await session.useGuiPartySkill(PartySkill::Medicine); break;
-        case 1: co_await session.useGuiPartySkill(PartySkill::Detox); break;
-        case 2:
+        case Action::Medicine: co_await session.useGuiPartySkill(PartySkill::Medicine); break;
+        case Action::Detox: co_await session.useGuiPartySkill(PartySkill::Detox); break;
+        case Action::Inventory:
         {
+            auto parent = page.show(render);
             for (int item = co_await selectGuiItem(); item >= 0; item = co_await selectGuiItem())
                 co_await session.useGuiItem(item);
             break;
         }
-        case 5:
+        case Action::Status: co_await menuStatus(); break;
+        case Action::Dismiss: co_await menuLeave(); break;
+        case Action::Travel:
         {
-            if (view.state.control.location == GameLocation::World)
+            auto parent = page.show(render);
+            if (view.state.control.location != GameLocation::World)
             {
-                std::string transportMenu[] = { "地圖", "列表" };
-                int i2 = co_await menu(112, 34, 78, transportMenu);
-                childOpen = false;
-                int i1 = 0;
-                if (i2 == 0) { i1 = co_await teleport(); }
-                else if (i2 == 1) { i1 = co_await teleportByList(); }
-
-                render.requestFrame();
-                if (i1 != 0)
-                {
-                    i = -1;
-                    continue;
-                }
-            }
-            else
-            {
-                auto noticeLayer = render.layer(
+                auto notice = render.layer(
                     [&]
                     {
                         render.caption("子場景不可傳送!", 112, 34, 172);
                     });
-                render.requestFrame();
                 co_await waitAnyKey();
+                break;
+            }
+            enum class Picker
+            {
+                Map,
+                List
+            };
+            MenuPage<Picker> travel(112);
+            travel.add(Picker::Map, "地圖");
+            travel.add(Picker::List, "列表");
+            if (auto picker = co_await travel.select(*this))
+            {
+                parent.hide();
+                if (co_await (*picker == Picker::Map ? teleport() : teleportByList())) co_return;
             }
             break;
         }
-        case 6:
+        case Action::System:
         {
-            int i1 = co_await menuSystem();
-            if (i1 >= 2)
-            {
-                i = -1;
-                continue;
-            }
+            auto parent = page.show(render);
+            co_await menuSystem();
             break;
         }
-        case 4: co_await menuLeave(); break;
-        case 7: co_await menuGuide(); break;
-        case 3:
-        {
-            if (int statusEvent = mods::active(view).statusMenuEvent(); statusEvent >= 0)
-            {
-                owner.beginAction(InvokeScriptAction{ statusEvent });
-                while (hasAutomaticWork(view.state) || needsGameInput(view.state)) co_await session.driveGuiGameStep();
-
-                render.requestFrame();
-            }
-            else
-            {
-                co_await menuStatus();
-            }
-            break;
+        case Action::Guide: co_await menuGuide(); break;
         }
-        }
-
-        render.requestFrame();
-        if (view.state.control.location == GameLocation::Title) { break; }
+        if (view.state.control.location == GameLocation::Title) break;
     }
-
-    render.requestFrame();
-    co_return;
 }
 
 UiTask<int> GuiMenus::selectGuiItem()
@@ -431,11 +452,10 @@ void GuiMenus::drawItemDetails(int id, int x, int y, int width)
 
 UiTask<void> GuiMenus::menuLeave()
 {
-    std::string str = mods::active(view).partySelectionPrompt();
     auto promptLayer = render.layer(
         [&]
         {
-            render.caption(str, 80, 30, 132);
+            render.caption("要求誰離隊？", 80, 30, 132);
         });
     // Keep the eight-column name area, including double-width characters.
     const auto members = partyMembers(view);
@@ -477,8 +497,7 @@ UiTask<void> GuiMenus::quitConfirm()
         {
             render.dimScreen(50);
         });
-    std::string menuStr[2] = { "取消", "確認" };
-    if (co_await menu(preferences.centerX - 48, preferences.centerY - 37, 96, menuStr) == 1) { requestQuit(); }
+    if (co_await confirm(preferences.centerX - 48, preferences.centerY - 37, 96)) requestQuit();
     dimmer.hide();
     render.requestFrame();
 
@@ -570,31 +589,6 @@ void GuiMenus::showStatus(int rnum, int x, int y) { showStatus(rnum, view.state.
 
 void GuiMenus::showStatus(int rnum, const TRole& role, int x, int y)
 {
-    std::string strs[22];
-    strs[0] = "等級";
-    strs[1] = "生命";
-    strs[2] = "內力";
-    strs[3] = "體力";
-    strs[4] = "經驗";
-    strs[5] = "升級";
-    strs[6] = "攻擊";
-    strs[7] = "防禦";
-    strs[8] = "輕功";
-    strs[9] = "醫療能力";
-    strs[10] = "用毒能力";
-    strs[11] = "解毒能力";
-    strs[12] = "拳掌功夫";
-    strs[13] = "御劍能力";
-    strs[14] = "耍刀技巧";
-    strs[15] = "特殊兵器";
-    strs[16] = "暗器技巧";
-    strs[17] = "裝備物品";
-    strs[18] = "修煉物品";
-    strs[19] = "所會武功";
-    strs[20] = "受傷";
-    strs[21] = "中毒";
-
-    mods::active(view).customizeStatusLabels(strs);
     using enum ui::Align;
     constexpr int width = 720;
     render.panel({ x, y, width, 372 });
@@ -610,31 +604,48 @@ void GuiMenus::showStatus(int rnum, const TRole& role, int x, int y)
     for (int col : { 221, 414 }) render.fill({ x + col, y + 19, 1, 273 }, ui::rule, 42);
     render.rolePortrait(rnum, role, { x + 54, y + 15, 114, 114 });
     text(roleDisplayName(view, rnum, role), 15, 132, 192, ui::light, Center, 23, 26);
-    for (int i = 0; i < 6; ++i) text(strs[i], 24, 162 + i * 22, 60, ui::bronze);
+    for (int i = 0; i < std::ssize(vitalLabels); ++i) text(vitalLabels[i], 24, 162 + i * 22, 60, ui::bronze);
+    text("經驗", 24, 250, 60, ui::bronze);
+    text("升級", 24, 272, 60, ui::bronze);
     number(role.Level, 198, 162, ui::light);
     drawVitals(role, { x + 82, y + 184, 116, 22 });
     number(uint16_t(role.Exp), 198, 250, ui::light);
     const int next = nextLevelExperience(view, role);
     text(next >= 0 ? std::to_string(next) : "—", 82, 272, 116, ui::ivory, Right, 19);
 
-    const int stats[]{ role.Attack, role.Defence, role.Speed, role.Medicine, role.UsePoi, role.MedPoi, role.Fist,
-        role.Sword, role.Knife, role.Unusual, role.HidWeapon };
-    int bonus[std::size(stats)]{ };
-    for (int equipment : role.Equip)
+    struct Stat
     {
-        if (equipment < 0) continue;
-        const auto& item = view.state.campaign.items[equipment];
-        bonus[0] += item.AddAttack;
-        bonus[1] += item.AddDefence;
-        bonus[2] += item.AddSpeed;
-    }
-    for (int i = 0; i < 11; ++i)
+        const char* label;
+        int value;
+        int16_t TItem::* bonus = nullptr;
+    };
+
+    const Stat stats[]{
+        { "攻擊", role.Attack, &TItem::AddAttack },
+        { "防禦", role.Defence, &TItem::AddDefence },
+        { "輕功", role.Speed, &TItem::AddSpeed },
+        { "醫療能力", role.Medicine },
+        { "用毒能力", role.UsePoi },
+        { "解毒能力", role.MedPoi },
+        { "拳掌功夫", role.Fist },
+        { "御劍能力", role.Sword },
+        { "耍刀技巧", role.Knife },
+        { "特殊兵器", role.Unusual },
+        { "暗器技巧", role.HidWeapon },
+    };
+    for (int i = 0; i < std::ssize(stats); ++i)
     {
-        text(strs[6 + i], 242, 13 + i * 20, 100, ui::paper);
-        number(stats[i] + bonus[i], 393, 13 + i * 20, bonus[i] > 0 ? ui::equipment : ui::change(bonus[i]));
+        const auto& stat = stats[i];
+        int bonus = 0;
+        if (stat.bonus)
+            for (int equipment : role.Equip)
+                if (equipment >= 0 && equipment < view.state.campaign.itemCount)
+                    bonus += view.state.campaign.items[equipment].*stat.bonus;
+        text(stat.label, 242, 13 + i * 20, 100, ui::paper);
+        number(stat.value + bonus, 393, 13 + i * 20, bonus > 0 ? ui::equipment : ui::change(bonus));
     }
 
-    text(strs[19], 435, 13, 122, ui::bronze, Left, 19);
+    text("所會武功", 435, 13, 122, ui::bronze, Left, 19);
     text("等級", 558, 13, 36, ui::muted, Right, 15);
     text("威力", 604, 13, 42, ui::muted, Right, 15);
     text("範圍", 656, 13, 41, ui::muted, Right, 15);
@@ -656,16 +667,18 @@ void GuiMenus::showStatus(int rnum, const TRole& role, int x, int y)
 
     render.fill({ x + 242, y + 237, 151, 1 }, ui::rule, 36);
     render.fill({ x + 435, y + 237, 262, 1 }, ui::rule, 36);
-    text(strs[17], 242, 242, 151, ui::bronze);
-    text(strs[18], 435, 242, 140, ui::bronze);
-    for (int i = 0; i < 2; ++i)
+    text("裝備物品", 242, 242, 151, ui::bronze);
+    text("修煉物品", 435, 242, 140, ui::bronze);
+    bool equipped = false;
+    for (int i = 0; i < std::ssize(role.Equip); ++i)
     {
-        if (role.Equip[i] < 0) continue;
+        if (role.Equip[i] < 0 || role.Equip[i] >= view.state.campaign.itemCount) continue;
+        equipped = true;
         const auto& item = view.state.campaign.items[role.Equip[i]];
         text(cp950toutf8(item.Name, sizeof(item.Name)), 242, 263 + i * 19, 151, ui::equipment, Left, 17);
     }
-    if (role.Equip[0] < 0 && role.Equip[1] < 0) text("未裝備", 242, 263, 151, ui::muted, Left, 16);
-    if (role.PracticeBook >= 0)
+    if (!equipped) text("未裝備", 242, 263, 151, ui::muted, Left, 16);
+    if (role.PracticeBook >= 0 && role.PracticeBook < view.state.campaign.itemCount)
     {
         const auto& book = view.state.campaign.items[role.PracticeBook];
         const auto practice = practiceProgress(role, book);
@@ -679,17 +692,37 @@ void GuiMenus::showStatus(int rnum, const TRole& role, int x, int y)
 
     // Keep Dragon's extra attributes together below the three main columns.
     render.fill({ x + 22, y + 309, width - 44, 1 }, ui::rule, 53);
-    const char* sex = role.Sexual == 1 ? "女" : role.Sexual == 2 ? "太監" : "男";
-    const std::string names[]{ "序號", strs[20], strs[21], "抗毒", "攻擊帶毒", "資質", "學識", "體質", "左右互搏",
-        "道德", "聲望", "性別" };
-    const int values[]{ rnum, role.Hurt, role.Poison, role.DefPoi, role.AttPoi, role.Aptitude, role.Knowledge,
-        role.IncLife, role.AttTwice, role.Ethics, role.Repute };
-    for (int i = 0; i < 12; ++i)
+
+    struct Attribute
     {
-        const int left = 23 + i % 6 * 115, top = 316 + i / 6 * 21;
-        const auto color = i == 1 && role.Hurt ? ui::wounded : i == 2 && role.Poison ? ui::poison : ui::ivory;
-        text(names[i], left, top, 62, ui::muted, Left, 15);
-        text(i == 11 ? sex : std::to_string(values[i]), left + 62, top, 37, color, Right, 16);
+        const char* label;
+        std::string value;
+        Uint32 color = ui::ivory;
+    };
+
+    const Attribute details[]{
+        { "序號", std::to_string(rnum) },
+        { "受傷", std::to_string(role.Hurt), role.Hurt ? ui::wounded : ui::ivory },
+        { "中毒", std::to_string(role.Poison), role.Poison ? ui::poison : ui::ivory },
+        { "抗毒", std::to_string(role.DefPoi) },
+        { "攻擊帶毒", std::to_string(role.AttPoi) },
+        { "資質", std::to_string(role.Aptitude) },
+        { "學識", std::to_string(role.Knowledge) },
+        { "體質", std::to_string(role.IncLife) },
+        { "左右互搏", std::to_string(role.AttTwice) },
+        { "道德", std::to_string(role.Ethics) },
+        { "聲望", std::to_string(role.Repute) },
+        { "性別",
+            role.Sexual == roleSex::female          ? "女" :
+                role.Sexual == roleSex::transformed ? "太監" :
+                                                      "男" },
+    };
+    constexpr int columns = 6;
+    for (int i = 0; i < std::ssize(details); ++i)
+    {
+        const int left = 23 + i % columns * 115, top = 316 + i / columns * 21;
+        text(details[i].label, left, top, 62, ui::muted, Left, 15);
+        text(details[i].value, left + 62, top, 37, details[i].color, Right, 16);
     }
 }
 
@@ -721,43 +754,43 @@ void GuiMenus::showSimpleStatus(int rnum, const TRole& role, int x, int y)
     render.label(
         roleDisplayName(view, rnum, role), { x + 12, y + 147, width - 24, 28 }, ui::light, 23, ui::Align::Center);
     render.fill({ x + 15, y + 179, width - 30, 1 }, ui::rule, 48);
-    const char* labels[]{ "等級", "生命", "內力", "體力" };
-    for (int i = 0; i < 4; ++i) render.label(labels[i], { x + 15, y + 184 + i * 22, 40, 22 }, ui::paper, 18);
+    for (int i = 0; i < std::ssize(vitalLabels); ++i)
+        render.label(vitalLabels[i], { x + 15, y + 184 + i * 22, 40, 22 }, ui::paper, 18);
     render.label(std::to_string(role.Level), { x + 55, y + 184, 40, 22 }, ui::light, 19, ui::Align::Right);
     drawVitals(role, { x + 55, y + 206, 100, 22 });
 }
 
-UiTask<int> GuiMenus::menuSystem()
+UiTask<void> GuiMenus::menuSystem()
 {
-    std::string word[4];
-    word[0] = "讀取";
-    word[1] = "存檔";
-    word[2] = "設置";
-    word[3] = "離開";
-    int i = 0;
-    bool childOpen = false;
-    auto parentLayer = render.layer(
-        [&]
-        {
-            if (childOpen && i != 2) render.list({ 112, 34, 78, 4 }, word, i, 21);
-        });
-    while (i >= 0)
+    enum class Action
     {
-        childOpen = false;
-        i = co_await menu(112, 34, 78, word, i);
-        childOpen = true;
-        switch (i)
+        Load,
+        Save,
+        Settings,
+        Title
+    };
+    MenuPage<Action> page(112);
+    page.add(Action::Load, "讀取");
+    page.add(Action::Save, "存檔");
+    page.add(Action::Settings, "設置");
+    page.add(Action::Title, "離開");
+    while (auto action = co_await page.select(*this))
+    {
+        auto parent = page.show(render);
+        switch (*action)
         {
-        case 0: co_await menuSlots(SlotMenu::Load); break;
-        case 1: co_await menuSlots(SlotMenu::Save); break;
-        case 2: co_await menuSettings(); break;
-        case 3: co_await menuQuit(); break;
+        case Action::Load: co_await menuSlots(SlotMenu::Load); break;
+        case Action::Save: co_await menuSlots(SlotMenu::Save); break;
+        case Action::Settings:
+            parent.hide();
+            co_await menuSettings();
+            break;
+        case Action::Title:
+            if (co_await confirm(200, 34, 78)) owner.beginAction(ReturnToTitleAction{ });
+            break;
         }
-        if (view.state.control.location == GameLocation::Title) { break; }
-
-        render.requestFrame();
+        if (view.state.control.location == GameLocation::Title) break;
     }
-    co_return i;
 }
 
 static std::string getFileDateStr(const std::string& filename)
@@ -766,7 +799,7 @@ static std::string getFileDateStr(const std::string& filename)
     return t.empty() ? "-------------------" : t;
 }
 
-UiTask<void> GuiMenus::showSaveFailure(const ActionResult& outcome)
+UiTask<void> GuiMenus::showActionFailure(const ActionResult& outcome)
 {
     if (outcome.accepted) co_return;
     auto errorLayer = render.layer(
@@ -814,7 +847,7 @@ UiTask<int> GuiMenus::menuSlots(SlotMenu mode)
     const auto outcome = saving ? saveGameSlot(owner, slot) : loadGameSlot(owner, slot);
     if (!outcome.accepted)
     {
-        co_await showSaveFailure(outcome);
+        co_await showActionFailure(outcome);
         co_return -1;
     }
     if (saving) co_return selected;
@@ -833,21 +866,27 @@ UiTask<int> GuiMenus::menuSlots(SlotMenu mode)
     co_return selected;
 }
 
-UiTask<void> GuiMenus::menuQuit()
+UiTask<bool> GuiMenus::confirm(int x, int y, int width)
 {
-    std::string menuStr[2];
-    menuStr[0] = "取消";
-    menuStr[1] = "確認";
-    int menu = co_await this->menu(200, 34, 78, menuStr);
-    if (menu == 1)
-    {
-        owner.beginAction(ReturnToTitleAction{ });
-        co_return;
-    }
-    co_return;
+    const std::string options[]{ "取消", "確認" };
+    co_return co_await menu(x, y, width, options) == 1;
 }
 
-UiTask<int> GuiMenus::teleport()
+UiTask<bool> GuiMenus::travelTo(TeleportAction destination, GuiLayer& picker)
+{
+    const auto result = owner.beginAction(destination);
+    if (!result.accepted)
+    {
+        co_await showActionFailure(result);
+        co_return false;
+    }
+    picker.hide();
+    co_await session.driveGuiGameOperation();
+    if (view.state.control.location == GameLocation::Scene) saveGameSlot(owner, autoSaveSlot);
+    co_return true;
+}
+
+UiTask<bool> GuiMenus::teleport()
 {
     auto touchMode = input.touch.enter(TouchMode::Menu);
     WorldMapOverview overview(render.screenWidth(), render.screenHeight());
@@ -927,7 +966,7 @@ UiTask<int> GuiMenus::teleport()
         // Preserve event coordinates while draining queued pointer motion.
         do
         {
-            if (action->kind == UiActionKind::Cancel) co_return 0;
+            if (action->kind == UiActionKind::Cancel) co_return false;
             if (action->kind == UiActionKind::PointerMove
                 || (action->kind == UiActionKind::Confirm && action->fromPointer()))
             {
@@ -936,22 +975,14 @@ UiTask<int> GuiMenus::teleport()
             }
             if (action->kind == UiActionKind::Confirm)
             {
-                if (!action->fromPointer()) co_return 0;
+                if (!action->fromPointer()) co_return false;
                 const auto* entrance = entranceAt(mx, my);
                 const auto tile = overview.mapPosition(float(mx), float(my));
                 if (entrance || world::valid(tile.x, tile.y))
                 {
-                    const auto result = owner.beginAction(
-                        entrance ? TeleportAction{ .scene = entrance->scene } : TeleportAction{ tile.x, tile.y });
-                    if (!result.accepted)
-                    {
-                        co_await showSaveFailure(result);
-                        continue;
-                    }
-                    overviewLayer.hide();
-                    co_await session.driveGuiGameOperation();
-                    if (view.state.control.location == GameLocation::Scene) saveGameSlot(owner, autoSaveSlot);
-                    co_return 1;
+                    const auto destination
+                        = entrance ? TeleportAction{ .scene = entrance->scene } : TeleportAction{ tile.x, tile.y };
+                    if (co_await travelTo(destination, overviewLayer)) co_return true;
                 }
             }
         } while ((action = co_await input.nextAction({ }, std::chrono::milliseconds(0))));
@@ -962,12 +993,12 @@ UiTask<int> GuiMenus::teleport()
             render.requestFrame();
         }
     }
-    co_return 0;
+    co_return false;
 }
 
-UiTask<int> GuiMenus::teleportByList()
+UiTask<bool> GuiMenus::teleportByList()
 {
-    if (view.state.campaign.sceneAmount <= 0) { co_return 0; }
+    if (view.state.campaign.sceneAmount <= 0) { co_return false; }
 
     struct Destination
     {
@@ -998,7 +1029,7 @@ UiTask<int> GuiMenus::teleportByList()
             });
         render.requestFrame();
         co_await waitAnyKey();
-        co_return 0;
+        co_return false;
     }
 
     std::ranges::stable_sort(destinations, { }, &Destination::suffix);
@@ -1013,18 +1044,9 @@ UiTask<int> GuiMenus::teleportByList()
         });
     render.requestFrame();
     const int menu = co_await commonGridMenu(80, 64, 5, 128, preferences.phoneMode ? 8 : 16, labels);
-    if (menu < 0) co_return 0;
+    if (menu < 0) co_return false;
 
-    const auto result = owner.beginAction(TeleportAction{ .scene = destinations[menu].scene });
-    if (!result.accepted)
-    {
-        co_await showSaveFailure(result);
-        co_return 0;
-    }
-    promptLayer.hide();
-    co_await session.driveGuiGameOperation();
-    if (view.state.control.location == GameLocation::Scene) saveGameSlot(owner, autoSaveSlot);
-    co_return 1;
+    co_return co_await travelTo(TeleportAction{ .scene = destinations[menu].scene }, promptLayer);
 }
 
 static SDL_Keycode numberKey(SDL_Keycode key)

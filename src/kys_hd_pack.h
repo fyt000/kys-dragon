@@ -250,6 +250,8 @@ public:
 
     uint64_t surfaceRevision() const { return surfaceRev; }
 
+    SDL_Rect colorRegion(SDL_Rect view) const;
+
     // When SDL draws the colors, retain the same resolved tiles for camera
     // changes and for a software retry if a render target cannot be made.
     struct Page
@@ -290,6 +292,7 @@ private:
         void allocate();
     };
 
+    static constexpr int marginX = 2 * iso::tileWidth, marginY = 2 * iso::tileHeight;
     Plane base, upper;
     bool battle{ };
     std::vector<int16_t> blocks;

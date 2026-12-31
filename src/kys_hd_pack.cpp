@@ -566,12 +566,22 @@ void TerrainCache::configure(int w, int h, int pixelsPerUnit)
     // Classic retains the original full-map depth grid. HD samples only a
     // padded window, so even a 4x pack does not need a 4x full-map surface.
     density = pixelsPerUnit;
-    width = w + (density == 1 ? 0 : 4 * iso::tileWidth);
-    height = h + (density == 1 ? 0 : 4 * iso::tileHeight);
+    width = w + (density == 1 ? 0 : 2 * marginX);
+    height = h + (density == 1 ? 0 : 2 * marginY);
     base.configure(width * density, height * density);
     upper.configure(width * density, height * density);
     blocks.clear();
     viewport = { };
+}
+
+SDL_Rect TerrainCache::colorRegion(SDL_Rect view) const
+{
+    // HD uses a padded page already. The classic depth grid covers the
+    // entire map, but only the visible neighborhood needs a color texture.
+    if (density > 1) return { 0, 0, ground()->w, ground()->h };
+    const int w = std::min(width, view.w + 2 * marginX);
+    const int h = std::min(height, view.h + 2 * marginY);
+    return { std::clamp(view.x - marginX, 0, width - w), std::clamp(view.y - marginY, 0, height - h), w, h };
 }
 
 void TerrainCache::begin(bool animated)

@@ -947,20 +947,20 @@ struct Presenter::Impl
 
     // Occlusion is already resolved on the original depth grid. Keep the
     // color planes at artwork density, including the transparent battle layer.
-    bool drawTerrain(SDL_Renderer* renderer, const Blit& draw, TextureHandle& target)
+    bool drawTerrain(SDL_Renderer* renderer, const Blit& draw, SDL_Rect area, TextureHandle& target)
     {
         const auto& page = *draw.terrain->pending();
         const int scale = draw.terrain->density;
         const bool buildings = draw.image == draw.terrain->buildings();
         const Uint8 clear = buildings ? Uint8(scale == 1) : Uint8(draw.terrain->buildings() && scale == 1 ? 0 : 255);
-        return renderTo(renderer, target, draw.source.w, draw.source.h,
+        return renderTo(renderer, target, area.w, area.h,
             [&]
             {
                 if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, clear) || !SDL_RenderClear(renderer)) return false;
                 SpriteDraw tile;
                 tile.palette = page.tiles.palette;
-                tile.clip = { 0, 0, draw.source.w / scale, draw.source.h / scale };
-                const int x = page.area.x + draw.source.x / scale, y = page.area.y + draw.source.y / scale;
+                tile.clip = { 0, 0, area.w / scale, area.h / scale };
+                const int x = page.area.x + area.x / scale, y = page.area.y + area.y / scale;
                 for (const auto& item : page.tiles.draws)
                 {
                     if (item.building != buildings) continue;
@@ -978,7 +978,7 @@ struct Presenter::Impl
             });
     }
 
-    SDL_Texture* cachedBlitTexture(SDL_Renderer* renderer, const Blit& draw, bool terrain)
+    CachedBlit* cachedBlit(SDL_Renderer* renderer, const Blit& draw)
     {
         if (!draw.cacheKey || !draw.image || draw.source.w <= 0 || draw.source.h <= 0) return nullptr;
         CachedBlit* slot = nullptr;
@@ -998,18 +998,24 @@ struct Presenter::Impl
                 }
         }
         if (!slot) slot = &cachedBlits[0];
+        const bool terrain = draw.terrain && draw.terrain->pending();
         if (slot->target != terrain)
         {
             slot->texture.reset();
             slot->target = terrain;
         }
-        if (slot->image == draw.image && slot->key == draw.cacheKey && SDL_RectsEqual(&slot->source, &draw.source)
-            && slot->mode == draw.mode && slot->texture)
-            return slot->texture;
+        const auto& view = draw.source;
+        SDL_Rect shared;
+        if (slot->image == draw.image && slot->key == draw.cacheKey && slot->mode == draw.mode && slot->texture
+            && SDL_GetRectIntersection(&slot->source, &view, &shared) && SDL_RectsEqual(&shared, &view))
+            return slot;
         slot->key = 0;
+        // Cache the walking margin with the view. Subsequent pans need a
+        // different source rectangle but no redraw or second copy target.
+        const auto region = terrain ? draw.terrain->colorRegion(view) : view;
         if (terrain)
         {
-            if (!drawTerrain(renderer, draw, slot->texture)) return nullptr;
+            if (!drawTerrain(renderer, draw, region, slot->texture)) return nullptr;
         }
         else
         {
@@ -1029,9 +1035,9 @@ struct Presenter::Impl
         if (!SDL_SetTextureScaleMode(slot->texture, draw.mode)) return nullptr;
         slot->image = draw.image;
         slot->key = draw.cacheKey;
-        slot->source = draw.source;
+        slot->source = region;
         slot->mode = draw.mode;
-        return slot->texture;
+        return slot;
     }
 
     bool ensureSoftRadial(SDL_Renderer* renderer)
@@ -1464,28 +1470,41 @@ struct Presenter::Impl
             && area.x <= draw.image->w - area.w && area.y <= draw.image->h - area.h;
         TextureHandle temporary;
         SDL_Texture* tex;
+        auto src = asFloat(area);
+        const auto rect = asFloat(dst);
+        auto* cached = cache ? cachedBlit(renderer, draw) : nullptr;
+        const auto crop = [&](const CachedBlit& layer)
+        {
+            return asFloat({ area.x - layer.source.x, area.y - layer.source.y, area.w, area.h });
+        };
         if (draw.terrain && draw.terrain->pending())
         {
-            // SDL draws straight-alpha art onto a transparent target. Its
-            // result is premultiplied, so do not apply coverage a second time.
-            auto* layer = cache ? cachedBlitTexture(renderer, draw, true) : nullptr;
-            if (layer && SDL_SetTextureBlendMode(layer, SDL_BLENDMODE_BLEND_PREMULTIPLIED))
+            // The target stores premultiplied pixels, including the
+            // transparent battle plane. Apply coverage only once.
+            if (cached)
             {
-                const auto rect = asFloat(dst);
-                if (SDL_RenderTexture(renderer, layer, nullptr, &rect))
+                src = crop(*cached);
+                if (SDL_SetTextureBlendMode(cached->texture, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
+                    && SDL_RenderTexture(renderer, cached->texture, &src, &rect))
                 {
                     stats.path = "terrain";
                     return true;
                 }
             }
             stats.localFallback = "terrain";
-            RasterTimer timer{ stats.rasterNs };
-            draw.terrain->ensureColor();
+            {
+                RasterTimer timer{ stats.rasterNs };
+                draw.terrain->ensureColor();
+            }
+            cached = cache ? cachedBlit(renderer, draw) : nullptr;
         }
         if (draw.art)
             tex = cachedHdTexture(renderer, draw.art);
-        else if (cache)
-            tex = cachedBlitTexture(renderer, draw, false);
+        else if (cached)
+        {
+            src = crop(*cached);
+            tex = cached->texture;
+        }
         else
         {
             // A one-shot surface can be indexed or have a color key. Let SDL
@@ -1504,8 +1523,7 @@ struct Presenter::Impl
             if (!dragon) dragon = std::make_unique<TitleDragon>();
             return dragon->draw(renderer, tex, dst, *draw.titleTime);
         }
-        const auto src = asFloat(area), rect = asFloat(dst);
-        return SDL_RenderTexture(renderer, tex, cache ? nullptr : &src, &rect);
+        return SDL_RenderTexture(renderer, tex, &src, &rect);
     }
 
     bool drawGlyph(const Glyph& text, SDL_Rect dst, float scale)

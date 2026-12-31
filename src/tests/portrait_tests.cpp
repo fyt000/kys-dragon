@@ -8,6 +8,7 @@
 #include "mods/mod.h"
 #include "test_support.h"
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -25,34 +26,36 @@ TEST_CASE("Portrait overrides match guarded role records", "[portraits]")
 {
     auto content = std::make_unique<GameContent>();
     mods::setDragonPortraitDefaults(*content);
-    UNSCOPED_INFO("Unexpected role override coverage");
-    REQUIRE(content->rolePortraitOverrides.size() == 87);
+    constexpr int ninjaRole = 502;
+    REQUIRE(content->rolePortraitOverrides.contains(ninjaRole));
     TRole role{ };
     role.HeadNum = 93;
     role.ListNum = 290;
     const auto names = mods::dragonRoleNameOverrides();
-    const auto& signature = names.front();
-    UNSCOPED_INFO("Need the R502 fixture");
-    REQUIRE((signature.id == 502 && signature.packed.size() == sizeof(role.Name)));
-    std::memcpy(role.Name, signature.packed.data(), sizeof(role.Name));
+    const auto signature = std::ranges::find(names, ninjaRole, &RoleNameOverride::id);
+    REQUIRE(signature != names.end());
+    REQUIRE(signature->packed.size() == sizeof(role.Name));
+    std::memcpy(role.Name, signature->packed.data(), sizeof(role.Name));
     const TRole snapshot = role;
     UNSCOPED_INFO("Use R index and packed name, including damaged bytes");
-    REQUIRE(content->portraitVariant(502, role) == "ninja");
+    REQUIRE(content->portraitVariant(ninjaRole, role) == "ninja");
     UNSCOPED_INFO("No lookup by head, name alone or ListNum");
     REQUIRE((content->portraitVariant(93, role).empty() && content->portraitVariant(501, role).empty()
         && content->portraitVariant(290, role).empty()));
     UNSCOPED_INFO("No portrait edits to the packed record");
     REQUIRE((std::memcmp(&snapshot, &role, sizeof(role)) == 0));
-    for (auto& byte : role.Name)
+    for (size_t i = 0; i < std::size(role.Name); ++i)
     {
+        CAPTURE(i);
+        auto& byte = role.Name[i];
         byte ^= 1;
-        UNSCOPED_INFO("Check every byte including the field padding");
-        REQUIRE(content->portraitVariant(502, role).empty());
+        REQUIRE(content->portraitVariant(ninjaRole, role).empty());
         byte ^= 1;
     }
     role.HeadNum = 92;
     UNSCOPED_INFO("Use the historical role during playback, independent of the live head");
-    REQUIRE((content->portraitVariant(502, role).empty() && content->portraitVariant(502, snapshot) == "ninja"));
+    CHECK(content->portraitVariant(ninjaRole, role).empty());
+    REQUIRE(content->portraitVariant(ninjaRole, snapshot) == "ninja");
 
     auto load = [&](const std::string& settings)
     {
@@ -62,11 +65,13 @@ TEST_CASE("Portrait overrides match guarded role records", "[portraits]")
     };
     load("R502=blue_ninja-2\nR93=ninja\ndialogue=original");
     UNSCOPED_INFO("Accept a key only for an existing guard");
-    REQUIRE((content->portraitVariant(502, snapshot) == "blue_ninja-2" && content->portraitVariant(93, snapshot).empty()
-        && !content->dialoguePortraits));
+    CHECK(content->portraitVariant(ninjaRole, snapshot) == "blue_ninja-2");
+    CHECK(content->portraitVariant(93, snapshot).empty());
+    CHECK_FALSE(content->dialoguePortraits);
     load("R502=original");
     UNSCOPED_INFO("Opt out one row");
-    REQUIRE((content->portraitVariant(502, snapshot).empty() && content->dialoguePortraits));
+    CHECK(content->portraitVariant(ninjaRole, snapshot).empty());
+    CHECK(content->dialoguePortraits);
     for (auto invalid : { "R502=../93", "R502=Ninja", "R502=blue ninja", "dialogue=on",
              "R502=1234567890123456789012345678901234567890123456789" })
     {
@@ -75,7 +80,7 @@ TEST_CASE("Portrait overrides match guarded role records", "[portraits]")
     }
     load("dialogue=auto");
     UNSCOPED_INFO("Reload restores the built-in default");
-    REQUIRE(content->portraitVariant(502, snapshot) == "ninja");
+    REQUIRE(content->portraitVariant(ninjaRole, snapshot) == "ninja");
 }
 
 // Check against the real files when available, without loading or saving a campaign.
@@ -106,10 +111,11 @@ void originalArchives(const fs::path& root)
             REQUIRE((key == "ninja" && role.HeadNum == 93));
         }
         if (!expected) continue;
-        role.Name[9] ^= 1;
+        auto& lastByte = role.Name[std::size(role.Name) - 1];
+        lastByte ^= 1;
         UNSCOPED_INFO("Changed role retained a portrait");
         REQUIRE(content->portraitVariant(i, role).empty());
-        role.Name[9] ^= 1;
+        lastByte ^= 1;
     }
     UNSCOPED_INFO("Need the Dragon dialogue");
     REQUIRE(loadIdxGrp((root / "resource/talk.idx").string(), (root / "resource/talk.grp").string(),
@@ -120,10 +126,11 @@ void originalArchives(const fs::path& root)
     std::set<std::tuple<int, int, int>> lines;
     for (int sid = 0; sid < int(offsetsK.size()); ++sid)
     {
-        const auto end = offsetsK[sid] / 2;
+        constexpr int wordBytes = sizeof(int16_t);
+        const auto end = offsetsK[sid] / wordBytes;
         UNSCOPED_INFO("Invalid script boundary");
         REQUIRE((end >= 0 && size_t(end) <= script.size()));
-        for (int pc = sid ? offsetsK[sid - 1] / 2 : 0; pc < end;)
+        for (int pc = sid ? offsetsK[sid - 1] / wordBytes : 0; pc < end;)
         {
             const int op = script[pc];
             const int width = event::width(op);
@@ -161,8 +168,16 @@ void originalArchives(const fs::path& root)
             pc += width;
         }
     }
-    UNSCOPED_INFO("Unexpected speaker guard coverage");
-    REQUIRE(lines.size() == 52);
+    // Every registered speaker must match the intended script, talk and head.
+    // A different set with the same number of entries would miss a bad guard.
+    const auto registered = mods::dragonPortraitCues();
+    REQUIRE_FALSE(registered.empty());
+    for (const auto& cue : registered)
+    {
+        CAPTURE(cue.script, cue.talk, cue.head);
+        REQUIRE(lines.erase({ cue.script, cue.talk, cue.head }) == 1);
+    }
+    CHECK(lines.empty());
     auto speaker = [&](int sid, int talk, int head)
     {
         return mods::dragonSpeakerPortrait(view, DialogueEvent{ "", head, DialogueMode::TopLeft, sid, talk });
@@ -173,10 +188,12 @@ void originalArchives(const fs::path& root)
         && speaker(841, 3349, 201).empty()));
     UNSCOPED_INFO("Group identity");
     REQUIRE(speaker(232, 572, 208) == "soldier");
-    campaign->roles[446].Name[9] ^= 1;
+    auto& groupName = campaign->roles[446].Name;
+    auto& padding = groupName[std::size(groupName) - 1];
+    padding ^= 1;
     UNSCOPED_INFO("Do not choose a group portrait for a changed member");
     REQUIRE(speaker(232, 572, 208).empty());
-    campaign->roles[446].Name[9] ^= 1;
+    padding ^= 1;
     content->rolePortraitOverrides.at(446).variant = "different";
     UNSCOPED_INFO("Group variants must agree");
     REQUIRE(speaker(232, 572, 208).empty());

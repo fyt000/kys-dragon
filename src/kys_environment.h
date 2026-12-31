@@ -217,44 +217,61 @@ public:
     void fighter(SpriteDraw& draw, std::span<const std::array<float, 2>> feet);
     void battleEffect(int x, int y, const EffectAccent& accent);
 
-    struct GpuBattleFighter
+    // Software and GPU passes use the same pose. Feet are ordered front
+    // to back. One planted foot occupies both slots, an empty pose is airborne.
+    struct BattleFighter
     {
         HdSample image;
         int x{ }, y{ }, count{ };
         std::array<std::array<float, 2>, 2> feet{ };
-        float lift{ }, reach{ };
+
+        SDL_FPoint center() const { return { (feet[0][0] + feet[1][0]) * .5f, (feet[0][1] + feet[1][1]) * .5f }; }
+
+        float lift() const;
+        float reach() const;
+        SDL_Rect bounds(int bearing, bool reflective) const;
         void appendShadow(
             int bearing, std::vector<SDL_Vertex>& vertices, std::vector<int>& indices, bool oval = false) const;
     };
 
-    struct GpuBattlePool
+    struct ContactShadow
+    {
+        static constexpr float soleShade = 115.f;
+        static constexpr uint32_t color = 0xff0f1520u;
+        float diffuse, bodyWidth, bodyRadius, soleWidth, soleRadius;
+
+        explicit ContactShadow(int sun);
+
+        float bodyShade(int feet) const { return feet ? 55.f + 62.f * diffuse : 34.f; }
+    };
+
+    struct BattlePool
     {
         int x{ }, y{ }, radius{ }, power{ };
         uint32_t color{ };
+
+        int energy(int sun, int haze) const { return power * (180 - sun / 3 + haze / 3); }
     };
 
+    // Borrowed until the next change to the battle contact queue.
     struct GpuBattleContacts
     {
         uint64_t terrainId{ };
         int viewX{ }, viewY{ }, bearing{ };
         int sun{ }, rain{ }, haze{ };
         uint8_t castOpacity{ };
-        uint64_t tick{ };
         bool reflections{ };
-        std::vector<GpuBattleFighter> fighters;
-        std::vector<GpuBattlePool> pools;
+        std::span<const BattleFighter> fighters;
+        std::span<const BattlePool> pools;
     };
 
     bool hasFighters() const;
     void clearFighters();
-    uint64_t contactsSignature(const EnvironmentOptions& settings) const;
     GpuBattleContacts gpuBattleContacts(const EnvironmentOptions& settings) const;
     bool buildBattleContactMasks(SDL_Rect viewport, const EnvironmentOptions& settings,
         std::vector<uint32_t>& groundMask, std::vector<uint32_t>& sunMask, std::vector<uint32_t>& reflectMask,
         bool& hasReflective) const;
-    std::vector<SDL_Rect> fighterBounds(SDL_Rect viewport) const;
-    void paintContacts(SDL_Surface* target, float sx, float sy, const EnvironmentOptions& settings, SDL_Rect clip,
-        SDL_Point offset = { });
+    void paintContacts(SDL_Surface* target, float sx, float sy, const EnvironmentOptions& settings, SDL_Rect clip);
     void paint(SDL_Surface* target, float sx, float sy);
     // A moving page has no fixed screen horizon. Apply it after cropping
     // and compositing the traveller, before any interface overlays.

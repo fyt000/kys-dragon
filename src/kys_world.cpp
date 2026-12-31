@@ -1212,7 +1212,7 @@ struct MapScroll::Impl
         terrain.light.clearFighters();
         battleView = view;
         submit(presenter, view);
-        presenter.setBattleContacts(&terrain.light, front.settings, scale);
+        presenter.setBattleContacts(&terrain.light, front.settings);
         return true;
     }
 };

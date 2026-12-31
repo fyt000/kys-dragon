@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -190,11 +189,11 @@ struct ShadowShape
     float halfHeight() const { return ay * length + std::abs(ax) * radius; }
 };
 
-ShadowShape fighterShadow(
-    int bearing, const HdSample& image, const std::array<std::array<float, 2>, 2>& feet, float lift, float reach)
+ShadowShape fighterShadow(int bearing, const Environment::BattleFighter& actor)
 {
-    return { bearing, float(image.source.w) / image.scale, reach - lift, .5f * (feet[0][0] + feet[1][0]),
-        .5f * (feet[0][1] + feet[1][1]), lift };
+    const auto [x, y] = actor.center();
+    return { bearing, float(actor.image.source.w) / actor.image.scale, actor.reach() - actor.lift(), x, y,
+        actor.lift() };
 }
 
 // The GPU projects these strips forward. The software renderer inverts
@@ -2287,55 +2286,8 @@ struct Environment::Impl
     Region map;
     PlayerPatch player;
 
-    struct Fighter
-    {
-        HdSample image;
-        int x{ }, y{ }, count{ };
-        std::array<std::array<float, 2>, 2> feet{ };
-
-        // Feet are ordered front to back. The pivot already includes the
-        // painted flight height, so project the crop from lift to lift+h.
-        float lift() const { return count ? 0.f : std::max(0.f, image.y - float(image.source.h) / image.scale); }
-
-        float reach() const { return std::max(0.f, image.y + feet[0][1]); }
-
-        SDL_Rect bounds(int bearing, bool reflective = true) const
-        {
-            const auto& front = feet[0];
-            const auto& back = feet[1];
-            const float cast = bearing / 8.f * reach();
-            const float margin = 2 + .064f * reach();    // widest penumbra and water wobble
-            const float width = float(image.source.w) / image.scale;
-            const int l
-                = int(std::floor(std::min(std::min(front[0], back[0]) - 28, -image.x + std::min(0.f, cast) - margin)));
-            const int r = int(
-                std::ceil(std::max(std::max(front[0], back[0]) + 28, width - image.x + std::max(0.f, cast) + margin)));
-            const int t = int(std::floor(back[1] - 20));
-            const float down = reflective ? std::max(76.f, .375f * reach() + 1) :
-                                            std::max(18.f, shadowRise(bearing) / 32.f * reach() + 4);
-            const int b = int(std::ceil(front[1] + down));
-            SDL_Rect result{ x + l, y + t, r - l, b - t };
-            const auto shape = fighterShadow(bearing, image, feet, lift(), reach());
-            if (shape.oval)
-            {
-                const SDL_Rect oval{ x + int(std::floor(shape.cx - shape.halfWidth())),
-                    y + int(std::floor(shape.cy - shape.halfHeight())), int(std::ceil(2 * shape.halfWidth())) + 1,
-                    int(std::ceil(2 * shape.halfHeight())) + 1 };
-                SDL_GetRectUnion(&result, &oval, &result);
-            }
-            return result;
-        }
-    };
-
-    std::vector<Fighter> fighters;
-
-    struct Pool
-    {
-        int x, y, radius, power;
-        uint32_t color;
-    };
-
-    std::vector<Pool> pools;
+    std::vector<BattleFighter> fighters;
+    std::vector<BattlePool> pools;
     Image backdrop;
     bool captured{ }, usesPalette{ };
     int viewX{ }, viewY{ };
@@ -2378,8 +2330,7 @@ struct Environment::Impl
     }
 
     Forecast climate() const;
-    void contacts(
-        SDL_Surface* target, float sx, float sy, const Daylight& light, const SDL_Rect& clip, SDL_Point offset = { });
+    void contacts(SDL_Surface* target, float sx, float sy, const Daylight& light, const SDL_Rect& clip);
     void render(SDL_Surface* target, float sx, float sy, Forecast weather, SDL_Surface* source = nullptr,
         const SDL_Rect* strip = nullptr, LightningPath* lightning = nullptr, RainMask* mask = nullptr,
         NightLights* lights = nullptr, bool coveredByPage = false);
@@ -2984,6 +2935,48 @@ void Environment::player(const SpriteDraw& draw)
     if (active() && impl->ready && !impl->map.world) impl->player.draw = draw;
 }
 
+// The pivot includes the painted flight height. A leap projects only
+// the visible crop, keeping its clearance above the ground.
+float Environment::BattleFighter::lift() const
+{ return count ? 0.f : std::max(0.f, image.y - float(image.source.h) / image.scale); }
+
+float Environment::BattleFighter::reach() const { return std::max(0.f, image.y + feet[0][1]); }
+
+SDL_Rect Environment::BattleFighter::bounds(int bearing, bool reflective) const
+{
+    const auto& front = feet[0];
+    const auto& back = feet[1];
+    const float cast = bearing / 8.f * reach();
+    const float margin = 2 + .064f * reach();    // widest penumbra and water wobble
+    const float width = float(image.source.w) / image.scale;
+    const int l = int(std::floor(std::min(std::min(front[0], back[0]) - 28, -image.x + std::min(0.f, cast) - margin)));
+    const int r
+        = int(std::ceil(std::max(std::max(front[0], back[0]) + 28, width - image.x + std::max(0.f, cast) + margin)));
+    const int t = int(std::floor(back[1] - 20));
+    const float down
+        = reflective ? std::max(76.f, .375f * reach() + 1) : std::max(18.f, shadowRise(bearing) / 32.f * reach() + 4);
+    const int b = int(std::ceil(front[1] + down));
+    SDL_Rect result{ x + l, y + t, r - l, b - t };
+    const auto shape = fighterShadow(bearing, *this);
+    if (shape.oval)
+    {
+        const SDL_Rect oval{ x + int(std::floor(shape.cx - shape.halfWidth())),
+            y + int(std::floor(shape.cy - shape.halfHeight())), int(std::ceil(2 * shape.halfWidth())) + 1,
+            int(std::ceil(2 * shape.halfHeight())) + 1 };
+        SDL_GetRectUnion(&result, &oval, &result);
+    }
+    return result;
+}
+
+Environment::ContactShadow::ContactShadow(int sun) :
+    diffuse(1.f - sun / 255.f),
+    bodyWidth(21.f + 6.f * diffuse),
+    bodyRadius(7.f + 4.f * diffuse),
+    soleWidth(7.f + 1.5f * diffuse),
+    soleRadius(2.8f + 1.4f * diffuse)
+{
+}
+
 void Environment::fighter(SpriteDraw& draw, std::span<const std::array<float, 2>> feet)
 {
     if (!active() || !impl->ready || !impl->combat || impl->map.world || !draw.hd.image) return;
@@ -3008,10 +3001,9 @@ void Environment::fighter(SpriteDraw& draw, std::span<const std::array<float, 2>
     const Daylight light(impl->options, weather);
     const int night = light.night;
     const auto& map = impl->map;
-    const auto& a = actor.feet[0];
-    const auto& b = actor.feet[1];
-    const int x = impl->viewX + actor.x * K + int(std::floor((a[0] + b[0]) * K / 2));
-    const int y = impl->viewY + actor.y * K + int(std::floor((a[1] + b[1]) * K / 2));
+    const auto center = actor.center();
+    const int x = impl->viewX + actor.x * K + int(std::floor(center.x * K));
+    const int y = impl->viewY + actor.y * K + int(std::floor(center.y * K));
     if (map.inside(x, y))
     {
         const auto& p = map.pixel(x, y);
@@ -3077,72 +3069,10 @@ void Environment::clearFighters()
     impl->pools.clear();
 }
 
-uint64_t Environment::contactsSignature(const EnvironmentOptions& settings) const
-{
-    if (!hasFighters()) return 0;
-    const auto weather = impl->climate();
-    const Daylight light(settings, weather);
-    uint64_t h = 14695981039346656037ull;
-    auto mix = [&](uint64_t v)
-    {
-        h ^= v;
-        h *= 1099511628211ull;
-    };
-    mix(uint64_t(uint32_t(impl->map.bearing)));
-    mix(uint64_t(uint32_t(impl->viewX)));
-    mix(uint64_t(uint32_t(impl->viewY)));
-    mix(uint64_t(settings.reflections ? 1 : 0));
-    mix(uint64_t(uint32_t(light.sun)));
-    mix(uint64_t(uint32_t(light.rain)));
-    mix(uint64_t(uint32_t(light.haze)));
-    bool hasWater = false;
-    const auto& m = impl->map;
-    for (const auto& actor : impl->fighters)
-    {
-        mix(reinterpret_cast<uintptr_t>(actor.image.image.get()));
-        mix(uint64_t(uint32_t(actor.image.source.x)) | (uint64_t(uint32_t(actor.image.source.y)) << 32));
-        mix(uint64_t(uint32_t(actor.image.source.w)) | (uint64_t(uint32_t(actor.image.source.h)) << 32));
-        mix(uint64_t(uint32_t(actor.image.x)) | (uint64_t(uint32_t(actor.image.y)) << 32));
-        mix(uint64_t(uint32_t(actor.image.scale)) | (uint64_t(uint32_t(actor.count)) << 32));
-        mix(uint64_t(uint32_t(actor.x)) | (uint64_t(uint32_t(actor.y)) << 32));
-        mix(uint64_t(std::bit_cast<uint32_t>(actor.feet[0][0]))
-            | (uint64_t(std::bit_cast<uint32_t>(actor.feet[0][1])) << 32));
-        mix(uint64_t(std::bit_cast<uint32_t>(actor.feet[1][0]))
-            | (uint64_t(std::bit_cast<uint32_t>(actor.feet[1][1])) << 32));
-        if (settings.reflections && !hasWater)
-        {
-            const auto box = actor.bounds(m.bearing, true);
-            const int x0 = std::max(0, impl->viewX + box.x * K);
-            const int y0 = std::max(0, impl->viewY + box.y * K);
-            const int x1 = std::min(m.width, impl->viewX + (box.x + box.w) * K);
-            const int y1 = std::min(m.height, impl->viewY + (box.y + box.h) * K);
-            for (int y = y0; y < y1 && !hasWater; y += 2)
-            {
-                const auto* line = &m.pixel(0, y);
-                for (int x = x0; x < x1; x += 2)
-                    if (line[x].kind == Water)
-                    {
-                        hasWater = true;
-                        break;
-                    }
-            }
-        }
-    }
-    if (hasWater) mix(settings.fixedTime ? uint64_t(light.tick) : uint64_t(light.tick / 32));
-    mix(impl->pools.size());
-    for (const auto& p : impl->pools)
-    {
-        mix(uint64_t(uint32_t(p.x)) | (uint64_t(uint32_t(p.y)) << 32));
-        mix(uint64_t(uint32_t(p.radius)) | (uint64_t(uint32_t(p.power)) << 32));
-        mix(uint64_t(p.color));
-    }
-    return h ? h : 1;
-}
-
-void Environment::GpuBattleFighter::appendShadow(
+void Environment::BattleFighter::appendShadow(
     int bearing, std::vector<SDL_Vertex>& vertices, std::vector<int>& indices, bool oval) const
 {
-    const auto shape = fighterShadow(bearing, image, feet, lift, reach);
+    const auto shape = fighterShadow(bearing, *this);
     if (oval)
     {
         if (!shape.oval) return;
@@ -3168,24 +3098,25 @@ void Environment::GpuBattleFighter::appendShadow(
     const float left = -float(image.x), right = left + float(image.source.w) / image.scale;
     // Clip the UVs at the sole instead of stretching the transparent
     // bottom margin (or a low weapon) into the projected legs.
-    const float bottom = std::max(lift, reach - float(image.source.h) / image.scale);
-    if (reach <= bottom) return;
+    const float tip = reach();
+    const float bottom = std::max(lift(), tip - float(image.source.h) / image.scale);
+    if (tip <= bottom) return;
     const auto vertex = [&](float u, float z, SDL_FPoint offset)
     {
         const float across = span ? std::clamp((sign * (u - front[0]) - shoe) / (span - 2 * shoe), 0.f, 1.f) : 0.f;
         const float back = across * std::clamp((knee - z) / (knee - depth), 0.f, 1.f);
         // Both lower corners collapse onto the rear sole. Give them the
         // same UV and opacity regardless of which triangle survives.
-        const float sampleZ = std::clamp(back * depth, z, reach);
+        const float sampleZ = std::clamp(back * depth, z, tip);
         const float ray = std::max(0.f, z - back * depth);
         // MAX keeps the opaque core and a softer rim where only an offset
         // projection reaches. Repeating a caster cannot strengthen either.
         const float weight = offset.x == 0 ? 1.f : .36f;
-        const float alpha = weight * shape.silhouette * characterShadowOpacity((sampleZ - bottom) / (reach - bottom));
+        const float alpha = weight * shape.silhouette * characterShadowOpacity((sampleZ - bottom) / (tip - bottom));
         vertices.push_back({ { x + u + (bx + offset.x) * ray, y + front[1] - back * depth + (by + offset.y) * ray },
             { 0, 0, 0, alpha },
             { (image.source.x + (u - left) * image.scale) / image.image->w,
-                (image.source.y + (reach - sampleZ) * image.scale) / image.image->h } });
+                (image.source.y + (tip - sampleZ) * image.scale) / image.image->h } });
     };
     const auto strip = [&](float l, float r, float high, float low)
     {
@@ -3204,16 +3135,16 @@ void Environment::GpuBattleFighter::appendShadow(
     };
     if (!depth || !span || bottom >= knee)
     {
-        strip(left, right, reach, bottom);
+        strip(left, right, tip, bottom);
         return;
     }
-    strip(left, right, reach, knee);
-    const float split = std::clamp(depth, bottom, reach);
+    strip(left, right, tip, knee);
+    const float split = std::clamp(depth, bottom, tip);
     const float cuts[] = { left, std::clamp(std::min(front[0], feet[1][0]) + shoe, left, right),
         std::clamp(std::max(front[0], feet[1][0]) - shoe, left, right), right };
     for (int i = 0; i < 3; ++i)
     {
-        strip(cuts[i], cuts[i + 1], std::min(reach, knee), split);
+        strip(cuts[i], cuts[i + 1], std::min(tip, knee), split);
         strip(cuts[i], cuts[i + 1], split, bottom);
     }
 }
@@ -3232,13 +3163,9 @@ Environment::GpuBattleContacts Environment::gpuBattleContacts(const EnvironmentO
     out.castOpacity = uint8_t(std::lround(fighterShadowStrength * light.sun));
     out.rain = light.rain;
     out.haze = light.haze;
-    out.tick = light.tick;
     out.reflections = settings.reflections;
-    out.fighters.reserve(impl->fighters.size());
-    for (const auto& f : impl->fighters)
-        out.fighters.push_back({ f.image, f.x, f.y, f.count, f.feet, f.lift(), f.reach() });
-    out.pools.reserve(impl->pools.size());
-    for (const auto& p : impl->pools) out.pools.push_back({ p.x, p.y, p.radius, p.power, p.color });
+    out.fighters = impl->fighters;
+    out.pools = impl->pools;
     return out;
 }
 
@@ -3273,7 +3200,7 @@ bool Environment::buildBattleContactMasks(SDL_Rect viewport, const EnvironmentOp
             if (!ground(p.kind) && p.kind != Cave) continue;
             const bool wet = p.kind == Water;
             const uint32_t ga = wet ? 107u : 255u;
-            gRow[x] = (ga << 24) | 0x000f1520u;
+            gRow[x] = (ga << 24) | (ContactShadow::color & 0x00ffffffu);
             const float covered = coveredSun(p, m.shadowAt(ix, iy));
             sRow[x] = uint32_t(clamp8(int(std::lround(covered * 255)))) << 24;
             if (settings.reflections && p.reflectsFighters(light.rain))
@@ -3291,61 +3218,8 @@ bool Environment::buildBattleContactMasks(SDL_Rect viewport, const EnvironmentOp
     return true;
 }
 
-std::vector<SDL_Rect> Environment::fighterBounds(SDL_Rect viewport) const
-{
-    std::vector<SDL_Rect> result;
-    if (!hasFighters()) return result;
-    const auto weather = impl->climate();
-    const Daylight light(impl->options, weather);
-    const auto& m = impl->map;
-    auto boxReflects = [&](SDL_Rect box)
-    {
-        if (!impl->options.reflections) return false;
-        const int x0 = std::max(0, impl->viewX + box.x * K);
-        const int y0 = std::max(0, impl->viewY + box.y * K);
-        const int x1 = std::min(m.width, impl->viewX + (box.x + box.w) * K);
-        const int y1 = std::min(m.height, impl->viewY + (box.y + box.h) * K);
-        for (int y = y0; y < y1; y += 2)
-        {
-            const auto* line = &m.pixel(0, y);
-            for (int x = x0; x < x1; x += 2)
-            {
-                const auto& p = line[x];
-                if (p.reflectsFighters(light.rain)) return true;
-            }
-        }
-        return false;
-    };
-    auto include = [&](SDL_Rect rect)
-    {
-        SDL_Rect clipped;
-        if (!SDL_GetRectIntersection(&rect, &viewport, &clipped)) return;
-        // Merge overlapping fighter contact regions transitively so nearby
-        // combatants paint their combined shadows once without overlapping boxes.
-        for (size_t i = 0; i < result.size();)
-        {
-            if (SDL_HasRectIntersection(&result[i], &clipped))
-            {
-                SDL_GetRectUnion(&result[i], &clipped, &clipped);
-                result.erase(result.begin() + ptrdiff_t(i));
-                i = 0;
-            }
-            else
-                ++i;
-        }
-        result.push_back(clipped);
-    };
-    for (const auto& actor : impl->fighters)
-    {
-        const auto full = actor.bounds(m.bearing, true);
-        include(boxReflects(full) ? full : actor.bounds(m.bearing, false));
-    }
-    for (const auto& p : impl->pools) include({ p.x - p.radius, p.y - (p.radius + 1) / 2, 2 * p.radius, p.radius + 1 });
-    return result;
-}
-
 void Environment::paintContacts(
-    SDL_Surface* target, float sx, float sy, const EnvironmentOptions& settings, SDL_Rect clip, SDL_Point offset)
+    SDL_Surface* target, float sx, float sy, const EnvironmentOptions& settings, SDL_Rect clip)
 {
     if (!active() || !impl->ready || !hasFighters() || !target || clip.w <= 0 || clip.h <= 0) return;
     impl->options = settings;
@@ -3353,13 +3227,13 @@ void Environment::paintContacts(
     const Daylight light(settings, weather);
     if (int64_t(clip.w) * clip.h < 256 * 256 || clip.h < 96)
     {
-        impl->contacts(target, sx, sy, light, clip, offset);
+        impl->contacts(target, sx, sy, light, clip);
         return;
     }
     rasterBands(clip.h, 48,
         [&](int first, int end)
         {
-            impl->contacts(target, sx, sy, light, { clip.x, clip.y + first, clip.w, end - first }, offset);
+            impl->contacts(target, sx, sy, light, { clip.x, clip.y + first, clip.w, end - first });
         });
 }
 
@@ -3403,8 +3277,7 @@ void radial(SDL_Surface* target, SDL_Rect clip, float sx, float sy, float cx, fl
 // The presenter has queued the actors but has not composited them yet.
 // Project onto visible receiving materials only. No depth writes and no
 // mutations of the cached terrain, even for an airborne or overlapping pose.
-void Environment::Impl::contacts(
-    SDL_Surface* target, float sx, float sy, const Daylight& light, const SDL_Rect& clip, SDL_Point offset)
+void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const Daylight& light, const SDL_Rect& clip)
 {
     // Work on this band's occupied region only. Reflections land first, then
     // apply the strongest cast and the strongest contact once per pixel.
@@ -3417,12 +3290,13 @@ void Environment::Impl::contacts(
     for (const auto& actor : fighters)
     {
         const auto box = actor.bounds(map.bearing, false);
-        const int l = int(std::floor((box.x - offset.x) * sx)), t = int(std::floor((box.y - offset.y) * sy));
-        const SDL_Rect scaled{ l, t, int(std::ceil((box.x + box.w - offset.x) * sx)) - l,
-            int(std::ceil((box.y + box.h - offset.y) * sy)) - t };
+        const int l = int(std::floor(box.x * sx)), t = int(std::floor(box.y * sy));
+        const SDL_Rect scaled{ l, t, int(std::ceil((box.x + box.w) * sx)) - l,
+            int(std::ceil((box.y + box.h) * sy)) - t };
         SDL_Rect visible;
         if (SDL_GetRectIntersection(&scaled, &clip, &visible)) SDL_GetRectUnion(&area, &visible, &area);
     }
+    const ContactShadow footprint(light.sun);
     std::vector<Coverage> shadows(size_t(area.w) * area.h);
     for (const auto& actor : fighters)
     {
@@ -3435,20 +3309,19 @@ void Environment::Impl::contacts(
                 0u;
         };
         const float bx = map.bearing / 8.f, by = shadowRise(map.bearing) / 32.f;
-        const auto box = actor.bounds(map.bearing);
-        const int l = std::max(clip.x, int(std::floor((box.x - offset.x) * sx)));
-        const int r = std::min(clip.x + clip.w, int(std::ceil((box.x + box.w - offset.x) * sx)));
-        const int t = std::max(clip.y, int(std::floor((box.y - offset.y) * sy)));
-        const int b = std::min(clip.y + clip.h, int(std::ceil((box.y + box.h - offset.y) * sy)));
+        const auto box = actor.bounds(map.bearing, options.reflections);
+        const int l = std::max(clip.x, int(std::floor(box.x * sx)));
+        const int r = std::min(clip.x + clip.w, int(std::ceil((box.x + box.w) * sx)));
+        const int t = std::max(clip.y, int(std::floor(box.y * sy)));
+        const int b = std::min(clip.y + clip.h, int(std::ceil((box.y + box.h) * sy)));
         if (t >= b || l >= r) continue;
         const auto& a = actor.feet[0];
         const auto& z = actor.feet[1];
         const auto [depth, span, sign, shoe, knee] = Stance(actor.feet);
         const float lift = actor.lift(), tip = a[1] + by * actor.reach();
-        const auto shape = fighterShadow(map.bearing, im, actor.feet, lift, actor.reach());
+        const auto shape = fighterShadow(map.bearing, actor);
         const float inverseHeight = 1.f / std::max(1.f, actor.reach() - lift);
-        const float centerX = actor.count == 2 ? (a[0] + z[0]) * .5f : a[0];
-        const float centerY = actor.count == 2 ? (a[1] + z[1]) * .5f : a[1];
+        const auto [centerX, centerY] = actor.center();
         const float slope = actor.count == 2 && std::abs(a[0] - z[0]) > 3 ?
             std::clamp((a[1] - z[1]) / (a[0] - z[0]), -.52f, .52f) :
             0.f;
@@ -3456,19 +3329,17 @@ void Environment::Impl::contacts(
         // evaluating every shadow tap and foot ellipse over that large area
         // while the battle menus are open. Allow for tilted and raised feet.
         constexpr float footSpan = 14.f;
-        const float diffuse = 1.f - light.sun / 255.f;
-        const float bodyRadius = 7.f + 4.f * diffuse, soleRadius = 2.8f + 1.4f * diffuse;
-        const float bodyWidth = 21.f + 6.f * diffuse, soleWidth = 7.f + 1.5f * diffuse;
-        const float bodyShade = actor.count ? 55.f + 62.f * diffuse : 34.f;
+        const float bodyShade = footprint.bodyShade(actor.count);
         constexpr int waterPower = 100;
         constexpr float waterFade = 1.5f;
         const float tilt = std::abs(slope) * footSpan;
-        const float top = std::min(centerY - tilt - bodyRadius, std::min(a[1], z[1]) - soleRadius);
-        const float bottom = std::max(centerY + tilt + bodyRadius, std::max(a[1], z[1]) + soleRadius);
+        const float top = std::min(centerY - tilt - footprint.bodyRadius, std::min(a[1], z[1]) - footprint.soleRadius);
+        const float bottom
+            = std::max(centerY + tilt + footprint.bodyRadius, std::max(a[1], z[1]) + footprint.soleRadius);
         for (int y = t; y < b; ++y)
         {
             auto* dst = row(target, y);
-            const float ly = (y + .5f) / sy + offset.y;
+            const float ly = (y + .5f) / sy;
             const float dy = ly - actor.y;
             const bool sunRow = light.sun && shape.silhouette && dy >= z[1] + by * lift && dy < tip;
             const bool ovalRow = light.sun && shape.oval && std::abs(dy - shape.cy) < shape.halfHeight();
@@ -3492,7 +3363,7 @@ void Environment::Impl::contacts(
             const int iy = viewY + int(ly * K);
             for (int x = l; x < r; ++x)
             {
-                const float lx = (x + .5f) / sx + offset.x;
+                const float lx = (x + .5f) / sx;
                 const int ix = viewX + int(lx * K);
                 if (!map.inside(ix, iy)) continue;
                 const auto& p = map.pixel(ix, iy);
@@ -3517,10 +3388,12 @@ void Environment::Impl::contacts(
                 if (!shadeRow || x < area.x || x >= area.x + area.w || y < area.y || y >= area.y + area.h) continue;
                 // A diffuse patch under the body, with small, sharper occlusion
                 // under each planted sole. In a leap only the diffuse part stays.
-                float shade = bodyShade * ellipse((dx - centerX) / bodyWidth, drop / bodyRadius);
+                float shade = bodyShade * ellipse((dx - centerX) / footprint.bodyWidth, drop / footprint.bodyRadius);
                 for (int i = 0; i < actor.count; ++i)
                     shade = std::max(shade,
-                        115 * ellipse((dx - actor.feet[i][0]) / soleWidth, (dy - actor.feet[i][1]) / soleRadius));
+                        ContactShadow::soleShade
+                            * ellipse((dx - actor.feet[i][0]) / footprint.soleWidth,
+                                (dy - actor.feet[i][1]) / footprint.soleRadius));
                 auto& out = shadows[(y - area.y) * area.w + x - area.x];
                 const float surface = wet ? .42f : 1.f;
                 out.contact = std::max(out.contact, uint8_t(shade * surface));
@@ -3531,7 +3404,7 @@ void Environment::Impl::contacts(
                 {
                     const auto mask = [&](float ray, float v)
                     {
-                        const float u = dx - bx * ray, blur = .65f + ray * (.028f + .035f * diffuse);
+                        const float u = dx - bx * ray, blur = .65f + ray * (.028f + .035f * footprint.diffuse);
                         int alpha = 2 * int(sample(u, v) >> 24);
                         alpha += int(sample(u - blur, v) >> 24) + int(sample(u + blur, v) >> 24);
                         alpha += int(sample(u, v - blur) >> 24);
@@ -3571,19 +3444,16 @@ void Environment::Impl::contacts(
         {
             const auto [cast, contact] = shadows[v * area.w + u];
             const int alpha = cast + contact - ((cast * contact) >> 8);
-            if (alpha) dst[u] = blend(dst[u], 0xff0f1520u, alpha);
+            if (alpha) dst[u] = blend(dst[u], ContactShadow::color, alpha);
         }
     }
-    if (pools.empty()) return;
     for (const auto& pool : pools)
     {
-        const int strength = pool.power * (180 - light.sun / 3 + light.haze / 3) >> 8;
-        radial(target, clip, sx, sy, float(pool.x - offset.x), float(pool.y - offset.y), float(pool.radius),
-            pool.radius * .5f,
+        const int strength = pool.energy(light.sun, light.haze) >> 8;
+        radial(target, clip, sx, sy, float(pool.x), float(pool.y), float(pool.radius), pool.radius * .5f,
             [&](uint32_t& out, int x, int y, float f)
             {
-                const int ix = viewX + offset.x * K + int((x + .5f) * K / sx),
-                          iy = viewY + offset.y * K + int((y + .5f) * K / sy);
+                const int ix = viewX + int((x + .5f) * K / sx), iy = viewY + int((y + .5f) * K / sy);
                 if (!map.inside(ix, iy)) return;
                 const auto& p = map.pixel(ix, iy);
                 if (ground(p.kind) || p.kind == Cave)

@@ -37,7 +37,7 @@ public:
         const NightLights* lights = nullptr, SDL_Rect lightView = { }, const CaveLayer* cave = nullptr);
     // Optional battle contact shadow/reflection overlay rendered over the
     // resident map page before dynamic fighter sprites.
-    void setBattleContacts(Environment* light, const EnvironmentOptions& settings, int scale);
+    void setBattleContacts(Environment* light, const EnvironmentOptions& settings);
     // Incrementally pre-upload a completed back page to a second GPU texture
     // while the current page remains displayed. No-op on software presenters.
     void stageMapPage(SDL_Surface* page, SDL_Rect view, uint64_t revision);

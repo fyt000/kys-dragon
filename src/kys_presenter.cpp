@@ -277,7 +277,6 @@ struct Presenter::Impl
     {
         Environment* light{ };
         EnvironmentOptions settings{ };
-        int scale{ };
     } battleContacts{ };
 
     SDL_FRect pageView{ }, heldView{ };
@@ -972,7 +971,7 @@ struct Presenter::Impl
 
     bool drawBattleContacts(SDL_Renderer* renderer, const MapPage& map, SDL_Rect frame, float sx, float sy)
     {
-        if (!battleContacts.light || !battleContacts.light->hasFighters() || !map.page) return true;
+        if (!battleContacts.light || !map.page) return true;
         const auto data = battleContacts.light->gpuBattleContacts(battleContacts.settings);
         if (data.fighters.empty() && data.pools.empty()) return true;
         if (!ensureSoftRadial(renderer)) return false;
@@ -1098,6 +1097,12 @@ struct Presenter::Impl
             g.idx.insert(g.idx.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
         };
 
+        const auto pushEllipse = [&](float cx, float cy, float rx, float ry, SDL_FColor color)
+        {
+            pushQuad(cx - rx, cy - ry, cx + rx, cy - ry, cx + rx, cy + ry, cx - rx, cy + ry, 0.f, 0.f, 1.f, 1.f, color,
+                color);
+        };
+
         // Pass 1: Fighter reflections on water, polished floor, damp cave floor, or rain-slick paving.
         if (data.reflections && g.hasReflective && !data.fighters.empty())
         {
@@ -1108,7 +1113,6 @@ struct Presenter::Impl
             }
             for (const auto& f : data.fighters)
             {
-                if (!f.image.image) continue;
                 auto* tex = cachedHdTexture(renderer, f.image.image);
                 if (!tex)
                 {
@@ -1121,7 +1125,7 @@ struct Presenter::Impl
                 const float left = float(f.x - f.image.x);
                 const float w = float(f.image.source.w) / f.image.scale;
                 const float h = float(f.image.source.h) / f.image.scale;
-                const float footY = float(f.y) + (f.count == 2 ? (f.feet[0][1] + f.feet[1][1]) * .5f : f.feet[0][1]);
+                const float footY = f.y + f.center().y;
                 const float dropH = std::min(h, 66.f);
                 g.verts.clear();
                 g.idx.clear();
@@ -1151,7 +1155,6 @@ struct Presenter::Impl
             }
             for (const auto& f : data.fighters)
             {
-                if (!f.image.image) continue;
                 auto* tex = cachedHdTexture(renderer, f.image.image);
                 if (!tex)
                 {
@@ -1183,26 +1186,23 @@ struct Presenter::Impl
                 SDL_SetRenderTarget(renderer, parentTarget);
                 return false;
             }
-            const float diffuse = 1.f - data.sun / 255.f;
-            const float bodyW = 21.f + 6.f * diffuse, bodyR = 7.f + 4.f * diffuse;
-            const float soleW = 7.f + 1.5f * diffuse, soleR = 2.8f + 1.4f * diffuse;
+            const Environment::ContactShadow contact(data.sun);
+            const auto tint = [](float shade)
+            {
+                constexpr auto color = Environment::ContactShadow::color;
+                return SDL_FColor{ ((color >> 16) & 255) / 255.f, ((color >> 8) & 255) / 255.f, (color & 255) / 255.f,
+                    shade / 255.f };
+            };
+            const auto soleCol = tint(Environment::ContactShadow::soleShade);
             g.verts.clear();
             g.idx.clear();
             for (const auto& f : data.fighters)
             {
-                const float bodyA = std::clamp((f.count ? 55.f + 62.f * diffuse : 34.f) / 255.f, 0.f, 0.65f);
-                const SDL_FColor bodyCol{ 15.f / 255.f, 21.f / 255.f, 32.f / 255.f, bodyA };
-                const float cx = float(f.x) + (f.count == 2 ? (f.feet[0][0] + f.feet[1][0]) * .5f : f.feet[0][0]);
-                const float cy = float(f.y) + (f.count == 2 ? (f.feet[0][1] + f.feet[1][1]) * .5f : f.feet[0][1]);
-                pushQuad(cx - bodyW, cy - bodyR, cx + bodyW, cy - bodyR, cx + bodyW, cy + bodyR, cx - bodyW, cy + bodyR,
-                    0.f, 0.f, 1.f, 1.f, bodyCol, bodyCol);
-                const SDL_FColor soleCol{ 15.f / 255.f, 21.f / 255.f, 32.f / 255.f, 115.f / 255.f };
+                const auto center = f.center();
+                pushEllipse(f.x + center.x, f.y + center.y, contact.bodyWidth, contact.bodyRadius,
+                    tint(contact.bodyShade(f.count)));
                 for (int i = 0; i < f.count; ++i)
-                {
-                    const float fx = float(f.x) + f.feet[i][0], fy = float(f.y) + f.feet[i][1];
-                    pushQuad(fx - soleW, fy - soleR, fx + soleW, fy - soleR, fx + soleW, fy + soleR, fx - soleW,
-                        fy + soleR, 0.f, 0.f, 1.f, 1.f, soleCol, soleCol);
-                }
+                    pushEllipse(f.x + f.feet[i][0], f.y + f.feet[i][1], contact.soleWidth, contact.soleRadius, soleCol);
             }
             if (!shadowGeometry(g.softRadial) || !finishMaskPass(g.groundMask, SDL_BLENDMODE_BLEND)) return false;
         }
@@ -1219,14 +1219,11 @@ struct Presenter::Impl
             g.idx.clear();
             for (const auto& p : data.pools)
             {
-                const float strength = float(p.power * (180 - data.sun / 3 + data.haze / 3)) / 65536.f;
+                const float strength = p.energy(data.sun, data.haze) / 65536.f;
                 const SDL_FColor col{ std::clamp(((p.color >> 16) & 255) / 255.f * strength, 0.f, 1.f),
                     std::clamp(((p.color >> 8) & 255) / 255.f * strength, 0.f, 1.f),
                     std::clamp((p.color & 255) / 255.f * strength, 0.f, 1.f), 1.f };
-                const float rx = float(p.radius), ry = rx * .5f;
-                const float cx = float(p.x), cy = float(p.y);
-                pushQuad(cx - rx, cy - ry, cx + rx, cy - ry, cx + rx, cy + ry, cx - rx, cy + ry, 0.f, 0.f, 1.f, 1.f,
-                    col, col);
+                pushEllipse(float(p.x), float(p.y), float(p.radius), p.radius * .5f, col);
             }
             SDL_SetTextureBlendMode(g.softRadial, SDL_BLENDMODE_ADD);
             const bool ok = SDL_RenderGeometry(
@@ -1876,8 +1873,7 @@ struct Presenter::Impl
                     const SDL_Rect box{ 0, 0, target->w, target->h };
                     SDL_Rect clipped;
                     if (SDL_GetRectIntersection(&clip, &box, &clipped))
-                        battleContacts.light->paintContacts(
-                            target, uiX, uiY, battleContacts.settings, clipped, { 0, 0 });
+                        battleContacts.light->paintContacts(target, uiX, uiY, battleContacts.settings, clipped);
                 }
             }
             else if (const auto* draw = std::get_if<Glyph>(&command.operation))
@@ -2058,8 +2054,8 @@ void Presenter::mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SD
             rain ? *rain : RainLayer{ }, lights, lightView, cave ? *cave : CaveLayer{ } } });
 }
 
-void Presenter::setBattleContacts(Environment* light, const EnvironmentOptions& settings, int scale)
-{ impl_->battleContacts = { light, settings, scale }; }
+void Presenter::setBattleContacts(Environment* light, const EnvironmentOptions& settings)
+{ impl_->battleContacts = { light, settings }; }
 
 void Presenter::stageMapPage(SDL_Surface* page, SDL_Rect view, uint64_t revision)
 { impl_->stageRequest = { page, view, revision }; }

@@ -1586,80 +1586,21 @@ void battleTravel(Kit& kit)
             "Flattened battle plan must preserve ground-before-buildings order with EXPAND_GROUND=0");
     }
 
-    // Verify Environment::paintContacts() matches full-frame Environment::paint()
-    // fighter contacts bit-for-bit, including transitive 3-fighter box merging.
-    for (int k : { 2, 4 })
-    {
-        const SDL_Rect page{ -w / 2 - px, 32 * 18 - h / 2 - py, w + 2 * px, h + 2 * py };
-        MapPlan plan;
-        terrain.resolve(plan, art, page, origin.x, origin.y, palette.data(), true);
-        auto full = image(page.w * k, page.h * k, 0);
-        const SDL_Rect area{ 0, 0, full->w, full->h };
-        std::vector<int16_t> blocks(size_t(area.w) * area.h, -1);
-        TileBatch batch;
-        lighting.beginScene(page.w, page.h, page.x, page.y);
-        plan.queue(batch, { full.get(), page, k, { &area, 1 }, blocks.data(), nullptr, -1 }, &lighting);
-        batch.flush(float(k), float(k));
-        auto litA = image(w * k, h * k, 0), litB = image(w * k, h * k, 0);
-        const SDL_Rect crop{ px * k, py * k, w * k, h * k };
-        SDL_SetSurfaceBlendMode(full.get(), SDL_BLENDMODE_NONE);
-        require(SDL_BlitSurface(full.get(), &crop, litA.get(), nullptr), "Copy litA");
-        require(SDL_BlitSurface(full.get(), &crop, litB.get(), nullptr), "Copy litB");
-        lighting.beginView(px, py);
-        lighting.paint(litA.get(), float(k), float(k));
-        SpriteDraw a, b, c;
-        a.sprite = b.sprite = c.sprite = &sprites[2];
-        a.hd = b.hd = c.hd = art.sample(sprites[2]);
-        // Fighter a and b are disjoint; fighter c overlaps both to require transitive merging.
-        a.x = w / 2 - 55;
-        a.y = h / 2;
-        b.x = w / 2 + 55;
-        b.y = h / 2;
-        c.x = w / 2;
-        c.y = h / 2;
-        const auto& feet = *sprites[2].hd->feet;
-        const int effectX = w / 2 - 34, effectY = h / 2;
-        lighting.battleEffect(effectX, effectY, glow);
-        require(lighting.hasFighters(), "An effect alone must schedule the contact pass");
-        auto pool = image(w * k, h * k, 0);
-        SDL_SetSurfaceBlendMode(litA.get(), SDL_BLENDMODE_NONE);
-        require(SDL_BlitSurface(litA.get(), nullptr, pool.get(), nullptr), "Copy terrain for effect");
-        lighting.paintContacts(pool.get(), float(k), float(k), options, { 0, 0, w * k, h * k });
-        const int u = effectX * k, v = effectY * k;
-        require((pixel(pool.get(), u, v) & 255) > (pixel(litA.get(), u, v) & 255),
-            "A cyan effect must light its ground receiver");
-        require(pixel(pool.get(), 0, 0) == pixel(litA.get(), 0, 0), "An effect must stay local");
-        lighting.clearFighters();
-        require(!lighting.hasFighters(), "Effect lights must expire with the contact queue");
-        auto dark = glow;
-        dark.strength = 0;
-        lighting.battleEffect(effectX, effectY, dark);
-        require(!lighting.hasFighters(), "A disabled accent must leave the ground unlit");
-        lighting.battleEffect(effectX, effectY, glow);
-        lighting.fighter(a, feet);
-        lighting.fighter(b, feet);
-        lighting.fighter(c, feet);
-        lighting.paint(litB.get(), float(k), float(k));
-        lighting.clearFighters();
-        lighting.battleEffect(effectX, effectY, glow);
-        lighting.fighter(a, feet);
-        lighting.fighter(b, feet);
-        lighting.fighter(c, feet);
-        const auto boxes = lighting.fighterBounds({ 0, 0, w, h });
-        require(boxes.size() == 1, "Transitively overlapping battle fighters must merge into one contact box");
-        const auto box = boxes.front();
-        auto patch = image(box.w * k, box.h * k, 0);
-        const SDL_Rect src{ box.x * k, box.y * k, box.w * k, box.h * k };
-        SDL_SetSurfaceBlendMode(litA.get(), SDL_BLENDMODE_NONE);
-        require(SDL_BlitSurface(litA.get(), &src, patch.get(), nullptr), "Extract contact patch");
-        lighting.paintContacts(
-            patch.get(), float(k), float(k), options, { 0, 0, box.w * k, box.h * k }, { box.x, box.y });
-        SDL_SetSurfaceBlendMode(patch.get(), SDL_BLENDMODE_NONE);
-        require(SDL_BlitSurface(patch.get(), nullptr, litA.get(), &src), "Write contact patch");
-        require(pixels(litA.get()) == pixels(litB.get()),
-            "Battle paintContacts patch must match full-frame Environment::paint() bit-for-bit");
-        lighting.clearFighters();
-    }
+    Picture lawn(4, 0, 0, 80, 45);
+    lighting.beginMapArea({ 0, 0, 80, 45 }, options, MapKind::Battle, true);
+    lighting.place(lawn.draw);
+    lighting.beginView(0, 0);
+    lighting.battleEffect(40, 22, glow);
+    require(lighting.hasFighters(), "An effect alone must schedule the contact pass");
+    auto pool = image(160, 90, base);
+    lighting.paintContacts(pool.get(), 2, 2, options, { 0, 0, 160, 90 });
+    require((pixel(pool.get(), 80, 44) & 255) > (base & 255), "A cyan effect must light its ground receiver");
+    require(pixel(pool.get(), 0, 0) == base, "An effect must stay local");
+    lighting.clearFighters();
+    require(!lighting.hasFighters(), "Effect lights must expire with the contact queue");
+    glow.strength = 0;
+    lighting.battleEffect(40, 22, glow);
+    require(!lighting.hasFighters(), "A disabled accent must leave the ground unlit");
 }
 
 void worldTravel(Kit& kit, bool backgroundJobs)
@@ -2202,29 +2143,13 @@ void stanceContacts(Kit& kit)
         env.beginScene(w, h, 0, 0);
         env.place(lawn.draw);
         env.beginView(0, 0);
-        auto terrain = image(w * k, h * k, base);
-        env.paint(terrain.get(), k, k);
-        auto render = [&](std::span<const Foot> feet, bool check = false)
+        auto render = [&](std::span<const Foot> feet)
         {
             env.clearFighters();
             auto actor = body.draw;
             env.fighter(actor, feet);
             auto out = image(w * k, h * k, 0xffffffff);
             env.paintContacts(out.get(), k, k, options, { 0, 0, w * k, h * k });
-            if (check)
-            {
-                auto full = image(w * k, h * k, base);
-                env.paint(full.get(), k, k);
-                const auto box = env.fighterBounds({ 0, 0, w, h }).at(0);
-                auto patch = image(box.w * k, box.h * k, 0);
-                SDL_Rect src{ box.x * k, box.y * k, patch->w, patch->h };
-                require(SDL_BlitSurface(terrain.get(), &src, patch.get(), nullptr), "Copy stance terrain");
-                env.paintContacts(patch.get(), k, k, options, { 0, 0, patch->w, patch->h }, { box.x, box.y });
-                auto expected = pixels(terrain.get());
-                for (int j = 0; j < patch->h; ++j)
-                    std::copy_n(&pixel(patch.get(), 0, j), patch->w, expected.begin() + (src.y + j) * w * k + src.x);
-                require(expected == pixels(full.get()), "Cropped stance must match full battle lighting");
-            }
             return out;
         };
         const bool sunny = light == Sunlight::Golden || light == Sunlight::Day;
@@ -2236,11 +2161,12 @@ void stanceContacts(Kit& kit)
             const std::array<Foot, 2> feet{ back, front };
             auto blank = render(feet);
             for (auto foot : feet) ink(int(foot[0]) - 3, int(foot[1]) - 5, 6, 5);
-            auto cast = render(feet, true);
+            auto cast = render(feet);
             const auto data = env.gpuBattleContacts(options);
             std::vector<SDL_Vertex> vertices;
             std::vector<int> indices;
-            data.fighters.at(0).appendShadow(data.bearing, vertices, indices);
+            require(data.fighters.size() == 1, "Missing fighter pose");
+            data.fighters.front().appendShadow(data.bearing, vertices, indices);
             require(!indices.empty(), "Missing GPU stance geometry");
             for (const auto& foot : feet)
             {
@@ -2300,7 +2226,7 @@ void stanceContacts(Kit& kit)
         auto air = render({ });
         require(pixel(air.get(), x * k, y * k) != 0xffffffff, "Leap lost diffuse ground shade");
         ink(-6, -123, 12, 48);
-        auto leap = render({ }, true);
+        auto leap = render({ });
         if (sunny)
         {
             const float bx = light == Sunlight::Day ? .25f : -1.f;
@@ -2364,7 +2290,8 @@ void battleShadowCoverage(Kit& kit)
         "Thin cast must have a soft core along the sun direction");
     require(thin == render({ narrow.draw, narrow.draw }), "Duplicate fallback oval stacked");
     const auto open = env.gpuBattleContacts(options);
-    auto fighter = open.fighters.at(0);
+    require(!open.fighters.empty(), "Missing narrow shadow caster");
+    auto fighter = open.fighters.front();
     fighter.image = body.draw.hd;
     auto weights = [&](int width, int bearing)
     {

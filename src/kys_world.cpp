@@ -150,7 +150,7 @@ struct Source
     const GameContent* world{ };
     TerrainCache* scene{ };
     TPosition origin{ };
-    const uint8_t* palette{ };
+    const DosPalette* palette{ };
     bool battle{ };
 };
 
@@ -190,7 +190,7 @@ std::shared_ptr<const Layout> collect(
     auto& art = source.art;
     if (source.scene)
     {
-        source.scene->resolve(*page, art, b, source.origin.x, source.origin.y, source.palette, true);
+        source.scene->resolve(*page, art, b, source.origin.x, source.origin.y, *source.palette, true);
         return page;
     }
     const auto& sprites = source.sprites;
@@ -1312,22 +1312,22 @@ MapScroll::WorldDraw MapScroll::drawWorld(const GameContent& content, const Spri
 
 bool MapScroll::drawScene(TerrainCache& terrain, const SpriteGroup& sprites, HdPack& art,
     const Environment& environment, const EnvironmentOptions& settings, Presenter& presenter, TPosition origin,
-    const uint8_t* palette, int cx, int cy, int actor, int depth, int elevation, TPosition shift, int width, int height,
-    int scale, std::optional<TPosition> scriptedActor)
+    const DosPalette& palette, int cx, int cy, int actor, int depth, int elevation, TPosition shift, int width,
+    int height, int scale, std::optional<TPosition> scriptedActor)
 {
     if (!scene::valid(cx, cy) || actor == scene::ceilingMarker) return false;
     if (!impl) impl = std::make_unique<Impl>();
-    return impl->render({ art, sprites, nullptr, &terrain, origin, palette }, environment, settings, presenter, cx, cy,
+    return impl->render({ art, sprites, nullptr, &terrain, origin, &palette }, environment, settings, presenter, cx, cy,
         actor, depth, elevation, shift, width, height, scale, backgroundJobs, scriptedActor);
 }
 
 bool MapScroll::drawBattle(TerrainCache& terrain, const SpriteGroup& sprites, HdPack& art,
     const Environment& environment, const EnvironmentOptions& settings, Presenter& presenter, TPosition origin,
-    const uint8_t* palette, int cx, int cy, int width, int height, int scale)
+    const DosPalette& palette, int cx, int cy, int width, int height, int scale)
 {
     if (!scene::valid(cx, cy)) return false;
     if (!impl) impl = std::make_unique<Impl>();
-    return impl->renderBattle({ art, sprites, nullptr, &terrain, origin, palette, true }, environment, settings,
+    return impl->renderBattle({ art, sprites, nullptr, &terrain, origin, &palette, true }, environment, settings,
         presenter, cx, cy, width, height, scale, backgroundJobs);
 }
 

@@ -1287,7 +1287,7 @@ struct TravelCamera
     Environment lighting;
     SurfaceHandle screen;
     Presenter presenter;
-    std::array<uint8_t, 768> palette{ };
+    DosPalette palette{ };
     scene::Tiles tiles{ };
 
     void open(std::string_view bank, size_t count, Weather weather)
@@ -1362,8 +1362,8 @@ TEST_CASE_METHOD(TravelCamera, "Scrolling through a scene preserves rendered ter
     {
         auto result = image(w * k, h * k, 0);
         UNSCOPED_INFO("HD scene travel unavailable");
-        REQUIRE(cache.drawScene(terrain, sprites, art, lighting, options, presenter, origin, palette.data(), x, y, 2, 9,
-            rise, shift, w, h, k));
+        REQUIRE(cache.drawScene(
+            terrain, sprites, art, lighting, options, presenter, origin, palette, x, y, 2, 9, rise, shift, w, h, k));
         presenter.execute(result.get());
         return pixels(result.get());
     };
@@ -1377,7 +1377,7 @@ TEST_CASE_METHOD(TravelCamera, "Scrolling through a scene preserves rendered ter
     const auto reference = [&](int k, TPosition shift, int rise, bool noPlayer = false, TPosition offset = { })
     {
         MapPlan plan;
-        terrain.resolve(plan, art, page, origin.x, origin.y, palette.data(), true);
+        terrain.resolve(plan, art, page, origin.x, origin.y, palette, true);
         auto full = image(page.w * k, page.h * k, 0);
         const SDL_Rect area{ 0, 0, full->w, full->h };
         std::vector<int16_t> blocks(size_t(area.w) * area.h);
@@ -1421,8 +1421,8 @@ TEST_CASE_METHOD(TravelCamera, "Scrolling through a scene preserves rendered ter
         {
             auto result = image(w * k, h * k, 0);
             UNSCOPED_INFO("Scripted camera must retain the map");
-            REQUIRE(scroll.drawScene(terrain, sprites, art, lighting, options, presenter, origin, palette.data(), 32,
-                32, picture, 9, 0, { }, w, h, k, position));
+            REQUIRE(scroll.drawScene(terrain, sprites, art, lighting, options, presenter, origin, palette, 32, 32,
+                picture, 9, 0, { }, w, h, k, position));
             presenter.execute(result.get());
             return pixels(result.get());
         };
@@ -1543,7 +1543,7 @@ TEST_CASE_METHOD(TravelCamera, "Battle camera travel preserves terrain and light
         presenter.clear(screen);
         UNSCOPED_INFO("HD battle travel unavailable");
         REQUIRE(scroll.drawBattle(
-            terrain, sprites, art, lighting, options, presenter, origin, palette.data(), camera.x, camera.y, w, h, k));
+            terrain, sprites, art, lighting, options, presenter, origin, palette, camera.x, camera.y, w, h, k));
         const auto depthInfo = scroll.battleDepth();
         UNSCOPED_INFO("Battle scroll must expose full-page depth mask");
         REQUIRE((depthInfo.blocks && depthInfo.scale == k));
@@ -1576,7 +1576,7 @@ TEST_CASE_METHOD(TravelCamera, "Battle camera travel preserves terrain and light
         const SDL_Rect page{ (camera.y - camera.x) * 18 - w / 2 - px, (camera.x + camera.y) * 9 - h / 2 - py,
             w + 2 * px, h + 2 * py };
         MapPlan plan;
-        terrain.resolve(plan, art, page, origin.x, origin.y, palette.data(), true);
+        terrain.resolve(plan, art, page, origin.x, origin.y, palette, true);
         auto ground = image(page.w * k, page.h * k, 0);
         auto buildings = image(page.w * k, page.h * k, 0);
         const SDL_Rect area{ 0, 0, ground->w, ground->h };
@@ -1660,7 +1660,7 @@ TEST_CASE_METHOD(TravelCamera, "Flattened battle buildings stay above interleave
         for (const auto& tile : placements) terrain.add(tile);
         terrain.finish();
         MapPlan plan;
-        terrain.resolve(plan, art, area, origin.x, origin.y, palette.data(), true);
+        terrain.resolve(plan, art, area, origin.x, origin.y, palette, true);
         return plan;
     };
     const auto render = [&](const MapPlan& plan, SDL_Surface* buildings = nullptr)
@@ -1870,7 +1870,7 @@ void TravelCamera::worldTravel(bool backgroundJobs)
     {
         UNSCOPED_INFO("Enter a subscene from the world");
         REQUIRE(scroll.drawScene(
-            scene, sprites, art, lighting, options, presenter, { }, palette.data(), 32, 32, 1, 9, 0, { }, w, h, 2));
+            scene, sprites, art, lighting, options, presenter, { }, palette, 32, 32, 1, 9, 0, { }, w, h, 2));
         presenter.execute(full.get());
     };
     auto stepReturn = [&](int x, int y)
@@ -1916,7 +1916,7 @@ void TravelCamera::worldTravel(bool backgroundJobs)
     // Seed the last visible motion time, then let the live clock resume it.
     // Neither time in battle nor time spent advancing the job should leak in.
     UNSCOPED_INFO("Enter battle from the world");
-    REQUIRE(scroll.drawBattle(scene, sprites, art, lighting, options, presenter, { }, palette.data(), 32, 32, w, h, 2));
+    REQUIRE(scroll.drawBattle(scene, sprites, art, lighting, options, presenter, { }, palette, 32, 32, w, h, 2));
     presenter.clear(screen);
     options.motionTime.reset();
     const auto resumed = returnWorld(100, 100);
@@ -2180,10 +2180,10 @@ TEST_CASE("Toggling details refreshes cached lotus plants", "[environment]")
     cache.begin(false);
     cache.add({ &plant.sprite, 0, 0, 42, false, true, DrawLayer::Building });
     cache.finish();
-    std::array<uint8_t, 768> palette{ };
+    DosPalette palette{ };
     auto render = [&](Environment* layer)
     {
-        cache.render(hd, MapKind::Scene, palette.data(), { -40, -22, 80, 45 }, { }, layer);
+        cache.render(hd, MapKind::Scene, palette, { -40, -22, 80, 45 }, { }, layer);
         return pixels(cache.ground());
     };
     auto original = render(nullptr);
@@ -3362,7 +3362,7 @@ void raisedSceneArt(Kit& kit, Environment& env, Picture& panel, Picture& prop)
     }
     const SDL_Rect page{ -40, 12, 80, 45 }, clip{ 0, 0, 160, 90 };
     TerrainCache cache;
-    std::array<uint8_t, 768> palette{ };
+    DosPalette palette{ };
     auto render = [&](Picture& picture, DrawLayer layer, int cell)
     {
         // At this height the screen position alone would select (2, 2).
@@ -3372,7 +3372,7 @@ void raisedSceneArt(Kit& kit, Environment& env, Picture& panel, Picture& prop)
         cache.add(tile);
         cache.finish();
         MapPlan plan;
-        cache.resolve(plan, art, page, 0, 0, palette.data(), true);
+        cache.resolve(plan, art, page, 0, 0, palette, true);
         UNSCOPED_INFO("Lost elevated scenery");
         REQUIRE(plan.draws.size() == 1);
         auto out = image(160, 90, base);

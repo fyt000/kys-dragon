@@ -46,6 +46,7 @@ SurfaceHandle surface(int w, int h)
 // This does not call decodeSprites or executeSprite.
 void reference(std::span<const uint8_t> bytes, SDL_Surface* target, const SpriteDraw& draw)
 {
+    const auto palette = std::as_bytes(std::span{ draw.palette });
     int16_t header[4];
     std::memcpy(header, bytes.data(), 8);
     if (header[0] <= 1 && header[1] <= 1) { return; }
@@ -71,7 +72,10 @@ void reference(std::span<const uint8_t> bytes, SDL_Surface* target, const Sprite
                     && x < draw.clip.x + draw.clip.w && y < draw.clip.y + draw.clip.h)
                 {
                     uint8_t rgb[3];
-                    for (int c = 0; c < 3; ++c) { rgb[c] = draw.palette[byte * 3 + c] * (4 + draw.shadow); }
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        rgb[c] = std::to_integer<uint8_t>(palette[byte * 3 + c]) * (4 + draw.shadow);
+                    }
                     if (draw.mixAlpha)
                     {
                         for (int c = 0; c < 3; ++c)
@@ -128,10 +132,69 @@ void equal(SDL_Surface* a, SDL_Surface* b)
     }
 }
 
+TEST_CASE("Classic palette bands rotate on separate periods without accumulating drift", "[rendering][palette]")
+{
+    DosPalette colors{ };
+    for (size_t i = 0; i < colors.size(); ++i) colors[i] = { uint8_t(i % 64), uint8_t(i / 64), 0 };
+    PaletteAnimation animation;
+    animation.reset(colors);
+    animation.advance(199, false);
+    CHECK(animation.current() == colors);
+    animation.advance(200, false);
+    CHECK(animation.current()[0xe0] == colors[0xe7]);
+    CHECK(animation.current()[0xe7] == colors[0xe6]);
+    CHECK(animation.current()[0xf4] == colors[0xfc]);
+    CHECK(animation.current()[0xfd] == colors[0xfd]);
+    CHECK(animation.lit() == colors);
+    animation.advance(1600, false);
+    CHECK(animation.current()[0xe0] == colors[0xe0]);
+    CHECK(animation.current()[0xf4] == colors[0xf5]);
+    animation.advance(1800, false);
+    CHECK(animation.current()[0xe0] == colors[0xe7]);
+    CHECK(animation.current()[0xf4] == colors[0xf4]);
+    animation.advance(14400, false);
+    CHECK(animation.current() == colors);
+}
+
+TEST_CASE("Classic palette writes span channels and stop at the last byte", "[rendering][palette]")
+{
+    PaletteAnimation animation;
+    animation.write(-1, 0x1312);
+    animation.write(768, 0x1415);
+    CHECK(animation.current() == DosPalette{ });
+    animation.write(2, 0x2115);
+    animation.write(767, 0x271f);
+    CHECK(animation.current()[0] == DosColor{ 0, 0, 21 });
+    CHECK(animation.current()[1] == DosColor{ 33, 0, 0 });
+    CHECK(animation.current().back() == DosColor{ 0, 0, 31 });
+    CHECK(animation.lit() == animation.current());
+    const auto expected = animation.current();
+    animation.advance(0, false);
+    CHECK(animation.current() == expected);
+}
+
+TEST_CASE("Night tint uses original colors and caps each channel at six bits", "[rendering][palette]")
+{
+    PaletteAnimation animation;
+    DosPalette colors{ };
+    colors[0] = { 60, 58, 63 };
+    animation.reset(colors);
+    animation.minutes = 1440;
+    animation.advance(0, true);
+    CHECK(animation.minutes == 0);
+    CHECK(animation.lit()[0] == DosColor{ 36, 34, 43 });
+    animation.minutes = 719.7;
+    animation.advance(0, true);
+    CHECK(animation.current()[0] == DosColor{ 63, 63, 63 });
+    animation.advance(0, false);
+    CHECK(animation.current() == colors);
+}
+
 TEST_CASE("Classic sprites project and blend the expected pixels", "[rendering]")
 {
-    ResourceHandle<SDL_Palette, SDL_DestroyPalette> palette;
-    palette = SDL_CreatePalette(256);
+    PaletteHandle palette;
+    DosPalette colors{ };
+    REQUIRE(updateSpritePalette(palette, colors));
     std::vector<uint8_t> bytes = { 64, 0, 4, 0, 3, 0, 2, 0 };
     for (int row = 0; row < 4; ++row)
     {
@@ -145,7 +208,17 @@ TEST_CASE("Classic sprites project and blend the expected pixels", "[rendering]"
     UNSCOPED_INFO("Decoded sprites use INDEX8");
     REQUIRE(sprites[0].surface->format == SDL_PIXELFORMAT_INDEX8);
     UNSCOPED_INFO("Sprites share the renderer palette");
-    REQUIRE(SDL_GetSurfacePalette(sprites[0].surface) == palette.get());
+    auto* shared = SDL_GetSurfacePalette(sprites[0].surface);
+    REQUIRE(shared == palette.get());
+    REQUIRE(shared->ncolors == 256);
+    CHECK_FALSE(updateSpritePalette(palette, colors));
+    colors.back() = { 63, 12, 5 };
+    REQUIRE(updateSpritePalette(palette, colors));
+    REQUIRE(shared == palette.get());
+    CHECK(shared->colors[255].r == 252);
+    CHECK(shared->colors[255].g == 48);
+    CHECK(shared->colors[255].b == 20);
+    CHECK(shared->colors[255].a == 255);
     UNSCOPED_INFO("All 256 color indices remain opaque");
     REQUIRE(std::count(sprites[0].coverage.begin(), sprites[0].coverage.end(), 1) == 256);
     auto actual = surface(72, 12), expected = surface(72, 12);
@@ -154,7 +227,8 @@ TEST_CASE("Classic sprites project and blend the expected pixels", "[rendering]"
     draw.x = 4;
     draw.y = 4;
     draw.clip = { 0, 0, 72, 12 };
-    for (int i = 0; i < 768; ++i) { draw.palette[i] = (i * 13) % 64; }
+    auto channels = std::as_writable_bytes(std::span{ draw.palette });
+    for (size_t i = 0; i < channels.size(); ++i) channels[i] = std::byte((i * 13) % 64);
     std::vector<int16_t> blocks(72 * 12);
     for (int x = 0; x < 72; ++x)
     {
@@ -198,7 +272,7 @@ TEST_CASE("Classic sprites project and blend the expected pixels", "[rendering]"
     reference(bytes, expected, draw);
     equal(actual, expected);
     auto changed = draw;
-    changed.palette[0] = 63;
+    changed.palette[0].r = 63;
     changed.clip = { 0, 0, 72, 12 };
     executeSprite(changed, actual);
     UNSCOPED_INFO("Palette changes recolor an already decoded sprite");
@@ -1312,20 +1386,20 @@ TEST_CASE_METHOD(
     cache.configure(8, 8, 2);
     pack.setDensity(cache.density);
     auto* ground = cache.ground();
-    std::array<uint8_t, 768> palette{ };
+    DosPalette palette{ };
     auto run = [&](DrawLayer layer)
     {
         cache.begin(false);
         cache.add({ &group[1], 2, 18, 12, false, true, layer });
         cache.selectTiles(std::span{ &sheet, 1 }, group, tiles, 2, 0, MapKind::Scene);
         cache.finish();
-        const auto src = cache.render(pack, MapKind::Scene, palette.data(), { 0, 16, 8, 8 }, { 2, 0 });
+        const auto src = cache.render(pack, MapKind::Scene, palette, { 0, 16, 8, 8 }, { 2, 0 });
         return pixel(ground, src.x + 4, src.y + 4);
     };
     cache.begin(false);
     cache.add({ &group[1], 2, 18, 12, false, true, DrawLayer::Building });
     cache.finish();
-    const auto view = cache.render(pack, MapKind::Scene, palette.data(), { 0, 16, 8, 8 }, { 2, 0 }, nullptr, true);
+    const auto view = cache.render(pack, MapKind::Scene, palette, { 0, 16, 8, 8 }, { 2, 0 }, nullptr, true);
     const auto offset = (view.y + 4) * ground->w + view.x + 4;
     UNSCOPED_INFO("GPU terrain needs only the exact depth grid");
     REQUIRE((!ground->pixels && cache.depth()[offset] == 12));
@@ -1345,7 +1419,7 @@ TEST_CASE_METHOD(
     {
         objects[4][scene::EventPicture] = int16_t(word);
         cache.updateEvents(group, objects);
-        const auto src = cache.render(pack, MapKind::Scene, palette.data(), { 0, 16, 8, 8 }, { 2, 0 });
+        const auto src = cache.render(pack, MapKind::Scene, palette, { 0, 16, 8, 8 }, { 2, 0 });
         return pixel(ground, src.x + 4, src.y + 4);
     };
     UNSCOPED_INFO("Hidden event leaves the connected base visible");

@@ -746,11 +746,11 @@ void TerrainCache::finish()
 }
 
 void TerrainCache::resolve(
-    MapPlan& plan, HdPack& hd, SDL_Rect area, int originX, int originY, const uint8_t* palette, bool withEnvironment)
+    MapPlan& plan, HdPack& hd, SDL_Rect area, int originX, int originY, const DosPalette& palette, bool withEnvironment)
 {
     plan.draws.clear();
     plan.usesPalette = plan.usesLegacy = false;
-    std::memcpy(plan.palette.data(), palette, plan.palette.size());
+    plan.palette = palette;
     const auto onPage = [&](const Placement& p)
     {
         if (!p.sprite) return false;    // Hidden event frame.
@@ -942,7 +942,7 @@ void TerrainCache::ensureColor()
     deferred.reset();
 }
 
-SDL_Rect TerrainCache::render(HdPack& hd, MapKind kind, const uint8_t* palette, SDL_Rect view, SDL_Point origin,
+SDL_Rect TerrainCache::render(HdPack& hd, MapKind kind, const DosPalette& palette, SDL_Rect view, SDL_Point origin,
     Environment* environment, bool gpu)
 {
     // A cached color layer may include the optional aquatic variants even

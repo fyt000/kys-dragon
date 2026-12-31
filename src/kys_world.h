@@ -1,6 +1,7 @@
 #pragma once
 #include "kys_environment.h"
 #include "kys_map_geometry.h"
+#include "kys_palette.h"
 #include <memory>
 #include <optional>
 #include <utility>
@@ -50,11 +51,11 @@ public:
         const Environment& environment, const EnvironmentOptions& settings, Presenter& presenter, int cx, int cy,
         int actor, TPosition shift, int width, int height, int scale, bool defer = false);
     bool drawScene(TerrainCache& terrain, const SpriteGroup& sprites, HdPack& art, const Environment& environment,
-        const EnvironmentOptions& settings, Presenter& presenter, TPosition origin, const uint8_t* palette, int cx,
+        const EnvironmentOptions& settings, Presenter& presenter, TPosition origin, const DosPalette& palette, int cx,
         int cy, int actor, int depth, int elevation, TPosition shift, int width, int height, int scale,
         std::optional<TPosition> scriptedActor = { });
     bool drawBattle(TerrainCache& terrain, const SpriteGroup& sprites, HdPack& art, const Environment& environment,
-        const EnvironmentOptions& settings, Presenter& presenter, TPosition origin, const uint8_t* palette, int cx,
+        const EnvironmentOptions& settings, Presenter& presenter, TPosition origin, const DosPalette& palette, int cx,
         int cy, int width, int height, int scale);
     BattleDepth battleDepth() const;
     // Center crop and row stride of a completed, stationary map preview.

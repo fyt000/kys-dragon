@@ -63,14 +63,15 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
                 index = row[i % sprite.surface->w];
             }
         }
-        if (unsigned(index) >= 256) return color;
-        const auto* rgb = &renderer.gui->aCol1[index * 3];
+        const auto& palette = renderer.animation.palette.lit();
+        if (unsigned(index) >= palette.size()) return color;
+        const auto [r, g, b] = palette[index];
         // Mix the saturated palette toward paper and faded indigo.
-        const int luma = (rgb[0] * 3 + rgb[1] * 6 + rgb[2]) / 10;
-        if (rgb[2] > rgb[0] + 16 && rgb[2] > rgb[1] + 16)
+        const int luma = (r * 3 + g * 6 + b) / 10;
+        if (b > r + 16 && b > g + 16)
             color |= (45 + luma) << 16 | (59 + luma) << 8 | (83 + luma);
         else
-            color |= (rgb[0] + 2 * luma + 58) << 16 | (rgb[1] + 2 * luma + 42) << 8 | (rgb[2] + 2 * luma + 30);
+            color |= (r + 2 * luma + 58) << 16 | (g + 2 * luma + 42) << 8 | (b + 2 * luma + 30);
         return color;
     };
     for (int y = 0; y < image->h; y++)

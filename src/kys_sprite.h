@@ -1,4 +1,5 @@
 #pragma once
+#include "kys_palette.h"
 #include "kys_resource_handle.h"
 #include <array>
 #include <span>
@@ -34,6 +35,8 @@ struct CachedSprite
 };
 
 using SpriteGroup = std::vector<CachedSprite>;
+// Keep the palette shared by decoded INDEX8 surfaces. Returns true on a color change.
+bool updateSpritePalette(PaletteHandle& palette, const DosPalette& colors);
 SpriteGroup decodeSprites(std::span<const int> offsets, std::span<const uint8_t> bytes, SDL_Palette* palette,
     SDL_Surface* (*loadRaster)(const char*, int) = nullptr);
 
@@ -64,7 +67,7 @@ struct HdDraw
 
 struct SpriteDraw : HdDraw
 {
-    std::array<uint8_t, 768> palette{ };
+    DosPalette palette{ };
     const EffectAccent* accent = nullptr;
 };
 

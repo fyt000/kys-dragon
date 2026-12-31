@@ -38,6 +38,7 @@ public:
     void reset() { value_.reset(); }
 };
 
+using PaletteHandle = ResourceHandle<SDL_Palette, SDL_DestroyPalette>;
 using SurfaceHandle = ResourceHandle<SDL_Surface, SDL_DestroySurface>;
 using FontHandle = ResourceHandle<TTF_Font, TTF_CloseFont>;
 using TextureHandle = ResourceHandle<SDL_Texture, SDL_DestroyTexture>;

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <numbers>
@@ -732,19 +733,16 @@ int main(int argc, char** argv)
         const auto lengths = readBinaryVector<int16_t>((game / "list/effect.bin").string());
         // These brush recipes refer to this exact source choreography. The
         // runtime validates each frame independently for mod compatibility.
-        if (ids.size() != 714 || lengths.size() != 64 || col.size() != 768
+        if (ids.size() != 714 || lengths.size() != 64 || col.size() != sizeof(DosPalette)
             || SDL_crc32(0, ids.data(), ids.size() * sizeof(int)) != 2669703620u
             || SDL_crc32(0, raw.data(), raw.size()) != 3354548268u
             || SDL_crc32(0, lengths.data(), lengths.size() * sizeof(int16_t)) != 312514634u
             || SDL_crc32(0, col.data(), col.size()) != 2458610826u)
             throw std::runtime_error("Effect recipes require the original Dragon EFT, palette and timeline");
-        ResourceHandle<SDL_Palette, SDL_DestroyPalette> palette;
-        palette = SDL_CreatePalette(256);
-        if (!palette) throw std::runtime_error(SDL_GetError());
-        std::array<SDL_Color, 256> colors{ };
-        for (int i = 0; i < 256; ++i)
-            colors[i] = { uint8_t(col[i * 3] * 4), uint8_t(col[i * 3 + 1] * 4), uint8_t(col[i * 3 + 2] * 4), 255 };
-        SDL_SetPaletteColors(palette, colors.data(), 0, 256);
+        DosPalette colors;
+        std::memcpy(colors.data(), col.data(), sizeof(colors));
+        PaletteHandle palette;
+        updateSpritePalette(palette, colors);
         auto sprites = decodeSprites(ids, raw, palette);
         Brushes brushes;
         brushes.load(masters / "eft-elements.png");

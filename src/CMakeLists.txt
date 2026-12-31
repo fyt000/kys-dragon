@@ -143,7 +143,7 @@ if(KYS_BUILD_GUI)
     add_library(kys_gui STATIC
         kys_frontend.cpp kys_gui_context.cpp kys_gui_resources.cpp kys_gui_renderer.cpp
         kys_gui_input.cpp kys_touch.cpp kys_gui_menus.cpp kys_gui_settings.cpp kys_gui_exploration.cpp kys_gui_travel.cpp
-        kys_draw.cpp kys_main.cpp kys_presenter.cpp kys_floor_cursor.cpp kys_title_dragon.cpp kys_acrylic.cpp kys_sprite.cpp kys_hd_pack.cpp
+        kys_draw.cpp kys_main.cpp kys_presenter.cpp kys_floor_cursor.cpp kys_title_dragon.cpp kys_acrylic.cpp kys_palette.cpp kys_sprite.cpp kys_hd_pack.cpp
         kys_biome.cpp kys_interiors.cpp kys_environment.cpp kys_world.cpp kys_render_stats.cpp kys_effect_layers.cpp
         kys_sprite_batch.cpp
         kys_audio.cpp kys_assets.cpp kys_gui_utils.cpp mods/dragon_fighters.cpp mods/dragon_portraits.cpp

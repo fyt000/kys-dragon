@@ -82,11 +82,8 @@ void GuiSession::frame()
     {
         if (location != GameLocation::Battle && now >= nextPalette)
         {
-            if (location == GameLocation::Scene && preferences.sceneAnimationMode > 0)
-                render.advanceSceneAnimation();
-            else
-                render.changeCol();
-            nextPalette = now + 200;
+            render.advanceMapAnimation(now);
+            nextPalette = now + PaletteAnimation::frameMs;
             render.requestFrame();
         }
         if (!preferences.environment.directory.empty() && preferences.environment.enabled
@@ -147,7 +144,7 @@ UiTask<void> GuiSession::start()
 
     render.requestFrame();
 
-    animation.minutes = visualRandom() % 1440;
+    animation.palette.minutes = visualRandom() % PaletteAnimation::minutesPerDay;
     animation.mainMapStep = 0;
 
     const ui::List layout{ preferences.titlePosition.x - 24, preferences.titlePosition.y - 22, 132, 3, 32, 10 };
@@ -1352,8 +1349,8 @@ UiTask<void> GuiSession::playExtendedDialogue(const ExtendedDialogueEvent& dialo
     // foreground and shadow indices for explicit mod palette pairs.
     constexpr Uint32 colors[]{ ui::ivory, ui::light, ui::wounded, ui::yin, ui::recovery, ui::yang };
     const bool custom = unsigned(dialogue.color) >= std::size(colors);
-    const Uint32 initial = custom ? render.colColor(dialogue.color & 0xff) : colors[dialogue.color];
-    const Uint32 shadow = custom ? render.colColor((dialogue.color >> 8) & 0xff) : 0;
+    const Uint32 initial = custom ? render.paletteColor(dialogue.color & 0xff) : colors[dialogue.color];
+    const Uint32 shadow = custom ? render.paletteColor((dialogue.color >> 8) & 0xff) : 0;
     auto foreground = initial;
     bool useShadow = custom;
 

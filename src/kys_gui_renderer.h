@@ -1,6 +1,7 @@
 #pragma once
 #include "kys_gui_display.h"
 #include "kys_map_geometry.h"
+#include "kys_palette.h"
 #include "kys_presentation.h"
 #include "kys_gui_style.h"
 #include "kys_sprite.h"
@@ -36,7 +37,7 @@ struct GuiAnimationState
     int mainMapStep = 0;
     bool worldIdle = false, sceneIdle = false;
     unsigned ambientFrame = 0;
-    double minutes = 0;
+    PaletteAnimation palette;
     TravelCamera camera;
 };
 
@@ -106,7 +107,6 @@ public:
     void loadBfieldPart(int cx, int cy, MapView mode = MapView::Gameplay);
     int drawBattleCursor(const GuiBattleAim& request, int aimX, int aimY);
     void drawBattleSnapshot(const BattleSceneImage& scene, const BattleFrame& frame = { });
-    void readTiles();
     void ensureMapTiles(MapKind tiles);
     void prefetchPortraits(int head);
     void prefetchInventory(std::span<const int> slots);
@@ -114,7 +114,7 @@ public:
     void ensureEffects();
     void initialFonts();
     void displayImage(const char* fileName, int x, int y);
-    uint32_t colColor(uint8_t num);
+    uint32_t paletteColor(uint8_t index);
     void panel(SDL_Rect box, ui::Panel style = ui::Panel::Window);
     void fill(SDL_Rect box, Uint32 color, int opacity = 100);
     void label(const std::string& text, SDL_Rect box, Uint32 color = ui::ivory, int size = 19,
@@ -157,9 +157,7 @@ public:
     void beginBattlePresentation();
     void endBattlePresentation();
     void prepareBattleAssets(const BattleSceneImage& scene);
-    void changeCol();
-    void advanceSceneAnimation();
-    void refreshPalette();
+    void advanceMapAnimation(uint64_t now);
     void invalidateMap();
     void resetMapVisit();
     void writePalette(const PaletteWriteEvent& cue);
@@ -170,6 +168,7 @@ public:
 
 private:
     bool initializeCaptureRenderer();
+    void refreshPalette();
     struct SpriteOptions;
     // Classic sprites and HD poses with a zero pivot both draw successfully at height zero.
     std::optional<int> drawSprite(const SpriteGroup& pictures, int num, int px, int py, const SpriteOptions& options);

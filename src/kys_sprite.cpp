@@ -11,6 +11,26 @@
 
 namespace kysppc
 {
+bool updateSpritePalette(PaletteHandle& palette, const DosPalette& colors)
+{
+    std::array<SDL_Color, paletteColorCount> rgba;
+    std::ranges::transform(colors, rgba.begin(),
+        [](DosColor color) -> SDL_Color
+        {
+            return { uint8_t(color.r * DosColor::scale), uint8_t(color.g * DosColor::scale),
+                uint8_t(color.b * DosColor::scale), 255 };
+        });
+    if (!palette || palette->ncolors != paletteColorCount)
+    {
+        palette = SDL_CreatePalette(paletteColorCount);
+        if (!palette) throw std::runtime_error(SDL_GetError());
+    }
+    else if (std::memcmp(rgba.data(), palette->colors, sizeof(rgba)) == 0)
+        return false;
+    if (!SDL_SetPaletteColors(palette, rgba.data(), 0, paletteColorCount)) throw std::runtime_error(SDL_GetError());
+    return true;
+}
+
 SpriteGroup decodeSprites(std::span<const int> offsets, std::span<const uint8_t> bytes, SDL_Palette* palette,
     SDL_Surface* (*loadRaster)(const char*, int))
 {
@@ -619,14 +639,24 @@ void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float 
                 }
             }
             if (!draw.terrain && draw.alpha >= 100 && depth > draw.depth) { continue; }
-            const int index = indexed ? indices[ix] * 3 : 0;
-            const uint32_t raster = indexed ? 0 : reinterpret_cast<const uint32_t*>(indices)[ix];
-            const int opacity = indexed ? 255 : raster >> 24;
-            uint8_t r
-                = indexed ? draw.palette[index] * (4 + draw.shadow) : (raster >> 16 & 255) * (4 + draw.shadow) / 4;
-            uint8_t g
-                = indexed ? draw.palette[index + 1] * (4 + draw.shadow) : (raster >> 8 & 255) * (4 + draw.shadow) / 4;
-            uint8_t b = indexed ? draw.palette[index + 2] * (4 + draw.shadow) : (raster & 255) * (4 + draw.shadow) / 4;
+            const int brightness = DosColor::scale + draw.shadow;
+            uint8_t r, g, b;
+            int opacity = 255;
+            if (indexed)
+            {
+                const auto color = draw.palette[indices[ix]];
+                r = uint8_t(color.r * brightness);
+                g = uint8_t(color.g * brightness);
+                b = uint8_t(color.b * brightness);
+            }
+            else
+            {
+                const uint32_t raster = reinterpret_cast<const uint32_t*>(indices)[ix];
+                opacity = raster >> 24;
+                r = uint8_t((raster >> 16 & 255) * brightness / DosColor::scale);
+                g = uint8_t((raster >> 8 & 255) * brightness / DosColor::scale);
+                b = uint8_t((raster & 255) * brightness / DosColor::scale);
+            }
             if (!draw.terrain && draw.mixAlpha)
             {
                 r = (draw.mixAlpha * ((draw.mixColor >> 16) & 255) + (100 - draw.mixAlpha) * r) / 100;

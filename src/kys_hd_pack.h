@@ -2,6 +2,7 @@
 #include "kys_artwork_options.h"
 #include "kys_assets.h"
 #include "kys_map_geometry.h"
+#include "kys_palette.h"
 #include "kys_sprite.h"
 #include <array>
 #include <map>
@@ -190,7 +191,7 @@ struct MapPlan
     };
 
     std::vector<Tile> draws;
-    std::array<uint8_t, 768> palette{ };
+    DosPalette palette{ };
     bool usesPalette{ }, usesLegacy{ };
     void queue(TileBatch& batch, const Target& target, Environment* environment, const HdDraw* actor = nullptr) const;
 };
@@ -253,8 +254,8 @@ public:
     void ensureColor();
 
     void resolve(
-        MapPlan& plan, HdPack& hd, SDL_Rect area, int originX, int originY, const uint8_t* palette, bool decorated);
-    SDL_Rect render(HdPack& hd, MapKind kind, const uint8_t* palette, SDL_Rect view, SDL_Point origin,
+        MapPlan& plan, HdPack& hd, SDL_Rect area, int originX, int originY, const DosPalette& palette, bool decorated);
+    SDL_Rect render(HdPack& hd, MapKind kind, const DosPalette& palette, SDL_Rect view, SDL_Point origin,
         Environment* environment = nullptr, bool gpu = false);
 
 private:

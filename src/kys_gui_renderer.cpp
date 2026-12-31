@@ -258,12 +258,11 @@ void GuiRenderer::displayImage(const char* fileName, int x, int y)
     gui->presenter.blit(img, nullptr, gui->surfaces.screen, &dst);
 }
 
-uint32_t GuiRenderer::colColor(uint8_t num)
+uint32_t GuiRenderer::paletteColor(uint8_t index)
 {
-    if (num * 3 + 2 >= 768) { return 0; }
+    const auto color = gui->palette ? gui->palette->colors[index] : SDL_Color{ };
     return SDL_MapRGB(SDL_GetPixelFormatDetails(gui->surfaces.screen->format),
-        SDL_GetSurfacePalette(gui->surfaces.screen), gui->aCol[num * 3] * 4, gui->aCol[num * 3 + 1] * 4,
-        gui->aCol[num * 3 + 2] * 4);
+        SDL_GetSurfacePalette(gui->surfaces.screen), color.r, color.g, color.b);
 }
 
 void GuiRenderer::dimScreen(int opacity)
@@ -378,7 +377,7 @@ std::optional<int> GuiRenderer::drawSprite(
     {
         const auto* base = draw.sprite->surface.get();
         if (!base || (base->format == SDL_PIXELFORMAT_INDEX8 && base->w <= 1 && base->h <= 1)) return std::nullopt;
-        std::memcpy(draw.palette.data(), gui->aCol, draw.palette.size());
+        draw.palette = animation.palette.current();
     }
     const int height = draw.hd.image ? draw.hd.y : 0;
     gui->presenter.sprite(std::move(draw), target, viewport);
@@ -513,18 +512,6 @@ static SpriteGroup loadSprites(const std::string& index, const std::string& grou
     return sprites;
 }
 
-void GuiRenderer::readTiles()
-{
-    gui->palette = SDL_CreatePalette(256);
-    SDL_Color colors[256];
-    for (int i = 0; i < 256; ++i)
-    {
-        colors[i] = { uint8_t(gui->aCol[i * 3] * 4), uint8_t(gui->aCol[i * 3 + 1] * 4),
-            uint8_t(gui->aCol[i * 3 + 2] * 4), 255 };
-    }
-    SDL_SetPaletteColors(gui->palette, colors, 0, 256);
-}
-
 void GuiRenderer::ensureMapTiles(MapKind tiles)
 {
     const auto path = view.content.appPath;
@@ -637,53 +624,20 @@ void GuiRenderer::initialFonts()
         = TTF_OpenFont(checkFileName(view, preferences.englishFontPath).c_str(), preferences.englishFontSize);
 }
 
-void GuiRenderer::changeCol()
+void GuiRenderer::advanceMapAnimation(uint64_t now)
 {
-    uint32_t now = SDL_GetTicks();
-    if (preferences.nightEffect)
+    if (view.state.control.location == GameLocation::Scene && preferences.sceneAnimationMode > 0)
     {
-        animation.minutes += 0.3;
-        if (animation.minutes > 1440) { animation.minutes = 0; }
-        double p = animation.minutes / 1440.0;
-        if (p > 0.5) { p = 1.0 - p; }
-        double p0 = 0.6 + p;
-        double p1 = 0.6 + p;
-        double p2 = 1.0 - 0.4 / 1.3 + p / 1.3;
-        for (int i = 0; i < 256; i++)
-        {
-            int b = i * 3;
-            gui->aCol1[b] = (uint8_t)std::min((int)(gui->aCol2[b] * p0), 63);
-            gui->aCol1[b + 1] = (uint8_t)std::min((int)(gui->aCol2[b + 1] * p1), 63);
-            gui->aCol1[b + 2] = (uint8_t)std::min((int)(gui->aCol2[b + 2] * p2), 63);
-        }
-        memcpy(gui->aCol, gui->aCol1, 768);
+        ++animation.ambientFrame;
+        gui->sceneAnimationDirty = true;
     }
-
-    int add0 = 0xE0;
-    int len = 8;
-    int a = now / 200 % len;
-    memcpy(gui->aCol + add0 * 3 + a * 3, gui->aCol1 + add0 * 3, (len - a) * 3);
-    memcpy(gui->aCol + add0 * 3, gui->aCol1 + add0 * 3 + (len - a) * 3, a * 3);
-
-    add0 = 0xF4;
-    len = 9;
-    a = now / 200 % len;
-    memcpy(gui->aCol + add0 * 3 + a * 3, gui->aCol1 + add0 * 3, (len - a) * 3);
-    memcpy(gui->aCol + add0 * 3, gui->aCol1 + add0 * 3 + (len - a) * 3, a * 3);
+    animation.palette.advance(now, preferences.nightEffect);
     refreshPalette();
 }
 
 void GuiRenderer::refreshPalette()
 {
-    if (!gui->palette) { return; }
-    SDL_Color colors[256];
-    for (int i = 0; i < 256; ++i)
-    {
-        colors[i] = { uint8_t(gui->aCol[i * 3] * 4), uint8_t(gui->aCol[i * 3 + 1] * 4),
-            uint8_t(gui->aCol[i * 3 + 2] * 4), 255 };
-    }
-    if (std::memcmp(colors, gui->palette->colors, sizeof(colors)) == 0) { return; }
-    SDL_SetPaletteColors(gui->palette, colors, 0, 256);
+    if (!gui->palette || !updateSpritePalette(gui->palette, animation.palette.current())) return;
     if (!gui->hd.hasBase() || gui->terrain.usesPalette) gui->mapDirty = true;
     gui->environment.paletteChanged();
 }
@@ -732,13 +686,6 @@ void GuiRenderer::endBattlePresentation()
     // Snapshot terrain is valid only for the presentation that supplied it.
     if (gui->battleSnapshotPrepared) gui->mapDirty = true;
     gui->battleSnapshotPrepared = false;
-}
-
-void GuiRenderer::advanceSceneAnimation()
-{
-    ++animation.ambientFrame;
-    gui->sceneAnimationDirty |= preferences.sceneAnimationMode != 0;
-    changeCol();
 }
 
 static int standingPoseIndex(const GameContent& content, int head, int face)
@@ -986,13 +933,10 @@ void GuiRenderer::loadInterfaceAssets()
     // Discover the kit at startup, but keep its images off the web title path.
     environmentPending = true;
     if (!usesAssetBundles()) ensureEnvironment();
-    constexpr size_t paletteByteCount = 256 * 3;
-    readFileInto(std::as_writable_bytes(std::span{ gui->aCol }.first(paletteByteCount)),
-        view.content.appPath + "resource/mmap.col");
-    memcpy(gui->aCol1, gui->aCol, paletteByteCount);
-    memcpy(gui->aCol2, gui->aCol, paletteByteCount);
-
-    readTiles();
+    DosPalette colors{ };
+    readFileInto(std::as_writable_bytes(std::span{ colors }), view.content.appPath + "resource/mmap.col");
+    animation.palette.reset(colors);
+    updateSpritePalette(gui->palette, colors);
 }
 
 void GuiRenderer::ensureEnvironment()
@@ -1007,9 +951,7 @@ void GuiRenderer::ensureEnvironment()
 
 void GuiRenderer::writePalette(const PaletteWriteEvent& cue)
 {
-    if (cue.offset >= 0 && cue.offset + 1 < sizeof(gui->aCol))
-        for (auto* palette : { gui->aCol, gui->aCol1, gui->aCol2 })
-            std::memcpy(palette + cue.offset, &cue.value, sizeof(uint16_t));
+    animation.palette.write(cue.offset, uint16_t(cue.value));
     gui->surfaces.classicHeads.clear();
     gui->surfaces.overview.reset();
     refreshPalette();
@@ -1170,7 +1112,7 @@ void GuiRenderer::headPicture(int num, int px, int py, std::string_view variant,
         command.x = px;
         command.y = py;
         command.clip = { 0, 0, target->w, target->h };
-        if (!command.hd.image) std::memcpy(command.palette.data(), gui->aCol1, command.palette.size());
+        if (!command.hd.image) command.palette = animation.palette.lit();
         if (box && sprite && sprite->surface)
         {
             // Rasterize packed DOS coverage once, so a 60px portrait also
@@ -1287,7 +1229,7 @@ void GuiRenderer::drawIPic(int num, int px, int py, Uint64* decodeDeadline)
             draw.x = px;
             draw.y = py;
             draw.clip = { 0, 0, screenWidth(), screenHeight() };
-            std::memcpy(draw.palette.data(), gui->aCol, draw.palette.size());
+            draw.palette = animation.palette.current();
             gui->presenter.sprite(std::move(draw), gui->surfaces.screen);
             return;
         }
@@ -1432,7 +1374,7 @@ void GuiRenderer::paintScriptOverlays()
                 using T = std::decay_t<decltype(cue)>;
                 if constexpr (std::is_same_v<T, ScriptTextEvent>)
                 {
-                    drawShadowText(cue.text, cue.x, cue.y, colColor(cue.foreground), colColor(cue.background));
+                    drawShadowText(cue.text, cue.x, cue.y, paletteColor(cue.foreground), paletteColor(cue.background));
                 }
                 else if constexpr (std::is_same_v<T, ScriptRectangleEvent>)
                 {
@@ -1710,9 +1652,10 @@ void GuiRenderer::drawScene(const SceneImage& image, MapView mode)
         gui->presenter.clear(gui->surfaces.screen);
         gui->hd.setDensity(density);
         gui->map.setOverlayOpen(display.hasOverlay());
-        gui->scrolling = gui->map.drawScene(gui->terrain, gui->sSprites, gui->hd, gui->environment,
-            preferences.environment, gui->presenter, { gui->imageWidth / 2, preferences.centerY + iso::stepY },
-            gui->aCol, cx, cy, hidePlayer ? -1 : pic, calBlock(image.x, image.y), rise, pan, w, h, density, actor);
+        gui->scrolling
+            = gui->map.drawScene(gui->terrain, gui->sSprites, gui->hd, gui->environment, preferences.environment,
+                gui->presenter, { gui->imageWidth / 2, preferences.centerY + iso::stepY }, animation.palette.current(),
+                cx, cy, hidePlayer ? -1 : pic, calBlock(image.x, image.y), rise, pan, w, h, density, actor);
         gui->hd.setDensity(gui->terrain.density);
         if (gui->scrolling)
         {
@@ -1908,8 +1851,8 @@ void GuiRenderer::blitTerrain(int x, int y, bool battle)
     const SDL_Point origin{ gui->imageWidth / 2, preferences.centerY + iso::stepY };
     const bool lit = gui->environment.active() && (!battle || preferences.environment.battles());
     RasterTimer timer{ gui->presenter.stats.rasterNs };
-    const auto src = gui->terrain.render(gui->hd, battle ? MapKind::Battle : MapKind::Scene, gui->aCol, view, origin,
-        lit ? &gui->environment : nullptr, renderStats().hardware());
+    const auto src = gui->terrain.render(gui->hd, battle ? MapKind::Battle : MapKind::Scene,
+        animation.palette.current(), view, origin, lit ? &gui->environment : nullptr, renderStats().hardware());
     gui->blockScreen = { src.x / gui->terrain.density, src.y / gui->terrain.density };
     gui->presenter.terrain(gui->terrain, src);
 }
@@ -2126,7 +2069,7 @@ void GuiRenderer::loadBfieldPart(int cx, int cy, MapView mode)
         gui->map.setOverlayOpen(display.hasOverlay());
         gui->scrolling = gui->map.drawBattle(gui->terrain, gui->wSprites, gui->hd, gui->environment,
             preferences.environment, gui->presenter, { gui->imageWidth / 2, preferences.centerY + iso::stepY },
-            gui->aCol, cx, cy, w, h, density);
+            animation.palette.current(), cx, cy, w, h, density);
         gui->hd.setDensity(gui->terrain.density);
         if (gui->scrolling) return;
     }

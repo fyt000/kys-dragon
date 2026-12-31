@@ -78,13 +78,9 @@ public:
     bool sceneAnimationDirty = false;
     bool battleSnapshotPrepared = false;
 
-    uint8_t aCol[769] = { };
-    uint8_t aCol1[769] = { };
-    uint8_t aCol2[769] = { };
-
     TPosition blockScreen;
 
-    ResourceHandle<SDL_Palette, SDL_DestroyPalette> palette;
+    PaletteHandle palette;
     HdPack hd;
     Environment environment;
     TerrainCache terrain;

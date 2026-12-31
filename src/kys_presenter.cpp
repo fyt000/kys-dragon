@@ -845,13 +845,15 @@ struct Presenter::Impl
         return it->second.sprite.texture;
     }
 
-    static uint64_t hashPalette(const std::array<uint8_t, 768>& pal)
+    static uint64_t hashPalette(const DosPalette& pal)
     {
         uint64_t h = 14695981039346656037ull;
-        for (size_t i = 0; i < pal.size(); i += 8)
+        static_assert(sizeof(DosPalette) % sizeof(uint64_t) == 0);
+        const auto bytes = std::as_bytes(std::span{ pal });
+        for (size_t i = 0; i < bytes.size(); i += sizeof(uint64_t))
         {
             uint64_t word;
-            std::memcpy(&word, pal.data() + i, sizeof(word));
+            std::memcpy(&word, bytes.data() + i, sizeof(word));
             h ^= word;
             h *= 1099511628211ull;
         }

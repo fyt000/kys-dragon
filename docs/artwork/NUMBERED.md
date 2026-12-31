@@ -1,6 +1,6 @@
 # 按图号读取 KYS 美术资源
 
-每个图号对应一张 PNG。保留本地地图、碰撞与事件。以下示例在导出目录运行，需 Pillow。
+本文介绍 `tools.hd numbered` 的全 PNG 导出，保留原图库名称，适合选取部分图号和运行 Python 示例。完整原生包的 KYS-CPP 目录见 `KYS-Dragon-HD.md`。每个图号对应一张 PNG。保留本地地图、碰撞与事件。以下示例在导出目录运行，需 Pillow。
 
 | 原始图库 | 导出目录 | 内容 |
 | --- | --- | --- |
@@ -11,9 +11,9 @@
 | `hdgrp.grp / hdgrp.idx` | `hdgrp` | 头像 |
 | `fightNNN.grp / fightNNN.idx` | `fight/fightNNN` | 当前头像编号对应的局部姿势编号 |
 
-文件名为从零开始的十进制图号。原始正数图片字除以 2 一次（2470 → `smp/1235.png`）。保留负数哨兵、空层和碰撞标记。已解码图号和 EFT 帧不再除以 2。图库或 `source` CRC32 不符时回退到本地图。
+文件名为从零开始的十进制图号。原始正数图片字除以 2 一次（2470 → `smp/1235.png`）。保留负数哨兵、空层和碰撞标记。已解码图号和 EFT 帧不再除以 2。地图按图库和图号查找，缺号回退到本地图。地块的 `source` 可省略。
 
-`index.txt` 用 `id:x,y` 记录逻辑锚点，已计入 RLE 头修正。`index.json` 另含路径、比例、物理尺寸和扩展。逻辑地块 36 × 18，绘制宽高为 `width/scale`、`height/scale`。以下坐标减镜头偏移后乘显示密度，缩放用预乘透明度。
+`index.txt` 按 `id: x, y` 记录 KYS-CPP 物理像素偏移，`index.ka` 逐图号存两个小端有符号 16 位数，缺号补零。两者均用 `((x+1)*scale, (y+1)*scale)` 从 `index.json` 的零基逻辑锚点换算。下式使用 JSON 的逻辑锚点。逻辑地块 36 × 18，绘制宽高为 `width/scale`、`height/scale`。以下坐标减镜头偏移后乘显示密度，缩放用预乘透明度。
 
 ```
 left = originX + 18 * (j - i) - x
@@ -22,9 +22,9 @@ top  = originY +  9 * (i + j) - y - elevation
 
 ## 环境包
 
-可选的 `biomes/` 为场景、战场和大地图提供环境数据，可独立于角色扩展使用。包内的 `biomes/PORTING.md` 介绍哪些属性随图保存、哪些效果取决于摆放位置，`biomes/BIOMES.md` 列出字段和单位。
+可选的 `biomes/` 为场景、战场和大地图提供环境数据，可独立于角色扩展使用。包内的 `biomes/AGENTS.md` 有可直接运行的核对示例，`biomes/PORTING.md` 介绍哪些属性随图保存、哪些效果取决于摆放位置，`biomes/BIOMES.md` 列出字段和单位。
 
-`catalog.json` 的 `biomes` 按图库列出匹配的图号数。只保留本次导出的高清图中同号、同 CRC 的记录。混合材质、起伏和透光图集仍沿用原坐标。仅导出 WMP 时也可独立使用。
+`catalog.json` 的 `biomes` 按图库列出匹配的图号数。只保留本次导出的高清地块中同号的记录。混合材质、起伏和透光图集仍沿用原坐标。仅导出 WMP 时也可独立使用。
 
 ## 头像
 
@@ -45,6 +45,7 @@ role_face = faces.portrait(head, 497, record[8:18])
 
 ## 战斗角色与特效包
 
+- 有帧表且四个方向的引用帧均已导出时，`fightframe.txt` 给出非空动作槽和每方向帧数，`fightframe.ka` 给出含空槽的五个小端 16 位数。
 - WMP 站姿编号为 `2553 + head * 4 + face`。按 R 表的五个动作帧数取局部姿势 `4 * sum(counts[:s]) + f * counts[s] + i`，分别代入动作、方向和时间步。方向 0–3 为右上、右下、左上、左下。缺失时保留本地原序列。
 - `eft/index.json` 的 `clips` 给出绝对起始帧 `start` 和帧数 `count`。保留目标格延迟，读取 `eft/(start + localTick).png`，透明帧计时。未分配帧只能按编号取。
 - 图库 140 默认游驹。仅 R140 原名十字节、头像 140、帧数 `0/0/10/0/0` 均匹配时可用 `fighters.feng-qingyang`，路径相对图库目录，尺寸、比例和锚点独立。

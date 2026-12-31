@@ -38,7 +38,7 @@ python -m pip install -r web/requirements.txt
 & "$env:ANDROID_HOME/platform-tools/adb.exe" install -r output/KYS-Dragon-arm64-local.apk
 ```
 
-可用 `-Sdk D:\Android` 指定 SDK，`-GameData` 指定已初始化的游戏副本。默认读取 `KYS_GAME` 或仓库的 `game-data/`，构建高清版，需要[高清包](artwork/README.md)的 `hd/pack.json`。Android 与网页共用下文的 WebP Q80 和 KHD1 打包逻辑，移除有高清替代图的原版像素，保留没有匹配替代图的在用图号。可用 `-Fighters` 和 `-Vfx` 指定额外的高清战斗包，私有原件快照保存在 `$HOME/.kys-dragon/android-sources/`。加 `-DebugBuild` 可生成调试版。脚本通过 vcpkg 安装 ARM64 依赖，SDL 的 Java 和原生库必须使用同一版本。
+可用 `-Sdk D:\Android` 指定 SDK，`-GameData output/game-dragon` 指定已初始化的游戏副本。默认读取 `KYS_GAME` 或仓库的 `game-data/`，构建高清版，需要[高清包](artwork/README.md)的 `resource/pack.json`，也兼容旧版 `hd/pack.json`。Android 与网页共用下文的 WebP Q80 和 KHD1 打包逻辑，移除有高清替代图的原版像素，保留没有匹配替代图的在用图号。可用 `-Fighters` 和 `-Vfx` 指定额外的高清战斗包，私有原件快照保存在 `$HOME/.kys-dragon/android-sources/`。加 `-DebugBuild` 可生成调试版。脚本通过 vcpkg 安装 ARM64 依赖，SDL 的 Java 和原生库必须使用同一版本。
 
 本地安装包使用当前用户的 Android 调试证书，包名为 `com.kysgame.dragon`，仅支持 `arm64-v8a`。首次启动或资源包变更时会解压到应用私有目录。打包只读取 `save/` 下的四个初始数据文件。使用同一证书覆盖安装可保留手机存档和设置，卸载会删除它们。安装包含游戏资源，请留在本地。
 
@@ -56,7 +56,7 @@ Android 按键通过 SDLActivity 的 `onNativeKeyDown` 和 `onNativeKeyUp` 传�
 
 ## 网页构建
 
-初始化后设置 [`EMSDK`](https://emscripten.org/docs/getting_started/downloads.html) 和 `VCPKG_ROOT`。默认需要[高清包](artwork/README.md)的 `hd/pack.json`。
+初始化后设置 [`EMSDK`](https://emscripten.org/docs/getting_started/downloads.html) 和 `VCPKG_ROOT`。默认需要[高清包](artwork/README.md)的 `resource/pack.json`，也兼容旧版 `hd/pack.json`。可传 `-GameData output/game-dragon`，与桌面和 Android 共用同一份游戏副本。
 
 ```powershell
 python -m pip install -r web/requirements.txt
@@ -92,7 +92,9 @@ python -B web/serve.py --development
 
 ### 网页美术与原件
 
-网页打包时将高清包中的彩色贴图转为 WebP Q80，保留透明度。环境材质和遮挡图按原字节打包。本地输入文件保持原样。图号、原图 CRC32 和高清图尺寸匹配时，用 12 字节的 KHD1 记录替换原版像素，保留索引顺序。没有匹配高清图的在用角色仍使用原版图。已替换的图号在网页端没有低清副本可回退。
+使用新版图包时，三个平台共用编号、偏移、动作表和 JSON。网页按需解压到相同的虚拟目录。相同内容的帧可以在同一下载包内共用字节，各自保留图号。哈希用于下载缓存、完整性校验和私有快照。供模组作者使用的原始画质图包由 `tools.hd export` 生成。
+
+网页打包时将高清包中的彩色贴图转为 WebP Q80，保留透明度。环境材质和遮挡图按原字节打包。本地输入文件保持原样。编号版地图图块按图库和图号匹配，其他资源与旧包仍核对原图 CRC32。通过尺寸和偏移检查后，用 12 字节的 KHD1 记录替换原版像素，保留索引顺序。没有匹配高清图的在用角色仍使用原版图。已替换的图号在网页端没有低清副本可回退。
 
 大地图按高清图的逻辑尺寸和锚点计算建筑绘制顺序。打包时会核对原图的尺寸和锚点，在高清索引中保留缩略地图的色号和建筑覆盖的地格。若模组改变了裁切或锚点，则保留对应的原版记录。地图中不绘制的 1×1 占位图通常留空，参与大地图深度排序的占位图保留锚点和空行。
 
@@ -105,7 +107,7 @@ python -B web/serve.py --development
 ```powershell
 $snapshot = Get-Item -LiteralPath (Read-Host '快照 JSON 路径')
 $index = Get-Content -Raw -LiteralPath $snapshot.FullName | ConvertFrom-Json -AsHashtable
-$path = Read-Host '包内路径（例如 fighters/art/fighters/xxx.webp，不带 /game/）'
+$path = Read-Host '包内路径（例如 resource/fight/fight008/0.webp，不带 /game/）'
 $index.files.Values | Where-Object { $_.packaged -eq $path } | ForEach-Object {
     Get-Item -LiteralPath (Join-Path $snapshot.DirectoryName $_.original)
 }
@@ -131,7 +133,7 @@ python -B -m tools.playthrough --launch
 
 可用 `--output output/release-checks` 指定新目录。每组有独立的 `save/` 和操作表 `checks.txt`。Windows 下双击该组的 `play.cmd`，选「載入進度」。自动档也只写入这一组。
 
-`play.cmd` 和 `--launch` 沿用桌面版的高清资源自动加载，保留游戏目录中的地图、头像、战斗角色和环境包。如果缺少 `vfx/pack.json`，生成启动命令时会查找 `KYS_VFX` 指定的特效包。使用仓库的 `game-data/` 且未设置该变量时，也会查找 `output/vfx/`。脚本在开局时核对战斗与成长规则，要求 `dragon_dos12` 和 `growth_mode=original`。
+`play.cmd` 和 `--launch` 沿用桌面版的高清资源自动加载，保留游戏目录中的地图、头像、战斗角色和环境包。如果完整包缺少 EFT 且没有 `vfx/pack.json`，生成启动命令时会查找 `KYS_VFX` 指定的特效包。使用仓库的 `game-data/` 且未设置该变量时，也会查找 `output/vfx/`。脚本在开局时核对战斗与成长规则，要求 `dragon_dos12` 和 `growth_mode=original`。
 
 | 目录 | 快速检查 |
 | --- | --- |

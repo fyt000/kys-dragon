@@ -46,8 +46,9 @@ if (!$CodeOnly -and -not (Test-Path -LiteralPath (Join-Path $GameData 'kysmod.in
     throw "Local game data is missing: $GameData. Provide a complete game data directory via -GameData."
 }
 if (!$CodeOnly) { $GameData = (Resolve-Path -LiteralPath $GameData).ProviderPath }
-if (!$CodeOnly -and -not $AllowClassicFallback -and -not (Test-Path -LiteralPath (Join-Path $GameData 'hd/pack.json') -PathType Leaf)) {
-    throw "Missing $GameData/hd/pack.json. Install HD artwork or use -AllowClassicFallback."
+$hasResources = Test-Path -LiteralPath (Join-Path $GameData 'resource/pack.json') -PathType Leaf
+if (!$CodeOnly -and !$hasResources -and !$AllowClassicFallback -and !(Test-Path -LiteralPath (Join-Path $GameData 'hd/pack.json') -PathType Leaf)) {
+    throw "Missing $GameData/resource/pack.json. Install HD artwork or use -AllowClassicFallback."
 }
 if (!$CodeOnly) { Write-Host "Game data source: $GameData" }
 
@@ -65,13 +66,13 @@ function Export-GameData {
     if ($AllowClassicFallback) { $options += '--keep-classic' }
     if ($CompressSoundFont) { $options += '--sf3' }
     $fightersDir = $Fighters
-    if (-not $fightersDir -and -not (Test-Path -LiteralPath (Join-Path $GameData 'fighters/pack.json'))) {
+    if (!$hasResources -and !$fightersDir -and !(Test-Path -LiteralPath (Join-Path $GameData 'fighters/pack.json'))) {
         $candidate = Join-Path $repo 'output/fighters'
         if (Test-Path -LiteralPath (Join-Path $candidate 'pack.json')) { $fightersDir = $candidate }
     }
     if ($fightersDir) { $options += @('--fighters', (Resolve-Path -LiteralPath $fightersDir).ProviderPath) }
     $vfxDir = $Vfx
-    if (-not $vfxDir -and -not (Test-Path -LiteralPath (Join-Path $GameData 'vfx/pack.json'))) {
+    if (!$hasResources -and !$vfxDir -and !(Test-Path -LiteralPath (Join-Path $GameData 'vfx/pack.json'))) {
         $candidate = Join-Path $repo 'output/vfx'
         if (Test-Path -LiteralPath (Join-Path $candidate 'pack.json')) { $vfxDir = $candidate }
         else { $vfxDir = $defaults['Vfx'] }

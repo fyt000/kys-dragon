@@ -13,6 +13,7 @@ from .collections import PARTS
 from .characters import EVENT_PARTS
 from .bamboo import BRANCHES
 from .biome_export import GUIDES, MAP_BANKS, biome_images, biome_indices, numbered_biomes
+from .layout import frame_files, offsets
 from .legacy import GameData, drawable
 from .world_map import depth_offset
 from .pack import PORTRAIT_KEY, Pack, checked_path, read_index, write_changed, write_json
@@ -65,7 +66,7 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
     catalog = {"version": 1, "logicalTile": [36,18], "banks": {}, "localOriginals": fill is not None,
                "profile": "dragon" if dragon else "baseline"}
     grouped = defaultdict(dict)
-    sources = {}
+    tile_ids = {}
     for (bank, sid), record in pack.entries.items():
         grouped[bank][sid] = record
     for bank in sorted(selected):
@@ -82,7 +83,6 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
         directory.mkdir(parents=True)
         entries = {}
         index = {"bank": bank, "sprites": [], "logicalTile": [36,18]}
-        pivots = []
         def extract(art, name):
             record = dict(art)
             poses = record.pop("fighters", {})
@@ -112,7 +112,7 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
             return record
         for sid in sorted(available):
             art = records.get(sid)
-            if art and (not fill or fill.crc(bank,sid) == art["source"]):
+            if art and (not fill or pack.matches(fill, bank, sid)):
                 record = extract(art,str(sid))
                 record["kind"] = "hd"
             else:
@@ -128,7 +128,6 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
             if bank=="world":
                 k = record["scale"]
                 record["depthOffset"] = depth_offset(record["width"]//k,record["height"]//k,record["y"])
-            pivots.append(f"{sid}:{record['x']},{record['y']}")
             index["sprites"].append(record)
             entries[sid] = record
         if bank=="world":
@@ -142,7 +141,12 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
             # Dragon maps contain a few references to empty records and one
             # reference outside the original bank. A real entry always wins.
             index["noPixels"] = [i for i in (262,1214,2474,7500) if i not in entries]
-            if entries.get(1941,{}).get("source")==2999241477 and entries.get(0,{}).get("source")==752343475:
+            # The ceiling tile projects to a raised copy of tile 0. Legacy
+            # extractions can mix in originals that use different numbers.
+            if all(sid in entries and (
+                    (pack.manifest["version"] == 2 and entries[sid]["kind"] == "hd")
+                    or entries[sid].get("source") == crc)
+                   for sid, crc in ((1941, 2999241477), (0, 752343475))):
                 index["sceneProjection"] = {"1941":{"id":0,"lift":50}}
         if bank in ("scene", "battle"):
             index["assemblies"] = grouped_parts(entries,bank)
@@ -171,14 +175,21 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
             if all(entries.get(n,{}).get("kind") == "hd" for n in wanted):
                 index.setdefault("tilesets", []).append(dict(sheet,
                     art=extract(sheet["art"], f"connected/{sheet['id']}-{i}")))
-        write_changed(directory / "index.txt", ("\n".join(pivots)+"\n").encode("ascii"))
+        sidecars = offsets(entries)
+        counts = pack.frames.get(bank)
+        if counts and all(i in entries for i in range(4 * sum(counts))):
+            index["frames"] = counts
+            sidecars.update(frame_files(counts))
+        for name, payload in sidecars.items():
+            write_changed(directory / name, payload)
         write_json(directory / "index.json",index)
         if biomes and bank in MAP_BANKS:
-            sources[bank] = {i:r["source"] for i,r in entries.items() if r["kind"] == "hd"}
+            tile_ids[bank] = {i for i, r in entries.items() if r["kind"] == "hd"
+                              and r.get("category") not in ("inventory", "fighters")}
         catalog["banks"][bank] = {"folder":folder(bank), "hd":sum(e["kind"]=="hd" for e in entries.values()),
                                   "classic":sum(e["kind"]=="classic" for e in entries.values())}
     if biomes:
-        catalog["biomes"] = numbered_biomes(biomes, output/"biomes", sources)
+        catalog["biomes"] = numbered_biomes(biomes, output/"biomes", tile_ids)
     write_json(output / "catalog.json", catalog)
     readme = Path(__file__).resolve().parents[2] / "docs/artwork/NUMBERED.md"
     write_changed(output / "README.md", readme.read_bytes())
@@ -204,8 +215,10 @@ def archive_numbered(root, destination):
         if info["folder"] != folder(bank):
             raise ValueError("Inconsistent numbered folder")
         prefix = folder(bank) + "/"
-        files.update(prefix+name for name in ("index.json", "index.txt"))
+        files.update(prefix+name for name in ("index.json", "index.txt", "index.ka"))
         index = read_index(root, prefix + "index.json")
+        if "frames" in index:
+            files.update(prefix+name for name in frame_files(index["frames"]))
         if any(r["kind"] != "hd" for r in index["sprites"]):
             raise ValueError("Unexpected classic fill")
         for entry in index["sprites"] + [o["art"] for o in index.get("tilesets", [])]:
@@ -240,8 +253,8 @@ def village_sample(pack, data, output, *, dragon=False):
     from .pure_map import static_tiles
     draws = list(static_tiles(data.root / "save/allsin.grp",70,layered=True))
     ids = {row[0] for row in draws}
-    if any(("scene",i) not in pack.entries or pack.entries["scene",i]["source"]!=data.crc("scene",i) for i in ids):
-        raise ValueError("This example needs every static village ID with matching source bytes")
+    if any(not pack.matches(data, "scene", i) for i in ids):
+        raise ValueError("This example needs every static village ID")
     catalog = numbered(pack,output,banks=["scene"],ids=ids,dragon=dragon)
     archive = output.with_name(output.name+"-art.zip")
     archive_numbered(output,archive)

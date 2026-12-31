@@ -101,15 +101,18 @@ class PortraitTests(unittest.TestCase):
         base_pack = Pack(base)
         self.assertFalse(any("portraits" in e for e in base_pack.entries.values()))
         self.assertEqual(len(base_pack.entries), 3)
-        self.assertEqual(len(base_pack.files), 3)  # two JSON files and a shared red page
+        self.assertEqual(base_pack.files, {"pack.json", "head/index.json", "head/93.webp",
+                                          "head/201.webp", "head/208.webp"})
+        (base / "head/93.webp").write_bytes(b"replacement")
+        self.assertEqual((base / "head/201.webp").read_bytes(), (self.pack.root / "head/201.webp").read_bytes())
         merged = self.root/"merged"
         merge([self.pack], merged, "test")
         self.assertEqual(Pack(merged).entries, self.pack.entries)
         write_json(self.pack.root/"portrait-audit.json", {"private": True})
         self.pack.export(self.root/"native.zip")
         with ZipFile(self.root/"native.zip") as z:
-            self.assertEqual(set(z.namelist()), {"hd/"+f for f in self.pack.files})
-            self.assertNotIn("hd/portrait-audit.json", z.namelist())
+            self.assertEqual(set(z.namelist()), {"portraits/"+f for f in self.pack.files})
+            self.assertNotIn("portraits/portrait-audit.json", z.namelist())
         for dragon in (False, True):
             dest = self.root/str(dragon)
             numbered(self.pack, dest, dragon=dragon)

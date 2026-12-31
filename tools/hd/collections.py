@@ -261,5 +261,5 @@ def reuse(data,out,source,bank,ids):
         if raw in source_ids:
             original = out.entries[source][source_ids[raw]]
             # Layout-dependent alternates are never transferred across banks.
-            out.entries[bank][n] = dict({k:original[k] for k in
-                ("source","image","scale","width","height","x","y")},id=n)
+            out.copy_sprite(out.output, bank, dict({k:original[k] for k in
+                ("source","image","scale","width","height","x","y","category")},id=n))

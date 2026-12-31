@@ -1356,6 +1356,63 @@ struct ArtworkPacks
 };
 }
 
+TEST_CASE_METHOD(ArtworkPacks, "Numbered groups share the desktop and bundled artwork loader", "[rendering][packs]")
+{
+    const auto base = root / "resource";
+    fs::create_directories(base / "fight/fight008");
+    fs::create_directories(base / "smap");
+    fs::create_directories(base / "mmap");
+    fs::create_directories(base / "battle");
+    std::ofstream(base / "pack.json")
+        << R"({"version":2,"logicalTile":[36,18],"banks":{"fight/8":1,"scene":2,"world":2,"battle":2}})";
+    std::ofstream(base / "fight/fight008/anchors.json")
+        << R"({"version":1,"bank":"fight/8","sprites":[{"id":1,"x":-3,"y":4,"scale":2,)"
+        << R"("image":"fight/fight008/1.png","feet":[[0.5,1]],"source":)" << crc << "}]}";
+    std::ofstream(base / "smap/index.json")
+        << R"({"version":1,"bank":"scene","sprites":[{"id":1,"x":1,"y":2,"scale":2,"image":"smap/1.png"},)"
+        << R"({"id":2,"x":0,"y":0,"scale":2,"image":"smap/1.png","source":)" << SDL_crc32(0, bytes.data() + 2, 1)
+        << "}]}";
+    std::ofstream(base / "mmap/index.json")
+        << R"({"version":1,"bank":"world","sprites":[{"id":1,"x":1,"y":2,"scale":2,"image":"mmap/../smap/1.png","source":)"
+        << crc << R"(},{"id":0,"x":0,"y":0,"scale":2,"image":"mmap/0.webp","source":1}]})";
+    std::ofstream(base / "battle/index.json")
+        << R"({"version":1,"bank":"battle","sprites":[{"id":1,"x":0,"y":0,"scale":2,"image":"battle/1.png","source":1},)"
+        << R"({"id":2,"x":0,"y":0,"scale":2,"image":"battle/stances/2.png","source":1}]})";
+    auto image = surface(2, 2);
+    REQUIRE(SDL_FillSurfaceRect(image, nullptr, 0xff234567));
+    REQUIRE(IMG_SavePNG(image, (base / "fight/fight008/1.png").string().c_str()));
+    REQUIRE(IMG_SavePNG(image, (base / "smap/1.png").string().c_str()));
+    install(root / "hd", { { "world", { record() } } });
+    HdPack pack;
+    pack.open(mod, std::nullopt);
+    const auto scene = bind(pack, "scene"), fight = bind(pack, "fight/8");
+    REQUIRE(pack.sample(scene[1]).image);
+    REQUIRE(scene[1].hd->numberedTile);
+    CHECK_FALSE(scene[2].hd);
+    REQUIRE(bind(pack, "world")[0].hd);
+    REQUIRE_FALSE(bind(pack, "world")[1].hd);
+    const auto battle = bind(pack, "battle");
+    REQUIRE(battle[1].hd);
+    CHECK(battle[1].hd->image == "battle/1.png");
+    CHECK_FALSE(battle[2].hd);
+    SpriteGroup empty(3);
+    pack.bind("scene", { 0, 0, 0 }, { }, empty);
+    CHECK(empty[1].hd == scene[1].hd);
+    REQUIRE(fight[1].hd);
+    REQUIRE(fight[1].hd->feet);
+    REQUIRE(fight[1].hd->feet->size() == 1);
+    CHECK(fight[1].hd->feet->front()[0] == 0.5f);
+    const auto pose = pack.sample(fight[1]);
+    REQUIRE(pose.image);
+    CHECK((pose.x == -3 && pose.y == 4 && pixel(pose.image.get(), 0, 0) == 0xff234567));
+
+    combatPacks();
+    HdPack overlaid;
+    overlaid.open(mod, std::nullopt);
+    CHECK(pixel(overlaid.sample(bind(overlaid, "fight/8")[1]).image.get(), 0, 0) == 0xff123456);
+    REQUIRE(overlaid.sample(bind(overlaid, "scene")[1]).image);
+}
+
 TEST_CASE_METHOD(ArtworkPacks, "Classic and compact archives require matching artwork signatures", "[rendering][packs]")
 {
     scenePack();

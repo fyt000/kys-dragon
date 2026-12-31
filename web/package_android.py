@@ -7,20 +7,18 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
 
 from art_package import ArtSources
-from package_assets import omit_original, prepare_runtime
+from package_assets import omit_original, prepare_runtime, runtime_files
 
 
 # Never copy the entire game tree: it can contain player saves and art sources.
 REQUIRED = ("kysmod.ini", "save/ranger.idx", "save/ranger.grp", "save/allsin.grp",
             "save/alldef.grp", "resource/chinese.ttf", "resource/eng.ttf",
-            "resource/kdef.grp", "list/effect.bin", "hd/pack.json")
-RUNTIME = ("kysmod.ini", "cc/*.txt", "list/leave.bin", "list/levelup.bin", "list/effect.bin",
-           "list/match.bin", "list/*.txt", "resource/*", "music/*.mid", "music/*.mp3",
-           "music/*.sf2", "sound/*.wav", "fight/*.grp", "fight/*.idx", "head/*.png",
-           "item/*.png", "save/ranger.idx", "save/ranger.grp", "save/allsin.grp", "save/alldef.grp")
+            "resource/kdef.grp", "list/effect.bin")
 
 
 def package_android(source: Path, output: Path, archive: Path, overrides: dict[str, Path]):
+    if not any((source / root / "pack.json").is_file() for root in ("resource", "hd")):
+        raise ValueError("Android requires an HD pack")
     for name in REQUIRED:
         if not (source / name).is_file():
             raise ValueError(f"Missing {source / name}. Android requires the HD game data.")
@@ -33,20 +31,16 @@ def package_android(source: Path, output: Path, archive: Path, overrides: dict[s
         for art in encoded.values():
             method = ZIP_STORED if art.name.endswith((".webp", ".png")) else ZIP_DEFLATED
             game.writestr(art.name, art.data, compress_type=method)
-        for pattern in RUNTIME:
-            for path in sorted(source.glob(pattern)):
-                if not path.is_file():
-                    continue
-                name = path.relative_to(source).as_posix()
-                skip = omit_original(name, omitted)
-                if skip or name in compact or path.suffix.lower() in (".png", ".webp"):
-                    sources.save(name, path, path.read_bytes(), None if skip else name)
-                if skip:
-                    continue
-                if name in compact:
-                    game.writestr(name, compact[name])
-                else:
-                    game.write(path, name)
+        for name, path in runtime_files(source):
+            skip = omit_original(name, omitted)
+            if skip or name in compact or path.suffix.lower() in (".png", ".webp"):
+                sources.save(name, path, path.read_bytes(), None if skip else name)
+            if skip:
+                continue
+            if name in compact:
+                game.writestr(name, compact[name])
+            else:
+                game.write(path, name)
         manifest = [(entry.filename, entry.file_size, entry.CRC) for entry in game.infolist()]
     sources.snapshot(json.dumps(sorted(manifest)).encode())
 

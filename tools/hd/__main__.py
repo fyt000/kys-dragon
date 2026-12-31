@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 
+from .layout import folder, install_folder
 from .legacy import GameData
 from .numbered import archive_numbered, numbered, village_sample
 from .pack import Pack, Writer, merge, write_json
@@ -43,10 +44,11 @@ def parser():
             cmd.add_argument("destination", type=Path)
         if name in ("numbered","sample"):
             cmd.add_argument("--dragon", action="store_true", help="also include optional Dragon art")
+        if name in ("numbered", "export"):
+            cmd.add_argument("--biomes", type=Path, help="include matching biome metadata and textures")
         if name == "numbered":
             cmd.add_argument("--bank", action="append", default=[])
             cmd.add_argument("--ids", type=int, nargs="+")
-            cmd.add_argument("--biomes", type=Path, help="include matching biome metadata and textures")
             mode = cmd.add_mutually_exclusive_group()
             mode.add_argument("--fill-local", action="store_true", help="private local extraction of missing originals")
             mode.add_argument("--zip", action="store_true", help="also produce an art-only archive")
@@ -178,7 +180,7 @@ def bake(data, opts):
             landscape(out,opts.masters)
         out.finish("KYS Dragon")
         if not opts.dragon:
-            Pack(out.output).baseline(target)
+            Pack(out.output).baseline(target, data)
     return Pack(target).check(data)
 
 
@@ -234,7 +236,9 @@ def run(opts):
     if cmd == "context":
         return neighbors(GameData(opts.game),opts.bank,opts.id)
     if cmd == "merge":
-        return merge([Pack(path) for path in opts.sources],opts.destination,"KYS Dragon")
+        packs = [Pack(path) for path in opts.sources]
+        data = GameData(opts.game) if any(p.manifest["version"] == 1 for p in packs) else None
+        return merge(packs, opts.destination, "KYS Dragon", data)
     if cmd == "bake":
         return bake(GameData(opts.game),opts)
     pack = Pack(opts.pack)
@@ -253,25 +257,36 @@ def run(opts):
         return comparison(GameData(opts.game),pack,opts.destination,historical=opts.original_kys,
                           native=opts.native,classic=opts.classic)
     if cmd == "baseline":
-        return pack.baseline(opts.destination)
+        data = GameData(opts.game) if pack.manifest["version"] == 1 else None
+        return pack.baseline(opts.destination, data)
     if cmd == "numbered":
+        data = GameData(opts.game) if opts.fill_local else None
+        if (pack.manifest["version"] == 1 and (opts.game / "kysmod.ini").is_file()
+                and any(b.startswith("fight/") for b in pack.manifest["banks"])):
+            pack.frames = (data or GameData(opts.game)).fight_frames()
         result = numbered(pack,opts.destination,banks=opts.bank,ids=opts.ids,dragon=opts.dragon,biomes=opts.biomes,
-                          fill=GameData(opts.game) if opts.fill_local else None)
+                          fill=data)
         if opts.zip:
             archive_numbered(opts.destination,opts.destination.with_name(opts.destination.name+".zip"))
         return result
     if cmd == "sample":
         return village_sample(pack,GameData(opts.game),opts.destination,dragon=opts.dragon)
-    report = pack.check(GameData(opts.game))
+    data = GameData(opts.game)
+    report = pack.check(data)
     if report["mismatches"]:
         raise ValueError(f"Changed source pictures: {report['mismatches'][:10]}")
     if cmd == "stage":
-        output = opts.game / ("portraits" if set(pack.manifest["banks"]) == {"head"} else "hd")
-        if output.exists():
+        banks = set(pack.manifest["banks"])
+        output = opts.game / install_folder(banks)
+        groups = {folder(b) for b in banks}
+        if "world" in banks:
+            groups.add("item")
+        if output.exists() and (output.name != "resource" or (output/"pack.json").exists()
+                                or any((output / group).exists() for group in groups)):
             raise ValueError(f"Existing directory {output}. Select another pack at launch.")
-        merge([pack],output,pack.manifest.get("label","KYS Dragon"))
+        merge([pack],output,pack.manifest.get("label","KYS Dragon"), data)
     if cmd == "export":
-        pack.export(opts.destination)
+        pack.export(opts.destination, biomes=opts.biomes, data=data)
     return report
 
 

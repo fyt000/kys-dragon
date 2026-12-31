@@ -30,7 +30,7 @@ def validate_pngs(data, root, bank):
     for obj in index["sprites"]:
         i = obj["id"]
         if (type(i) is not int or i in seen or not drawable(data.raw(bank,i))
-                or data.crc(bank,i) != obj["source"] or obj["image"] != f"{i}.png"
+                or obj["image"] != f"{i}.png"
                 or obj["kind"] != "hd" or "grid" in obj or "occlusion" in obj):
             raise ValueError(f"Invalid or stale {bank} entry {i}")
         scale = obj["scale"]

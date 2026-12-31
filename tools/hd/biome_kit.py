@@ -205,7 +205,7 @@ def classify_ground(data,bank,sid,size):
 
 
 def classify(data,pack,bank,sid,entry):
-    folder = entry["image"].split("/")[1]
+    folder = entry["category"]
     if bank=="scene":
         if sid==493 and folder=="props":
             return "paving"
@@ -280,9 +280,9 @@ def classify(data,pack,bank,sid,entry):
 
 
 def binding(data,pack,bank,sid,entry):
-    if data.crc(bank,sid)!=entry["source"]:
+    if not pack.matches(data, bank, sid):
         raise ValueError(f"Stale {bank} source record {sid}")
-    result = dict(id=sid,source=entry["source"])
+    result = dict(id=sid, source=data.crc(bank, sid))
     mask = None
     kind = classify(data,pack,bank,sid,entry)
     if isinstance(kind,np.ndarray):
@@ -553,7 +553,7 @@ def bake_kit(data,pack: Pack,masters: Path,destination: Path,archive=False,*,kit
     panes = MaskSheet(relief=True)
     counts = Counter()
     for (bank,sid),entry in sorted(pack.entries.items()):
-        if bank not in ("scene","world") or (bank=="world" and entry["image"].startswith("art/inventory/")):
+        if bank not in ("scene","world") or (bank=="world" and entry["category"]=="inventory"):
             continue
         record,mask = binding(data,pack,bank,sid,entry)
         finish = interior_binding(data,record) if bank=="scene" else None
@@ -561,7 +561,7 @@ def bake_kit(data,pack: Pack,masters: Path,destination: Path,archive=False,*,kit
             interiors["scene"].append(finish)
         if mask is not None:
             record["mask"] = masks.place(mask)
-        folder = entry["image"].split("/")[1]
+        folder = entry["category"]
         field = None
         if bank=="world" and sid<=1449 and folder in ("overworld","forest"):
             with Image.open(pack.root/entry["image"]) as image:

@@ -27,7 +27,7 @@ from tools.hd.fighter_import import (calibration, contact_frames, frame_map, pla
                                      register as bake_head)
 from tools.hd.fighter_review import STYLE, check_strips
 from tools.hd.fighters import Role, match_names, pivots
-from tools.hd.legacy import HEADER
+from tools.hd.legacy import GameData, HEADER, Sprite
 from tools.hd.numbered import archive_numbered, numbered
 from tools.hd.pack import Pack, Writer, validate_combat
 
@@ -49,13 +49,48 @@ def picture(fmt="PNG"):
 
 
 class FighterTests(unittest.TestCase):
+    def test_standard_fighter_tables_are_independent_of_foot_contacts(self):
+        data = SimpleNamespace(raw=lambda bank, n: b"x", crc=lambda bank, n: 51)
+        counts = (1, 0, 1, 0, 0)
+        data.fighter_layouts = lambda: [(8, 1, "short", (1, 0, 0, 0, 0)), (8, 2, "base", counts),
+                                        (8, 3, "alternate", (0, 2, 0, 0, 0))]
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            writer = Writer(data, root / "fighters")
+            writer.frames = GameData.fight_frames(data)
+            for i in range(8):
+                writer.add_png("fight/8", i, picture(), -2, 3, 4, "fighters")
+                writer.entries["fight/8"][i]["feet"] = [[0.5, 2]] if i == 0 else []
+            writer.finish("test")
+            art = Pack(writer.output)
+            self.assertFalse(art.check(data)["mismatches"])
+            group = writer.output / "fight/fight008"
+            self.assertEqual((group / "index.ka").read_bytes(), pack("<hh", -4, 16) * 8)
+            self.assertEqual((group / "fightframe.txt").read_bytes(), b"0, 1\n2, 1\n")
+            self.assertEqual((group / "fightframe.ka").read_bytes(), pack("<5h", *counts))
+            anchors = json.loads((group / "anchors.json").read_bytes())
+            self.assertEqual(anchors["sprites"][0]["feet"], [[0.5, 2]])
+            self.assertEqual(anchors["sprites"][1]["feet"], [])
+            self.assertEqual(anchors["sprites"][7]["image"], "fight/fight008/7.png")
+            dest = root / "png"
+            numbered(art, dest)
+            archive_numbered(dest, root / "png.zip")
+            with ZipFile(root / "png.zip") as archive:
+                for name in ("index.txt", "index.ka", "fightframe.txt", "fightframe.ka"):
+                    self.assertEqual(archive.read("fight/fight008/" + name), (group / name).read_bytes())
+            numbered(art, root / "partial", ids=[0, 2])
+            self.assertFalse((root / "partial/fight/fight008/fightframe.txt").exists())
+            (group / "fightframe.txt").write_bytes(b"0, 3\n")
+            with self.assertRaisesRegex(ValueError, "frame counts"):
+                art.check(data)
+
     def test_fighter_variant_keeps_its_own_registration(self):
         data = SimpleNamespace(raw=lambda bank,n:b"x",crc=lambda bank,n:51)
         with TemporaryDirectory() as temp:
             dest = Path(temp)
             writer = Writer(data,dest/"pack")
             writer.add_png("fight/140",7,picture(),-4,12,4,"fighters")
-            image = writer.put("fighters", Image.new("RGBA",(8,16),(1,2,3,255)))
+            image = writer.put("fight/fight140/variants/7-feng-qingyang", Image.new("RGBA",(8,16),(1,2,3,255)))
             pose = dict(x=2,y=3,width=8,height=16,scale=4,feet=[[0,1]],image=image)
             writer.entries["fight/140"][7]["fighters"] = {"feng-qingyang":pose}
             writer.finish("test")
@@ -63,7 +98,7 @@ class FighterTests(unittest.TestCase):
             self.assertEqual(art.check(data)["mismatches"],[])
             art.export(dest/"pack.zip")
             with ZipFile(dest/"pack.zip") as archive:
-                self.assertIn("hd/"+image,archive.namelist())
+                self.assertIn("fighters/"+image,archive.namelist())
             for dragon in (True,False):
                 folder = dest/str(dragon)
                 numbered(art, folder, dragon=dragon)
@@ -77,8 +112,8 @@ class FighterTests(unittest.TestCase):
                         self.assertIn("fight/fight140/fighters/7-feng-qingyang.png",archive.namelist())
             for change in (dict(width=12),dict(x=10000),dict(feet=[[0,100]]),dict(image="../bad.png")):
                 writer.entries["fight/140"][7]["fighters"]["feng-qingyang"] = dict(pose,**change)
-                writer.finish("test")
                 with self.assertRaises(ValueError):
+                    writer.finish("test")
                     Pack(writer.output).check(data)
 
     def test_name_authority_aliases_and_shared_costumes(self):
@@ -183,7 +218,8 @@ class FighterTests(unittest.TestCase):
             self.assertEqual(left["feet"],[[1.5,.5]])
             self.assertEqual(right["feet"],[[-1.5,.5]])
             self.assertEqual(4*(left["x"]+right["x"]),left["width"])
-            self.assertEqual(left["image"],art.entries["battle",2504]["image"])
+            self.assertEqual(left["image"], "fight/fight001/0.png")
+            self.assertEqual((dest / left["image"]).read_bytes(), (dest / "battle/stances/2504.png").read_bytes())
             self.assertNotIn(("fight/144",0),art.entries)
 
     def test_retime_preserves_slots_endpoints_and_contact(self):
@@ -232,7 +268,8 @@ class FighterTests(unittest.TestCase):
                 numbered(art,out,dragon=option)
                 folder = out/"fight/fight058"
                 self.assertEqual((folder/"7.png").read_bytes(),picture())
-                self.assertEqual((folder/"index.txt").read_text(),"7:-4,12\n")
+                self.assertEqual((folder/"index.txt").read_text(),"7: -12, 52\n")
+                self.assertEqual((folder/"index.ka").read_bytes(), bytes(28) + b"\xf4\xff\x34\x00")
                 self.assertEqual("feet" in json.loads((folder/"index.json").read_text())["sprites"][0],option)
             with self.assertRaises(ValueError):
                 writer.add_png("fight/58",7,picture(),1,2,4,"fighters")
@@ -410,19 +447,24 @@ class CombatDataTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             annotate(7,range(51,52),frames,stats,[])
 
-    def test_layout_binding_requires_matching_wmp_bytes(self):
+    def test_layout_binding_uses_wmp_ids_and_an_optional_separate_battle_table(self):
         cells = np.array([[[[4,4]],[[0,-1]]]],dtype=np.int16)
         raw = {"battle":HEADER.pack(2,2,1,1),"scene":HEADER.pack(2,2,1,1)}
         data = SimpleNamespace(battles=cells,raw=lambda bank,n:raw[bank],crc=lambda bank,n:83)
-        art = SimpleNamespace(entries={("battle",2):{"source":83}})
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        writer = Writer(data, Path(temp.name))
+        writer.add("battle", 2, Sprite(Image.new("RGBA", (4, 4)), 0, 0, 4))
+        writer.finish("battle")
+        art = Pack(writer.output)
         table = {"scene":[{"id":2,"source":83}]}
         self.assertEqual(coverage(data,art,table),([[2]],1))
         raw["scene"] += b"x"
-        with self.assertRaises(ValueError):
-            coverage(data,art,table)
-        table["battle"] = [{"id":2,"source":83}]
+        table["scene"][0]["source"] = 82
         self.assertEqual(coverage(data,art,table),([[2]],1))
-        table["battle"][0]["source"] = 82
+        table["battle"] = [{"id":2}]
+        self.assertEqual(coverage(data,art,table),([[2]],1))
+        table["battle"][0]["id"] = 3
         with self.assertRaises(ValueError):
             coverage(data,art,table)
 

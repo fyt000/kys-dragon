@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import struct
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -24,10 +25,10 @@ from tools.hd.collections import bake_collections, gate_image, gate_pieces, scen
 from tools.hd.biome import HALL, structures, thin_walls
 from tools.hd.biome_export import KINDS, biome_images, biome_indices
 from tools.hd.environment_review import check_environment, identity
-from tools.hd.legacy import HEADER, Sprite, decode, drawable, header
+from tools.hd.legacy import GameData, HEADER, Sprite, decode, drawable, header
 from tools.hd.numbered import archive_numbered, grouped_parts, numbered
 from tools.hd.overworld import landmark
-from tools.hd.pack import Pack, Writer, write_json
+from tools.hd.pack import Pack, Writer, merge, write_json
 from tools.hd.palette import INDICES, histogram, report
 from tools.hd.standalone import Tiles
 from tools.hd.surfaces import coordinates, slab_mask
@@ -79,6 +80,15 @@ class WallKit:
 
 
 class ArtTests(unittest.TestCase):
+    def assert_battle_copy(self, writer, entry):
+        copy = writer.entries["battle"][entry["id"]].copy()
+        for key in ("image", "grid", "occlusion"):
+            if key in entry:
+                self.assertEqual(copy[key], entry[key].replace("smap/", "battle/"))
+                self.assertEqual((writer.output / copy[key]).read_bytes(), (writer.output / entry[key]).read_bytes())
+                copy[key] = entry[key]
+        self.assertEqual(copy, entry)
+
     def test_entrance_strips_reassemble_without_resampling_the_joins(self):
         # Each column has its own colour. A shifted or repeated column, a
         # height error or a second filtering pass changes the assembled image.
@@ -253,7 +263,7 @@ class ArtTests(unittest.TestCase):
             for sid, painting in [(1250, art.transpose(Image.Transpose.FLIP_LEFT_RIGHT)), (1252, art)]:
                 expected = scene_cutout(data, sid, painting)[sid]
                 entry = out.entries["scene"][sid]
-                self.assertEqual(entry, out.entries["battle"][sid])
+                self.assert_battle_copy(out, entry)
                 self.assertEqual((entry["x"], entry["y"]), (expected.x, expected.y))
                 with Image.open(out.output / entry["image"]) as im:
                     alpha = np.array(im.getchannel("A"))
@@ -339,7 +349,7 @@ class ArtTests(unittest.TestCase):
                     image = sprite.image
                     out.add("scene", sid, sprite, folder="building", match_battle=True)
                     entry = out.entries["scene"][sid]
-                    self.assertEqual(entry, out.entries["battle"][sid])
+                    self.assert_battle_copy(out, entry)
                     self.assertEqual((entry["x"], entry["y"]), (11, 68))
                     self.assertEqual(sprite.bounds[3], sp.bounds[3])
                     self.assertEqual(image.size, (w*4, 67*4))
@@ -385,11 +395,12 @@ class ArtTests(unittest.TestCase):
             writer = Writer(Source(), Path(temp))
             structures(writer.data, writer, WallKit())
             records = writer.entries["scene"]
-            self.assertEqual(records, writer.entries["battle"])
+            self.assertEqual(records.keys(), writer.entries["battle"].keys())
             garden = {872: 37, 873: 37, 874: 42, 875: 42, 877: 38, 879: 35,
                       880: 44, 881: 38, 882: 35, 883: 44, 884: 41}
             self.assertEqual(set(records), (set(range(851, 872)) - {863}) | set(garden))
             for i, entry in records.items():
+                self.assert_battle_copy(writer, entry)
                 with Image.open(writer.output/entry["image"]) as image:
                     pixels = np.array(image.convert("RGBA"))
                 if i in garden:
@@ -397,7 +408,8 @@ class ArtTests(unittest.TestCase):
                     self.assertEqual((entry["x"], entry["y"]), (17, 62))
                     continue
                 if i < 857:
-                    self.assertEqual(entry["image"], records[851 if i < 854 else 854]["image"])
+                    other = records[851 if i < 854 else 854]["image"]
+                    self.assertEqual((writer.output/entry["image"]).read_bytes(), (writer.output/other).read_bytes())
                 # Neither the source grille nor the door pulls belong on solid walls.
                 self.assertFalse((pixels[:, :, 0] > 150).any(), i)
                 self.assertFalse((pixels[:, :, 2] > 150).any(), i)
@@ -548,7 +560,7 @@ class ArtTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_environment(frame, "no-mirror", 2300)
 
-    def test_numbered_biomes_follow_the_exported_ids_and_source_crcs(self):
+    def test_numbered_biomes_follow_the_exported_bank_and_id(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             data = Source()
@@ -559,7 +571,7 @@ class ArtTests(unittest.TestCase):
             writer.finish("demo")
             pack = Pack(writer.output)
             kit = root / "kit"
-            pond = dict(id=7, source=data.crc("scene", 7))
+            pond = dict(id=7)
             wall = dict(id=8, source=data.crc("scene", 8))
             lighting = {"wood": 0, "partition": 51}
             write_json(kit / "biome.json", dict(version=1, tile=[36, 18], materials=KINDS, world=[], scene=[
@@ -573,6 +585,14 @@ class ArtTests(unittest.TestCase):
                 tile.image.save(kit / name)
             (kit / "private.002").write_bytes(b"private")
 
+            pack.export(root / "release.zip", biomes=kit)
+            with ZipFile(root / "release.zip") as z:
+                self.assertIn("biomes/AGENTS.md", z.namelist())
+                self.assertNotIn("biomes/private.002", z.namelist())
+                self.assertIn("resource/smap/7.webp", z.namelist())
+                self.assertEqual(z.read("biomes/masks.png"), (kit / "masks.png").read_bytes())
+                self.assertEqual([r["id"] for r in json.loads(z.read("biomes/biome.json"))["scene"]], [7, 8])
+
             subset = root / "subset"
             numbered(pack, subset, biomes=kit, banks=["scene"], ids=[7])
             self.assertEqual(Tiles(subset).environment(7)["material"], "water")
@@ -581,20 +601,110 @@ class ArtTests(unittest.TestCase):
             with ZipFile(root / "tiles.zip") as z:
                 self.assertNotIn("biomes/panes.png", z.namelist())
                 self.assertIn("biomes/PORTING.md", z.namelist())
+                self.assertIn("biomes/AGENTS.md", z.namelist())
                 self.assertEqual(json.loads(z.read("biomes/interiors.json"))["roomLighting"], lighting)
                 self.assertEqual(json.loads(z.read("biomes/surfaces.json"))["scene"], [dict(pond, family="water")])
 
-            # Replacing the scene tile must leave the original battle binding intact.
+            # Replacements keep the same metadata even when the original record changes.
             pack.entries["scene", 7]["source"] ^= 1
             both = root / "both"
             numbered(pack, both, biomes=kit)
-            self.assertIsNone(Tiles(both).environment(7))
+            self.assertTrue(Tiles(both).environment(7)["pond"])
             self.assertTrue(Tiles(both, "wmp").environment(7)["pond"])
             self.assertEqual(Tiles(both).environment(8)["finish"], "paper")
             self.assertTrue((both / "biomes/panes.png").is_file())
-            pack.entries["battle", 7]["source"] ^= 1
-            with self.assertRaisesRegex(ValueError, "source CRC"):
-                numbered(pack, root / "mismatch", biomes=kit, banks=["battle"])
+            del pack.entries["battle", 7]["source"]
+            numbered(pack, root / "fight-only", biomes=kit, banks=["battle"])
+            self.assertTrue(Tiles(root / "fight-only", "wmp").environment(7)["pond"])
+            Image.new("RGBA", (8, 4)).save(both / "smp/8.png")
+            self.assertIsNone(Tiles(both).environment(8))
+
+    def test_numbered_tile_source_is_optional_but_other_banks_still_check_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data = Source()
+            writer = Writer(data, Path(temp))
+            tile = Sprite(Image.new("RGBA", (4, 4), "white"), 0, 0, 4)
+            for bank in ("world", "battle", "scene", "head"):
+                writer.add(bank, 7, tile)
+                writer.entries[bank][7]["source"] = 42
+            del writer.entries["scene"][7]["source"]
+            writer.finish("test")
+            pack = Pack(writer.output)
+            self.assertEqual(pack.check(data)["mismatches"], [["head", 7]])
+            for bank in ("scene", "world", "battle"):
+                self.assertEqual(pack.sprite(data, bank, 7).scale, 4)
+            self.assertEqual(pack.sprite(data, "head", 7).scale, 1)
+
+    def test_migration_materializes_each_id_and_keeps_signed_offsets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            old, new = root / "old", root / "resource"
+            data = Source()
+            image = "art/trees/ab32f805c193296e.webp"
+            (old / image).parent.mkdir(parents=True)
+            Image.new("RGBA", (4, 4), "green").save(old / image, lossless=True)
+            write_json(old / "pack.json", dict(version=1, logicalTile=[36,18], banks={"scene": 2}))
+            rows = [dict(id=i, source=data.crc("scene", i), image=image, width=4, height=4, scale=4, x=-3, y=1)
+                    for i in (0, 3)]
+            write_json(old / "scene/index.json", dict(version=1, bank="scene", sprites=rows))
+            original = Pack(old)
+            merge([original], new, "test")
+            pack = Pack(new)
+            self.assertEqual(pack.entries["scene", 3]["category"], "trees")
+            self.assertEqual((new / "smap/index.txt").read_bytes(), b"0: -8, 8\n3: -8, 8\n")
+            self.assertEqual((new / "smap/index.ka").read_bytes(), struct.pack("<8h", -8, 8, 0, 0, 0, 0, -8, 8))
+            self.assertEqual(pack.check(data)["mismatches"], [])
+            merge([pack, pack], root / "duplicate", "test")
+            Image.new("RGBA", (4, 4), "red").save(new / "smap/3.webp", lossless=True)
+            with self.assertRaisesRegex(ValueError, "Conflicting sprite"):
+                merge([Pack(root / "duplicate"), pack], root / "conflict", "test")
+            self.assertFalse((root / "conflict").exists())
+            self.assertEqual((new / "smap/0.webp").read_bytes(), (old / image).read_bytes())
+            self.assertNotEqual((new / "smap/3.webp").read_bytes(), (new / "smap/0.webp").read_bytes())
+            (new / "smap/index.ka").write_bytes(b"wrong")
+            with self.assertRaisesRegex(ValueError, "offsets"):
+                pack.check(data)
+            original.export(root / "legacy.zip")
+            with ZipFile(root / "legacy.zip") as z:
+                self.assertIn("resource/smap/3.webp", z.namelist())
+                self.assertFalse(any("/art/" in p for p in z.namelist()))
+
+    def test_numbered_groups_reject_wrong_ids_and_mixed_image_types(self):
+        with tempfile.TemporaryDirectory() as temp:
+            writer = Writer(Source(), Path(temp))
+            tile = Sprite(Image.new("RGBA", (4, 4)), 0, 0, 4)
+            for i in (0, 1):
+                writer.add("scene", i, tile)
+            for path in ("smap/3.webp", "mmap/1.webp", "smap/1.png", "art/tiles/hash.webp", "smap/../1.webp"):
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    writer.entries["scene"][1]["image"] = path
+                    writer.finish("invalid")
+
+    def test_local_item_and_effect_ids_survive_a_merge_without_game_data(self):
+        class MiniGame(GameData):
+            def __init__(self):
+                self.item_start = 13
+                self.offsets = (0, 0, 380, 380, 380, 380)
+                self.lengths = [2, 0, 1]
+                self.bank = {"world": [b"map"] * 15, "eft": [b"fx"] * 4}
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = MiniGame()
+            writer = Writer(data, root / "first")
+            sprite = Sprite(Image.new("RGBA", (4, 4), "white"), -1, -1, 4)
+            writer.add("world", 14, sprite, folder="inventory")
+            for i in range(4):
+                writer.add("eft", i, sprite, folder="eft")
+            writer.clips = [dict(id=0, start=0, count=2), dict(id=2, start=2, count=1)]
+            writer.finish("test")
+            merge([Pack(writer.output)], root / "merged", "test")
+            art = Pack(root / "merged")
+            self.assertEqual(art.check(data)["mismatches"], [])
+            self.assertIn("item/1.webp", art.files)
+            self.assertNotIn("item/index.txt", art.files)
+            self.assertEqual([art.entries["eft", i]["image"] for i in range(4)],
+                             ["eft/eft000/0.webp", "eft/eft000/1.webp", "eft/eft002/0.webp", "eft/unassigned/3.webp"])
 
     def test_native_and_numbered_exports_only_include_referenced_art(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -609,7 +719,9 @@ class ArtTests(unittest.TestCase):
             self.assertFalse(pack.check(data)["mismatches"])
             pack.export(root/"native.zip")
             with ZipFile(root/"native.zip") as z:
-                self.assertEqual(set(z.namelist()), {"hd/"+p for p in pack.files})
+                self.assertEqual(set(z.namelist()), {"resource/"+p for p in pack.files} | {"KYS-Dragon-HD.md"})
+                self.assertEqual(z.read("resource/mmap/index.txt"), b"0: 8, 16\n")
+                self.assertIn("resource/mmap/0.webp", z.namelist())
             dest = root/"portable"
             numbered(pack, dest)
             (dest/"private.002").write_bytes(b"private")

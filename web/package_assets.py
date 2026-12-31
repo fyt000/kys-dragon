@@ -17,11 +17,14 @@ from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 from fontTools import subset
 from fontTools.ttLib import TTFont
-from art_package import ArtSources, compact_banks, prepare_art, webp
+from art_package import ArtSources, compact_banks, layout, prepare_art, webp
 
 
 PACK_ROOTS = ("hd", "portraits", "fighters", "vfx")
-ART_ROOTS = {*PACK_ROOTS, "biomes"}
+RUNTIME = ("kysmod.ini", "cc/*.txt", "list/leave.bin", "list/levelup.bin", "list/effect.bin",
+           "list/match.bin", "list/*.txt", "resource/*", "music/*.mid", "music/*.mp3",
+           "music/*.sf2", "sound/*.wav", "fight/*.grp", "fight/*.idx", "head/*.png",
+           "item/*.png", "save/ranger.idx", "save/ranger.grp", "save/allsin.grp", "save/alldef.grp")
 BIOME_FIELDS = ("masks relief panes rims lotus accents meadow dunes powder waves canopy cloud "
                 "glints mist ridges frost foam puddles embers slate ochre crag basalt").split()
 
@@ -39,6 +42,14 @@ def biome_group(name: str) -> str:
     return "biomes-base"
 
 
+def runtime_files(source: Path):
+    """Keep player saves and unregistered art out of both delivery formats."""
+    for pattern in RUNTIME:
+        for path in sorted(source.glob(pattern)):
+            if path.is_file() and path != source / "resource/pack.json":
+                yield path.relative_to(source).as_posix(), path
+
+
 def stance_range(source: Path) -> tuple[int, int]:
     ini = source / "kysmod.ini"
     settings = ini.read_bytes() if ini.is_file() else b""
@@ -52,7 +63,8 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
     """Only ship installed runtime banks and the pictures those banks reference."""
     files: dict[str, tuple[Path, str]] = {}
     first_stance, stance_end = stance_range(source)
-    for root in PACK_ROOTS:
+    base = "resource" if (source / "resource/pack.json").is_file() else "hd"
+    for root in (base, "portraits", "fighters", "vfx"):
         is_override = bool(overrides and root in overrides)
         root_dir = overrides[root] if is_override else (source / root)
         manifest = f"{root}/pack.json"
@@ -61,7 +73,7 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
                 raise ValueError(f"Missing HD manifest override: {root_dir / 'pack.json'}")
             continue
         pack = json.loads((root_dir / "pack.json").read_bytes())
-        if pack.get("version") != 1 or pack.get("logicalTile") != [36, 18] or not pack.get("banks"):
+        if pack.get("version") not in (1, 2) or pack.get("logicalTile") != [36, 18] or not pack.get("banks"):
             raise ValueError(f"Invalid HD manifest: {manifest}")
         if root == "fighters":
             has_fight = any(b.startswith("fight/") and c > 0 for b, c in pack["banks"].items())
@@ -76,36 +88,45 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
         if root == "vfx" and pack["banks"].get("eft", 0) <= 0:
             raise ValueError(f"No EFT bank in {root_dir}")
         files[manifest] = (root_dir / "pack.json", "art-index")
-        index_group = f"{root}-index" if root in ("fighters", "vfx") else "art-index"
         for bank, count in sorted(pack["banks"].items()):
-            if not re.fullmatch(r"[a-z0-9_-]+(?:/[0-9]+)?", bank):
+            if not layout.SAFE_BANK.fullmatch(bank):
                 raise ValueError(f"Invalid HD bank: {bank}")
-            index_file = root_dir / f"{bank}/index.json"
-            index = f"{root}/{bank}/index.json"
+            relative = layout.index_path(bank, pack["version"])
+            index_file = root_dir / relative
+            index = f"{root}/{relative}"
             data = json.loads(index_file.read_bytes())
             if data["version"] != 1 or data["bank"] != bank or len(data["sprites"]) != count:
                 raise ValueError(f"Invalid HD bank index: {index}")
+            group = {"head": "portraits", "eft": "vfx"}.get(bank, "hd")
+            if bank.startswith("fight/") or root == "fighters":
+                group = "fighters"
+            index_group = f"{group}-index" if group in ("fighters", "vfx") else "art-index"
             files[index] = (index_file, index_group)
-            # Keep neighboring IDs together, even when filenames are hashes.
+            if pack["version"] == 2:
+                for name, expected in layout.standard_files(data):
+                    path = root_dir / name
+                    if path.read_bytes() != expected:
+                        raise ValueError(f"Inconsistent KYS offsets or frame counts: {path}")
+                    files[f"{root}/{name}"] = (path, index_group)
             records = sorted(data["sprites"], key=lambda row: row["id"])
             records.extend(sheet["art"] for sheet in data.get("tilesets", []))
             for record in records:
-                paths = [record["image"], record.get("grid"), record.get("occlusion"),
-                         *record.get("portraits", {}).values(),
-                         *(pose["image"] for pose in record.get("fighters", {}).values())]
-                for path in filter(None, paths):
-                    if not re.fullmatch(r"art/[a-z0-9_-]+/[A-Za-z0-9_.-]+\.(?:webp|png)", path):
+                for path in layout.art_paths(record):
+                    if not layout.SAFE_IMAGE.fullmatch(path):
                         raise ValueError(f"Invalid HD image path: {path}")
                     # Missing replacements use the same original-ID fallback as native.
                     art_file = root_dir / path
                     if art_file.is_file():
                         rel = f"{root}/{path}"
-                        if root == "fighters":
+                        category = record.get("category", path.split("/")[1] if path.startswith("art/") else bank)
+                        if not re.fullmatch(r"[a-z0-9_-]+", category) and not bank.startswith("fight/"):
+                            raise ValueError(f"Invalid art category: {category}")
+                        if group == "fighters" or category == "fighters":
                             group_name = f"fighters-{bank.replace('/', '-')}"
                         else:
-                            group_name = f"{root}-{path.split('/')[1]}"
+                            group_name = f"{group}-{category}"
                         files.setdefault(rel, (art_file, group_name))
-    if "hd/pack.json" in files and (source / "biomes/biome.json").is_file():
+    if f"{base}/pack.json" in files and (source / "biomes/biome.json").is_file():
         # The v1 kit uses fixed file names. Do not publish arbitrary PNGs from
         # this folder, or run material-channel and mask values through lossy WebP.
         for name in ["biome.json", "interiors.json", "surfaces.json", *(f"{field}.png" for field in BIOME_FIELDS)]:
@@ -118,6 +139,7 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
 def add_art(encoded: dict, groups: dict) -> int:
     sizes = defaultdict(int)
     chunks = defaultdict(int)
+    locations = defaultdict(dict)
     total = 0
     for art in encoded.values():
         relative, group_name, data = art.name, art.group, art.data
@@ -128,11 +150,16 @@ def add_art(encoded: dict, groups: dict) -> int:
                 limit = 1024 * 1024
             else:
                 limit = 2 * 1024 * 1024
-            if sizes[group_name] and sizes[group_name] + len(data) > limit:
-                chunks[group_name] += 1
-                sizes[group_name] = 0
-            sizes[group_name] += len(data)
-            group_name += f"-{chunks[group_name]}"
+            # Keep equal frames in the same download, even across a chunk
+            # boundary. Each retains its own path in the virtual filesystem.
+            locations_for_group = locations[group_name]
+            if data not in locations_for_group:
+                if sizes[group_name] and sizes[group_name] + len(data) > limit:
+                    chunks[group_name] += 1
+                    sizes[group_name] = 0
+                sizes[group_name] += len(data)
+                locations_for_group[data] = chunks[group_name]
+            group_name += f"-{locations_for_group[data]}"
         groups[group_name].append(("/game/" + relative, data))
         total += art.original_bytes
     return total
@@ -257,7 +284,7 @@ def prepare_runtime(source: Path, overrides: dict, sources: ArtSources, *, keep_
     files = runtime_art(source, overrides)
     encoded, indexes = prepare_art(files, sources)
     compact, omitted = {}, set()
-    if "hd/pack.json" in files and not keep_classic:
+    if ("resource/pack.json" in files or "hd/pack.json" in files) and not keep_classic:
         compact, omitted = compact_banks(source, encoded, indexes, stance_range(source))
     if compact:
         omitted.update({"resource/title.grp", "resource/title.idx"})
@@ -294,17 +321,7 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
     original_bytes = add_art(encoded, groups)
     webp_bytes_saved = sum(art.original_bytes - len(art.data) for art in encoded.values() if art.size)
     font_bytes_saved = 0
-    for path in sorted(source.rglob("*")):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(source).as_posix()
-        if relative.partition("/")[0].lower() in ART_ROOTS:
-            continue
-        # Only the original new-game tables belong in distributable packages.
-        if relative.lower().startswith("save/") and relative.lower() not in {
-            "save/ranger.idx", "save/ranger.grp", "save/allsin.grp", "save/alldef.grp"
-        }:
-            continue
+    for relative, path in runtime_files(source):
         data = path.read_bytes()
         original_bytes += len(data)
         skip = omit_original(relative, omitted)
@@ -337,9 +354,12 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
     for name, entries in sorted(groups.items()):
         raw = bytearray()
         members = []
+        offsets = {}
         for path, data in entries:
-            members.append([path, len(raw), len(data)])
-            raw.extend(data)
+            if data not in offsets:
+                offsets[data] = len(raw)
+                raw.extend(data)
+            members.append([path, offsets[data], len(data)])
         level = 0 if name.startswith(("hd-", "portraits-", "fighters-", "vfx-")) and not name.endswith("-index") else 9
         compressed = gzip.compress(raw, compresslevel=min(level, 1) if development else level, mtime=0)
         filename = f"{name}-{hashlib.sha256(compressed).hexdigest()[:16]}.pack.gz"
@@ -357,7 +377,7 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
     manifest["startup"] = sorted({manifest["files"]["/game/" + name][0] for name in startup})
     # GameContent opens the script tables and the renderer discovers the
     # installed packs before the menu. Overlap these reads with initialization.
-    early = ("resource/kdef.idx", "resource/talk.idx",
+    early = ("resource/kdef.idx", "resource/talk.idx", "resource/pack.json",
              *(f"{root}/pack.json" for root in PACK_ROOTS))
     manifest["preload"] = sorted({manifest["files"][f"/game/{name}"][0] for name in early
                                   if f"/game/{name}" in manifest["files"]} - set(manifest["startup"]))

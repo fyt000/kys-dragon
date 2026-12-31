@@ -14,14 +14,15 @@ FIELDS = ("meadow", "dunes", "powder", "waves")
 LIGHT = ("canopy", "cloud", "glints", "mist")
 WEATHER = ("ridges", "frost", "foam", "puddles")
 CAVERN = ("embers", "slate", "ochre", "crag")
-GUIDES = ("BIOMES.md", "PORTING.md")
+GUIDES = ("BIOMES.md", "PORTING.md", "AGENTS.md")
 MAP_BANKS = ("scene", "battle", "world")
 
 
 def write_guides(destination):
     docs = Path(__file__).resolve().parents[2] / "docs/artwork"
     for name in GUIDES:
-        write_changed(destination / name, (docs / name).read_bytes())
+        source = "BIOME-AGENTS.md" if name == "AGENTS.md" else name
+        write_changed(destination / name, (docs / source).read_bytes())
 
 
 def write_surfaces(path, surfaces):
@@ -62,7 +63,7 @@ def biome_images(indices):
     return [name + ".png" for name in names]
 
 
-def numbered_biomes(root, dest, sources):
+def numbered_biomes(root, dest, tile_ids):
     indices = biome_indices(root)
     materials = indices["biome.json"]
     shared = not materials.get("battle")
@@ -72,19 +73,19 @@ def numbered_biomes(root, dest, sources):
 
     # Filter all sidecars against the same surviving material bindings.
     matches = {
-        bank: {r["id"]: r["source"] for r in rows(materials, bank) if ids.get(r["id"]) == r["source"]}
-        for bank, ids in sources.items()
+        bank: {r["id"] for r in rows(materials, bank) if r["id"] in ids}
+        for bank, ids in tile_ids.items()
     }
     counts = {bank: len(ids) for bank, ids in matches.items()}
     if not sum(counts.values()):
-        raise ValueError("No matching HD map IDs and source CRCs in biome kit")
+        raise ValueError("No matching HD map IDs in biome kit")
     # WMP can borrow SMP only when all the borrowed rows survived the export.
-    if shared and "battle" in matches and matches["battle"].items() <= matches.get("scene", {}).items():
+    if shared and "battle" in matches and matches["battle"] <= matches.get("scene", set()):
         del matches["battle"]
     for name, index in indices.items():
         # Resolve shared WMP rows before pruning SMP.
         selected = {
-            bank: [r for r in rows(index, bank) if ids.get(r["id"]) == r["source"]]
+            bank: [r for r in rows(index, bank) if r["id"] in ids]
             for bank, ids in matches.items()
         }
         for bank in MAP_BANKS:

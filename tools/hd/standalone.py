@@ -36,18 +36,27 @@ class Tiles:
                     bank = "scene"
                 for row in index.get(bank, []):
                     entry = self.entries.get(row["id"])
-                    if entry and entry["kind"] == "hd" and entry["source"] == row["source"]:
+                    if entry and entry["kind"] == "hd":
                         rows[row["id"]] = dict(row, material=index["materials"][row["kind"]])
             else:
                 for row in index.get(bank, []):
                     base = rows.get(row["id"])
-                    if base and base["source"] == row["source"]:
+                    if base:
                         base.update(row)
         return rows
 
     def environment(self, sid):
         """Look up material, finish and surface together. Unregistered pictures return None."""
-        return self._environment.get(sid)
+        row = self._environment.get(sid)
+        if row and any(k in row for k in ("mask", "size", "relief", "pane")):
+            entry = self.entries[sid]
+            size = self.image(entry["image"]).size
+            if "mask" in row and tuple(row["mask"][2:]) != size:
+                return None
+            for key in ("size", "relief", "pane"):
+                if key in row and tuple(n * entry["scale"] for n in row[key][-2:]) != tuple(n * 2 for n in size):
+                    return None
+        return row
 
     def _variant(self, head, role, packed):
         row = self.roles.get(role)

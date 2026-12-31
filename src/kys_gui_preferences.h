@@ -22,7 +22,7 @@ struct GuiPreferences
     void load(const std::string& iniPath);
     std::string settingsFile;
 
-    // Unset discovers the local hd/ pack. An empty path forces classic art.
+    // Unset discovers resource/ or the legacy hd/ pack. An empty path forces classic art.
     std::optional<std::string> artwork;
     CombatArtwork combat;
     EnvironmentOptions environment;

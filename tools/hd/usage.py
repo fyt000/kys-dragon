@@ -20,8 +20,7 @@ def usage(data: GameData, pack: Pack | None = None, reference=70):
     sheets = []
     covered = set()
     if pack:
-        covered = {sid for (bank,sid),record in pack.entries.items()
-                   if bank == "scene" and record["source"] == data.crc(bank,sid)}
+        covered = {sid for bank, sid in pack.entries if bank == "scene" and pack.matches(data, bank, sid)}
         for sheet in pack.tilesets.get("scene",[]):
             # Native selection skips a rule if its required pictures failed binding.
             if sheet["id"] in covered:

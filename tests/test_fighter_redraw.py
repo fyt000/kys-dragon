@@ -121,6 +121,9 @@ class ProofTests(unittest.TestCase):
 
 
 class SheetTests(unittest.TestCase):
+    def image_bytes(self, entry):
+        return (self.writer.output / entry["image"]).read_bytes()
+
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -196,7 +199,8 @@ class SheetTests(unittest.TestCase):
         for face in range(4):
             pose = art.entries["fight/1",face*2]
             standing = art.entries["battle",2504+face]
-            self.assertEqual((pose["image"],pose["feet"]),(standing["image"],standing["feet"]))
+            self.assertEqual(self.image_bytes(pose), self.image_bytes(standing))
+            self.assertEqual(pose["feet"], standing["feet"])
         doc = dict(rows=[self.row],styles=list("01234"))
         (self.writer.output/"matches.json").write_text(json.dumps(doc),encoding="utf8")
         self.data.sprite = lambda bank,sid:square()
@@ -253,8 +257,8 @@ class SheetTests(unittest.TestCase):
         art = Pack(self.writer.output)
         self.assertEqual(art.check(self.data)["sprites"],12)
         left,hit,right = (art.entries["fight/1",i] for i in (0,1,5))
-        self.assertEqual(left["image"],art.entries["battle",2504]["image"])
-        self.assertNotEqual(left["image"],hit["image"])
+        self.assertEqual(self.image_bytes(left), self.image_bytes(art.entries["battle",2504]))
+        self.assertNotEqual(self.image_bytes(left), self.image_bytes(hit))
         self.assertEqual(hit["feet"],[[.25,0]])
         self.assertEqual(right["feet"],[[-.25,0]])
         self.assertEqual((hit["x"]+right["x"])*4,hit["width"])
@@ -316,11 +320,11 @@ class SheetTests(unittest.TestCase):
         battle = self.writer.entries["battle"]
         frames = self.writer.entries["fight/1"]
         for face in range(4):
-            self.assertEqual(frames[face*2]["image"],battle[2504+face]["image"])
+            self.assertEqual(self.image_bytes(frames[face*2]), self.image_bytes(battle[2504+face]))
             self.assertEqual(frames[face*2]["feet"],[[.25,0]])
-        self.assertEqual(frames[0]["image"],frames[1]["image"])
-        self.assertEqual(frames[4]["image"],frames[2]["image"])
-        self.assertNotEqual(frames[5]["image"],frames[1]["image"])
+        self.assertEqual(self.image_bytes(frames[0]), self.image_bytes(frames[1]))
+        self.assertEqual(self.image_bytes(frames[4]), self.image_bytes(frames[2]))
+        self.assertNotEqual(self.image_bytes(frames[5]), self.image_bytes(frames[1]))
         self.assertEqual(frames[5]["feet"],[[.25,0]])
 
     @unittest.skipUnless(BAKER.is_file(),"Native fighter baker required")
@@ -334,7 +338,8 @@ class SheetTests(unittest.TestCase):
         frames = self.writer.entries["fight/1"]
         self.assertEqual(len(frames),16)
         for i in range(8):
-            self.assertEqual(frames[i]["image"],frames[i+8]["image"])
+            self.assertEqual(self.image_bytes(frames[i]), self.image_bytes(frames[i+8]))
+            self.assertNotEqual(frames[i]["image"], frames[i+8]["image"])
             self.assertEqual(frames[i]["feet"],frames[i+8]["feet"])
         finding = issues(self.row,["0","1","2","3","4"])[0]
         self.assertEqual(finding["key"],"001-redraw-1")

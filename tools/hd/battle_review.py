@@ -35,7 +35,7 @@ def encounters(data):
 
 
 def coverage(data, pack, bindings):
-    table = {b["id"]: b["source"] for b in (bindings.get("battle") or bindings["scene"])}
+    table = {b["id"] for b in (bindings.get("battle") or bindings["scene"])}
     used, fields = set(), []
     for layers in data.battles:
         ids = {int(i) for n, layer in enumerate(layers)
@@ -43,11 +43,8 @@ def coverage(data, pack, bindings):
         used.update(ids)
         fields.append(sorted(ids))
     for i in used:
-        crc = data.crc("battle", i)
-        if pack.entries.get(("battle", i), {}).get("source") != crc or table.get(i) != crc:
+        if not pack.matches(data, "battle", i) or i not in table:
             raise ValueError(f"No matching terrain or environment binding for WMP {i}")
-        if not bindings.get("battle") and data.raw("battle", i) != data.raw("scene", i):
-            raise ValueError(f"Incompatible SMP alias for WMP {i}")
     return fields, len(used)
 
 

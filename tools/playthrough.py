@@ -1155,7 +1155,9 @@ def desktop_args(game, binaries):
     args = [(binaries / ("kys-dragon" + EXE)).resolve(), "--mod", game, "--seed", str(SEED)]
     # Keep the game's automatic HD discovery. The effect baker also produces
     # a standalone pack that may not have been staged under game-data/vfx.
-    if not (game / "vfx/pack.json").is_file():
+    base = game / "resource/pack.json"
+    has_effects = base.is_file() and "eft" in json.loads(base.read_bytes()).get("banks", {})
+    if not has_effects and not (game / "vfx/pack.json").is_file():
         vfx = os.getenv("KYS_VFX")
         if not vfx and game == (ROOT / "game-data").resolve():
             vfx = ROOT / "output/vfx"

@@ -9,6 +9,7 @@
 #include <array>
 #include <climits>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <ranges>
 #include <stdexcept>
@@ -44,17 +45,37 @@ template <class T> bool readIndex(const std::string& file, T& output)
     return !glz::read<glz::opts{ .error_on_unknown_keys = false }>(output, json);
 }
 
+std::string bankIndex(const std::string& bank, int version)
+{
+    if (version == 2)
+    {
+        if (bank == "scene") return "smap/index.json";
+        if (bank == "world") return "mmap/index.json";
+        if (bank.starts_with("fight/")) return std::format("fight/fight{:0>3}/anchors.json", bank.substr(6));
+    }
+    return bank + "/index.json";
+}
+
 bool imagePath(std::string_view path)
 {
-    if (!path.starts_with("art/") || path.size() > 256 || !(path.ends_with(".webp") || path.ends_with(".png")))
-        return false;
-    const auto slash = path.find('/', 4);
-    if (slash == path.npos || slash == 4 || slash + 1 >= path.size()) return false;
-    if (path.substr(4, slash - 4).find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != path.npos)
+    if (path.size() > 256 || !(path.ends_with(".webp") || path.ends_with(".png"))) return false;
+    constexpr std::string_view roots[] = { "mmap", "smap", "battle", "head", "item", "fight", "eft", "cloud", "art" };
+    if (!std::ranges::contains(roots, path.substr(0, path.find('/')))) return false;
+    const auto slash = path.rfind('/');
+    if (slash == path.npos || path.find("//") != path.npos
+        || path.substr(0, slash).find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-/") != path.npos)
         return false;
     const auto name = path.substr(slash + 1);
-    return name.size() > (name.ends_with(".png") ? 4u : 5u)
-        && name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == name.npos;
+    const auto stem = name.substr(0, name.rfind('.'));
+    if (stem.empty()) return false;
+    if (path.starts_with("art/"))
+        return path.find('/', 4) == slash
+            && stem.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == stem.npos;
+    const auto suffix = stem.find('-');
+    return suffix != 0 && stem.substr(0, suffix).find_first_not_of("0123456789") == stem.npos
+        && (suffix == stem.npos
+            || (suffix + 1 < stem.size()
+                && stem.substr(suffix + 1).find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") == stem.npos));
 }
 
 const std::string* imageFor(const HdRecord& record, std::string_view portrait)
@@ -145,7 +166,7 @@ void HdPack::open(
     {
         if (!dir.ends_with('/') && !dir.ends_with('\\')) dir += '/';
         HdManifest manifest;
-        if (!readIndex(dir + "pack.json", manifest) || manifest.version != 1
+        if (!readIndex(dir + "pack.json", manifest) || (manifest.version != 1 && manifest.version != 2)
             || manifest.logicalTile != std::array{ iso::tileWidth, iso::tileHeight } || manifest.banks.empty())
         {
             if (required) throw std::runtime_error("Missing or unsupported HD pack: " + dir);
@@ -179,9 +200,11 @@ void HdPack::open(
             return;
         }
         packs[slot].root = std::move(dir);
+        packs[slot].version = manifest.version;
         packs[slot].counts = std::move(manifest.banks);
     };
-    mount(Base, path.value_or(mod + "hd"), path.has_value());
+    mount(Base, path.value_or(mod + "resource"), path.has_value());
+    if (!hasBase() && !path) mount(Base, mod + "hd", false);
     if (!combat.fighters.empty())
         mount(Fighters, combat.fighters, true);
     else if (!combat.noFighters && !path)
@@ -207,14 +230,22 @@ std::span<const HdRecord> HdPack::bank(Slot slot, const std::string& name)
     if (fresh)
     {
         HdBank index;
-        if (!readIndex(pack.root + name + "/index.json", index) || index.version != 1 || index.bank != name
+        if (!readIndex(pack.root + bankIndex(name, pack.version), index) || index.version != 1 || index.bank != name
             || int(index.sprites.size()) != pack.counts.at(name))
             return { };
         std::ranges::sort(index.sprites, { }, &HdRecord::id);
         if (std::ranges::adjacent_find(index.sprites, { }, &HdRecord::id) != index.sprites.end()) return { };
+        const auto folder = name == "scene" ? "smap" : name == "world" ? "mmap" : name == "battle" ? "battle" : "";
         for (auto& record : index.sprites)
         {
             record.packIndex = slot;
+            // MMAP also contains item icons and WMP contains fighter poses.
+            // Only direct, numbered tiles participate in map ID lookup.
+            record.numberedTile = pack.version == 2 && *folder
+                && !(name == "world" && record.image.starts_with("item/"))
+                && !(name == "battle" && record.image.starts_with("battle/stances/"));
+            if (record.numberedTile && !record.image.starts_with(std::format("{}/{}.", folder, record.id)))
+                record.image.clear();    // A stale index must never redirect a tile to a different ID.
             if (record.fighters)
                 for (auto& [key, pose] : *record.fighters)
                 {
@@ -257,8 +288,13 @@ void HdPack::bind(
         {
             if (slot == Fighters && name == "battle" && (record.id < firstStance || record.id >= stanceEnd)) continue;
             if (disableFighters && name == "battle" && record.id >= firstStance && record.id < stanceEnd) continue;
-            if (record.id < 0 || record.source > UINT32_MAX || !validArt(record) || size_t(record.id) >= ends.size())
+            if (size_t(record.id) >= ends.size() || !validArt(record)) continue;
+            if (record.numberedTile)
+            {
+                group[record.id].hd = &record;
                 continue;
+            }
+            if (record.source > UINT32_MAX) continue;
             const auto start = record.id ? ends[record.id - 1] : 0;
             const auto finish = ends[record.id];
             if (start < 0 || finish <= start || size_t(finish) > bytes.size()) continue;

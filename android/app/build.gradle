@@ -55,7 +55,8 @@ def web = rootProject.file('../web')
 def packGame = tasks.register('packGame', Exec) {
     def archive = generatedAssets.get().file('game.zip').asFile
     inputs.files(new File(web, 'package_android.py'), new File(web, 'package_assets.py'),
-            new File(web, 'art_package.py'))
+            new File(web, 'art_package.py'), rootProject.file('../tools/hd/layout.py'),
+            rootProject.file('../tools/hd/legacy.py'))
     inputs.files(fileTree(game) {
         exclude 'save/**'
     })

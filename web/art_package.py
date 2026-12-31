@@ -18,7 +18,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
-    from tools.hd import legacy
+    from tools.hd import layout, legacy
 finally:
     sys.path.pop(0)
 
@@ -81,7 +81,7 @@ def prepare_art(files: dict, sources: ArtSources):
     indexes = {}
     masks = set()
     for name, (path, _) in files.items():
-        if name.endswith("/index.json"):
+        if name.endswith(("/index.json", "/anchors.json")):
             index = json.loads(path.read_bytes())
             indexes[name] = index
             root = name.split("/")[0]
@@ -93,7 +93,7 @@ def prepare_art(files: dict, sources: ArtSources):
         path, group = files[name]
         original = path.read_bytes()
         dest, data, size = name, original, None
-        if "/art/" in name and name not in masks:
+        if name.endswith((".png", ".webp")) and not name.startswith("biomes/") and name not in masks:
             data, size = webp(original)
             dest = Path(name).with_suffix(".webp").as_posix()
             if dest != name and dest in files:
@@ -180,6 +180,9 @@ def world_tile_info(raw: bytes, row: dict) -> dict | None:
 def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int, int]):
     """Keep verified HD source signatures and preserve the numbering of empty slots."""
     sizes = {art.name: art.size for art in encoded.values() if art.size}
+    paths = {(name.partition("/")[0], index["bank"]): name for name, index in indexes.items()}
+    base = "resource" if "resource/pack.json" in encoded else "hd"
+    numbered = json.loads(encoded[base + "/pack.json"].data)["version"] == 2
     banks = {
         "world": ("resource/mmap.idx", "resource/mmap.grp"),
         "scene": ("resource/sdx", "resource/smp"),
@@ -197,16 +200,16 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
     for bank, (idx, grp) in banks.items():
         if not (source / idx).is_file() or not (source / grp).is_file():
             continue
-        roots = ["hd"]
+        roots = [base]
         if bank == "battle" or bank.startswith("fight/"):
             roots.append("fighters")
         elif bank == "eft":
             roots.append("vfx")
-        elif bank == "head" and "hd/head/index.json" not in indexes:
+        elif bank == "head" and (base, "head") not in paths:
             roots.append("portraits")
         rows = {}
         for root in roots:
-            records = indexes.get(f"{root}/{bank}/index.json", {}).get("sprites", [])
+            records = indexes.get(paths.get((root, bank)), {}).get("sprites", [])
             if len({r["id"] for r in records}) != len(records):
                 raise ValueError(f"Duplicate sprite ID in {root}/{bank}")
             for row in records:
@@ -244,12 +247,13 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
                 raise ValueError(f"Invalid sprite offset in {idx}")
             record = raw[start:end]
             row = rows.get(sid)
-            if record and row and zlib.crc32(record) == row.get("source"):
+            if record and row and ((numbered and layout.numbered_tile(bank, row))
+                                   or zlib.crc32(record) == row.get("source")):
                 info = world_tile_info(record, row) if bank == "world" else None
                 if info is not None:
                     row["world"] = info
                 if bank != "world" or info is not None:
-                    record = struct.pack("<4x4sI", b"KHD1", row["source"])
+                    record = struct.pack("<4x4sI", b"KHD1", zlib.crc32(record))
                     count += 1
                     if bank == "head":
                         removed_heads.add(sid)
@@ -268,7 +272,7 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
         if raw != result:
             compact[idx], compact[grp] = bytes(ends), bytes(result)
             if bank == "world":
-                name = "hd/world/index.json"
+                name = paths[base, "world"]
                 encoded[name].data = json.dumps(indexes[name], separators=(",", ":")).encode()
     # The special portrait fallback uses these three loose files together.
     if not {93, 111, 140} <= removed_heads:

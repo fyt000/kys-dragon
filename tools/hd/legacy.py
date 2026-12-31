@@ -160,6 +160,24 @@ class GameData:
     def name(self, pos: int, size: int = 10):
         return self.catalog[pos:pos + size].split(b"\0")[0].decode("cp950", "replace").strip()
 
+    def fighter_layouts(self):
+        for i, pos in enumerate(range(self.offsets[0], self.offsets[1], 182)):
+            head, = unpack_from("<h", self.catalog, pos + 2)
+            counts = unpack_from("<5h", self.catalog, pos + 50)
+            if min(counts) < 0 or max(counts) > 512:
+                raise ValueError(f"Invalid animation counts for Dragon role {i}")
+            yield head, i, self.name(pos + 8), counts
+
+    def fight_frames(self):
+        # KYS-CPP has one table per head. Use the longest real layout,
+        # breaking ties by the first role (D140 = R111).
+        frames = {}
+        for head, _, _, counts in self.fighter_layouts():
+            bank = f"fight/{head}"
+            if sum(counts) > sum(frames.get(bank, ())):
+                frames[bank] = counts
+        return frames
+
     def fight(self, head: int):
         name = f"fight/{head}"
         if name not in self.bank:

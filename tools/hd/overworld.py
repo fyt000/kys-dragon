@@ -350,4 +350,4 @@ def register_shared_frames(data,out):
         original_ink = np.asarray(sprite.image.getchannel("A"),np.float32).sum()
         if not image.getbbox() or np.asarray(image.getchannel("A"),np.float32).sum()<.90*original_ink:
             raise ValueError(f"MMAP {sid} loses too much ink when registering the scene alias")
-        entry.update(width=w*k,height=h*k,x=x,y=y,image=out.put("overworld",image))
+        entry.update(width=w*k,height=h*k,x=x,y=y,category="overworld",image=out.put(f"mmap/{sid}",image))

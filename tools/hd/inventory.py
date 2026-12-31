@@ -305,7 +305,8 @@ def catalog_gallery(data,pack,output,records,title):
         picture=pack.entries.get(("world",sid))
         r["banks"]=[b for b in ("world","battle","scene") if data.raw(b,sid)==data.raw("world",sid)]
         if not picture or any(pack.entries[b,sid]["source"]!=data.crc(b,sid) or
-                              pack.entries[b,sid]["image"]!=picture["image"] for b in r["banks"]):
+                              (pack.root/pack.entries[b,sid]["image"]).read_bytes() !=
+                              (pack.root/picture["image"]).read_bytes() for b in r["banks"]):
             raise ValueError(f"Inconsistent inventory binding {sid}")
         hd=pack.image(picture["image"])
         if hd.size!=(160,160) or picture["scale"]!=4 or (picture["x"],picture["y"])!=(-1,-1):
@@ -322,7 +323,7 @@ def catalog_gallery(data,pack,output,records,title):
                      f'<small>R {r["item"]} · MMAP {sid}　{legend}</small></figcaption></figure>')
     summary=dict(items=len(records),lettered=sum("glyph" in r for r in records),
                  ranked=sum(bool(r.get("rank")) for r in records),unique=len(
-                     {pack.entries["world",r["picture"]]["image"] for r in records}))
+                     {(pack.root/pack.entries["world",r["picture"]]["image"]).read_bytes() for r in records}))
     write_json(output/"inventory.json",dict(summary=summary,items=records))
     css="""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
       <title>蒼龍逐日 · 物品圖鑑</title><style>body{font:15px/1.4 system-ui;max-width:1700px;margin:auto;

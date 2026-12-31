@@ -1818,7 +1818,8 @@ GroundMode GuiRenderer::addGround(const scene::Grid* tiles, MapKind kind)
     ensureMapTiles(kind);
     const bool sceneMode = kind == MapKind::Scene;
     const auto& group = sceneMode ? gui->sSprites : gui->wSprites;
-    const bool blackBase = gui->hd.hasBase() && !group.empty() && group[0].hd && group[0].hd->source == 752343475u;
+    const auto* base = !group.empty() ? group[0].hd : nullptr;
+    const bool blackBase = gui->hd.hasBase() && base && (base->numberedTile || base->source == 752343475u);
     const auto mode = expandGroundTiles(tiles, gui->extendedGround, blackBase);
     const bool cutaway = mode != GroundMode::Open;
 

@@ -1,6 +1,6 @@
 # DOS 1.2 头像匹配
 
-头像包装到 `portraits/pack.json`。原生 ZIP 内层是 `hd/`，单独解压后改名，避免覆盖地图包。
+完整包的头像位于 `resource/head/<头像号>.webp`。独立头像 ZIP 解压后位于 `portraits/`，使用 `portraits/pack.json`。基础包已有头像时可用 `--portraits PATH` 显式覆盖。
 
 ```powershell
 ./build/Release/kys-dragon.exe --mod game-data --portraits output/portraits --fighters output/fighters

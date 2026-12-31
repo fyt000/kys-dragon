@@ -2,6 +2,8 @@
 
 ## 安装高清包
 
+完整包直接解压到游戏副本。桌面、WASM 和 Android 共用 `resource/pack.json`、编号图、锚点和可选的 `biomes/`。其他模组可直接复制 `smap/0.webp`、`fight/fight008/0.png` 等编号图和标准索引。见[图包说明](KYS-Dragon-HD.md)和[环境移植步骤](BIOME-AGENTS.md)。
+
 将 `build/original-ids` 换成包含 `pack.json` 的目录。游戏路径可用 `KYS_GAME` 或在子命令前加 `--game PATH` 指定。
 
 ```powershell
@@ -11,17 +13,31 @@ python -B -m tools.hd check build/original-ids
 python -B -m tools.hd stage build/original-ids
 ```
 
-`stage` 将纯[头像包](../dragon-r-portraits.md)装到 `game-data/portraits/`，其他包到 `game-data/hd/`，不覆盖已有目录。绑定校验原图库、图号和 CRC32。用 `--classic` 跳过高清资源。
+`stage` 将基础包放入 `game-data/resource/`，保留原版文件。独立的头像、战斗角色和特效包分别装到下表的目录。新包按原始图号命名，重复帧可单独替换。地图地块按图库和图号匹配。旧版 `hd/pack.json` 和其他类型的资源仍核对原记录 CRC32。用 `--classic` 跳过高清资源。
 
 | 扩展 | 清单 | 运行参数 |
 | --- | --- | --- |
 | [环境与光照](BIOMES.md) | `biomes/biome.json` | `--biomes PATH` |
-| [高清地图的环境层](PORTING.md) | 编号 PNG 与 `biomes/` | `numbered --biomes PATH` |
+| [高清地图的环境层](PORTING.md) | 编号图与 `biomes/` | `export --biomes PATH` |
 | [战斗角色](COMBAT.md) · [图集登记](fighter-sheets.md) | `fighters/pack.json` | `--fighters PATH` |
 | [头像](../dragon-r-portraits.md) | `portraits/pack.json` | `--portraits PATH` |
 | [招式特效](COMBAT.md#苍龙专用招式特效) | `vfx/pack.json` | `--vfx PATH` |
 
 ## 构建和导出
+
+已有旧版分包时，以下命令创建一份独立游戏副本和只含美术资源的 ZIP。把最后一个输入换成本地特效包路径，缺少的分包可省略。`merge` 直接复制图片字节，不重新编码。按源游戏的物品起始号、特效长度和角色动作表生成标准编号。
+
+```powershell
+python -B -m tools.stage_game game-data output/game-dragon
+python -B -m tools.hd merge output/game-dragon/resource game-data/hd game-data/fighters game-data/portraits output/vfx
+python -B -m tools.hd export output/game-dragon/resource output/KYS-Dragon-HD.zip --biomes game-data/biomes
+python -B -m zipfile -e output/KYS-Dragon-HD.zip output/game-dragon
+./build/Release/kys-dragon.exe --mod output/game-dragon
+./web/build.ps1 -GameData output/game-dragon
+./android/build.ps1 -GameData output/game-dragon
+```
+
+`export` 先验证图号、尺寸、偏移和动作表。清单只包含引用的文件。环境包按图库和图号过滤，附有 `biomes/AGENTS.md`。网页的 `KYS-Dragon-assets.zip` 供启动器按需读取，分发给其他模组用 `KYS-Dragon-HD.zip`。
 
 构建高清图片需自备 `assets/masters` 原稿、Reimagined 资源和中文字体。已有图片包可跳过第一条命令。输出使用新目录。
 
@@ -33,7 +49,7 @@ python -B -m tools.hd export build/original-ids output/native.zip
 python -B -m tools.hd numbered build/original-ids output/numbered --biomes game-data/biomes --zip
 ```
 
-原生 ZIP 根目录为 `hd/`。[编号导出](NUMBERED.md)提供 PNG 和锚点，`--bank world` 限定大地图。省略 `--biomes` 可单独导出图片。环境数据独立于 `--dragon` 的动作和变体扩展。`--fill-local` 会混入本地原图，与纯美术 ZIP 互斥。
+原生 ZIP 已按图号命名。需要全 PNG、部分图号或独立 Python 示例时使用[编号导出](NUMBERED.md)，`--bank world` 限定大地图。省略 `--biomes` 可单独导出图片。环境数据独立于 `--dragon` 的动作和变体扩展。`--fill-local` 会混入本地原图，与纯美术 ZIP 互斥。
 
 主角在大地图和子场景共用两张行走原稿，分别按 MMAP 和 SMP 的尺寸导出。每个朝向以站姿确定等比缩放比例和头部位置，六帧行走动作按左右两步重复轻微起伏。两套行走图均保留脚下透明区域，由环境系统实时投影。船只的动态尾浪透明度低于人物判定阈值，沿用水面光照。苍龙 DOS 1.2 的大功坊地窖事件 K882 还会调用子场景图号 3604–3607，依次复用 2501、2508、2522、2515 的站姿。完整构建会核对原图数据后自动复用，按图号局部更新 2501–2528 时也要同步这四条索引。
 

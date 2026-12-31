@@ -140,6 +140,61 @@ class WebAssets(unittest.TestCase):
     # 4x3 RLE, first covered pixel is palette index zero at the diamond centre.
     world_tile = struct.pack("<4h", 4, 3, 1, 8) + bytes([5, 1, 3, 0, 3, 4, 0, 0])
 
+    def test_numbered_groups_keep_ids_and_lossless_maps_across_web_and_android(self):
+        self.put("resource/pack.json", dict(version=2, logicalTile=[36, 18], banks={"scene": 1, "fight/8": 4}))
+        self.put("resource/sdx", struct.pack("<I", 16))
+        self.put("resource/smp", self.world_tile)
+        tile = dict(x=0, y=7, scale=4, width=16, height=12)
+        self.put("resource/smap/index.json", dict(version=1, bank="scene", sprites=[
+            dict(tile, id=0, category="trees", image="smap/0.png", occlusion="smap/masks/0.png")]))
+        self.put("resource/smap/0.png", self.png("green"))
+        self.put("resource/smap/index.txt", b"0: 4, 32\n")
+        self.put("resource/smap/index.ka", struct.pack("<hh", 4, 32))
+        self.put("resource/smap/999.png", b"unused")
+        self.put("resource/private/draft.png", b"private")
+        self.put("list/match - copy.bin", b"private")
+        self.put("biomes/biome.json", dict(version=1))
+        self.put("biomes/masks.png", self.png("blue"))
+        self.put("resource/smap/masks/0.png", self.png("red"))
+        folder = "fight/fight008/"
+        frames = [dict(tile, id=i, source=42, category="fighters", image=f"{folder}{i}.png", feet=[[1, 2]]) for i in range(4)]
+        self.put("resource/" + folder + "anchors.json",
+                 dict(version=1, bank="fight/8", frames=[1, 0, 0, 0, 0], sprites=frames))
+        for frame in frames:
+            self.put("resource/" + frame["image"], self.png("orange"))
+        self.put("resource/" + folder + "index.txt", "".join(f"{i}: 4, 32\n" for i in range(4)).encode())
+        self.put("resource/" + folder + "index.ka", struct.pack("<hh", 4, 32) * 4)
+        self.put("resource/" + folder + "fightframe.txt", b"0, 1\n")
+        self.put("resource/" + folder + "fightframe.ka", struct.pack("<5h", 1, 0, 0, 0, 0))
+        manifest, decoded = self.bundle()
+        prefix = "/game/resource/" + folder
+        self.assertEqual(decoded["/game/resource/smp"], struct.pack("<4x4sI", b"KHD1", zlib.crc32(self.world_tile)))
+        bundle = manifest["files"][prefix + "0.webp"][0]
+        self.assertNotIn(bundle, manifest["startup"] + manifest["preload"])
+        self.assertEqual({(start, size) for _, start, size in manifest["bundles"][bundle]},
+                         {(0, len(decoded[prefix + "0.webp"]))})
+        poses = json.loads(decoded[prefix + "anchors.json"])["sprites"]
+        self.assertEqual([p["image"] for p in poses], [f"{folder}{i}.webp" for i in range(4)])
+        self.assertEqual(poses[0]["feet"], [[1, 2]])
+        for name in ("biomes/masks.png", "resource/smap/masks/0.png", "resource/" + folder + "fightframe.ka"):
+            self.assertEqual(decoded["/game/" + name], (self.game / name).read_bytes())
+        for name in package_android.REQUIRED:
+            if not (self.game / name).exists():
+                self.put(name, b"fixture")
+        target = self.output / "game.zip"
+        package_android.package_android(self.game, target, self.game.parent / "private", {})
+        with ZipFile(target) as game:
+            self.assertEqual(len(game.namelist()), len(set(game.namelist())))
+            for name in ("resource/smap/999.png", "resource/private/draft.png", "list/match - copy.bin"):
+                self.assertNotIn(name, game.namelist())
+                self.assertNotIn("/game/" + name, decoded)
+            for name, content in decoded.items():
+                if name.startswith(("/game/resource/smap/", prefix, "/game/biomes/")):
+                    self.assertEqual(game.read(name.removeprefix("/game/")), content)
+        self.put("resource/smap/index.ka", b"wrong")
+        with self.assertRaisesRegex(ValueError, "offsets"):
+            pack.runtime_art(self.game)
+
     def test_android_uses_web_hd_banks_without_classic_duplicates_or_saves(self):
         for name in package_android.REQUIRED:
             if not (self.game / name).exists():

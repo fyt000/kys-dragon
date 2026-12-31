@@ -24,7 +24,8 @@ struct WorldTileInfo
 };
 
 // Pivots and tile coordinates are logical, relative to the original map point.
-// A record is attached only after checking the original archive bytes.
+// Numbered map tiles bind by bank and ID. Older packs and other banks retain
+// their original archive checks.
 struct HdRecord
 {
     int id = -1;
@@ -43,6 +44,7 @@ struct HdRecord
     // crop, pivot and sole contacts.
     std::shared_ptr<std::map<std::string, HdRecord, std::less<>>> fighters;
     std::shared_ptr<WorldTileInfo> world;
+    bool numberedTile = false;    // assigned by the loader, never taken from disk
     const HdRecord* fighter(std::string_view key) const;
 };
 
@@ -138,6 +140,7 @@ private:
     struct Source
     {
         std::string root;
+        int version = 0;
         std::map<std::string, int> counts;
         std::map<std::string, std::vector<HdRecord>> indexes;
     };

@@ -1,6 +1,12 @@
 # 战斗美术
 
-保留原始 GRP 和 IDX，将各包的 `hd/` 分别解压到游戏目录下的 `hd/`、`fighters/`、`portraits/`。未指定 `--hd` 时，自动查找基础包缺少的图库。显式叠加包优先，CRC32 不符时回退。
+保留原始 GRP 和 IDX。完整高清包解压后使用 `resource/`。单独导出的战斗、特效和头像包分别位于 `fighters/`、`vfx/`、`portraits/`。未指定 `--hd` 时，游戏自动查找独立战斗和特效包，头像仅在基础包缺少该图库时自动加载。叠加包优先，CRC32 不符时回退。
+
+## 供其他模组使用的战斗图
+
+完整包里每个 `resource/fight/fightNNN/` 都是一组局部编号 PNG。独立包的对应路径为 `fighters/fight/fightNNN/`。KYS-CPP 可直接读取 `0.png`、`1.png` 等文件，`index.txt` 和 `index.ka` 保存有符号的物理像素偏移，换算方式见[图包说明](KYS-Dragon-HD.md)。站姿保留独立的 WMP 图号，位于 `battle/stances/`。
+
+每组 `fightframe.txt` 按槽位写出非零的每方向帧数，`fightframe.ka` 保留五个槽位。只发布四向帧都齐全的动作表。多个 R 角色共用一组图时，按总帧数最多的原角色表导出，相同时取第一位。图库 140 默认用 R111 的长兵器。苍龙按原角色数据选择动作，`anchors.json` 中另存零基锚点、可选的 `feet` 脚底接触点和 `fighters` 变体。其他引擎可忽略此 JSON。
 
 ```powershell
 ./build/Release/kys-dragon.exe --mod game-data --fighters output/fighters --vfx output/vfx --biomes output/biomes

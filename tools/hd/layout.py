@@ -1,0 +1,124 @@
+"""File conventions shared by the HD writer, release tools and bundle packer."""
+from __future__ import annotations
+
+from collections import defaultdict
+from pathlib import PurePosixPath
+import re
+import struct
+
+
+SAFE_BANK = re.compile(r"(world|scene|battle|head|eft|cloud|fight/[0-9]{1,4})")
+SAFE_IMAGE = re.compile(
+    r"(?:art/[a-z0-9_-]+/[a-zA-Z0-9_.-]+|"
+    r"(?:(?:mmap|smap|battle|head|item|cloud)|fight/fight[0-9]{3,4}|eft/(?:eft[0-9]{3,4}|unassigned))"
+    r"/(?:(?:masks|variants|connected|stances)/)?[0-9]+(?:-[a-z0-9_-]+)?)\.(?:webp|png)")
+
+
+def folder(bank):
+    if bank.startswith("fight/"):
+        return f"fight/fight{int(bank[6:]):03}"
+    return {"scene": "smap", "world": "mmap"}.get(bank, bank)
+
+
+def numbered_tile(bank, row):
+    """Direct map files use IDs. MMAP items and WMP stances are separate groups."""
+    return bank in ("world", "scene", "battle") and row["image"] in (
+        f"{folder(bank)}/{row['id']}.webp", f"{folder(bank)}/{row['id']}.png")
+
+
+def install_folder(banks):
+    """Standalone packs can be extracted without overwriting the base manifest."""
+    names = set(banks)
+    if names == {"head"}:
+        return "portraits"
+    if names == {"eft"}:
+        return "vfx"
+    attacks = names - {"battle"}
+    if attacks and all(b.startswith("fight/") for b in attacks):
+        return "fighters"
+    return "resource"
+
+
+def index_path(bank, version):
+    if version == 1:
+        return f"{bank}/index.json"
+    # One Dragon sidecar per bank. A fighter's foot contacts are independent
+    # of the pixel offsets read by unmodified KYS-CPP.
+    name = "anchors.json" if bank.startswith("fight/") else "index.json"
+    return f"{folder(bank)}/{name}"
+
+
+def art_paths(entry):
+    for key in ("image", "grid", "occlusion"):
+        if key in entry:
+            yield entry[key]
+    yield from entry.get("portraits", {}).values()
+    for pose in entry.get("fighters", {}).values():
+        yield pose["image"]
+
+
+def offsets(rows):
+    """KYS-CPP subtracts physical, one-based RLE offsets. Dragon stores zero-based logical pivots."""
+    text = []
+    binary = bytearray()
+    for sid, row in sorted(rows.items()):
+        x, y = ((row[key] + 1) * row["scale"] for key in ("x", "y"))
+        if not 0 <= sid <= 65535 or not all(-32768 <= v <= 32767 for v in (x, y)):
+            raise ValueError(f"Unrepresentable KYS offset for {sid}: {x}, {y}")
+        text.append(f"{sid}: {x}, {y}\n")
+        binary.extend(bytes(4 * sid - len(binary)))
+        binary.extend(struct.pack("<hh", x, y))
+    return {"index.txt": "".join(text).encode("ascii"), "index.ka": bytes(binary)}
+
+
+def frame_files(counts):
+    # The text reader accepts sparse style/count pairs. Older engines index
+    # the five signed 16-bit counts directly, including empty styles.
+    if (not isinstance(counts, (list, tuple)) or len(counts) != 5
+            or any(type(n) is not int or not 0 <= n <= 512 for n in counts)):
+        raise ValueError("Invalid fighter frame counts")
+    lines = "".join(f"{style}, {n}\n" for style, n in enumerate(counts) if n)
+    return {"fightframe.txt": lines.encode("ascii"), "fightframe.ka": struct.pack("<5h", *counts)}
+
+
+def standard_files(index):
+    """Only reference the groups declared by this index, never scan the installation."""
+    bank = index["bank"]
+    if "frames" in index and not bank.startswith("fight/"):
+        raise ValueError(f"Unexpected frame table in {bank}")
+    groups = defaultdict(dict)
+    extensions = {}
+    for row in index["sprites"]:
+        for name in art_paths(row):
+            if not isinstance(name, str) or name.startswith("art/") or not SAFE_IMAGE.fullmatch(name):
+                raise ValueError(f"Invalid numbered image path: {name}")
+        path = PurePosixPath(row["image"])
+        directory = str(path.parent)
+        if not path.stem.isdecimal():
+            raise ValueError(f"Invalid numbered sprite {path}")
+        sid = int(path.stem)
+        if bank == "eft":
+            valid = re.fullmatch(r"eft/eft[0-9]{3,4}", directory) or (directory == "eft/unassigned" and sid == row["id"])
+        elif bank == "world" and directory == "item":
+            valid = row.get("category") == "inventory"
+        else:
+            expected = "battle/stances" if bank == "battle" and row.get("category") == "fighters" else folder(bank)
+            valid = directory == expected and sid == row["id"]
+        if not valid or path.stem != str(sid) or sid > 65535:
+            raise ValueError(f"Invalid numbered sprite {path} for {bank}/{row['id']}")
+        if extensions.setdefault(directory, path.suffix) != path.suffix:
+            raise ValueError(f"Mixed image formats in {directory}")
+        group = groups[directory]
+        if sid in group:
+            raise ValueError(f"Duplicate numbered sprite {path}")
+        group[sid] = row
+    for directory, rows in groups.items():
+        if directory in ("head", "item"):
+            continue  # UI pictures use the top left, with no group offset.
+        files = offsets(rows)
+        if "frames" in index:
+            files.update(frame_files(index["frames"]))
+            if any(i not in rows for i in range(4 * sum(index["frames"]))):
+                raise ValueError(f"Incomplete fighter strip in {directory}")
+        for name, data in files.items():
+            yield f"{directory}/{name}", data

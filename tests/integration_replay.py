@@ -25,9 +25,17 @@ class Location(IntEnum):
     TITLE = 3
 
 
+TERRAIN_ROOT = GAME / ("resource" if (GAME / "resource/pack.json").is_file() else "hd")
+INSTALLED = (json.loads((TERRAIN_ROOT / "pack.json").read_bytes())["banks"]
+             if (TERRAIN_ROOT / "pack.json").is_file() else {})
+
+
 def local_pack(name, manifest="pack.json"):
     output = ROOT / "output" / name
     default = output if (output / manifest).is_file() else GAME / name
+    if ((name == "fighters" and any(b.startswith("fight/") for b in INSTALLED))
+            or (name == "vfx" and "eft" in INSTALLED)):
+        default = TERRAIN_ROOT
     return Path(os.getenv(f"KYS_{name.upper()}", default)).resolve()
 
 
@@ -35,7 +43,7 @@ BIOMES = local_pack("biomes", "biome.json")
 FIGHTERS = local_pack("fighters")
 VFX = local_pack("vfx")
 RENDERER = (BIN / ("kys-dragon" + EXE)).is_file()
-TERRAIN = RENDERER and (GAME / "hd/pack.json").is_file()
+TERRAIN = RENDERER and bool(INSTALLED)
 COMBAT = RENDERER and (FIGHTERS / "pack.json").is_file() and (VFX / "pack.json").is_file()
 needs_renderer = unittest.skipUnless(RENDERER, "Desktop rendering required")
 needs_biomes = unittest.skipUnless(TERRAIN and (BIOMES / "biome.json").is_file(), "Local HD terrain and biomes required")
@@ -173,6 +181,12 @@ class ReplayTests(NativeGameTest):
             launcher = (self.root / "play.cmd").read_text(encoding="utf-8")
             self.assertIn(f'--vfx "{effects.resolve()}"', launcher)
             self.assertIn('--save-dir "%~dp0save"', launcher)
+            (game / "resource").mkdir(parents=True)
+            base = game / "resource/pack.json"
+            base.write_text('{"version":2,"banks":{"eft":1}}')
+            self.assertNotIn("--vfx", desktop_args(game, BIN))
+            base.write_text('{"version":2,"banks":{"world":1}}')
+            self.assertIn("--vfx", desktop_args(game, BIN))
             (game / "vfx").mkdir(parents=True)
             (game / "vfx/pack.json").write_text("{}")
             self.assertNotIn("--vfx", desktop_args(game, BIN))
@@ -482,7 +496,9 @@ class ReplayTests(NativeGameTest):
             # A world-only tour needs no combat, portrait, or audio payloads.
             files = [(path, start, size) for path, start, size in entries
                      if path.startswith(("/game/kysmod.ini", "/game/resource/", "/game/save/",
-                                         "/game/list/", "/game/hd/", "/game/biomes/", "/game/cc/"))]
+                                         "/game/list/", "/game/hd/", "/game/biomes/", "/game/cc/"))
+                     and not path.startswith(("/game/resource/fight/", "/game/resource/eft/",
+                                             "/game/resource/battle/", "/game/resource/head/"))]
             if not files:
                 continue
             raw = gzip.decompress((assets / name).read_bytes())
@@ -503,7 +519,8 @@ class ReplayTests(NativeGameTest):
         compact = {mode: render(mode, *opts) for mode, opts in modes.items()}
         for name in ("mmap.idx", "mmap.grp"):
             shutil.copyfile(GAME / "resource" / name, game / "resource" / name)
-        index = game / "hd/world/index.json"
+        root = game / ("resource" if (game / "resource/pack.json").is_file() else "hd")
+        index = root / ("mmap" if (root / "mmap/index.json").is_file() else "world") / "index.json"
         data = json.loads(index.read_bytes())
         for row in data["sprites"]:
             row.pop("world", None)
@@ -660,7 +677,7 @@ class ReplayTests(NativeGameTest):
     @unittest.skipUnless(COMBAT, "Local combat packs required")
     def test_combat_layers_preserve_replay(self):
         # Select terrain explicitly to isolate the baseline from any installed fighters.
-        common = ["--steps",self.combat_steps,"--size","640x360","--motion","--hd",GAME/"hd","--biomes",BIOMES,
+        common = ["--steps",self.combat_steps,"--size","640x360","--motion","--hd",TERRAIN_ROOT,"--biomes",BIOMES,
                   "--battle-biomes","--weather","clear","--at-ms","1250"]
         baseline,_ = self.invoke("--record",self.record,commands=self.actions)
         keys = ["stock","fighters","eft","default","explicit"]
@@ -716,7 +733,11 @@ class ReplayTests(NativeGameTest):
         # No default terrain pack. A fighter-only install must retain the
         # original map projection, palette and block-coordinate system.
         mod = self.root/"classic"
-        shutil.copytree(GAME,mod,ignore=shutil.ignore_patterns("hd","fighters","vfx","*.kys-save"))
+        def classic_files(directory, names):
+            if Path(directory) == GAME / "resource":
+                return [n for n in names if n == "pack.json" or (Path(directory) / n).is_dir()]
+            return shutil.ignore_patterns("hd","fighters","vfx","*.kys-save")(directory, names)
+        shutil.copytree(GAME, mod, ignore=classic_files)
         captures = []
         for tag,flags in (("original",[]),("cast",["--fighters",FIGHTERS]),("fx",["--vfx",VFX])):
             dest = self.root/tag

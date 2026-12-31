@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 import re
-from struct import unpack_from
 
 import yaml
 
@@ -59,12 +58,7 @@ def identities(data, repo, catalog=None, published=None):
     if published is None:
         published = {int(p.stem[5:]) for p in (repo/"assets/resource/fight").glob("fight*.zip")}
     owners = defaultdict(list)
-    for i, pos in enumerate(range(data.offsets[0],data.offsets[1],182)):
-        head, = unpack_from("<h", data.catalog, pos+2)
-        name = data.name(pos+8)
-        counts = unpack_from("<5h", data.catalog, pos+50)
-        if min(counts) < 0 or max(counts) > 512:
-            raise ValueError(f"Invalid animation counts for Dragon role {i}")
+    for head, i, name, counts in data.fighter_layouts():
         owners[head].append(Role(i,name,counts))
     for head, rows in sorted(owners.items()):
         yield head, rows, match_names(rows, catalog, published)

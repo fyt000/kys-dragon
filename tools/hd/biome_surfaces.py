@@ -248,7 +248,7 @@ def opening_area(image, scale, paper=None):
 
 def surface_record(data, pack, bank, entry, record, kind, interior, panes, relief):
     sid = record["id"]
-    folder = entry["image"].split("/")[1]
+    folder = entry["category"]
     finish = interior["finish"] if interior else None
     item = dict(id=sid, source=record["source"])
     if kind in ("floor", "paving"):

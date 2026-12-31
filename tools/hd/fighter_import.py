@@ -286,9 +286,8 @@ def register_feng(data, writer, kit, row, baker, terrain):
     ):
         if sha256((kit/"assets"/path).read_bytes()).hexdigest() != digest:
             raise ValueError(f"Unexpected F740 input: {path}")
-    # Reuse the calibrated mirror, filtering and sole registration. The
-    # temporary index shares the output blob store, never the numbered rows.
-    alternate = Writer(data, writer.output)
+    # Reuse registration without overwriting the numbered base frames.
+    alternate = Writer(data, writer.output, variant="feng-qingyang")
     sword = dict(head=140, appearance=740, roles=row["roles"][1:], bank=True)
     register(data, alternate, kit, sword, baker, terrain)
     if (sword["imported"] != 40 or sword["moves"][0]["frames"] != list(range(10))
@@ -297,7 +296,7 @@ def register_feng(data, writer, kit, row, baker, terrain):
     for bank, entries in alternate.entries.items():
         for sid, pose in entries.items():
             base = writer.entries[bank][sid]
-            base["fighters"] = {"feng-qingyang": {k:v for k,v in pose.items() if k not in ("id","source")}}
+            base["fighters"] = {"feng-qingyang": {k:v for k,v in pose.items() if k not in ("id","source","category")}}
     row["fighters"] = {"feng-qingyang": sword}
 
 

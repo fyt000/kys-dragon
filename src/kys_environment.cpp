@@ -292,6 +292,14 @@ struct Receiver
 
     int reflectance(int rain) const { return kind == Paving ? std::min(255, gloss + (rain >> 2)) : gloss; }
 
+    // Paving only needs a longer traveller patch where the actor can
+    // obscure reflected window light. Test the terrain before stamping it.
+    bool reflectsTraveller() const
+    {
+        return kind == Water || (kind == Floor && !cloth(finish)) || (kind == Cave && !caveFace(finish))
+            || (kind == Paving && mirrorLight);
+    }
+
     bool reflectsFighters(int rain) const
     {
         return kind == Water || caveFloor(finish) || (kind == Floor && !cloth(finish) && gloss)
@@ -2289,9 +2297,7 @@ struct PlayerPatch
                 const auto& p = current[i];
                 if (old)
                 {
-                    const bool mirrorMatters = reflect
-                        && (rowWater || (p.kind == Floor && !cloth(p.finish))
-                            || (p.kind == Cave && !caveFace(p.finish)));
+                    const bool mirrorMatters = reflect && (rowWater || old[i].reflectsTraveller());
                     if (p.shadow == old[i].shadow
                         && (!mirrorMatters
                             || (p.mirror == old[i].mirror && p.mirrorLight == old[i].mirrorLight
@@ -2833,11 +2839,7 @@ bool Environment::hasReflections(SDL_Rect area) const
     {
         const auto* line = &m.pixel(0, y);
         for (int x = x0; x < x1; ++x)
-        {
-            const auto& p = line[x];
-            if (p.kind == Water || (p.kind == Floor && !cloth(p.finish)) || (p.kind == Cave && !caveFace(p.finish)))
-                return true;
-        }
+            if (line[x].reflectsTraveller()) return true;
     }
     return false;
 }

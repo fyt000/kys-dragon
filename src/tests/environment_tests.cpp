@@ -3065,6 +3065,36 @@ void paneSurfaces(Kit& kit)
     require(lit[sill] == dark[sill], "The opaque sill became luminous");
     require(lit[reflection] != matte[reflection] && lit[reflection - 11] == matte[reflection - 11],
         "Reflected paper must follow the registered mask");
+
+    // The actor's mirror covers the reflected pane beyond the feet and shadow.
+    // Reusing the surrounding lit page must give the same image as a full draw.
+    render(true, false, true);
+    const SDL_Rect area{ 0, 0, 80, 45 };
+    Picture actor(2, 36, 8, 8, 21);
+    std::vector<int16_t> blocks(160 * 90);
+    auto& draw = actor.draw;
+    draw.blocks = blocks.data();
+    draw.blockWidth = 160;
+    draw.blockHeight = 90;
+    draw.blockScale = 2;
+    draw.depth = 1;
+    auto terrain = image(160, 90, base), full = image(160, 90, base), part = image(160, 90, base);
+    env.shadeMap(terrain.get(), 2, area, area, options);
+    executeSprite(draw, full.get(), 2, 2);
+    env.player(draw);
+    env.shadeMap(full.get(), 2, area, area, options);
+    require(pixel(full.get(), 80, 74) != pixel(terrain.get(), 80, 74), "The actor must cover the window reflection");
+    Environment patch;
+    patch.shareKit(env, MapKind::Scene);
+    patch.beginScenePatch(env, area, draw);
+    executeSprite(draw, part.get(), 2, 2);
+    const auto active = patch.shadePatch(part.get(), 2, area, area, options, terrain.get(), draw, { });
+    SDL_SetSurfaceBlendMode(part.get(), SDL_BLENDMODE_NONE);
+    require(SDL_BlitSurface(part.get(), &active, terrain.get(), &active) && pixels(terrain.get()) == pixels(full.get()),
+        "Cached paving restored window light under the actor's reflection");
+    require(env.hasReflections({ 40, 37, 1, 1 }) && !env.hasReflections({ 32, 37, 1, 1 }),
+        "Only paving under reflected paper should extend the actor patch");
+
     require(render(true, true, true)[pane] == render(false, true, true)[pane], "A glow survived foreground cover");
     tiles[0][4][3] = 6;
     tiles[0][6][4] = 6;

@@ -3176,56 +3176,64 @@ Environment::GpuBattleContacts Environment::gpuBattleContacts(const EnvironmentO
     out.reflections = settings.reflections;
     out.fighters = impl->fighters;
     out.pools = impl->pools;
+    for (const auto& fighter : out.fighters)
+    {
+        const auto box = fighter.bounds(out.bearing, out.reflections);
+        SDL_GetRectUnion(&out.fighterBounds, &box, &out.fighterBounds);
+    }
+    for (const auto& pool : out.pools)
+    {
+        const SDL_Rect box{ pool.x - pool.radius, pool.y - (pool.radius + 1) / 2, pool.radius * 2, pool.radius + 1 };
+        SDL_GetRectUnion(&out.poolBounds, &box, &out.poolBounds);
+    }
     return out;
 }
 
-bool Environment::buildBattleContactMasks(SDL_Rect viewport, const EnvironmentOptions& settings,
-    std::vector<uint32_t>& groundMask, std::vector<uint32_t>& sunMask, std::vector<uint32_t>& reflectMask,
-    bool& hasReflective) const
+void Environment::buildContactMask(ContactMask mask, SDL_Rect viewport, std::vector<uint32_t>& pixels, int rain) const
 {
-    if (!active() || !impl->ready || viewport.w <= 0 || viewport.h <= 0) return false;
-    const auto weather = impl->climate();
-    const Daylight light(settings, weather);
+    pixels.clear();
+    if (!active() || !impl->ready || viewport.w <= 0 || viewport.h <= 0) return;
     const auto& m = impl->map;
-    const size_t total = size_t(viewport.w) * viewport.h;
-    groundMask.assign(total, 0u);
-    // Subtract coverage already in the lit page before applying the sun
-    // strength. Sheltered and non-receiving surfaces suppress the whole cast.
-    sunMask.assign(total, 0xff000000u);
-    reflectMask.assign(total, 0u);
-    hasReflective = false;
+    // A sun mask subtracts the coverage already baked into the page. Outside
+    // the receiving ground, suppress the entire cast.
+    pixels.resize(size_t(viewport.w) * viewport.h, mask == ContactMask::Sun ? 0xff000000u : 0u);
+    bool reflective = false;
     for (int y = 0; y < viewport.h; ++y)
     {
         const int iy = impl->viewY + (viewport.y + y) * K;
         if (unsigned(iy) >= unsigned(m.height)) continue;
         const auto* line = &m.pixel(0, iy);
-        auto* gRow = groundMask.data() + size_t(y) * viewport.w;
-        auto* sRow = sunMask.data() + size_t(y) * viewport.w;
-        auto* rRow = reflectMask.data() + size_t(y) * viewport.w;
+        auto* row = pixels.data() + size_t(y) * viewport.w;
         for (int x = 0; x < viewport.w; ++x)
         {
             const int ix = impl->viewX + (viewport.x + x) * K;
             if (unsigned(ix) >= unsigned(m.width)) continue;
             const auto& p = line[ix];
             if (!ground(p.kind) && p.kind != Cave) continue;
-            const bool wet = p.kind == Water;
-            const uint32_t ga = wet ? 107u : 255u;
-            gRow[x] = (ga << 24) | (ContactShadow::color & 0x00ffffffu);
-            const float covered = coveredSun(p, m.shadowAt(ix, iy));
-            sRow[x] = uint32_t(clamp8(int(std::lround(covered * 255)))) << 24;
-            if (settings.reflections && p.reflectsFighters(light.rain))
+            switch (mask)
             {
-                const int power
-                    = p.fighterReflection(wet ? 100 : 49, light.rain, impl->kit.fields, ix + m.originX, iy + m.originY);
-                if (power > 0)
+            case ContactMask::Ground:
+                row[x] = ((p.kind == Water ? 107u : 255u) << 24) | (ContactShadow::color & 0x00ffffffu);
+                break;
+            case ContactMask::Sun:
+                row[x] = uint32_t(clamp8(int(std::lround(coveredSun(p, m.shadowAt(ix, iy)) * 255)))) << 24;
+                break;
+            case ContactMask::Reflection:
+                if (p.reflectsFighters(rain))
                 {
-                    hasReflective = true;
-                    rRow[x] = (uint32_t(std::clamp(power, 0, 255)) << 24) | 0x00ffffffu;
+                    const int power = p.fighterReflection(
+                        p.kind == Water ? 100 : 49, rain, impl->kit.fields, ix + m.originX, iy + m.originY);
+                    if (power > 0)
+                    {
+                        reflective = true;
+                        row[x] = (uint32_t(clamp8(power)) << 24) | 0x00ffffffu;
+                    }
                 }
+                break;
             }
         }
     }
-    return true;
+    if (mask == ContactMask::Reflection && !reflective) pixels.clear();
 }
 
 void Environment::paintContacts(

@@ -166,17 +166,6 @@ bool EffectLayers::contacts(SDL_Renderer* renderer, RenderStats& stats, Environm
                     blend == Blend::Alpha ? Environment::ContactPass::Shadows : Environment::ContactPass::Lights);
             });
     };
-    SDL_Rect shadows{ }, lights{ };
-    for (const auto& fighter : data.fighters)
-    {
-        const auto box = fighter.bounds(data.bearing, data.reflections);
-        SDL_GetRectUnion(&shadows, &box, &shadows);
-    }
-    for (const auto& pool : data.pools)
-    {
-        const SDL_Rect box{ pool.x - pool.radius, pool.y - (pool.radius + 1) / 2, pool.radius * 2, pool.radius + 1 };
-        SDL_GetRectUnion(&lights, &box, &lights);
-    }
-    return apply(shadows, Blend::Alpha) && apply(lights, Blend::Screen);
+    return apply(data.fighterBounds, Blend::Alpha) && apply(data.poolBounds, Blend::Screen);
 }
 }

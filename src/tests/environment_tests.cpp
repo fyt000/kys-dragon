@@ -2359,10 +2359,10 @@ void battleShadowCoverage(Kit& kit)
     require(shaded[45 * w + 100] != 0xffffffff, "Canopy shade erased the boot contact");
     require(env.gpuBattleContacts(options).terrainId != open.terrainId,
         "Changing terrain at the same camera must invalidate the GPU shadow mask");
-    std::vector<uint32_t> ground, existing, reflections;
-    bool reflective{ };
-    require(env.buildBattleContactMasks({ 0, 0, w, h }, options, ground, existing, reflections, reflective)
-            && (existing[overlap] >> 24) > 200 && (ground[45 * w + 100] >> 24) == 255,
+    std::vector<uint32_t> ground, existing;
+    env.buildContactMask(Environment::ContactMask::Ground, { 0, 0, w, h }, ground);
+    env.buildContactMask(Environment::ContactMask::Sun, { 0, 0, w, h }, existing);
+    require((existing[overlap] >> 24) > 200 && (ground[45 * w + 100] >> 24) == 255,
         "GPU mask must preserve canopy coverage and allow ground contacts");
     const auto expectedMask = existing;
     env.beginMapArea({ 0, 0, w, h }, options, MapKind::Battle, true);
@@ -2370,9 +2370,8 @@ void battleShadowCoverage(Kit& kit)
     env.place(tree.draw);
     env.beginView(0, 0);
     require(render({ body.draw }) == shaded, "Scrolling battle used unfiltered terrain shade");
-    require(env.buildBattleContactMasks({ 0, 0, w, h }, options, ground, existing, reflections, reflective)
-            && existing == expectedMask,
-        "GPU contact mask differs on a scrolling battle page");
+    env.buildContactMask(Environment::ContactMask::Sun, { 0, 0, w, h }, existing);
+    require(existing == expectedMask, "GPU contact mask differs on a scrolling battle page");
 }
 
 void overcastContacts(Kit& kit)
@@ -3269,10 +3268,9 @@ void paneSurfaces(Kit& kit)
         battle.beginScene(80, 45, 0, 0);
         battle.place(floor.draw);
         battle.beginView(0, 0);
-        std::vector<uint32_t> ground, sun, mirror;
-        bool reflective{ };
-        require(battle.buildBattleContactMasks({ 0, 0, 80, 45 }, options, ground, sun, mirror, reflective)
-                && reflective == (gloss != 0) && int(mirror[32 * 80 + 40] >> 24) == 49 * gloss / 255,
+        std::vector<uint32_t> mirror;
+        battle.buildContactMask(Environment::ContactMask::Reflection, { 0, 0, 80, 45 }, mirror);
+        require(gloss ? !mirror.empty() && int(mirror[32 * 80 + 40] >> 24) == 49 * gloss / 255 : mirror.empty(),
             "GPU contact mask ignored floor gloss");
         const std::array<std::array<float, 2>, 1> feet{ { { 0, 0 } } };
         battle.fighter(body.draw, feet);
@@ -3558,10 +3556,9 @@ void interiors(Kit& kit)
     };
     auto castMask = [&]()
     {
-        std::vector<uint32_t> ground, sun, mirror;
-        bool wet{ };
-        require(env.buildBattleContactMasks({ 0, 0, view.w, view.h }, options, ground, sun, mirror, wet),
-            "Missing underground contact mask");
+        std::vector<uint32_t> sun;
+        env.buildContactMask(Environment::ContactMask::Sun, { 0, 0, view.w, view.h }, sun);
+        require(!sun.empty(), "Missing underground contact mask");
         return sun;
     };
     require(!shaft(Sunlight::Golden, false).field, "A sealed chamber emitted a shaft");

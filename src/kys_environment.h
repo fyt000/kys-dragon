@@ -259,14 +259,21 @@ public:
         bool reflections{ };
         std::span<const BattleFighter> fighters;
         std::span<const BattlePool> pools;
+        SDL_Rect fighterBounds{ }, poolBounds{ };
     };
 
     bool hasFighters() const;
     void clearFighters();
     GpuBattleContacts gpuBattleContacts(const EnvironmentOptions& settings) const;
-    bool buildBattleContactMasks(SDL_Rect viewport, const EnvironmentOptions& settings,
-        std::vector<uint32_t>& groundMask, std::vector<uint32_t>& sunMask, std::vector<uint32_t>& reflectMask,
-        bool& hasReflective) const;
+    enum class ContactMask
+    {
+        Ground,
+        Sun,
+        Reflection
+    };
+
+    // One scratch buffer serves all three uploads. A dry, matte view returns an empty reflection.
+    void buildContactMask(ContactMask mask, SDL_Rect viewport, std::vector<uint32_t>& pixels, int rain = 0) const;
     // A driver without custom blend modes takes the same two passes as
     // separate transparent shadow/reflection and black light layers.
     enum class ContactPass

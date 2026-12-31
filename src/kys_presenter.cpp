@@ -248,15 +248,49 @@ struct Presenter::Impl
 
     struct GpuContactState
     {
-        TextureHandle softRadial;
-        TextureHandle target;
-        TextureHandle groundMask, sunMask, reflectMask;
-        uint64_t terrainId{ };
-        int viewX{ }, viewY{ }, w{ }, h{ }, rain{ };
-        bool reflections{ }, hasReflective{ }, masksValid{ };
-        std::vector<uint32_t> maskBufG, maskBufS, maskBufR;
+        struct Mask
+        {
+            TextureHandle texture;
+            uint64_t terrainId{ };
+            SDL_Rect view{ }, area{ };
+            int rain{ };
+
+            bool apply(SDL_Renderer* renderer, SDL_BlendMode mode) const
+            {
+                const SDL_FRect box{ float(area.x), float(area.y), float(area.w), float(area.h) };
+                return SDL_SetTextureBlendMode(texture, mode) && SDL_RenderTexture(renderer, texture, &box, &box);
+            }
+        };
+
+        Mask ground, sun, reflection;
+        TextureHandle softRadial, target;
+        std::vector<uint32_t> pixels;
         std::vector<SDL_Vertex> verts;
         std::vector<int> idx;
+
+        void quad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, SDL_FColor top,
+            SDL_FColor bottom)
+        {
+            const int base = int(verts.size());
+            verts.push_back({ { x0, y0 }, top, { u0, v0 } });
+            verts.push_back({ { x1, y0 }, top, { u1, v0 } });
+            verts.push_back({ { x1, y1 }, bottom, { u1, v1 } });
+            verts.push_back({ { x0, y1 }, bottom, { u0, v1 } });
+            idx.insert(idx.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
+        }
+
+        void ellipse(float cx, float cy, float rx, float ry, SDL_FColor color)
+        { quad(cx - rx, cy - ry, cx + rx, cy + ry, 0.f, 0.f, 1.f, 1.f, color, color); }
+
+        bool submit(SDL_Renderer* renderer, SDL_Texture* texture, SDL_BlendMode mode)
+        {
+            if (idx.empty()) return true;
+            const bool ok = SDL_SetTextureBlendMode(texture, mode)
+                && SDL_RenderGeometry(renderer, texture, verts.data(), int(verts.size()), idx.data(), int(idx.size()));
+            verts.clear();
+            idx.clear();
+            return SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND) && ok;
+        }
     } gpuContacts;
 
     struct CachedBlit
@@ -1053,6 +1087,48 @@ struct Presenter::Impl
         return true;
     }
 
+    // A pan changes every receiver. Changing rain only affects reflections.
+    // Never construct or upload a mask until its pass is visible.
+    bool prepareMask(SDL_Renderer* renderer, const Environment::GpuBattleContacts& data, SDL_Rect frame,
+        Environment::ContactMask kind, GpuContactState::Mask& mask, SDL_Rect area)
+    {
+        const SDL_Rect view{ data.viewX, data.viewY, frame.w, frame.h };
+        const int rain = kind == Environment::ContactMask::Reflection ? data.rain : 0;
+        if (mask.terrainId == data.terrainId && mask.rain == rain && SDL_RectsEqual(&mask.view, &view))
+        {
+            SDL_GetRectUnion(&mask.area, &area, &area);
+            if (SDL_RectsEqual(&mask.area, &area)) return true;
+        }
+        // Leave space for the next pose and for linear filtering at the edge.
+        constexpr int margin = 16;
+        const SDL_Rect padded{ area.x - margin, area.y - margin, area.w + 2 * margin, area.h + 2 * margin };
+        const SDL_Rect screen{ 0, 0, frame.w, frame.h };
+        if (!SDL_GetRectIntersection(&padded, &screen, &area)) return false;
+        auto& pixels = gpuContacts.pixels;
+        {
+            RasterTimer timer{ stats.rasterNs };
+            battleContacts.light->buildContactMask(kind, area, pixels, rain);
+        }
+        auto& tex = mask.texture;
+        mask.view = { };
+        if (pixels.empty())
+            tex.reset();
+        else
+        {
+            if (!tex || tex->w != frame.w || tex->h != frame.h)
+            {
+                tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, frame.w, frame.h);
+                if (!tex || !SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR)) return false;
+            }
+            if (!stats.update(tex, &area, pixels.data(), area.w * 4)) return false;
+        }
+        mask.terrainId = data.terrainId;
+        mask.rain = rain;
+        mask.view = view;
+        mask.area = area;
+        return true;
+    }
+
     bool drawBattleContacts(SDL_Renderer* renderer, const MapPage& map, SDL_Rect frame, float sx, float sy)
     {
         if (!battleContacts.light || !map.page) return true;
@@ -1061,185 +1137,73 @@ struct Presenter::Impl
         const auto& modes = blends(renderer);
         if (!modes.shadows || (!modes.glow && !data.pools.empty()))
             return localEffects.contacts(renderer, stats, *battleContacts.light, battleContacts.settings, data, sx, sy);
-        if (!ensureSoftRadial(renderer)) return false;
 
+        using Mask = Environment::ContactMask;
         auto& g = gpuContacts;
-        if (!g.target || g.target->w != frame.w || g.target->h != frame.h)
-        {
-            g.target
-                = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, frame.w, frame.h);
-            if (!g.target) return false;
-            SDL_SetTextureScaleMode(g.target, SDL_SCALEMODE_LINEAR);
-        }
-        const bool needMasks = !g.masksValid || g.terrainId != data.terrainId || g.viewX != data.viewX
-            || g.viewY != data.viewY || g.w != frame.w || g.h != frame.h || g.rain != data.rain
-            || g.reflections != data.reflections;
-        if (needMasks)
-        {
-            if (!battleContacts.light->buildBattleContactMasks({ 0, 0, frame.w, frame.h }, battleContacts.settings,
-                    g.maskBufG, g.maskBufS, g.maskBufR, g.hasReflective))
-                return false;
-            auto uploadMask = [&](TextureHandle& tex, const std::vector<uint32_t>& buf)
-            {
-                if (!tex || tex->w != frame.w || tex->h != frame.h)
-                {
-                    tex = SDL_CreateTexture(
-                        renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, frame.w, frame.h);
-                    if (!tex) return false;
-                    SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
-                }
-                const SDL_Rect area{ 0, 0, frame.w, frame.h };
-                return stats.update(tex, &area, buf.data(), frame.w * 4);
-            };
-            if (!uploadMask(g.groundMask, g.maskBufG) || !uploadMask(g.sunMask, g.maskBufS)) return false;
-            if (g.hasReflective && !uploadMask(g.reflectMask, g.maskBufR)) return false;
-            g.terrainId = data.terrainId;
-            g.viewX = data.viewX;
-            g.viewY = data.viewY;
-            g.w = frame.w;
-            g.h = frame.h;
-            g.rain = data.rain;
-            g.reflections = data.reflections;
-            g.masksValid = true;
-        }
-
-        if (data.sun && !data.fighters.empty() && !SDL_SetTextureBlendMode(g.sunMask, RendererBlends::subtractShade))
+        const SDL_Rect screen{ 0, 0, frame.w, frame.h };
+        SDL_Rect fighters{ }, lights{ }, ground{ };
+        const bool visible = SDL_GetRectIntersection(&data.fighterBounds, &screen, &fighters);
+        const bool lit = SDL_GetRectIntersection(&data.poolBounds, &screen, &lights);
+        if (!visible && !lit) return true;
+        SDL_GetRectUnion(&fighters, &lights, &ground);
+        const bool reflect = data.reflections && visible;
+        const bool cast = data.castOpacity && visible;
+        if (!ensureSoftRadial(renderer) || !prepareMask(renderer, data, frame, Mask::Ground, g.ground, ground)
+            || (cast && !prepareMask(renderer, data, frame, Mask::Sun, g.sun, fighters))
+            || (reflect && !prepareMask(renderer, data, frame, Mask::Reflection, g.reflection, fighters)))
             return false;
-        auto* parentTarget = SDL_GetRenderTarget(renderer);
-        const SDL_FRect fullDst{ 0.f, 0.f, frame.w * sx, frame.h * sy };
-        auto clearMaskTarget = [&]() -> bool
-        {
-            if (!SDL_SetRenderTarget(renderer, g.target)) return false;
-            SDL_SetRenderClipRect(renderer, nullptr);
-            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
-            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
-            return SDL_RenderClear(renderer);
-        };
-        auto finishMaskPass = [&](TextureHandle& maskTex, SDL_BlendMode compositeMode, Uint8 alpha = 255) -> bool
-        {
-            const bool masked
-                = SDL_SetTextureBlendMode(maskTex,
-                      compositeMode == SDL_BLENDMODE_BLEND ? RendererBlends::tintShadow : RendererBlends::maskAlpha)
-                && SDL_RenderTexture(renderer, maskTex, nullptr, nullptr);
-            if (!SDL_SetRenderTarget(renderer, parentTarget) || !masked
-                || !SDL_SetTextureBlendMode(g.target, compositeMode))
-                return false;
-            SDL_SetTextureColorMod(g.target, 255, 255, 255);
-            SDL_SetTextureAlphaMod(g.target, alpha);
-            return SDL_RenderTexture(renderer, g.target, nullptr, &fullDst);
-        };
-        auto shadowGeometry = [&](SDL_Texture* texture)
-        {
-            if (g.idx.empty()) return true;
-            const bool ok = SDL_SetTextureBlendMode(texture, modes.strongest)
-                && SDL_RenderGeometry(
-                    renderer, texture, g.verts.data(), int(g.verts.size()), g.idx.data(), int(g.idx.size()));
-            SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
-            if (!ok) SDL_SetRenderTarget(renderer, parentTarget);
-            return ok;
-        };
 
-        auto pushQuad = [&](float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, float u0,
-                            float v0, float u1, float v1, SDL_FColor cTop, SDL_FColor cBot)
+        const SDL_FRect dst{ 0.f, 0.f, frame.w * sx, frame.h * sy };
+        auto maskedPass = [&](const GpuContactState::Mask& mask, SDL_BlendMode blend, Uint8 alpha, auto draw)
         {
-            const int base = int(g.verts.size());
-            g.verts.push_back({ { x0, y0 }, cTop, { u0, v0 } });
-            g.verts.push_back({ { x1, y1 }, cTop, { u1, v0 } });
-            g.verts.push_back({ { x2, y2 }, cBot, { u1, v1 } });
-            g.verts.push_back({ { x3, y3 }, cBot, { u0, v1 } });
-            g.idx.insert(g.idx.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
-        };
-
-        const auto pushEllipse = [&](float cx, float cy, float rx, float ry, SDL_FColor color)
-        {
-            pushQuad(cx - rx, cy - ry, cx + rx, cy - ry, cx + rx, cy + ry, cx - rx, cy + ry, 0.f, 0.f, 1.f, 1.f, color,
-                color);
-        };
-
-        // Pass 1: Fighter reflections on water, polished floor, damp cave floor, or rain-slick paving.
-        if (data.reflections && g.hasReflective && !data.fighters.empty())
-        {
-            if (!clearMaskTarget())
+            const auto maskMode = blend == SDL_BLENDMODE_BLEND ? RendererBlends::tintShadow : RendererBlends::maskAlpha;
+            const auto layer = [&]
             {
-                SDL_SetRenderTarget(renderer, parentTarget);
-                return false;
-            }
+                g.verts.clear();
+                g.idx.clear();
+                return SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0) && SDL_RenderClear(renderer) && draw()
+                    && mask.apply(renderer, maskMode);
+            };
+            return renderTo(renderer, g.target, frame.w, frame.h, layer) && SDL_SetTextureBlendMode(g.target, blend)
+                && SDL_SetTextureAlphaMod(g.target, alpha) && SDL_RenderTexture(renderer, g.target, nullptr, &dst);
+        };
+
+        // Standard over onto transparent black produces premultiplied color.
+        auto reflections = [&]
+        {
             for (const auto& f : data.fighters)
             {
                 auto* tex = cachedHdTexture(renderer, f.image.image);
-                if (!tex)
-                {
-                    SDL_SetRenderTarget(renderer, parentTarget);
-                    return false;
-                }
+                if (!tex) return false;
                 const float invW = 1.f / tex->w, invH = 1.f / tex->h;
-                const float u0 = f.image.source.x * invW, u1 = (f.image.source.x + f.image.source.w) * invW;
-                const float v0 = f.image.source.y * invH, v1 = (f.image.source.y + f.image.source.h) * invH;
-                const float left = float(f.x - f.image.x);
-                const float w = float(f.image.source.w) / f.image.scale;
-                const float h = float(f.image.source.h) / f.image.scale;
-                const float footY = f.y + f.center().y;
-                const float dropH = std::min(h, 66.f);
-                g.verts.clear();
-                g.idx.clear();
-                pushQuad(left, footY, left + w, footY, left + w, footY + dropH, left, footY + dropH, u0, v1, u1, v0,
-                    { 1.f, 1.f, 1.f, 0.95f }, { 1.f, 1.f, 1.f, 0.0f });
-                // Standard over onto transparent black produces premultiplied color.
-                SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-                const bool ok = SDL_RenderGeometry(
-                    renderer, tex, g.verts.data(), int(g.verts.size()), g.idx.data(), int(g.idx.size()));
-                SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-                if (!ok)
-                {
-                    SDL_SetRenderTarget(renderer, parentTarget);
-                    return false;
-                }
+                const auto& src = f.image.source;
+                const float x = float(f.x - f.image.x), y = f.y + f.center().y;
+                const float w = float(src.w) / f.image.scale;
+                const float h = std::min(float(src.h) / f.image.scale, 66.f);
+                g.quad(x, y, x + w, y + h, src.x * invW, (src.y + src.h) * invH, (src.x + src.w) * invW, src.y * invH,
+                    { 1.f, 1.f, 1.f, .95f }, { 1.f, 1.f, 1.f, 0.f });
+                if (!g.submit(renderer, tex, SDL_BLENDMODE_BLEND)) return false;
             }
-            if (!finishMaskPass(g.reflectMask, SDL_BLENDMODE_BLEND_PREMULTIPLIED)) return false;
-        }
+            return true;
+        };
 
-        // Pass 2: Filter the projected silhouette at logical resolution before
-        // applying the receiver mask. Keep the soles sharp and soften the tip.
-        if (data.sun > 0 && !data.fighters.empty())
+        // Keep the soles sharp, soften the tip and subtract existing terrain shade.
+        auto shadows = [&]
         {
-            if (!clearMaskTarget())
-            {
-                SDL_SetRenderTarget(renderer, parentTarget);
-                return false;
-            }
             for (const auto& f : data.fighters)
             {
                 auto* tex = cachedHdTexture(renderer, f.image.image);
-                if (!tex)
-                {
-                    SDL_SetRenderTarget(renderer, parentTarget);
-                    return false;
-                }
-                g.verts.clear();
-                g.idx.clear();
+                if (!tex) return false;
                 f.appendShadow(data.bearing, g.verts, g.idx);
-                if (!shadowGeometry(tex)) return false;
+                if (!g.submit(renderer, tex, modes.strongest)) return false;
             }
-            g.verts.clear();
-            g.idx.clear();
             for (const auto& f : data.fighters) f.appendShadow(data.bearing, g.verts, g.idx, true);
-            if (!shadowGeometry(g.softRadial)) return false;
-            if (!SDL_RenderTexture(renderer, g.sunMask, nullptr, nullptr))
-            {
-                SDL_SetRenderTarget(renderer, parentTarget);
-                return false;
-            }
-            if (!finishMaskPass(g.groundMask, SDL_BLENDMODE_BLEND, data.castOpacity)) return false;
-        }
+            return g.submit(renderer, g.softRadial, modes.strongest)
+                && g.sun.apply(renderer, RendererBlends::subtractShade);
+        };
 
-        // Pass 3: Soft body + sole contact AO ellipses (batched into one SDL_RenderGeometry call).
-        if (!data.fighters.empty())
+        auto contacts = [&]
         {
-            if (!clearMaskTarget())
-            {
-                SDL_SetRenderTarget(renderer, parentTarget);
-                return false;
-            }
             const Environment::ContactShadow contact(data.sun);
             const auto tint = [](float shade)
             {
@@ -1247,50 +1211,37 @@ struct Presenter::Impl
                 return SDL_FColor{ ((color >> 16) & 255) / 255.f, ((color >> 8) & 255) / 255.f, (color & 255) / 255.f,
                     shade / 255.f };
             };
-            const auto soleCol = tint(Environment::ContactShadow::soleShade);
-            g.verts.clear();
-            g.idx.clear();
+            const auto sole = tint(Environment::ContactShadow::soleShade);
             for (const auto& f : data.fighters)
             {
                 const auto center = f.center();
-                pushEllipse(f.x + center.x, f.y + center.y, contact.bodyWidth, contact.bodyRadius,
+                g.ellipse(f.x + center.x, f.y + center.y, contact.bodyWidth, contact.bodyRadius,
                     tint(contact.bodyShade(f.count)));
                 for (int i = 0; i < f.count; ++i)
-                    pushEllipse(f.x + f.feet[i][0], f.y + f.feet[i][1], contact.soleWidth, contact.soleRadius, soleCol);
+                    g.ellipse(f.x + f.feet[i][0], f.y + f.feet[i][1], contact.soleWidth, contact.soleRadius, sole);
             }
-            if (!shadowGeometry(g.softRadial) || !finishMaskPass(g.groundMask, SDL_BLENDMODE_BLEND)) return false;
-        }
+            return g.submit(renderer, g.softRadial, modes.strongest);
+        };
 
-        // Pass 4: Spell light pools (batched GPU screen blend masked by receiving ground).
-        if (!data.pools.empty())
+        auto pools = [&]
         {
-            if (!clearMaskTarget())
-            {
-                SDL_SetRenderTarget(renderer, parentTarget);
-                return false;
-            }
-            g.verts.clear();
-            g.idx.clear();
             for (const auto& p : data.pools)
             {
                 const float strength = p.energy(data.sun, data.haze) / 65536.f;
                 const SDL_FColor col{ std::clamp(((p.color >> 16) & 255) / 255.f * strength, 0.f, 1.f),
                     std::clamp(((p.color >> 8) & 255) / 255.f * strength, 0.f, 1.f),
                     std::clamp((p.color & 255) / 255.f * strength, 0.f, 1.f), 1.f };
-                pushEllipse(float(p.x), float(p.y), float(p.radius), p.radius * .5f, col);
+                g.ellipse(float(p.x), float(p.y), float(p.radius), p.radius * .5f, col);
             }
-            SDL_SetTextureBlendMode(g.softRadial, SDL_BLENDMODE_ADD);
-            const bool ok = SDL_RenderGeometry(
-                renderer, g.softRadial, g.verts.data(), int(g.verts.size()), g.idx.data(), int(g.idx.size()));
-            SDL_SetTextureBlendMode(g.softRadial, SDL_BLENDMODE_BLEND);
-            if (!ok)
-            {
-                SDL_SetRenderTarget(renderer, parentTarget);
-                return false;
-            }
-            if (!finishMaskPass(g.groundMask, RendererBlends::screen)) return false;
-        }
-        return true;
+            return g.submit(renderer, g.softRadial, SDL_BLENDMODE_ADD);
+        };
+
+        if (reflect && g.reflection.texture
+            && !maskedPass(g.reflection, SDL_BLENDMODE_BLEND_PREMULTIPLIED, 255, reflections))
+            return false;
+        if (cast && !maskedPass(g.ground, SDL_BLENDMODE_BLEND, data.castOpacity, shadows)) return false;
+        if (visible && !maskedPass(g.ground, SDL_BLENDMODE_BLEND, 255, contacts)) return false;
+        return !lit || maskedPass(g.ground, RendererBlends::screen, 255, pools);
     }
 
     bool ensureLightTexture(SDL_Renderer* renderer, TextureHandle& dest, bool halo)

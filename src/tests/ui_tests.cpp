@@ -15,7 +15,7 @@
 #include "dragon_fixture.h"
 #include "sdl_events.h"
 #include <catch2/catch_session.hpp>
-#include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_predicate.hpp>
 #include <asio/experimental/awaitable_operators.hpp>
 #include <asio/post.hpp>
 #include <asio/this_coro.hpp>
@@ -1575,13 +1575,8 @@ TEST_CASE_METHOD(SdlEvents, "Rendering frames release their resources", "[ui]")
             owner.iterate();
         }
         other.start(owner.nextFrame());
-        bool rejected = false;
-        try
-        {
-            other.iterate();
-        } catch (const std::logic_error&) { rejected = true; }
         UNSCOPED_INFO("frame waits reject a foreign executor, including while the owning loop is running");
-        REQUIRE(rejected);
+        REQUIRE_THROWS_AS(other.iterate(), std::logic_error);
         other.stop();
         owner.stop();
     }
@@ -1650,13 +1645,9 @@ TEST_CASE_METHOD(SdlEvents, "Repeated close events are safe", "[ui]")
     UNSCOPED_INFO("close confirmation can be reopened");
     REQUIRE(ui.iterate());
     enqueue(ui, SDL_EVENT_QUIT);
-    bool exited = false;
-    try
-    {
-        ui.iterate();
-    } catch (const GuiExit&) { exited = true; }
-    UNSCOPED_INFO("a second close exits and unwinds modal layers");
-    REQUIRE((exited && destroyed && fixture.display.layers.empty()));
+    REQUIRE_THROWS_AS(ui.iterate(), GuiExit);
+    CHECK(destroyed);
+    CHECK(fixture.display.layers.empty());
 }
 
 TEST_CASE_METHOD(SdlEvents, "Environment shortcuts change the displayed state", "[ui]")
@@ -1680,27 +1671,23 @@ TEST_CASE_METHOD(SdlEvents, "Canceling an input or timer wait unwinds frame guar
     {
         CAPTURE(timer);
         bool destroyed = false;
-        UiLoop* active = nullptr;
-        UiLoop ui(
-            [&](SDL_Event event)
+        UiLoop loop{ [&loop](SDL_Event event)
             {
-                active->cancel();
+                loop.cancel();
                 return event;
-            });
-        active = &ui;
+            } };
         key(SDLK_ESCAPE);
-        try
-        {
-            runUi(ui, timer ? delayed(ui, destroyed) : waiting(ui, destroyed));
-            throw std::runtime_error("cancellation must be reported");
-        } catch (const asio::system_error& error)
-        {
-            UNSCOPED_INFO("cancellation reports operation_aborted");
-            REQUIRE(error.code() == asio::error::operation_aborted);
-        }
+        const auto aborted = Catch::Matchers::Predicate<asio::system_error>(
+            [](const auto& error)
+            {
+                return error.code() == asio::error::operation_aborted;
+            },
+            "operation_aborted");
+        REQUIRE_THROWS_MATCHES(
+            runUi(loop, timer ? delayed(loop, destroyed) : waiting(loop, destroyed)), asio::system_error, aborted);
         UNSCOPED_INFO("cancellation destroys frame-local rendering guards");
         REQUIRE(destroyed);
-        runUi(ui, ui.delay(0ms));
+        runUi(loop, loop.delay(0ms));
     }
 }
 

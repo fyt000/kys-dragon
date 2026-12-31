@@ -200,13 +200,8 @@ TEST_CASE("Classic sprites project and blend the expected pixels", "[rendering]"
     executeSprite(changed, actual);
     UNSCOPED_INFO("Palette changes recolor an already decoded sprite");
     REQUIRE(pixel(actual, 2, 3) != pixel(expected, 2, 3));
-    bool rejected = false;
-    try
-    {
-        decodeSprites(std::vector<int>{ int(bytes.size() + 1) }, bytes, palette);
-    } catch (const std::runtime_error&) { rejected = true; }
     UNSCOPED_INFO("Truncated sprite groups must fail before accessing memory");
-    REQUIRE(rejected);
+    REQUIRE_THROWS_AS(decodeSprites(std::vector<int>{ int(bytes.size() + 1) }, bytes, palette), std::runtime_error);
     std::vector<uint8_t> gaps = { 4, 0, 2, 0, 0, 0, 0, 0, 4, 1, 2, 0, 255, 0 };
     auto transparent = decodeSprites(std::vector<int>{ int(gaps.size()) }, gaps, palette);
     UNSCOPED_INFO("Transparent gaps are independent of color 0 and 255");
@@ -1400,14 +1395,8 @@ TEST_CASE("Local artwork packs override matching records only", "[rendering]")
     UNSCOPED_INFO("Auto-discover installed stances independently of EFT");
     REQUIRE((installedIdle[1].hd && !noEffects[1].hd));
     verifySword(installed, installedIdle[1]);
-    bool rejected = false;
-    try
-    {
-        HdPack invalid;
-        invalid.open("", root.string(), { overlay.string() }, 2, 3);
-    } catch (const std::runtime_error&) { rejected = true; }
     UNSCOPED_INFO("An unrelated WMP tile does not constitute a fighter pack");
-    REQUIRE(rejected);
+    REQUIRE_THROWS_AS(HdPack{ }.open("", root.string(), { overlay.string() }, 2, 3), std::runtime_error);
     HdPack unrelated;
     unrelated.open(mod, std::nullopt, { }, 2, 3);
     UNSCOPED_INFO("Ignore an unrelated optional WMP pack");
@@ -1482,22 +1471,11 @@ TEST_CASE("Local artwork packs override matching records only", "[rendering]")
     HdPack explicitFaces;
     explicitFaces.open(mod, root.string(), selection);
     verifyFaces(explicitFaces);
-    rejected = false;
-    try
-    {
-        selection.validate(std::string{ });
-    } catch (const std::runtime_error&) { rejected = true; }
     UNSCOPED_INFO("Classic mode must reject explicit portrait art");
-    REQUIRE(rejected);
-    rejected = false;
+    REQUIRE_THROWS_AS(selection.validate(std::string{ }), std::runtime_error);
     selection.portraits = root.string();
-    try
-    {
-        HdPack wrongBank;
-        wrongBank.open(mod, std::nullopt, selection);
-    } catch (const std::runtime_error&) { rejected = true; }
     UNSCOPED_INFO("An explicit portrait pack needs a head bank");
-    REQUIRE(rejected);
+    REQUIRE_THROWS_AS(HdPack{ }.open(mod, std::nullopt, selection), std::runtime_error);
 
     // Auto-mount <mod>/fighters and <mod>/vfx by default, matching portraits.
     const auto autoFighters = root / "fighters", autoVfx = root / "vfx";
@@ -1565,13 +1543,8 @@ TEST_CASE("Local artwork packs override matching records only", "[rendering]")
     UNSCOPED_INFO("--no-fighters and --no-vfx disable combat categories in combined base packs while keeping terrain");
     REQUIRE((baseBattle[0].hd && !baseBattle[1].hd && !baseF[1].hd && !baseE[1].hd));
     suppressed.extras = CombatArtwork::VfxExtras::Required;
-    rejected = false;
-    try
-    {
-        suppressed.validate(std::nullopt);
-    } catch (const std::runtime_error&) { rejected = true; }
     UNSCOPED_INFO("--no-vfx cannot be combined with --vfx-extras");
-    REQUIRE(rejected);
+    REQUIRE_THROWS_AS(suppressed.validate(std::nullopt), std::runtime_error);
 
     // Separate <mod>/fighters and <mod>/vfx override matching records in a combined <mod>/hd pack.
     const auto combinedMod = root / "combined-mod";

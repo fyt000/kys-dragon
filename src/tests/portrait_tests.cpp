@@ -6,6 +6,7 @@
 #include "mods/dragon_portraits.h"
 #include "mods/mod.h"
 #include "test_support.h"
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -72,16 +73,8 @@ TEST_CASE("Portrait overrides match guarded role records", "[portraits]")
     for (auto invalid : { "R502=../93", "R502=Ninja", "R502=blue ninja", "dialogue=on",
              "R502=1234567890123456789012345678901234567890123456789" })
     {
-        bool rejected = false;
-        try
-        {
-            load(invalid);
-        } catch (const std::runtime_error& e)
-        {
-            rejected = std::string_view(e.what()).find("[dragon_role_portraits]") != std::string_view::npos;
-        }
-        UNSCOPED_INFO("Refuse an invalid portrait setting");
-        REQUIRE(rejected);
+        CAPTURE(invalid);
+        REQUIRE_THROWS_WITH(load(invalid), Catch::Matchers::ContainsSubstring("[dragon_role_portraits]"));
     }
     load("dialogue=auto");
     UNSCOPED_INFO("Reload restores the built-in default");

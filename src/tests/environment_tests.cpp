@@ -1090,13 +1090,8 @@ TEST_CASE("Shoreline patches follow the coast", "[environment]")
     REQUIRE(!patch.canReuseCoast(*coast, actor.draw, beyond));
     Environment underlay;
     underlay.shareKit(page);
-    bool rejected = false;
-    try
-    {
-        underlay.copyMapArea(page, beyond);
-    } catch (const std::out_of_range&) { rejected = true; }
     UNSCOPED_INFO("An invalid actor crop must fail before copying any samples");
-    REQUIRE(rejected);
+    REQUIRE_THROWS_AS(underlay.copyMapArea(page, beyond), std::out_of_range);
     const SDL_Rect crop{ area.x - 4, area.y - 4, area.w + 8, area.h + 8 };
     underlay.copyMapArea(page, crop);
     auto out = image(canvas.w * 4, canvas.h * 4, base);

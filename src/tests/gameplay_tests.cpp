@@ -41,29 +41,42 @@ TEST_CASE("Inventory stacks compact and saturate without losing equipment", "[ga
     data->roles[1].Equip[0] = 5;
     f.campaign.restore(std::move(*data));
     const auto& records = f.campaign.view();
-    auto& bag = records.inventory;
+    const auto& bag = records.inventory;
+    REQUIRE(bag.size() == 5);
     f.campaign.changeItemQuantity(5, -2);
-    UNSCOPED_INFO("merge duplicate stacks in first-seen order before subtracting");
-    REQUIRE((bag[0].Number == 5 && bag[0].Amount == 1 && bag[1].Number == 2 && bag[1].Amount == 3));
-    UNSCOPED_INFO("retain equipment until the last copy");
-    REQUIRE((records.roles[1].Equip[0] == 5 && records.items[5].User == 1));
+
+    CHECK(bag[0].Number == 5);
+    CHECK(bag[0].Amount == 1);
+    CHECK(bag[1].Number == 2);
+    CHECK(bag[1].Amount == 3);
+
+    CHECK(records.roles[1].Equip[0] == 5);
+    CHECK(records.items[5].User == 1);
     f.campaign.changeItemQuantity(5, -1);
-    UNSCOPED_INFO("unlink both sides on last removal");
-    REQUIRE((records.roles[1].Equip[0] == -1 && records.items[5].User == -1));
-    UNSCOPED_INFO("compact and clear spare slots");
-    REQUIRE((bag[0].Number == 2 && bag[1].Number == -1 && bag[1].Amount == 0));
+
+    CHECK(records.roles[1].Equip[0] == -1);
+    CHECK(records.items[5].User == -1);
+
+    // Compact and clear spare slots.
+    CHECK(bag[0].Number == 2);
+    CHECK(bag[1].Number == -1);
+    CHECK(bag[1].Amount == 0);
 
     constexpr auto maximum = std::numeric_limits<int16_t>::max();
     f.campaign.changeItemQuantity(2, std::numeric_limits<int>::max());
     f.campaign.changeItemQuantity(4, 2 * maximum + 3);
-    UNSCOPED_INFO("saturate existing and new stacks");
-    REQUIRE((records.itemQuantity(2) == maximum && records.itemQuantity(4) == maximum));
+
+    // Saturate existing and new stacks.
+    CHECK(records.itemQuantity(2) == maximum);
+    CHECK(records.itemQuantity(4) == maximum);
     f.campaign.changeItemQuantity(2, std::numeric_limits<int>::min());
-    UNSCOPED_INFO("large withdrawal cannot wrap");
-    REQUIRE((!records.itemQuantity(2) && bag.front().Number == 4));
+
+    CHECK(records.itemQuantity(2) == 0);
+    CHECK(bag.front().Number == 4);
     for (int item : { 3, 6, 7, 8, 9 }) f.campaign.changeItemQuantity(item, 1);
-    UNSCOPED_INFO("full inventory cannot overwrite another stack");
-    REQUIRE((!records.itemQuantity(9) && records.itemQuantity(8) == 1));
+
+    CHECK(records.itemQuantity(9) == 0);
+    CHECK(records.itemQuantity(8) == 1);
 }
 
 TEST_CASE("Equipment transfers keep both role and item links consistent", "[gameplay]")
@@ -87,23 +100,36 @@ TEST_CASE("Equipment transfers keep both role and item links consistent", "[game
     const GameView view{ { live.control, records, live.scripts, live.exploration, live.battle, live.random },
         *f.content };
     const auto choices = queryItemUse(view, 2);
-    UNSCOPED_INFO("query uses the inventory in the supplied view");
-    REQUIRE((!game.itemChoices(2).availability.accepted && choices.availability.accepted));
-    UNSCOPED_INFO("party row retains the slot after a gap");
-    REQUIRE((choices.recipients.size() == 2 && choices.recipient(7) && choices.recipient(7)->member.slot == 3));
-    UNSCOPED_INFO("require a confirmed transfer of the selected item to a member");
-    REQUIRE((!choices.validate({ 2, 7 }).accepted && !choices.validate({ 2, 3, true }).accepted
-        && !choices.validate({ 3, 7, true }).accepted && choices.validate({ 2, 7, true }).accepted));
-    UNSCOPED_INFO("filter by category while retaining bag slots");
-    REQUIRE((inventorySlots(records, ItemCategory::Consumable) == std::vector<int>{ 2 }));
+
+    CHECK_FALSE(game.itemChoices(2).availability.accepted);
+    CHECK(choices.availability.accepted);
+
+    // Party row retains the slot after a gap.
+    CHECK(choices.recipients.size() == 2);
+    REQUIRE(choices.recipient(7));
+    CHECK(choices.recipient(7)->member.slot == 3);
+
+    // Require a confirmed transfer of the selected item to a member.
+    CHECK_FALSE(choices.validate({ 2, 7 }).accepted);
+    CHECK_FALSE(choices.validate({ 2, 3, true }).accepted);
+    CHECK_FALSE(choices.validate({ 3, 7, true }).accepted);
+    CHECK(choices.validate({ 2, 7, true }).accepted);
+
+    // Filter by category while retaining bag slots.
+    CHECK(inventorySlots(records, ItemCategory::Consumable) == std::vector<int>{ 2 });
     f.campaign.assignEquipment(2, *choices.recipient(7));
-    UNSCOPED_INFO("transfer clears both previous links");
-    REQUIRE((records.items[2].User == 7 && records.roles[7].Equip[0] == 2 && records.items[3].User == -1
-        && records.roles[1].Equip[0] == -1));
+
+    CHECK(records.items[2].User == 7);
+    CHECK(records.roles[7].Equip[0] == 2);
+    CHECK(records.items[3].User == -1);
+    CHECK(records.roles[1].Equip[0] == -1);
     f.campaign.removePartyMember(1);
-    UNSCOPED_INFO("dismissal preserves the other party member");
-    REQUIRE((!records.isPartyMember(-1) && !records.isPartyMember(1) && records.isPartyMember(7)
-        && partyMembers(view).size() == 1));
+
+    // Dismissal preserves the other party member.
+    CHECK_FALSE(records.isPartyMember(-1));
+    CHECK_FALSE(records.isPartyMember(1));
+    CHECK(records.isPartyMember(7));
+    CHECK(partyMembers(view).size() == 1);
 }
 
 TEST_CASE("Equipment requirements include DOS proficiency exceptions", "[gameplay]")
@@ -138,8 +164,9 @@ TEST_CASE("Equipment requirements include DOS proficiency exceptions", "[gamepla
     role.Magic[0] = book.Magic = 0;
     UNSCOPED_INFO("original zero-slot match is intentional");
     REQUIRE(data->canEquip(1, 3));
-    UNSCOPED_INFO("reject missing records");
-    REQUIRE((!data->canEquip(data->roleCount, 3) && !data->canEquip(1, data->itemCount)));
+
+    CHECK_FALSE(data->canEquip(data->roleCount, 3));
+    CHECK_FALSE(data->canEquip(1, data->itemCount));
 }
 
 TEST_CASE("Healing and attack effects respect the correct property limits", "[gameplay]")
@@ -166,19 +193,28 @@ TEST_CASE("Healing and attack effects respect the correct property limits", "[ga
     item.ChangeMPType = mpType::balanced;
     data->inventory = { { 2, 1 } };
     // MaxProList57 and 58 are reversed in the packed item effect order.
-    f.content->maxProList[14] = 10;
-    f.content->maxProList[15] = 1;
+    f.content->maxProList[int(RoleProperty::AttackPoison)] = 10;
+    f.content->maxProList[int(RoleProperty::DoubleAttack)] = 1;
     f.campaign.restore(std::move(*data));
     f.campaign.consumeItem(1, 2);
     const auto& after = f.campaign.view().roles[1];
-    UNSCOPED_INFO("use each role property's own cap");
-    REQUIRE((after.AttPoi == 10 && after.AttTwice == 1));
-    UNSCOPED_INFO("healing uses the new limit while injury recovery uses the requested amount");
-    REQUIRE((after.MaxHP == 110 && after.CurrentHP == 110 && after.Hurt == 3));
-    UNSCOPED_INFO("MP type and gain coexist");
-    REQUIRE((after.MaxMP == 25 && after.CurrentMP == 25 && after.MPType == mpType::balanced));
-    UNSCOPED_INFO("clamp poison and stamina and consume exactly one unit");
-    REQUIRE((after.Poison == 0 && after.PhyPower == 100 && f.campaign.view().itemQuantity(2) == 0));
+
+    CHECK(after.AttPoi == 10);
+    CHECK(after.AttTwice == 1);
+
+    // Healing uses the new limit while injury recovery uses the requested amount.
+    CHECK(after.MaxHP == 110);
+    CHECK(after.CurrentHP == 110);
+    CHECK(after.Hurt == 3);
+
+    CHECK(after.MaxMP == 25);
+    CHECK(after.CurrentMP == 25);
+    CHECK(after.MPType == mpType::balanced);
+
+    // Clamp poison and stamina and consume exactly one unit.
+    CHECK(after.Poison == 0);
+    CHECK(after.PhyPower == 100);
+    CHECK(f.campaign.view().itemQuantity(2) == 0);
 }
 
 TEST_CASE("Book practice preserves lesson costs crafting and random draws", "[gameplay]")
@@ -209,30 +245,43 @@ TEST_CASE("Book practice preserves lesson costs crafting and random draws", "[ga
     REQUIRE(practiceProgress(role, manual).nextCost() == 10);
     f.campaign.practiceBook(1, true);
     expected.next();
-    UNSCOPED_INFO("learning and the next level share the initial cost");
-    REQUIRE((role.Magic[0] == 5 && magicLevel(role.MagLevel[0]) == 2 && role.ExpForBook == 15
-        && practiceProgress(role, manual).nextCost() == 20));
-    UNSCOPED_INFO("missing ingredients still draw a recipe");
-    REQUIRE((f.random.state() == expected.state() && role.ExpForMakeItem == 10));
+
+    CHECK(role.Magic[0] == 5);
+    CHECK(magicLevel(role.MagLevel[0]) == 2);
+    CHECK(role.ExpForBook == 15);
+    CHECK(practiceProgress(role, manual).nextCost() == 20);
+
+    // Missing ingredients still draw a recipe.
+    CHECK(f.random.state() == expected.state());
+    CHECK(role.ExpForMakeItem == 10);
 
     f.campaign.changeItemQuantity(4, 2);
     f.campaign.practiceBook(1, true);
     expected.next();
     const int crafted = 1 + expected.next() % 5;
-    UNSCOPED_INFO("one recipe and quantity draw consume materials");
-    REQUIRE((f.random.state() == expected.state() && f.campaign.view().itemQuantity(6) == crafted
-        && !f.campaign.view().itemQuantity(4) && !role.ExpForMakeItem));
+
+    // One recipe and quantity draw consume materials.
+    CHECK(f.random.state() == expected.state());
+    CHECK(f.campaign.view().itemQuantity(6) == crafted);
+    CHECK(f.campaign.view().itemQuantity(4) == 0);
+    CHECK(role.ExpForMakeItem == 0);
     f.campaign.awardExperience(1, 24);
-    UNSCOPED_INFO("truncate each share before scaling");
-    REQUIRE((role.Exp == 24 && role.ExpForBook == 31 && role.ExpForMakeItem == 12));
+
+    // Truncate each share before scaling.
+    CHECK(role.Exp == 24);
+    CHECK(role.ExpForBook == 31);
+    CHECK(role.ExpForMakeItem == 12);
 
     auto change = std::make_unique<CampaignData>(f.campaign.view());
     change->items[3].Magic = 0;
     change->items[3].AddMaxHP = 2;
     f.campaign.restore(std::move(*change));
     f.campaign.practiceBook(1, false);
-    UNSCOPED_INFO("a stat-only book charges just the useful lessons and skips crafting");
-    REQUIRE((role.MaxHP == f.content->maxHp && role.ExpForBook == 21 && f.random.state() == expected.state()));
+
+    // A stat-only book charges just the useful lessons and skips crafting.
+    CHECK(role.MaxHP == f.content->maxHp);
+    CHECK(role.ExpForBook == 21);
+    CHECK(f.random.state() == expected.state());
 }
 
 TEST_CASE("World movement and pathfinding share terrain rules", "[gameplay]")
@@ -242,37 +291,50 @@ TEST_CASE("World movement and pathfinding share terrain rules", "[gameplay]")
     auto map = std::make_unique<ExplorationData>();
     const auto& live = game.state();
     const ExplorationView view{ { live.control, live.campaign, live.scripts, *map, live.battle }, *content };
-    UNSCOPED_INFO("zero is a border, not a gate");
-    REQUIRE((world::valid(0, 0) && !world::validEntrance(0, 0) && !world::interior(0, 0)));
-    UNSCOPED_INFO("entrance records can name the last row");
-    REQUIRE((world::validEntrance(world::last, 1) && !world::interior(world::last, 1)));
+
+    CHECK(world::valid(0, 0));
+    CHECK_FALSE(world::validEntrance(0, 0));
+    CHECK_FALSE(world::interior(0, 0));
+
+    CHECK(world::validEntrance(world::last, 1));
+    CHECK_FALSE(world::interior(world::last, 1));
     map->inShip = 1;
     for (const int edge : { -1, 0, world::last, world::side })
     {
+        CAPTURE(edge);
         const auto step = evaluateWorldStep(view, 1, edge);
-        UNSCOPED_INFO("a border or out-of-map step cannot change the ship");
-        REQUIRE((!step.passable && step.inShip && !worldPathTilePassable(view, edge, 1)));
+
+        CHECK_FALSE(step.passable);
+        CHECK(step.inShip);
+        CHECK_FALSE(worldPathTilePassable(view, edge, 1));
     }
 
     const int x = 1, y = world::last - 1;
     map->entrance[x][y] = -1;
     content->earth[x][y] = 358;
     const auto water = evaluateWorldStep(view, x, y);
-    UNSCOPED_INFO("sail on open water");
-    REQUIRE((water.passable && water.inShip && worldPathTilePassable(view, x, y)));
+
+    CHECK(water.passable);
+    CHECK(water.inShip);
+    CHECK(worldPathTilePassable(view, x, y));
     content->earth[x][y] = 612;
     const auto blocked = evaluateWorldStep(view, x, y);
-    UNSCOPED_INFO("the blocked water bank still counts as water");
-    REQUIRE((!blocked.passable && blocked.inShip && !worldPathTilePassable(view, x, y)));
+
+    CHECK_FALSE(blocked.passable);
+    CHECK(blocked.inShip);
+    CHECK_FALSE(worldPathTilePassable(view, x, y));
     content->earth[x][y] = 0;
     content->surface[x][y] = 1692;
     const auto land = evaluateWorldStep(view, x, y);
-    UNSCOPED_INFO("a path-only restriction does not prevent a keyboard landing");
-    REQUIRE((land.passable && !land.inShip && !worldPathTilePassable(view, x, y)));
+
+    CHECK(land.passable);
+    CHECK_FALSE(land.inShip);
+    CHECK_FALSE(worldPathTilePassable(view, x, y));
     content->surface[x][y] = 0;
     map->entrance[x][y] = 0;
-    UNSCOPED_INFO("paths avoid entrances while steering can approach a walkable doorway");
-    REQUIRE((!worldPathTilePassable(view, x, y) && canSteerOnWorld(view, x, y)));
+
+    CHECK_FALSE(worldPathTilePassable(view, x, y));
+    CHECK(canSteerOnWorld(view, x, y));
 }
 
 TEST_CASE("Attack effects stop at the board edges", "[gameplay]")
@@ -290,18 +352,28 @@ TEST_CASE("Attack effects stop at the board edges", "[gameplay]")
         return count;
     };
     const auto point = mask(AttackArea::Point);
-    UNSCOPED_INFO("a point hits only the aim tile");
-    REQUIRE((hits(point) == 1 && point.cells[aim.x][aim.y] == 1));
+
+    CHECK(hits(point) == 1);
+    CHECK(point.cells[aim.x][aim.y] == 1);
     const auto line = mask(AttackArea::Line);
-    UNSCOPED_INFO("the line stops at the map edge");
-    REQUIRE((hits(line) == 1 && line.cells[aim.x][aim.y] == 2));
+
+    CHECK(hits(line) == 1);
+    CHECK(line.cells[aim.x][aim.y] == 2);
     const auto cross = mask(AttackArea::Cross);
-    UNSCOPED_INFO("cross arms originate at the caster, with two delay units per tile");
-    REQUIRE((hits(cross) == 9 && !cross.cells[origin.x][origin.y] && cross.cells[4][2] == 6 && cross.cells[1][0] == 4
-        && cross.cells[1][5] == 6 && cross.cells[0][2] == 2));
+
+    // Cross arms originate at the caster, with two delay units per tile.
+    CHECK(hits(cross) == 9);
+    CHECK(cross.cells[origin.x][origin.y] == 0);
+    CHECK(cross.cells[4][2] == 6);
+    CHECK(cross.cells[1][0] == 4);
+    CHECK(cross.cells[1][5] == 6);
+    CHECK(cross.cells[0][2] == 2);
     const auto square = mask(AttackArea::Square);
-    UNSCOPED_INFO("the square is clipped at the aim tile's edge");
-    REQUIRE((hits(square) == 6 && square.cells[0][1] && square.cells[1][3] && !square.cells[2][2]));
+
+    CHECK(hits(square) == 6);
+    CHECK(square.cells[0][1]);
+    CHECK(square.cells[1][3]);
+    CHECK(square.cells[2][2] == 0);
     UNSCOPED_INFO("ignore off-board aim");
     REQUIRE(!hits(buildBattleEffectMask(123, origin, { -1, 2 }, AttackArea::Point, 1)));
 }
@@ -312,18 +384,19 @@ TEST_CASE("Script and dialogue records validate byte ranges", "[gameplay]")
     content->scriptBytes = { 0x34, 0x12, 0xff, 0xff, 7, 0 };
     content->scriptOffsets = { 4, 4, 6 };
     auto words = content->scriptWords(0);
-    UNSCOPED_INFO("decode signed words and empty records by byte offset");
-    REQUIRE((words == std::vector<int16_t>{ 0x1234, -1 } && content->scriptWords(1).empty()
-        && content->scriptWords(2) == std::vector<int16_t>{ 7 }));
+
+    // Decode signed words and empty records by byte offset.
+    REQUIRE(words == std::vector<int16_t>{ 0x1234, -1 });
+    CHECK(content->scriptWords(1).empty());
+    CHECK(content->scriptWords(2) == std::vector<int16_t>{ 7 });
     words[0] = 42;
     UNSCOPED_INFO("script patches must stay local to one invocation");
     REQUIRE(content->scriptWords(0)[0] == 0x1234);
-    UNSCOPED_INFO("reject negative script ID");
     REQUIRE_THROWS_AS(content->scriptWords(-1), std::runtime_error);
-    UNSCOPED_INFO("reject script past the index");
     REQUIRE_THROWS_AS(content->scriptWords(3), std::runtime_error);
     for (int end : { 2, 5, 8 })
     {
+        CAPTURE(end);
         content->scriptOffsets[1] = end;
         UNSCOPED_INFO("reject descending, odd or oversized script ranges");
         REQUIRE_THROWS_AS(content->scriptWords(1), std::runtime_error);
@@ -331,10 +404,12 @@ TEST_CASE("Script and dialogue records validate byte ranges", "[gameplay]")
     content->talkBytes = { 0x81, 0xff, 0x00 };
     content->talkOffsets = { 1, 3 };
     const auto bytes = content->dialogueRecord(1);
-    UNSCOPED_INFO("dialogue records preserve byte alignment and terminators");
-    REQUIRE((bytes.size() == 2 && bytes[0] == 0xff && bytes[1] == 0));
+
+    // Dialogue records preserve byte alignment and terminators.
+    REQUIRE(bytes.size() == 2);
+    CHECK(bytes[0] == 0xff);
+    CHECK(bytes[1] == 0);
     content->talkOffsets[0] = -1;
-    UNSCOPED_INFO("reject negative dialogue offsets");
     REQUIRE_THROWS_AS(content->dialogueRecord(1), std::runtime_error);
 }
 
@@ -396,8 +471,9 @@ TEST_CASE("Script decisions resume at the next instruction or branch", "[gamepla
     UNSCOPED_INFO("reject invalid option");
     REQUIRE(!f->machine.answer(AnswerScriptChoice{ choice, 2 }).accepted);
     f->advance();
-    UNSCOPED_INFO("rejected answer leaves the same prompt");
-    REQUIRE((f->prompt<ScriptChoiceDecision>() == choice && !vars[20]));
+
+    CHECK(f->prompt<ScriptChoiceDecision>() == choice);
+    CHECK(vars[20] == 0);
     UNSCOPED_INFO("take yes branch");
     REQUIRE(f->machine.answer(AnswerScriptChoice{ choice, 1 }).accepted);
     f->advance();
@@ -411,30 +487,38 @@ TEST_CASE("Script decisions resume at the next instruction or branch", "[gamepla
     UNSCOPED_INFO("accept signed key");
     REQUIRE(f->machine.answer(AnswerScriptKey{ key, -2 }).accepted);
     f->advance();
-    UNSCOPED_INFO("each prompt resumes once at the correct instruction");
-    REQUIRE((frames.empty() && !vars[20] && vars[21] == 42 && vars[22] == -2 && vars[23] == 3));
+
+    CHECK(frames.empty());
+    CHECK(vars[20] == 0);
+    CHECK(vars[21] == 42);
+    CHECK(vars[22] == -2);
+    CHECK(vars[23] == 3);
 
     f->start({ 50, 0, 5, -123, 0, 0, 0, 0, 50, 32, 0, 5, 3, 0, 0, 0, 50, 0, 6, 99, 0, 0, 0, 0, -1 });
     f->advance();
-    UNSCOPED_INFO("patch a signed operand relative to the next instruction");
-    REQUIRE((vars[6] == -123 && frames.empty()));
+
+    // Patch a signed operand relative to the next instruction.
+    CHECK(vars[6] == -123);
+    CHECK(frames.empty());
     f->machine.invoke({ 0 });
     UNSCOPED_INFO("patches never change the next invocation");
-    REQUIRE(frames.back().words == f->content->scriptWords(0));
+    REQUIRE_FALSE(frames.empty());
+    CHECK(frames.back().words == f->content->scriptWords(0));
     f->start(
         { 50, 0, 5, 8, 0, 0, 0, 0, 50, 32, 0, 5, -1, 0, 0, 0, 50, 0, 6, 99, 0, 0, 0, 0, 50, 0, 7, 1, 0, 0, 0, 0, 7 });
     f->advance();
-    UNSCOPED_INFO("offset -1 performs a relative jump");
-    REQUIRE((frames.empty() && vars[6] == 0 && vars[7] == 1));
+
+    // Offset -1 performs a relative jump.
+    CHECK(frames.empty());
+    CHECK(vars[6] == 0);
+    CHECK(vars[7] == 1);
 
     f->start({ 50, 32, 0, 5, 1, 0, 0, 0, 7 });
     UNSCOPED_INFO("reject a patch past the frame");
     REQUIRE_THROWS_AS(f->advance(), std::runtime_error);
     f->start({ 50, 0, 1, 2, 3 });
-    UNSCOPED_INFO("reject a truncated extension before reading its operands");
     REQUIRE_THROWS_AS(f->advance(), std::runtime_error);
     f->start({ 68 });
-    UNSCOPED_INFO("reject unknown primary opcodes");
     REQUIRE_THROWS_AS(f->advance(), std::runtime_error);
 }
 
@@ -459,8 +543,9 @@ TEST_CASE("Script names and strings respect packed record boundaries", "[gamepla
     }
     f->advance();
     const auto& records = f->campaign.view();
-    UNSCOPED_INFO("name input uses the prompt's record order");
-    REQUIRE((std::string_view(records.magics[0].Name) == "Art" && std::string_view(records.scenes[0].Name) == "Map"));
+
+    CHECK(std::string_view(records.magics[0].Name) == "Art");
+    CHECK(std::string_view(records.scenes[0].Name) == "Map");
     UNSCOPED_INFO("record reads use DOS record order and pad odd byte counts");
     REQUIRE((std::ranges::any_of(f->events,
         [](const auto& event)

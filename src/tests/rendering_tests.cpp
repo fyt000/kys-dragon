@@ -321,6 +321,7 @@ void worldViewportTests()
     };
     for (int pass = 0; pass < 3; ++pass)
     {
+        presenter.stats.begin(renderer);
         if (pass == 0)
             presenter.fill(screen, nullptr, 0xff000000);
         else
@@ -330,6 +331,9 @@ void worldViewportTests()
         const SDL_Rect hud{ 68, 40, 2, 2 };
         if (pass != 2) presenter.fill(screen, &hud, 0xff00ffff);
         check(presenter.present(renderer) && SDL_RenderPresent(renderer), "Show world cursor");
+        check(!presenter.stats.hardware() && presenter.stats.path == (pass ? "page" : "layers")
+                && presenter.stats.fallback.empty(),
+            "Texture composition is independent of the SDL driver");
         check(coral(48, 50) && coral(131, 50) && coral(90, 29) && coral(90, 71),
             "Coral cursor tips should follow the projected cell at fractional zoom");
         check(pixel(output, 44, 50) == 0xff000000 && pixel(output, 52, 50) == 0xff000000,
@@ -1034,6 +1038,13 @@ void acceleratedEffects(const char* driver)
     SDL_FillSurfaceRect(reference, nullptr, 0xff182432);
     SDL_FillSurfaceRect(reference, &pixels, 0xffcc7722);
     check(p.drawAccelerated(renderer, 128, 96, &capture), "Capture a scaled world with a full-resolution label");
+    verify(capture);
+    p.stats.begin(renderer);
+    p.rectangle(view, 0xff182432, 0, 100, false);
+    p.fill(screen, &label, 0xffcc7722);
+    check(p.drawAccelerated(renderer, 128, 96, &capture) && p.stats.hardware() && p.stats.path == "layers"
+            && !p.stats.uploadBytes && p.stats.readbackBytes == 128 * 96 * 4,
+        "UI needs no cached background upload");
     verify(capture);
     p.shutdown();
 }

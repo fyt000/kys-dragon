@@ -1622,8 +1622,13 @@ void GuiRenderer::drawWorldTiles()
         const auto p = getPositionOnScreen(tile.x, tile.y, cx, cy);
         drawSprite(gui->mSprites, tile.b, p.x, p.y, { .depth = tile.c, .viewport = { extent.width, extent.height } });
     }
-    if (gui->renderer && gui->hd.hasBase() && !gui->environment.active())
-        gui->presenter.finishWorldTiles({ extent.width * gui->hd.density(), extent.height * gui->hd.density() });
+    if (gui->renderer && !gui->environment.active())
+    {
+        const bool hd = gui->hd.hasBase();
+        const int density = hd ? gui->hd.density() : 1;
+        gui->presenter.finishWorldTiles(
+            { extent.width * density, extent.height * density }, hd ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+    }
 }
 
 void GuiRenderer::drawWorldLabels()
@@ -1821,6 +1826,7 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
         gui->terrain.begin(false);
     else
     {
+        ++gui->classicRevision;
         SDL_SetSurfaceClipRect(gui->surfaces().mapGround, &region);
         gui->presenter.fill(gui->surfaces().mapGround, &region, 0xff000000);
         for (int y = region.y; y < region.y + region.h; ++y)
@@ -1994,7 +2000,7 @@ void GuiRenderer::blitTerrain(int x, int y, bool battle, bool buildings)
     SDL_Rect dst = { 0, 0, src.w, src.h };
     auto& surfaces = gui->surfaces();
     int density = 1;
-    uint64_t cacheKey = 0;
+    uint64_t cacheKey = gui->classicRevision;
     if (gui->hd.hasBase())
     {
         RasterTimer timer{ gui->presenter.stats.rasterNs };
@@ -2125,6 +2131,7 @@ void GuiRenderer::initialBFieldImage(const BattleMapImage& map)
         gui->terrain.begin(false);
     else
     {
+        ++gui->classicRevision;
         gui->presenter.fill(gui->surfaces().mapGround, nullptr, 0);
         gui->presenter.fill(
             gui->surfaces().mapBuildings, nullptr, SDL_MapSurfaceRGBA(gui->surfaces().mapBuildings, 0, 0, 0, 1));

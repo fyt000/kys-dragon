@@ -33,7 +33,7 @@ public:
     void sprite(SpriteDraw draw, SDL_Surface* target, SDL_Point viewport = { });
     // The background and world sprites form one image at artwork density.
     // Subsequent labels and UI still draw at display resolution.
-    void finishWorldTiles(SDL_Point pixelSize);
+    void finishWorldTiles(SDL_Point pixelSize, SDL_ScaleMode filter = SDL_SCALEMODE_LINEAR);
     void environment(Environment& effect, SDL_Point viewport = { });
     // A nonzero revision identifies immutable lit pixels, even when the
     // same surface is reused after a page swap. Zero always refreshes.

@@ -80,6 +80,7 @@ public:
     decltype(SceneImage::tiles) sceneTiles{ };
     int sceneExpansion{ }, sceneAnimationMode{ };
     bool mapDirty = true;
+    uint64_t classicRevision = 0;
     bool sceneAnimationDirty = false;
     bool battleSnapshotPrepared = false;
 

@@ -9,6 +9,7 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.view.Gravity;
@@ -29,6 +30,12 @@ final class TouchControls extends FrameLayout {
     private boolean enabled, floating;
     private int size, inset, lift, opacity;
     private String mode = "title";
+    // Center Up halfway between straight up and the projected (+18, -9) step.
+    private static final double TILT = Math.atan2(18, 9) / 2;
+    private static final int[] DIRECTIONS = {KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT};
+    private static final int HIT_MARGIN = 5;
+    private double angle;
 
     TouchControls(Context context) {
         super(context);
@@ -67,7 +74,7 @@ final class TouchControls extends FrameLayout {
     }
 
     private void load() {
-        size = prefs.getInt("size", 100);
+        size = prefs.getInt("size", 110);
         inset = prefs.getInt("inset", 0);
         lift = prefs.getInt("lift", 0);
         opacity = prefs.getInt("opacity", 85);
@@ -77,6 +84,8 @@ final class TouchControls extends FrameLayout {
 
     void setMode(String next) {
         mode = next;
+        angle = mode.equals("world") || mode.equals("scene") || mode.equals("target") ? TILT : 0;
+        pad.invalidate();
         refresh();
     }
 
@@ -131,8 +140,8 @@ final class TouchControls extends FrameLayout {
         int dx = Math.min(inset, Math.max(0, width / 2 - Math.max(span + 10, 60 + span * 59 / 100)));
         int dy = Math.min(lift, Math.max(0, height - Math.max(span + 12, 58 + span * 43 / 100)));
         place(pad, Gravity.LEFT, 10 + dx, 12 + dy, span);
-        place(confirm, Gravity.RIGHT, 18 + dx, 58 + dy, span * 43 / 100);
-        place(back, Gravity.RIGHT, 60 + dx + span / 5, 16 + dy, span * 39 / 100);
+        place(confirm, Gravity.RIGHT, 18 + dx - HIT_MARGIN, 58 + dy - HIT_MARGIN, span * 43 / 100 + 2 * HIT_MARGIN);
+        place(back, Gravity.RIGHT, 60 + dx + span / 5 - HIT_MARGIN, 16 + dy - HIT_MARGIN, span * 39 / 100 + 2 * HIT_MARGIN);
         place(toggle, Gravity.RIGHT, 12, 10, 40);
         super.onMeasure(widthSpec, heightSpec);
     }
@@ -205,6 +214,7 @@ final class TouchControls extends FrameLayout {
 
     private final class Control extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path chevron = new Path();
         private final int button;
         private int pointer = -1;
         private int held;
@@ -248,11 +258,22 @@ final class TouchControls extends FrameLayout {
             postDelayed(fade, 1200);
         }
 
-        private int direction(float x, float y) {
+        private int direction(float px, float py) {
             float r = getWidth() / 2f;
-            x -= r;
-            y -= r;
-            if (x*x + y*y < r*r * 0.04f || x*x + y*y > r*r * 1.96f) return 0;
+            float dx = px / r - 1, dy = py / r - 1;
+            double distance = Math.hypot(dx, dy);
+            if (distance < .12 || distance > 1.4) return 0;
+            double x = dx * Math.cos(angle) + dy * Math.sin(angle);
+            double y = dy * Math.cos(angle) - dx * Math.sin(angle);
+            // Keep the current direction through small slips across a sector edge.
+            double along = switch (held) {
+                case KeyEvent.KEYCODE_DPAD_LEFT -> -x;
+                case KeyEvent.KEYCODE_DPAD_RIGHT -> x;
+                case KeyEvent.KEYCODE_DPAD_UP -> -y;
+                case KeyEvent.KEYCODE_DPAD_DOWN -> y;
+                default -> -1;
+            };
+            if (along + .1 >= Math.max(Math.abs(x), Math.abs(y))) return held;
             if (Math.abs(x) > Math.abs(y)) return x < 0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT;
             return y < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN;
         }
@@ -290,13 +311,39 @@ final class TouchControls extends FrameLayout {
         @Override protected void onDraw(Canvas canvas) {
             float r = getWidth() / 2f;
             if (button != 0) {
-                drawKey(canvas, r, r, r - dp(1), button, button == KeyEvent.KEYCODE_ENTER ? "A" : "B");
+                drawKey(canvas, r, r, r - dp(HIT_MARGIN + 1), button, button == KeyEvent.KEYCODE_ENTER ? "A" : "B");
             } else {
-                float s = r / 3f;
-                drawKey(canvas, r, s, s - dp(1), KeyEvent.KEYCODE_DPAD_UP, "▲");
-                drawKey(canvas, r, 5*s, s - dp(1), KeyEvent.KEYCODE_DPAD_DOWN, "▼");
-                drawKey(canvas, s, r, s - dp(1), KeyEvent.KEYCODE_DPAD_LEFT, "◀");
-                drawKey(canvas, 5*s, r, s - dp(1), KeyEvent.KEYCODE_DPAD_RIGHT, "▶");
+                canvas.save();
+                canvas.translate(r, r);
+                canvas.rotate((float)Math.toDegrees(angle));
+                canvas.scale(r / 100, r / 100);
+                chevron.rewind();
+                chevron.moveTo(0, -80);
+                chevron.lineTo(18, -60);
+                chevron.lineTo(12, -54);
+                chevron.lineTo(0, -67);
+                chevron.lineTo(-12, -54);
+                chevron.lineTo(-18, -60);
+                chevron.close();
+                paint.setStrokeWidth(1.5f);
+                for (int key : DIRECTIONS) {
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(held == key ? 0xffedc78d : INK);
+                    canvas.drawArc(-99, -99, 99, 99, -135, 90, true, paint);
+                    paint.setColor(held == key ? 0xff201910 : IVORY);
+                    canvas.drawPath(chevron, paint);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setColor(GOLD);
+                    canvas.drawArc(-99, -99, 99, 99, -135, 90, true, paint);
+                    canvas.rotate(90);
+                }
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xff201910);
+                canvas.drawCircle(0, 0, 12, paint);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setColor(GOLD);
+                canvas.drawCircle(0, 0, 12, paint);
+                canvas.restore();
             }
         }
 

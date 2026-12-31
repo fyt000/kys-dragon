@@ -15,7 +15,7 @@ function setupDragonTouch(canvas, mobile, suppressedKeyUps) {
   const byId = id => document.getElementById(id);
   const root = byId('controls'), pad = byId('pad'), toggle = byId('toggle-pad');
   const dialog = byId('pad-options'), form = dialog.querySelector('form');
-  const defaults = {scale:100, inset:0, lift:0, opacity:85, enabled:true, floating:false};
+  const defaults = {scale:110, inset:0, lift:0, opacity:85, enabled:true, floating:false};
   const storage = 'dragon.touch.v1';
   const prefs = {...defaults};
   try {
@@ -39,11 +39,22 @@ function setupDragonTouch(canvas, mobile, suppressedKeyUps) {
     canvas.dispatchEvent(new KeyboardEvent(type, {code, key:code, keyCode:codes[code],
       which:codes[code], bubbles:true, cancelable:true}));
   }
-  function direction(event) {
+  // Center Up halfway between straight up and the projected (+18, -9) step.
+  const tilt = Math.atan2(18, 9) / 2;
+  const arrows = pad.querySelectorAll('[data-key]');
+  let angle = 0;
+  function direction(event, held) {
     const box = pad.getBoundingClientRect(), radius = box.width / 2;
-    const x = event.clientX - box.left - radius, y = event.clientY - box.top - radius;
-    const distance = Math.hypot(x, y) / radius;
-    if (distance < .2 || distance > 1.4) return null;
+    const dx = (event.clientX - box.left) / radius - 1, dy = (event.clientY - box.top) / radius - 1;
+    const distance = Math.hypot(dx, dy);
+    if (distance < .12 || distance > 1.4) return null;
+    // Undo the visual rotation and allow a little drift across a sector edge.
+    const x = dx * Math.cos(angle) + dy * Math.sin(angle);
+    const y = dy * Math.cos(angle) - dx * Math.sin(angle);
+    if (held) {
+      const along = {ArrowLeft:-x, ArrowRight:x, ArrowUp:-y, ArrowDown:y}[held];
+      if (along + .1 >= Math.max(Math.abs(x), Math.abs(y))) return held;
+    }
     if (Math.abs(x) > Math.abs(y)) return x < 0 ? 'ArrowLeft' : 'ArrowRight';
     return y < 0 ? 'ArrowUp' : 'ArrowDown';
   }
@@ -63,7 +74,7 @@ function setupDragonTouch(canvas, mobile, suppressedKeyUps) {
       } else {
         if (previous) key('keyup', previous);
         if (next) key('keydown', next);
-        for (const arrow of pad.children) arrow.classList.toggle('pressed', arrow.dataset.key === held);
+        for (const arrow of arrows) arrow.classList.toggle('pressed', arrow.dataset.key === held);
       }
     }
     function release(event) {
@@ -87,7 +98,7 @@ function setupDragonTouch(canvas, mobile, suppressedKeyUps) {
       press(code || direction(event));
     };
     button.onpointermove = event => {
-      if (!code && event.pointerId === pointer) press(direction(event));
+      if (!code && event.pointerId === pointer) press(direction(event, held));
     };
     button.onpointerup = button.onpointercancel = button.onlostpointercapture = release;
     controls.set(button, {release, reveal});
@@ -106,6 +117,8 @@ function setupDragonTouch(canvas, mobile, suppressedKeyUps) {
     releaseAll();
     root.hidden = ['dialogue', 'cutscene', 'text'].includes(mode);
     const stick = prefs.floating && (mode === 'world' || mode === 'scene');
+    angle = ['world', 'scene', 'target'].includes(mode) ? tilt : 0;
+    pad.style.setProperty('--tilt', angle + 'rad');
     for (const [button, control] of controls) {
       button.hidden = !prefs.enabled || (button === pad && stick);
       control.reveal();

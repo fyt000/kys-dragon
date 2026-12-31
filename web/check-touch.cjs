@@ -4,6 +4,52 @@
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright');
 
+// Exercise the real overlay without requiring a game archive or a WASM build.
+async function checkWheel(browser) {
+  const page = await browser.newPage({viewport:{width:844,height:390}, isMobile:true, hasTouch:true});
+  const html = require('node:fs').readFileSync(__dirname + '/index.html', 'utf8');
+  await page.setContent(html.split('<div id="overlay">')[0]);
+  await page.addScriptTag({path:__dirname + '/touch-controls.js'});
+  await page.evaluate(() => {
+    document.body.classList.add('ready');
+    const canvas = document.querySelector('canvas');
+    window.keys = [];
+    canvas.onkeydown = e => keys.push(e.code);
+    canvas.onkeyup = e => keys.push('-' + e.code);
+    window.controls = setupDragonTouch(canvas, true, new Set());
+    controls.setMode('world');
+  });
+  const box = await page.locator('#pad').boundingBox();
+  assert(Math.abs(box.width - 844 / 6 * 1.1) < 1);
+  const r = box.width / 2;
+  const point = (x,y) => [box.x + r*(1+x), box.y + r*(1+y)];
+  const read = () => page.evaluate(() => keys.splice(0));
+  for (const [x,y,key] of [[0,-.8,'Up'],[.8,-.4,'Up'],[.8,0,'Right'],[.8,.4,'Right'],
+      [0,.8,'Down'],[-.8,.4,'Down'],[-.8,0,'Left'],[-.8,-.4,'Left']]) {
+    await page.touchscreen.tap(...point(x,y));
+    assert.deepEqual(await read(), ['Arrow'+key, '-Arrow'+key]);
+  }
+  await page.mouse.move(...point(.8,-.4));
+  await page.mouse.down();
+  assert.equal(await page.locator('#pad .pressed').getAttribute('data-key'), 'ArrowUp');
+  await page.mouse.move(...point(.8,-.15));
+  assert.deepEqual(await read(), ['ArrowUp']);
+  await page.mouse.move(...point(.8,0));
+  await page.mouse.move(...point(0,0));
+  await page.mouse.up();
+  assert.deepEqual(await read(), ['-ArrowUp','ArrowRight','-ArrowRight']);
+  await page.evaluate(() => controls.setMode('menu'));
+  await page.touchscreen.tap(...point(.8,-.4));
+  assert.deepEqual(await read(), ['ArrowRight','-ArrowRight']);
+  for (const [id,key] of [['confirm-pad','Enter'],['back-pad','Escape']]) {
+    const button = await page.locator('#' + id).boundingBox();
+    await page.touchscreen.tap(button.x - 3, button.y + button.height / 2);
+    assert.deepEqual(await read(), [key, '-' + key]);
+  }
+  await page.close();
+  console.log('PASS direction wheel');
+}
+
 async function check(browser, url, cores) {
   const context = await browser.newContext({
     viewport:{width:844,height:390}, isMobile:true, hasTouch:true, serviceWorkers:'block'
@@ -52,14 +98,15 @@ async function check(browser, url, cores) {
     await page.keyboard.press('Enter');
     await hidden('#pad-options');
     await openOptions();
-    assert.equal(await scale.inputValue(), '101');
+    assert.equal(await scale.inputValue(), '111');
     await scale.focus();
     await page.keyboard.press('Escape');
     await hidden('#pad-options');
     assert.deepEqual(await page.evaluate(() => keys), []);
     await press('[data-key=ArrowDown]');
     await session.send('Input.dispatchTouchEvent', {type:'touchCancel',touchPoints:[]});
-    await tap('[data-key=ArrowUp]');
+    const up = await page.locator('[data-key=ArrowUp]').boundingBox();
+    await page.touchscreen.tap(up.x + up.width/2, up.y + up.height/2);
     assert.deepEqual(await page.evaluate(() => keys),
       ['keydownArrowDown','keyupArrowDown','keydownArrowUp','keyupArrowUp']);
     // Losing a touch must release movement without selecting or backing out.
@@ -89,6 +136,8 @@ async function main() {
   const browser = await chromium.launch({headless:true, executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
     args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
   try {
+    await checkWheel(browser);
+    if (process.argv[2] === '--wheel') return;
     for (const cores of [1,4]) await check(browser, url, cores);
     const desktop = await browser.newPage({serviceWorkers:'block'});
     await desktop.goto(url);

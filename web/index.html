@@ -51,18 +51,18 @@
     .ready.touch #controls{display:block}
     #controls button{position:absolute;border:0;background:none;padding:0;pointer-events:auto;touch-action:none;
       border-radius:50%;font-weight:600;display:grid;place-items:center}
-    #controls button:not(#pad),#pad span{background:#181512ab;border:1px solid #d9b37ac0;color:#f5ead2;
+    #controls button:not(#pad){background:#181512ab;border:1px solid #d9b37ac0;color:#f5ead2;
       border-radius:50%;display:grid;place-items:center}
     #controls button:not(#toggle-pad){opacity:var(--alpha);transition:opacity .2s}
     #controls button.idle:not(#toggle-pad){opacity:calc(var(--alpha) * .35)}
-    #controls button.pressed:not(#pad),#controls #pad span.pressed{background:var(--bronze);color:var(--ink)}
-    #pad{left:calc(10px + var(--x));bottom:calc(12px + var(--y));width:var(--size);height:var(--size);
-      grid-template:repeat(3,1fr)/repeat(3,1fr);font-size:calc(var(--size) * .13)}
-    #pad span{width:96%;height:96%;pointer-events:none}
-    #pad span:first-child{grid-column:2}
-    #pad span:nth-child(2){grid-area:2/1}
-    #pad span:nth-child(3){grid-area:2/3}
-    #pad span:last-child{grid-area:3/2}
+    #controls button.pressed:not(#pad){background:var(--bronze);color:var(--ink)}
+    #pad{left:calc(10px + var(--x));bottom:calc(12px + var(--y));width:var(--size);height:var(--size)}
+    #pad svg{width:100%;height:100%;pointer-events:none;transform:rotate(var(--tilt))}
+    #pad path,#pad circle{fill:#181512ab;stroke:#d9b37ac0;stroke-width:1.5}
+    #pad .pressed path{fill:var(--bronze)}
+    #pad polygon{fill:#f5ead2}
+    #pad .pressed polygon{fill:var(--ink)}
+    #confirm-pad::before,#back-pad::before{content:"";position:absolute;inset:-6px;border-radius:50%}
     #confirm-pad{right:calc(18px + var(--x));bottom:calc(58px + var(--y));width:calc(var(--size) * .43);
       aspect-ratio:1;font-size:calc(var(--size) * .18)}
     #back-pad{right:calc(60px + var(--size) * .2 + var(--x));bottom:calc(16px + var(--y));
@@ -108,7 +108,15 @@
 <body>
   <div id="wrap"><canvas id="canvas" width="800" height="450" tabindex="0" aria-label="苍龙逐日游戏画面"></canvas></div>
   <nav id="controls" aria-label="游戏按键" hidden>
-    <button id="pad" aria-label="方向键"><span data-key="ArrowUp">▲</span><span data-key="ArrowLeft">◀</span><span data-key="ArrowRight">▶</span><span data-key="ArrowDown">▼</span></button>
+    <button id="pad" aria-label="方向键">
+      <svg viewBox="-100 -100 200 200" aria-hidden="true">
+        <g data-key="ArrowUp"><path d="M-70 -70A99 99 0 0 1 70 -70L0 0Z"/><polygon points="0,-80 18,-60 12,-54 0,-67 -12,-54 -18,-60"/></g>
+        <g data-key="ArrowRight" transform="rotate(90)"><path d="M-70 -70A99 99 0 0 1 70 -70L0 0Z"/><polygon points="0,-80 18,-60 12,-54 0,-67 -12,-54 -18,-60"/></g>
+        <g data-key="ArrowDown" transform="rotate(180)"><path d="M-70 -70A99 99 0 0 1 70 -70L0 0Z"/><polygon points="0,-80 18,-60 12,-54 0,-67 -12,-54 -18,-60"/></g>
+        <g data-key="ArrowLeft" transform="rotate(270)"><path d="M-70 -70A99 99 0 0 1 70 -70L0 0Z"/><polygon points="0,-80 18,-60 12,-54 0,-67 -12,-54 -18,-60"/></g>
+        <circle r="12" style="fill:var(--ink)"/>
+      </svg>
+    </button>
     <button id="confirm-pad" aria-label="确认或交互">A</button>
     <button id="back-pad" aria-label="返回或菜单">B</button>
     <button id="toggle-pad" aria-label="显示或隐藏按键，长按设置">✚</button>

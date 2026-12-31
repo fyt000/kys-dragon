@@ -15,7 +15,9 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace kysppc
@@ -275,16 +277,17 @@ int shadowBearing(const EnvironmentOptions& options, bool world)
 // Looking back up the same ray adds the original pixel of height.
 constexpr float shaftSlope(int bearing) { return 4.f * bearing / (32 + shadowRise(bearing)); }
 
+// Retained samples must survive an in-place scroll. New samples are
+// initialized once by the band that stamps them, or by copyMapArea.
 struct Receiver
 {
-    uint32_t mirror{ }, detail{ };
-    uint8_t kind{ }, shadow{ }, distance{ }, substrate{ };    // Water distance or packed turf joint.
-    uint8_t lamp{ }, beam{ }, stone{ }, lit{ }, glimmer{ }, glow{ }, gloss{ }, mirrorLight{ }, pool{ };
-    bool shelter : 1 { }, pond : 1 { }, fixture : 1 { }, mirrorActor : 1 { }, mirrorWall : 1 { }, dune : 1 { },
-        iceBank : 1 { }, surfBelow : 1 { };
-    uint8_t rimLight{ }, apron{ }, lake{ }, sconce{ }, deckShade{ };
-    Finish finish{ };
-    uint8_t shaft{ }, skylight{ }, heat{ }, clearance{ };
+    uint32_t mirror, detail;
+    uint8_t kind, shadow, distance, substrate;    // Water distance or packed turf joint.
+    uint8_t lamp, beam, stone, lit, glimmer, glow, gloss, mirrorLight, pool;
+    bool shelter : 1, pond : 1, fixture : 1, mirrorActor : 1, mirrorWall : 1, dune : 1, iceBank : 1, surfBelow : 1;
+    uint8_t rimLight, apron, lake, sconce, deckShade;
+    Finish finish;
+    uint8_t shaft, skylight, heat, clearance;
 
     bool polished() const { return kind == Floor && gloss && !cloth(finish); }
 
@@ -1097,8 +1100,21 @@ struct Region : Grid
     bool blossoms{ }, autumn{ };
     Interiors interiors;
     std::shared_ptr<const CaveField> cave;
-    std::vector<Receiver> material;
+    std::unique_ptr<Receiver[]> material;
+    size_t materialCapacity{ };
     std::vector<uint8_t> blur, clearance;
+
+    void sizeMaterial()
+    {
+        static_assert(std::is_trivially_default_constructible_v<Receiver>);
+        const size_t count = size_t(width) * height;
+        if (count > materialCapacity)
+        {
+            material = std::make_unique_for_overwrite<Receiver[]>(count);
+            materialCapacity = count;
+        }
+        pixels = { material.get(), count };
+    }
 
     // Distance in the high nibble, nearest material in the low nibble.
     // Keep both sides until the vertical sweep resolves the nearest joint.
@@ -1250,8 +1266,7 @@ struct Region : Grid
         blossoms = autumn = false;
         rasterRow = 0;
         filters = { };
-        material.resize(size_t(width) * height);
-        pixels = material;
+        sizeMaterial();
         soil.resize(worldMap ? pixels.size() : 0);
         terrain = soil;
     }
@@ -2465,18 +2480,22 @@ void Environment::copyMapArea(const Environment& landscape, SDL_Rect area)
     // World actors cast shadows before the penumbra filter. Scene and battle
     // actors are projected onto already filtered pixels, after testing depth.
     const int x = dst.originX - src.originX, y = dst.originY - src.originY;
-    for (int i = 0; i < dst.height; ++i)
-    {
-        const int start = (y + i) * src.width + x;
-        auto* out = dst.pixels.data() + i * dst.width;
-        if (src.world)
+    rasterBands(dst.height, 96,
+        [&](int first, int last)
         {
-            std::copy_n(src.pixels.data() + start, dst.width, out);
-            std::copy_n(src.terrain.data() + start, dst.width, dst.terrain.data() + i * dst.width);
-        }
-        else
-            src.copyForeground(out, x, y + i, dst.width);
-    }
+            for (int i = first; i < last; ++i)
+            {
+                const int start = (y + i) * src.width + x;
+                auto* out = dst.pixels.data() + i * dst.width;
+                if (src.world)
+                {
+                    std::copy_n(src.pixels.data() + start, dst.width, out);
+                    std::copy_n(src.terrain.data() + start, dst.width, dst.terrain.data() + i * dst.width);
+                }
+                else
+                    src.copyForeground(out, x, y + i, dst.width);
+            }
+        });
     dst.rasterRow = dst.height;
     if (kind == MapKind::Battle) impl->ready = true;
 }
@@ -2494,19 +2513,13 @@ void Environment::beginWorldPatch(
 void Environment::beginScenePatch(const Environment& landscape, SDL_Rect area, SpriteDraw draw)
 {
     const auto& src = landscape.impl->map;
-    auto& dst = impl->map;
     // Reflected color can come from eleven material samples away. Keep
     // its two neighbours as well and clamp only at the actual page edge.
     constexpr int guard = 8;
     const int x = std::max(0, area.x - guard), y = std::max(0, area.y - guard);
-    dst.width = dst.lastX = std::min(src.width, (area.x + area.w + guard) * K) - x * K;
-    dst.height = dst.last = std::min(src.height, (area.y + area.h + guard) * K) - y * K;
-    dst.originX = src.originX + x * K;
-    dst.originY = src.originY + y * K;
-    dst.copyLighting(src);
-    dst.material.resize(size_t(dst.width) * dst.height);
-    dst.pixels = dst.material;
-    for (int i = 0; i < dst.height; ++i) src.copyForeground(&dst.pixel(0, i), x * K, y * K + i, dst.width);
+    const int w = std::min(src.width / K, area.x + area.w + guard) - x;
+    const int h = std::min(src.height / K, area.y + area.h + guard) - y;
+    copyMapArea(landscape, { src.originX / K + x, src.originY / K + y, w, h });
 
     // The mask retains its full page pitch. Only its starting address
     // and the actor's local origin move to the copied rectangle.

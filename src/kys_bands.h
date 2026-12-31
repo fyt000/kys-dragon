@@ -4,8 +4,7 @@
 #include <numeric>
 #ifdef _MSC_VER
 #include <execution>
-#include <thread>
-#elif defined(__EMSCRIPTEN_PTHREADS__)
+#elif defined(__EMSCRIPTEN_PTHREADS__) || defined(__ANDROID__)
 #include <functional>
 #endif
 
@@ -22,22 +21,21 @@ public:
 
     ~BackgroundRaster() { active = false; }
 
+#ifdef _MSC_VER
+    static constexpr int maxBands = 16;
+
     static int limit()
     {
-#ifdef _MSC_VER
         const int cores = availableHardwareCores();
-        if (active) return cores <= 2 ? 1 : (cores <= 4 ? 2 : std::clamp((cores - 1) / 2, 2, 4));
-        return std::clamp(cores, 1, 4);
-#else
-        return 64;
-#endif
+        return std::clamp(active ? cores / 2 : cores, 1, maxBands);
     }
+#endif
 
 private:
     static inline thread_local bool active = false;
 };
 
-#if defined(__EMSCRIPTEN_PTHREADS__)
+#if defined(__EMSCRIPTEN_PTHREADS__) || defined(__ANDROID__)
 void workerBands(int extent, int minimum, const std::function<void(int, int)>& process);
 #endif
 
@@ -46,11 +44,10 @@ void workerBands(int extent, int minimum, const std::function<void(int, int)>& p
 template <class F> void rasterBands(int extent, int minimum, const F& process)
 {
 #ifdef _MSC_VER
-    constexpr int limit = 64;
     const int count = std::clamp(extent / minimum, 1, BackgroundRaster::limit());
     if (count > 1)
     {
-        std::array<int, limit> indices;
+        std::array<int, BackgroundRaster::maxBands> indices;
         std::iota(indices.begin(), indices.begin() + count, 0);
         std::for_each(std::execution::par, indices.begin(), indices.begin() + count,
             [&](int i)
@@ -59,7 +56,7 @@ template <class F> void rasterBands(int extent, int minimum, const F& process)
             });
         return;
     }
-#elif defined(__EMSCRIPTEN_PTHREADS__)
+#elif defined(__EMSCRIPTEN_PTHREADS__) || defined(__ANDROID__)
     if (extent >= minimum * 2)
     {
         workerBands(extent, minimum, process);

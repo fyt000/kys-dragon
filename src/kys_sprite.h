@@ -37,6 +37,10 @@ using SpriteGroup = std::vector<CachedSprite>;
 SpriteGroup decodeSprites(std::span<const int> offsets, std::span<const uint8_t> bytes, SDL_Palette* palette,
     SDL_Surface* (*loadRaster)(const char*, int) = nullptr);
 
+// Maximum foreground depth in each square lets the compositor skip
+// unobstructed blocks before testing the exact sprite silhouette.
+inline constexpr int depthBlockSide = 16;
+
 struct HdDraw
 {
     const CachedSprite* sprite = nullptr;

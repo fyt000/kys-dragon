@@ -635,33 +635,26 @@ struct Presenter::Impl
             return true;
         };
 
-        if (d.coarseBlocks && d.coarseWidth > 0 && d.coarseHeight > 0)
+        const auto overlaps = [&](int left, int top, int right, int bottom)
         {
-            const int cx0 = x0 >> 4, cx1 = (x1 - 1) >> 4;
-            const int cy0 = y0 >> 4, cy1 = (y1 - 1) >> 4;
-            for (int cy = cy0; cy <= cy1; ++cy)
+            for (int y = top; y < bottom; ++y)
             {
-                const auto* crow = d.coarseBlocks + size_t(cy) * d.coarseWidth;
-                const int fy0 = std::max(y0, cy << 4), fy1 = std::min(y1, (cy + 1) << 4);
-                for (int cx = cx0; cx <= cx1; ++cx)
-                {
-                    if (!obscures(crow[cx])) continue;
-                    const int fx0 = std::max(x0, cx << 4), fx1 = std::min(x1, (cx + 1) << 4);
-                    for (int y = fy0; y < fy1; ++y)
-                    {
-                        const auto* row = d.blocks + size_t(y) * d.blockWidth;
-                        for (int x = fx0; x < fx1; ++x)
-                            if (obscures(row[x]) && opaqueAt(x, y)) return true;
-                    }
-                }
+                const auto* row = d.blocks + size_t(y) * d.blockWidth;
+                for (int x = left; x < right; ++x)
+                    if (obscures(row[x]) && opaqueAt(x, y)) return true;
             }
             return false;
-        }
-        for (int y = y0; y < y1; ++y)
+        };
+        if (!d.coarseBlocks || d.coarseWidth <= 0 || d.coarseHeight <= 0) return overlaps(x0, y0, x1, y1);
+        constexpr int side = depthBlockSide;
+        for (int cy = y0 / side; cy <= (y1 - 1) / side; ++cy)
         {
-            const auto* row = d.blocks + size_t(y) * d.blockWidth;
-            for (int x = x0; x < x1; ++x)
-                if (obscures(row[x]) && opaqueAt(x, y)) return true;
+            const auto* row = d.coarseBlocks + size_t(cy) * d.coarseWidth;
+            for (int cx = x0 / side; cx <= (x1 - 1) / side; ++cx)
+                if (obscures(row[cx])
+                    && overlaps(std::max(x0, cx * side), std::max(y0, cy * side), std::min(x1, (cx + 1) * side),
+                        std::min(y1, (cy + 1) * side)))
+                    return true;
         }
         return false;
     }

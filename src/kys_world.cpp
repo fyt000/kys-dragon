@@ -335,19 +335,28 @@ struct Underlay
             surface.reset();
             blocks = src.blocks;
             const int bw = bounds.w * scale, bh = bounds.h * scale;
-            coarseW = (bw + 15) / 16;
-            coarseH = (bh + 15) / 16;
-            coarseBlocks.assign(size_t(coarseW) * coarseH, int16_t(-1));
-            for (int y = 0; y < bh; ++y)
-            {
-                const auto* row = blocks.data() + size_t(y) * bw;
-                auto* crow = coarseBlocks.data() + size_t(y >> 4) * coarseW;
-                for (int x = 0; x < bw; ++x)
+            constexpr int side = depthBlockSide;
+            coarseW = (bw + side - 1) / side;
+            coarseH = (bh + side - 1) / side;
+            coarseBlocks.resize(size_t(coarseW) * coarseH);
+            rasterBands(coarseH, 8,
+                [&](int first, int last)
                 {
-                    const int cx = x >> 4;
-                    if (row[x] > crow[cx]) crow[cx] = row[x];
-                }
-            }
+                    for (int cy = first; cy < last; ++cy)
+                    {
+                        auto* coarse = coarseBlocks.data() + size_t(cy) * coarseW;
+                        std::fill_n(coarse, coarseW, int16_t(-1));
+                        for (int y = cy * side; y < std::min(bh, (cy + 1) * side); ++y)
+                        {
+                            const auto* row = blocks.data() + size_t(y) * bw;
+                            for (int x = 0; x < bw; x += side)
+                            {
+                                const auto depth = *std::max_element(row + x, row + std::min(bw, x + side));
+                                coarse[x / side] = std::max(coarse[x / side], depth);
+                            }
+                        }
+                    }
+                });
             light.copyMapArea(src.light, bounds);
             return;
         }
@@ -641,7 +650,9 @@ struct MapScroll::Impl
         }
         if (stage == Stage::Material)
         {
-            while (!background.light.rasterMapRows(drain ? 160 : 24))
+            // 320 logical rows supply sixteen 40-row material bands at 2x.
+            // A cooperative pass still yields between much shorter strips.
+            while (!background.light.rasterMapRows(drain ? 320 : 24))
             {
                 if (obsolete.load(std::memory_order_relaxed)) return true;
                 if (yield(500'000)) return false;
@@ -1221,7 +1232,6 @@ struct MapScroll::Impl
         layerTime = settings.motionTime.value_or(settings.fixedTime.value_or(motion));
         auto& terrain = underlays[1 - back];
         terrain.light.beginView(view.x - terrain.bounds.x, view.y - terrain.bounds.y);
-        terrain.light.clearFighters();
         battleView = view;
         submit(presenter, view);
         presenter.setBattleContacts(&terrain.light, front.settings);

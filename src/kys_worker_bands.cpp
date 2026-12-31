@@ -9,9 +9,8 @@ namespace kysppc
 {
 namespace
 {
-// Emscripten has no parallel STL backend. Keep a bounded set of pthreads
-// alive instead of creating a Web Worker for each row band. A task only
-// operates on memory and never needs the UI thread to service a request.
+// Share a small worker pool on Android and threaded WebAssembly. Tasks
+// only access memory and never wait for work on the UI thread.
 class Workers
 {
     struct Batch
@@ -61,9 +60,8 @@ class Workers
 public:
     Workers()
     {
-        // Leave slots in the prestarted pthread pool for page preparation
-        // and its handoff. Cap at 2 band workers (+ 1 RasterJob + main = 4
-        // threads total) to avoid excess browser worker memory and startup cost.
+        // Leave room for the main thread and page preparation. WebAssembly
+        // prestarts at most four pthreads, Android shares cores with the OS.
         const int n = std::clamp(int(std::thread::hardware_concurrency()) - 2, 0, 2);
         for (int i = 0; i < n; ++i)
             threads.emplace_back(

@@ -406,8 +406,9 @@ void ScriptMachine::executeExtended(std::span<const int16_t> args, int& next)
         std::ranges::copy(params, &memory.word(scriptWord::arguments));
         constexpr int dialogue = 201, changeItem = 202;
         if (mods::active(view_).eventRequestsNumber(child))
-            continuation.decision
-                = ScriptNumberDecision{ continuation.nextDecision++, 0, 32767, 0, scriptWord::numberInput, true };
+            continuation.decision = ScriptNumberDecision{
+                .id = continuation.nextDecision++, .destination = scriptWord::numberInput, .clearResultFlag = true
+            };
         else if (child == changeItem)
         {
             if (params[2] == 0)
@@ -461,7 +462,7 @@ void ScriptMachine::executeExtended(std::span<const int16_t> args, int& next)
     }
     case Extended::InputNumber:
         continuation.decision
-            = ScriptNumberDecision{ continuation.nextDecision++, 0, 32767, 0, memory.destination(args[1]), false };
+            = ScriptNumberDecision{ .id = continuation.nextDecision++, .destination = memory.destination(args[1]) };
         break;
     case Extended::HasMagic:
     {

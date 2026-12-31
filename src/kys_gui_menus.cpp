@@ -1023,7 +1023,135 @@ UiTask<int> GuiMenus::teleportByList()
     co_return 1;
 }
 
-// EnterString (from event system, moved here for accessibility)
+static SDL_Keycode numberKey(SDL_Keycode key)
+{
+    if (key >= SDLK_KP_1 && key <= SDLK_KP_9) return SDLK_1 + (key - SDLK_KP_1);
+    switch (key)
+    {
+    case SDLK_KP_0: return SDLK_0;
+    case SDLK_KP_MINUS:
+    case SDLK_KP_PLUSMINUS: return SDLK_MINUS;
+    case SDLK_DELETE:
+    case SDLK_KP_BACKSPACE: return SDLK_BACKSPACE;
+    case SDLK_KP_CLEAR:
+    case SDLK_KP_CLEARENTRY: return SDLK_CLEAR;
+    default: return key;
+    }
+}
+
+UiTask<int> GuiMenus::enterNumber(ScriptNumberDecision decision)
+{
+    auto touchMode = input.touch.enter(TouchMode::Menu);
+    const int x = preferences.centerX - 90, y = preferences.centerY - 100;
+
+    struct Button
+    {
+        SDL_Keycode key;
+        const char* label;
+        SDL_Rect rect;
+    };
+
+    const auto button = [=](SDL_Keycode key, const char* label, int col, int row, int width = 25, int height = 23)
+    {
+        return Button{ key, label, { x + 20 + col * 35, y + 50 + row * 30, width, height } };
+    };
+    const Button buttons[]{
+        button(SDLK_7, "7", 0, 0),
+        button(SDLK_8, "8", 1, 0),
+        button(SDLK_9, "9", 2, 0),
+        button(SDLK_4, "4", 0, 1),
+        button(SDLK_5, "5", 1, 1),
+        button(SDLK_6, "6", 2, 1),
+        button(SDLK_1, "1", 0, 2),
+        button(SDLK_2, "2", 1, 2),
+        button(SDLK_3, "3", 2, 2),
+        button(SDLK_MINUS, "±", 0, 3, 60),
+        button(SDLK_0, "0", 2, 3),
+        button(SDLK_BACKSPACE, "←", 3, 0, 35),
+        button(SDLK_CLEAR, "AC", 3, 1, 35),
+        button(SDLK_RETURN, "OK", 3, 2, 35, 53),
+    };
+
+    int magnitude = std::abs(int(decision.initial));
+    bool negative = decision.initial < 0;
+    SDL_Keycode hover = SDLK_UNKNOWN;
+    const auto range = std::format("{}~{}", decision.minimum, decision.maximum);
+    auto numberLayer = render.layer(
+        [&]
+        {
+            render.panel({ x, y - 26, 180, 208 });
+            render.label(range, { x + 14, y - 18, 152, 22 }, ui::muted, 15, ui::Align::Center);
+            render.fill({ x + 18, y + 8, 144, 28 }, ui::coal, 58);
+            const auto text = std::format("{}{}", negative ? "-" : "", magnitude);
+            render.label(text, { x + 22, y + 8, 128, 28 }, ui::light, 21, ui::Align::Right);
+            for (const auto& [key, label, rect] : buttons)
+            {
+                render.fill(rect, ui::rule, key == hover ? 34 : 11);
+                render.label(
+                    label, rect, key == hover || key == SDLK_RETURN ? ui::light : ui::ivory, 18, ui::Align::Center);
+            }
+        });
+    while (auto action = co_await input.nextAction())
+    {
+        SDL_Keycode key;
+        if (action->kind == UiActionKind::PointerMove
+            || (action->kind == UiActionKind::Confirm && action->fromPointer()))
+        {
+            const SDL_Point point{ int(action->x), int(action->y) };
+            hover = SDLK_UNKNOWN;
+            for (const auto& b : buttons)
+                if (SDL_PointInRect(&point, &b.rect)) hover = b.key;
+            render.requestFrame();
+            if (action->kind == UiActionKind::PointerMove) continue;
+            key = hover;
+        }
+        else if (action->kind == UiActionKind::Confirm)
+            break;
+        else if (action->kind == UiActionKind::Key || action->kind == UiActionKind::Backspace)
+        {
+            hover = SDLK_UNKNOWN;
+            key = numberKey(action->key);
+        }
+        else
+            continue;
+
+        // A signed script word uses at most five digits. Clamp to the prompt's range only on confirmation.
+        constexpr int maxMagnitude = 99'999;
+        if (key >= SDLK_0 && key <= SDLK_9)
+        {
+            if (magnitude <= maxMagnitude / 10) magnitude = magnitude * 10 + int(key - SDLK_0);
+        }
+        else if (key == SDLK_MINUS)
+            negative = !negative;
+        else if (key == SDLK_BACKSPACE)
+            magnitude /= 10;
+        else if (key == SDLK_CLEAR)
+        {
+            magnitude = 0;
+            negative = false;
+        }
+        else if (key == SDLK_RETURN)
+            break;
+        else
+            continue;
+        render.requestFrame();
+    }
+    numberLayer.hide();
+    const int value = negative ? -magnitude : magnitude;
+    const int result = std::clamp<int>(value, decision.minimum, decision.maximum);
+    if (result != value)
+    {
+        const auto message = std::format("依據範圍自動調整為{}！", result);
+        auto notice = render.layer(
+            [&]
+            {
+                render.caption(message, x, y, drawLength(message) * 10 + 7);
+            });
+        co_await waitAnyKey();
+    }
+    co_return result;
+}
+
 UiTask<bool> GuiMenus::enterString(std::string& str, int x, int y, int w, int h)
 {
     auto touchMode = input.touch.enter(TouchMode::Text);
@@ -1083,9 +1211,9 @@ UiTask<bool> GuiMenus::enterString(std::string& str, int x, int y, int w, int h)
         case UiActionKind::Backspace:
         {
             blinkStart = Clock::now();
-            int l = (int)str.size();
-            if (l >= 3 && (uint8_t)str[l - 1] >= 128) { str.resize(l - 3); }
-            else if (l >= 1) { str.resize(l - 1); }
+            const char* end = str.data() + str.size();
+            SDL_StepBackUTF8(str.data(), &end);
+            str.resize(end - str.data());
         }
         break;
         default: break;

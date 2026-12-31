@@ -1438,6 +1438,79 @@ struct MenuFixture : SdlEvents
     }
 };
 
+TEST_CASE_METHOD(MenuFixture, "Script number entry shares sign and edit keys with the keypad", "[ui][menu][entry]")
+{
+    open(menus.enterNumber({ .minimum = -500, .initial = -1 }));
+    for (auto key : { SDLK_KP_0, SDLK_3, SDLK_DELETE, SDLK_KP_4, SDLK_KP_ENTER }) enqueue(ui, SDL_EVENT_KEY_UP, key);
+    REQUIRE_FALSE(ui.iterate());
+    CHECK(result == -104);
+
+    open(menus.enterNumber({ .minimum = -500 }));
+    for (auto key : { SDLK_MINUS, SDLK_2, SDLK_KP_MINUS, SDLK_8, SDLK_BACKSPACE, SDLK_6, SDLK_RETURN })
+        enqueue(ui, SDL_EVENT_KEY_UP, key);
+    REQUIRE_FALSE(ui.iterate());
+    CHECK(result == 26);
+
+    open(menus.enterNumber({ .minimum = -30000 }));
+    for (auto key : { SDLK_MINUS, SDLK_1, SDLK_2, SDLK_3, SDLK_4, SDLK_5, SDLK_6, SDLK_RETURN })
+        enqueue(ui, SDL_EVENT_KEY_UP, key);
+    REQUIRE_FALSE(ui.iterate());
+    CHECK(result == -12345);
+}
+
+TEST_CASE_METHOD(MenuFixture, "Number pad hover and clicks outside buttons do not enter digits", "[ui][menu][entry]")
+{
+    open(menus.enterNumber({ .minimum = -500, .initial = 12 }));
+    const int x = fixture.preferences.centerX, y = fixture.preferences.centerY;
+    pointer(x + 50, y - 10);    // AC
+    pointer(x - 60, y + 50);    // ±
+    pointer(x - 60, y + 20);    // 1
+    pointer(x - 25, y + 20, SDL_EVENT_MOUSE_MOTION);
+    pointer(x, y - 75);    // Display
+    REQUIRE(ui.iterate());
+    pointer(x, y + 20);         // 3
+    pointer(x + 50, y - 40);    // Backspace
+    tap(x - 25, y - 10);        // 5
+    pointer(x + 50, y + 30);    // OK
+    REQUIRE_FALSE(ui.iterate());
+    CHECK(result == -15);
+}
+
+TEST_CASE_METHOD(MenuFixture, "Number entry bounds both signs before confirming the script range", "[ui][menu][entry]")
+{
+    for (const bool negative : { false, true })
+    {
+        CAPTURE(negative);
+        open(menus.enterNumber({ .minimum = -100, .maximum = 100 }));
+        if (negative) enqueue(ui, SDL_EVENT_KEY_UP, SDLK_MINUS);
+        for (int i = 0; i < 20; ++i) enqueue(ui, SDL_EVENT_KEY_UP, SDLK_9);
+        for (int i = 0; i < 2; ++i) enqueue(ui, SDL_EVENT_KEY_UP, SDLK_BACKSPACE);
+        enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+        REQUIRE(ui.iterate());    // The adjustment notice waits for acknowledgement.
+        enqueue(ui, SDL_EVENT_KEY_UP, SDLK_SPACE);
+        REQUIRE_FALSE(ui.iterate());
+        CHECK(result == (negative ? -100 : 100));
+        CHECK(fixture.display.layers.empty());
+    }
+}
+
+TEST_CASE_METHOD(MenuFixture, "Name entry erases one UTF-8 code point at a time", "[ui][menu][entry]")
+{
+    std::string name = "Aé俠𠀀";
+    bool accepted = false;
+    ui.start(menuResult(menus.enterString(name, 0, 0, 80, 20), accepted));
+    REQUIRE(ui.iterate());
+    for (const auto* remaining : { "Aé俠", "Aé", "A", "", "" })
+    {
+        enqueue(ui, SDL_EVENT_KEY_UP, SDLK_BACKSPACE);
+        REQUIRE(ui.iterate());
+        CHECK(name == remaining);
+    }
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
+    REQUIRE_FALSE(ui.iterate());
+    CHECK(accepted);
+}
+
 TEST_CASE_METHOD(MenuFixture, "Lists scroll and wrap without activating their borders", "[ui][menu]")
 {
     open(menus.menu(100, 100, 100, options));

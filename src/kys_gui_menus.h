@@ -75,6 +75,7 @@ public:
     UiTask<void> menuQuit();
     UiTask<int> teleport();
     UiTask<int> teleportByList();
+    UiTask<int> enterNumber(ScriptNumberDecision decision);
     UiTask<bool> enterString(std::string& str, int x, int y, int w, int h);
     UiTask<int> selectTeamMembers();
     UiTask<BattleCommand> selectGuiBattleCommand(int actor);

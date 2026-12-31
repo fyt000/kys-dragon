@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <optional>
 #include <string>
 #include <variant>
@@ -68,7 +69,8 @@ struct ScriptChoiceDecision
 struct ScriptNumberDecision
 {
     uint64_t id = 0;
-    int minimum = 0, maximum = 32767, initial = 0, destination = 0;
+    int16_t minimum = 0, maximum = std::numeric_limits<int16_t>::max(), initial = 0;
+    int destination = 0;
     bool clearResultFlag = false;
 };
 

@@ -77,7 +77,6 @@ private:
     UiTask<void> playSceneAnimation(const SceneAnimationEvent& animation);
     UiTask<void> playScriptNotice(const ScriptNoticeEvent& notice);
     UiTask<int> waitDialogueAdvance();
-    UiTask<int> enterNumber(int minValue, int maxValue, int x, int y, int initialValue = 0);
     UiTask<void> playEnding(const EndingEvent& ending);
     UiTask<void> playIntroduction(std::string text);
     UiTask<void> playExtendedDialogue(const ExtendedDialogueEvent& dialogue);

@@ -17,16 +17,19 @@ except ImportError as exc:
     raise unittest.SkipTest("Install tools/hd/requirements.txt for art tests") from exc
 
 from tools.hd.actions import innkeeper, reclining, waiter
-from tools.hd.architecture import Elevations
+from tools.hd.architecture import Elevations, WALL_TURNS, corner_planes, vault_ceiling
 from tools.hd.assemble import Part, split_assembly
 from tools.hd.characters import paint_group, scene_redraws
 from tools.hd.collections import bake_collections, gate_image, gate_pieces, scene_cutout
 from tools.hd.biome import HALL, structures, thin_walls
+from tools.hd.biome_export import KINDS, biome_images, biome_indices
+from tools.hd.environment_review import check_environment, identity
 from tools.hd.legacy import HEADER, Sprite, decode, drawable, header
 from tools.hd.numbered import archive_numbered, grouped_parts, numbered
 from tools.hd.overworld import landmark
-from tools.hd.pack import Pack, Writer
+from tools.hd.pack import Pack, Writer, write_json
 from tools.hd.palette import INDICES, histogram, report
+from tools.hd.standalone import Tiles
 from tools.hd.surfaces import coordinates, slab_mask
 from tools.hd.travelers import scene_walk
 from tools.hd.verify_world import ground_coverage, potential_offsets, touching
@@ -364,6 +367,31 @@ class ArtTests(unittest.TestCase):
                 with Image.open(writer.output/entry["occlusion"]) as mask:
                     np.testing.assert_array_equal(np.array(mask.convert("L")), (pixels[:, :, 3] >= 155)*255)
 
+    def test_turns_preserve_the_two_straight_runs_and_their_common_fold(self):
+        x = np.arange(-12,13,.25)[None,:]
+        for sid,turn in WALL_TURNS.items():
+            top,foot,normal = corner_planes(sid,x,66)
+            for edge in (x<-7.5,x>8.5):
+                for plane in (top,foot):
+                    np.testing.assert_allclose(np.diff(plane[edge]),normal[edge][1:]*.125,atol=1e-5)
+            if turn in ("inside","outside"):
+                mid = (x[0]>=0)&(x[0]<=1)
+                self.assertEqual(len(np.unique(normal)),2)
+                for line in (top,foot):
+                    self.assertLess(np.max(np.abs(np.diff(line[0,mid]))),.16)
+        top,foot,side = corner_planes(934,x,66)
+        for a in (-10.,10.):
+            p = np.where(x[0]==a)[0][0]
+            direction = 1 if a<0 else -1
+            self.assertEqual(side[0,p],direction)
+            self.assertAlmostEqual(top[0,p],66.5+direction*a*.5-63.25)
+            self.assertAlmostEqual(foot[0,p],66.5+direction*a*.5-(6.25 if a<0 else 5.25))
+
+    def test_ceiling_ends_at_the_first_exposed_stone_in_each_column(self):
+        blank,cap,wall = (0,0,0,0),(40,12,0,255),(148,83,36,255)
+        pixels = np.uint8([[blank,cap],[cap,cap],[cap,wall],[wall,cap],[cap,wall]])
+        np.testing.assert_array_equal(vault_ceiling(pixels),[[0,1],[1,1],[1,0],[0,0],[0,0]])
+
     def test_wall_registration_and_straight_shadow_contacts(self):
         for sid, wall in thin_walls(WallKit()):
             width = 18 if sid in (867, 868) else 24
@@ -465,6 +493,71 @@ class ArtTests(unittest.TestCase):
         self.assertEqual(len(gates), 10 + 38)
         self.assertIn([(4006, 0, 0), (4016, -1, 0), (4026, -2, 0)], gates)
         self.assertIn([(4064, 0, 0), (4102, -1, 0), (4026, -2, 0)], gates)
+
+    def test_review_rejects_ignored_controls_and_mismatched_depth(self):
+        base = dict(step=3, rng=79, sceneView=dict(id=13,x=15,y=21,depthCrc=22))
+        env = dict(weather="rain", light="night", reflections=False, details=True, timeMs=1250)
+        frame = dict(base, file="sample.png", environment=env)
+        check_environment(base, "original", 0)
+        check_environment(frame, "no-mirror", 1250)
+        self.assertEqual(identity(frame), identity(base))
+        moved = dict(frame,sceneView=dict(base["sceneView"],depthCrc=24))
+        self.assertNotEqual(identity(frame), identity(moved))
+        for preset in ("original","lanterns","light-only","local","cycle"):
+            with self.assertRaises(ValueError):
+                check_environment(frame, preset, 1250)
+        with self.assertRaises(ValueError):
+            check_environment(base, "golden", 0)
+        with self.assertRaises(ValueError):
+            check_environment(frame, "no-mirror", 2300)
+
+    def test_numbered_biomes_follow_the_exported_ids_and_source_crcs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = Source()
+            writer = Writer(data, root / "source")
+            tile = Sprite(Image.new("RGBA", (4, 4), "white"), 0, 0, 4)
+            writer.add("scene", 7, tile, match_battle=True)
+            writer.add("scene", 8, tile)
+            writer.finish("demo")
+            pack = Pack(writer.output)
+            kit = root / "kit"
+            pond = dict(id=7, source=data.crc("scene", 7))
+            wall = dict(id=8, source=data.crc("scene", 8))
+            lighting = {"wood": 0, "partition": 51}
+            write_json(kit / "biome.json", dict(version=1, tile=[36, 18], materials=KINDS, world=[], scene=[
+                dict(pond, kind=KINDS.index("water"), pond=True), dict(wall, kind=KINDS.index("wall"), window=True)]))
+            write_json(kit / "interiors.json", dict(version=1, roomLighting=lighting,
+                       scene=[dict(wall, finish="paper", slope=1)]))
+            write_json(kit / "surfaces.json", dict(version=1, density=2, world=[], scene=[
+                dict(pond, family="water"), dict(wall, family="brick", opening=83, size=[2, 2], sole=1,
+                                                contact=[1, 1], pane=[0, 0, 2, 2])]))
+            for name in biome_images(biome_indices(kit)):
+                tile.image.save(kit / name)
+            (kit / "private.002").write_bytes(b"private")
+
+            subset = root / "subset"
+            numbered(pack, subset, biomes=kit, banks=["scene"], ids=[7])
+            self.assertEqual(Tiles(subset).environment(7)["material"], "water")
+            self.assertFalse((subset / "biomes/private.002").exists())
+            archive_numbered(subset, root / "tiles.zip")
+            with ZipFile(root / "tiles.zip") as z:
+                self.assertNotIn("biomes/panes.png", z.namelist())
+                self.assertIn("biomes/PORTING.md", z.namelist())
+                self.assertEqual(json.loads(z.read("biomes/interiors.json"))["roomLighting"], lighting)
+                self.assertEqual(json.loads(z.read("biomes/surfaces.json"))["scene"], [dict(pond, family="water")])
+
+            # Replacing the scene tile must leave the original battle binding intact.
+            pack.entries["scene", 7]["source"] ^= 1
+            both = root / "both"
+            numbered(pack, both, biomes=kit)
+            self.assertIsNone(Tiles(both).environment(7))
+            self.assertTrue(Tiles(both, "wmp").environment(7)["pond"])
+            self.assertEqual(Tiles(both).environment(8)["finish"], "paper")
+            self.assertTrue((both / "biomes/panes.png").is_file())
+            pack.entries["battle", 7]["source"] ^= 1
+            with self.assertRaisesRegex(ValueError, "source CRC"):
+                numbered(pack, root / "mismatch", biomes=kit, banks=["battle"])
 
     def test_native_and_numbered_exports_only_include_referenced_art(self):
         with tempfile.TemporaryDirectory() as temp:

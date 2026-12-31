@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections import Counter
 from io import BytesIO
-import json
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
@@ -15,6 +14,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from .architecture import CAVES, WINDOW, WOOD_WINDOW, vault_ceiling, wall_line
+from .biome_export import CAVERN, FIELDS, GUIDES, KINDS, LIGHT, WEATHER, write_guides, write_surfaces
 from .biome_surfaces import surface_record
 from .collections import MUD_BASE, WATER_BASE
 from .landscape import shore_cases
@@ -23,16 +23,6 @@ from .pack import Pack, checked_path, write_changed, write_json
 from .terrain import ground_materials, quadrants, repeatable, rgba, sample, soften
 from .world_surface import ROADS
 
-# The numeric order is part of the public mask format. Only mixed-material
-# pictures need masks. All other pictures carry a single type in the index.
-KINDS = ("none", "grass", "sand", "snow", "water", "soil", "paving", "floor",
-         "cave", "wall", "tree", "object", "person", "rock", "road", "lily")
-FIELDS = ("meadow", "dunes", "powder", "waves")
-LIGHT = ("canopy", "cloud", "glints", "mist")
-WEATHER = ("ridges", "frost", "foam", "puddles")
-CAVERN = ("embers", "slate", "ochre", "crag")
-GUIDES = ("BIOMES.md", "PORTING.md")
-MAP_BANKS = ("scene", "battle", "world")
 SIZE = 512
 DUNES = {*LANDMARKS["dunelands"], 1244, 1245}
 
@@ -539,22 +529,6 @@ class MaskSheet:
         for code in range(len(KINDS)):
             image.putpixel((code,image.height-1),code)
         return image.convert("RGB")
-
-
-def write_guides(destination):
-    docs = Path(__file__).resolve().parents[2] / "docs/artwork"
-    for name in GUIDES:
-        write_changed(destination/name, (docs/name).read_bytes())
-
-
-def write_surfaces(path, surfaces):
-    # One line per sprite keeps long contact arrays compact and easy to diff.
-    lines = ['{"version":1,"density":2']
-    for bank in MAP_BANKS:
-        if bank in surfaces:
-            entries = (json.dumps(row, separators=(",",":")) for row in surfaces[bank])
-            lines.append(f',"{bank}":[\n' + ",\n".join(entries) + "\n]")
-    write_changed(path, ("".join(lines)+"}\n").encode())
 
 
 def bake_kit(data,pack: Pack,masters: Path,destination: Path,archive=False,*,kits=None):

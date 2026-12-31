@@ -12,6 +12,7 @@ from .assemble import DETAILS, FURNITURE, PART_HEIGHTS
 from .collections import PARTS
 from .characters import EVENT_PARTS
 from .bamboo import BRANCHES
+from .biome_export import GUIDES, MAP_BANKS, biome_images, biome_indices, numbered_biomes
 from .legacy import GameData, drawable
 from .world_map import depth_offset
 from .pack import PORTRAIT_KEY, Pack, checked_path, read_index, write_changed, write_json
@@ -47,69 +48,6 @@ def grouped_parts(entries,bank="scene"):
                 layouts.append(layout)
     return [layout for layout in layouts
             if isinstance(layout, list) and all(n in entries for n, _, _ in layout)]
-
-
-def biome_indices(root):
-    from .biome_kit import KINDS
-    indices = {"biome.json": read_index(root, "biome.json")}
-    for name in ("interiors.json", "surfaces.json"):
-        if (root/name).is_file():
-            indices[name] = read_index(root, name)
-    if (any(index["version"] != 1 for index in indices.values())
-            or indices["biome.json"]["tile"] != [36, 18]
-            or indices["biome.json"]["materials"] != list(KINDS)
-            or indices.get("surfaces.json", {}).get("density", 2) != 2):
-        raise ValueError("Unsupported biome kit")
-    return indices
-
-
-def biome_images(indices):
-    """Only known runtime textures, even if other files live in the same folder."""
-    from .biome_kit import CAVERN, FIELDS, LIGHT, WEATHER
-    names = [*FIELDS, *LIGHT, *WEATHER, "accents", "rims", "lotus", "masks"]
-    if "interiors.json" in indices:
-        names.extend(CAVERN)
-        if indices["interiors.json"].get("basalt"):
-            names.append("basalt")
-    if any("relief" in row for row in indices["biome.json"].get("world", [])):
-        names.append("relief")
-    if any("pane" in row for bank in ("scene", "battle")
-           for row in indices.get("surfaces.json", {}).get(bank, [])):
-        names.append("panes")
-    return [name+".png" for name in names]
-
-
-def numbered_biomes(root, dest, sources):
-    from .biome_kit import MAP_BANKS, write_guides, write_surfaces
-    indices = biome_indices(root)
-    materials = indices["biome.json"]
-    shared = not materials.get("battle")
-    def source(bank):
-        return "scene" if bank == "battle" and shared else bank
-
-    # Filter all sidecars against the same surviving material bindings.
-    matches = {bank: {r["id"]: r["source"] for r in materials.get(source(bank), [])
-                      if ids.get(r["id"]) == r["source"]} for bank, ids in sources.items()}
-    counts = {bank: len(ids) for bank, ids in matches.items()}
-    if not sum(counts.values()):
-        raise ValueError("No matching HD map IDs and source CRCs in biome kit")
-    # WMP can borrow SMP only when all the borrowed rows survived the export.
-    if shared and "battle" in matches and matches["battle"].items() <= matches.get("scene", {}).items():
-        del matches["battle"]
-    for name, index in indices.items():
-        selected = {bank: [r for r in index.get(source(bank), []) if ids.get(r["id"]) == r["source"]]
-                    for bank, ids in matches.items()}
-        for bank in MAP_BANKS:
-            if bank in index or selected.get(bank):
-                index[bank] = selected.get(bank, [])
-        if name == "surfaces.json":
-            write_surfaces(dest/name, index)
-        else:
-            write_json(dest/name, index)
-    for name in biome_images(indices):
-        write_changed(dest/name, checked_path(root, name).read_bytes())
-    write_guides(dest)
-    return counts
 
 
 def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None, ids=None, dragon=False,
@@ -235,7 +173,7 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
                     art=extract(sheet["art"], f"connected/{sheet['id']}-{i}")))
         write_changed(directory / "index.txt", ("\n".join(pivots)+"\n").encode("ascii"))
         write_json(directory / "index.json",index)
-        if biomes and bank in ("scene", "battle", "world"):
+        if biomes and bank in MAP_BANKS:
             sources[bank] = {i:r["source"] for i,r in entries.items() if r["kind"] == "hd"}
         catalog["banks"][bank] = {"folder":folder(bank), "hd":sum(e["kind"]=="hd" for e in entries.values()),
                                   "classic":sum(e["kind"]=="classic" for e in entries.values())}
@@ -258,7 +196,6 @@ def archive_numbered(root, destination):
         raise ValueError("A local classic fill cannot be bundled as an HD art release")
     files = {"catalog.json", "README.md", "read_tiles.py", "pure_map.py"}
     if "biomes" in catalog:
-        from .biome_kit import GUIDES
         indices = biome_indices(root/"biomes")
         files.update("biomes/"+name for name in (*indices, *biome_images(indices), *GUIDES))
     if "world" in catalog["banks"]:

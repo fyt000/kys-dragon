@@ -3072,7 +3072,7 @@ void Environment::beginView(int x, int y)
 SDL_Rect Environment::sceneColorBounds(const CachedSprite& sprite, const HdSample& h, int x, int y, int layer) const
 {
     const SDL_Rect original{ x - h.x, y - h.y, h.source.w / h.scale, h.source.h / h.scale };
-    if (layer != 1) return original;
+    if (layer != BuildingLayer) return original;
     const auto& kit = impl->kit;
     const auto* b = kit.get(sprite.hd, false, false);
     if (!b || !b->aquatic) return original;
@@ -3099,19 +3099,19 @@ HdSample Environment::place(const HdDraw& draw, int x, int y, int layer, int ord
     const auto& kit = impl->kit;
     const Binding* b = kit.get(draw.sprite->hd, region.world, impl->combat);
     const Binding* earth = region.world ? nullptr : impl->cell(x, y);
-    if (region.details && b && b->aquatic && earth && earth->pond && layer == 1)
+    if (region.details && b && b->aquatic && earth && earth->pond && layer == BuildingLayer)
     {
         const SDL_Rect frame{ (x % 7) * 160, (y % 7) * 112, 160, 112 };
         HdSample flowers{ kit.lotus, nullptr, frame, kit.pivot[0], kit.pivot[1], 4 };
         region.queue({ flowers, draw.x, draw.y, Lily }, kit, order);
         return flowers;
     }
-    const int rim = region.details && b && b->pond && b == earth && layer == 0 ? impl->rimSlot(x, y) : 0;
+    const int rim = region.details && b && b->pond && b == earth && layer == GroundLayer ? impl->rimSlot(x, y) : 0;
     Imprint item{ draw.hd, px, py, b ? b->kind : None, rim, b };
     if (b && !region.world)
     {
         const auto& layout = region.interiors;
-        if (layer == 0 && b->pond)
+        if (layer == GroundLayer && b->pond)
         {
             // The renderer repeats edge tiles beyond the playable map.
             // Repeat their water classification across that apron too.
@@ -3119,21 +3119,21 @@ HdSample Environment::place(const HdDraw& draw, int x, int y, int layer, int ord
             item.naturalWater = layout.cells[i * 64 + j].naturalWater;
         }
         item.finish = b->finish;
-        if (layer <= 0 && b->kind == Floor && Interiors::valid(x, y))
+        if (layer <= GroundLayer && b->kind == Floor && Interiors::valid(x, y))
         {
             const auto& cell = layout.cells[x * 64 + y];
             if (cell.floor == item.finish || (cloth(cell.floor) && cloth(item.finish))
                 || (!region.details && cell.floor == Finish::HotRock && item.finish == Finish::Hearth))
                 item.roomLight = cell.roomLight;
         }
-        if (layer == 1 && b->kind == Object && Interiors::valid(x, y))
+        if ((layer == BuildingLayer || layer == UpperLayer) && b->kind == Object && Interiors::valid(x, y))
             item.roomLight = layout.cells[x * 64 + y].roomLight;
-        if (layer == 2 && b->kind == Object)
+        if (layer == MountedLayer && b->kind == Object)
         {
             item.mounted = true;
             item.kind = Wall;
         }
-        if (item.kind == Wall && layer > 0 && Interiors::valid(x, y))
+        if (item.kind == Wall && layer > GroundLayer && Interiors::valid(x, y))
         {
             // The grille, its sill and all hanging art share the same fill.
             // Corners can face either of the two rooms towards the camera.
@@ -3143,20 +3143,20 @@ HdSample Environment::place(const HdDraw& draw, int x, int y, int layer, int ord
             if (support && support->slope <= 0 && Interiors::valid(x, y + 1))
                 item.roomLight = std::max(item.roomLight, layout.cells[x * 64 + y + 1].roomLight);
         }
-        if (pane(item.finish) && layer != 0)
+        if (pane(item.finish) && layer != GroundLayer)
         {
             const auto light = layout.window(x, y, b);
             item.reach = light.reach;
             item.panePower = light.power;
         }
         if (caveFace(item.finish) && !layout.cavern) item.finish = Finish::Plain;
-        if (layout.underground && layer != 1 && b->kind == Paving && !b->mask[2])
+        if (layout.underground && layer <= GroundLayer && b->kind == Paving && !b->mask[2])
         {
             item.kind = Floor;
             item.finish = Finish::Stone;
         }
-        if (region.details && layer == 0 && b == earth && b->finish == Finish::Hearth && Interiors::valid(x, y)
-            && layout.cells[x * 64 + y].floor == Finish::HotRock)
+        if (region.details && layer == GroundLayer && b == earth && b->finish == Finish::Hearth
+            && Interiors::valid(x, y) && layout.cells[x * 64 + y].floor == Finish::HotRock)
         {
             item.finish = Finish::HotRock;
             item.kind = Cave;

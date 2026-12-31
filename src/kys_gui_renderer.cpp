@@ -1854,14 +1854,16 @@ void GuiRenderer::initialSceneOnePosition(
     {
         int num = image.tiles[1][x][y] / 2;
         const int elevation = image.tiles[4][x][y];
-        initialSPic(num, pos.x, pos.y - elevation, x1, y1, w, h, depth, 1, elevation ? x * 64 + y : -1);
+        initialSPic(num, pos.x, pos.y - elevation, x1, y1, w, h, depth, Environment::BuildingLayer,
+            elevation ? x * 64 + y : -1);
     }
 
     // 建筑层2 (偏移 SData[5])
     if (image.tiles[2][x][y] > 0)
     {
         int num = image.tiles[2][x][y] / 2;
-        int elevation = image.tiles[5][x][y], layer = -1, offset = 0;
+        int elevation = image.tiles[5][x][y], offset = 0;
+        auto layer = Environment::UpperLayer;
         const int support = image.tiles[1][x][y] / 2;
         if (support > 0 && size_t(support) < gui->sSprites.size() && size_t(num) < gui->sSprites.size())
         {
@@ -1870,10 +1872,10 @@ void GuiRenderer::initialSceneOnePosition(
             {
                 offset = hanging->offset;
                 elevation = hanging->elevation;
-                layer = 2;
+                layer = Environment::MountedLayer;
             }
         }
-        initialSPic(num, pos.x + offset, pos.y - elevation, x1, y1, w, h, depth, layer, layer == 2 ? x * 64 + y : -1);
+        initialSPic(num, pos.x + offset, pos.y - elevation, x1, y1, w, h, depth, layer, x * 64 + y);
     }
 
     // 事件图 (偏移 SData[4])

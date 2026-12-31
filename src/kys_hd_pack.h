@@ -183,7 +183,7 @@ struct MapPlan
         bool building{ }, blocks{ };
         int layer = -1;
         int order = -1;          // Original traversal key before viewport culling.
-        int shiftedCell = -1;    // Original 64x64 cell for raised walls and mounted art.
+        int shiftedCell = -1;    // Original 64x64 cell before elevation or wall-mount offsets.
 
         SDL_Point cell() const
         {

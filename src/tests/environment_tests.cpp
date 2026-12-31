@@ -821,8 +821,21 @@ void ambientLife(Kit& kit)
     };
     // Identical base buffer and material. Only the source foliage palette
     // should determine which drifting particles are selected.
-    const auto petals = forest(red);
-    require(petals == forest(red) && petals != forest(green), "Petals must be deterministic and tied to red foliage");
+    const auto petals = forest(red), plain = forest(green);
+    require(petals == forest(red) && petals != plain, "Petals must be deterministic and tied to red foliage");
+    const auto surfaces = kit.root / "surfaces.json";
+    auto labelled = [&](std::string_view tags, const Picture& tree)
+    {
+        std::ofstream(surfaces) << R"({"version":1,"density":2,"scene":[{"id":25,"source":25,)" << tags << "}]}";
+        env.open(options);
+        return forest(tree);
+    };
+    require(labelled(R"("family":"evergreen")", red) == plain, "A labelled evergreen must ignore the old color guess");
+    require(labelled(R"("family":"blossoms","petals":true)", green) == petals, "Missing registered blossom petals");
+    const auto autumn = labelled(R"("family":"autumn")", green);
+    require(autumn != plain && autumn != petals, "Autumn leaves must differ from blossom petals");
+    fs::remove(surfaces);
+    env.open(options);
     options.weather = Weather::Mist;
     env.setOptions(options);
     const auto mist = forest(red);
@@ -2530,7 +2543,7 @@ void wallProjection(Kit& kit)
         env.place(lawn.draw);
         Picture panel(6, 40, 0, 24, 34);
         env.place(panel.draw);
-        if (show) env.place(frame.draw, 0, 0, 2);
+        if (show) env.place(frame.draw, 0, 0, Environment::MountedLayer);
         env.beginView(0, 0);
         return paint(env);
     };
@@ -2993,6 +3006,54 @@ void windowSides()
     }
 }
 
+void raisedSceneArt(Kit& kit, Environment& env, Picture& panel, Picture& prop)
+{
+    std::ofstream(kit.root / "pack.json") << R"({"version":1,"logicalTile":[36,18],"banks":{"scene":2}})";
+    HdPack art;
+    art.open("", kit.root.string());
+    for (auto* p : { &panel, &prop })
+    {
+        const auto name = "raised-" + std::to_string(p->record.id);
+        p->record.image = name + ".png";
+        p->record.x = p->draw.hd.x;
+        p->record.y = p->draw.hd.y;
+        kit.save(name, p->draw.hd.image);
+    }
+    const SDL_Rect page{ -40, 12, 80, 45 }, clip{ 0, 0, 160, 90 };
+    HdMapCache cache;
+    std::array<uint8_t, 768> palette{ };
+    auto render = [&](Picture& picture, int layer, int cell)
+    {
+        // At this height the screen position alone would select (2, 2).
+        HdMapCache::Placement tile{ &picture.sprite, 0, 36, 1, false, false, layer };
+        tile.shiftedCell = cell;
+        cache.begin(true);
+        cache.add(tile);
+        cache.finish();
+        MapPlan plan;
+        cache.resolve(plan, art, page, 0, 0, palette.data(), true);
+        require(plan.draws.size() == 1, "Lost elevated scenery");
+        auto out = image(160, 90, base);
+        TileBatch batch;
+        env.beginScene(page.w, page.h, page.x, page.y);
+        plan.queue(batch, { out.get(), page, 2, { &clip, 1 } }, &env);
+        batch.flush(2, 2);
+        env.beginView(0, 0);
+        env.paint(out.get(), 2, 2);
+        return pixels(out.get());
+    };
+    const auto raised = render(panel, Environment::BuildingLayer, 3 * 64 + 3);
+    const auto revision = cache.revision();
+    require(render(panel, Environment::BuildingLayer, -1) != raised && cache.revision() != revision,
+        "Raising a window must preserve its room and changing its cell must invalidate cached lighting");
+    const int inside = 2 * 64 + 3, outside = 4 * 64 + 3;
+    const auto table = render(prop, Environment::BuildingLayer, inside);
+    require(table != render(prop, Environment::BuildingLayer, outside),
+        "Fixture must distinguish indoor and outdoor light");
+    require(render(prop, Environment::UpperLayer, inside) == table,
+        "A tabletop prop must receive the same room light as the table");
+}
+
 void paneSurfaces(Kit& kit)
 {
     const auto surface = kit.root / "surfaces.json";
@@ -3027,8 +3088,9 @@ void paneSurfaces(Kit& kit)
                 env.open(options);
             });
     }
-    write(R"({"id":20,"source":20,"family":"chalk","size":[24,36],"sole":35,"pane":[0,0,24,36],
-              "contact":[35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35]},
+    const std::string paper = R"({"id":20,"source":20,"family":"chalk","size":[24,36],"sole":35,"pane":[0,0,24,36],
+              "contact":[35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35]})";
+    write(paper + R"(,
              {"id":5,"source":5,"family":"hanging","mount":{"limit":7,"on":[[6,-14,11]]}},
              {"id":26,"source":26,"family":"paving","gloss":255})");
     env.open(options);
@@ -3095,6 +3157,7 @@ void paneSurfaces(Kit& kit)
     require(env.hasReflections({ 40, 37, 1, 1 }) && !env.hasReflections({ 32, 37, 1, 1 }),
         "Only paving under reflected paper should extend the actor patch");
 
+    raisedSceneArt(kit, env, panel, frame);
     require(render(true, true, true)[pane] == render(false, true, true)[pane], "A glow survived foreground cover");
     tiles[0][4][3] = 6;
     tiles[0][6][4] = 6;
@@ -3104,6 +3167,7 @@ void paneSurfaces(Kit& kit)
     tiles[0][4][3] = 52;
     panel.record.width += 2;
     require(render(true, false, true) == render(false, false, true), "A stale canvas still used its old window mask");
+    panel.record.width -= 2;
 
     // The same painted stone can be matte, worn or polished in a mod.
     auto reflectionAt = [&](int gloss)
@@ -3131,6 +3195,17 @@ void paneSurfaces(Kit& kit)
     };
     const auto matteFloor = reflectionAt(0), worn = reflectionAt(94), polished = reflectionAt(218);
     require(matteFloor == 0 && worn > 0 && polished > worn, "Software fighter mirror ignored floor gloss");
+
+    // A WMP-only export must load its own pane atlas without borrowing SMP.
+    kit.write(kit.manifest.substr(0, kit.manifest.find(R"(,"scene":)"))
+        + R"(,"battle":[{"id":20,"source":20,"kind":9,"window":true}]})");
+    std::ofstream(kit.root / "interiors.json")
+        << R"({"version":1,"battle":[{"id":20,"source":20,"finish":"paper","slope":1}]})";
+    std::ofstream(surface) << R"({"version":1,"density":2,"battle":[)" << paper << "]}";
+    biome::Kit battle(kit.root.string());
+    const auto* binding = battle.get(&panel.record, false, true);
+    require(binding && binding->surface.pane[2] == 24 && battle.panes && !battle.get(&panel.record, false),
+        "Battle-only paper mask was lost or attached to the scene bank");
 }
 
 void interiors(Kit& kit)

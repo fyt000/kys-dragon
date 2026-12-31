@@ -205,6 +205,16 @@ public:
     void layout(const int16_t (*tiles)[64][64], const SpriteGroup& sprites, bool battle = false,
         GroundMode mode = GroundMode::Open, int sceneId = -1);
 
+    // The upper scene layer holds both freestanding props and wall art.
+    // Split them in the draw plan so only mounted art inherits the wall face.
+    enum SceneLayer
+    {
+        GroundLayer = 0,
+        BuildingLayer = 1,
+        UpperLayer = 2,
+        MountedLayer = 3
+    };
+
     struct Hanging
     {
         int offset, elevation;

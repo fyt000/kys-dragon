@@ -5,6 +5,7 @@
 #include "kys_bands.h"
 #include "kys_environment.h"
 #include "kys_effect_layers.h"
+#include "kys_sprite_batch.h"
 #include "kys_gui_resources.h"
 #include "kys_title_dragon.h"
 #include <algorithm>
@@ -92,6 +93,7 @@ struct Presenter::Impl
     std::vector<SDL_Vertex> caveVertices;
     std::vector<int> caveIndices;
     TileBatch tiles;
+    SpriteBatch sprites;
     std::unique_ptr<TitleDragon> dragon;
 
     struct SizedFont
@@ -135,7 +137,7 @@ struct Presenter::Impl
     struct GlyphImage
     {
         SurfaceHandle image;
-        TextureHandle texture;
+        SpriteImage sprite;
         std::list<GlyphKey>::iterator recent;
 
         size_t bytes() const { return image ? size_t(image->pitch) * image->h : 0; }
@@ -158,7 +160,7 @@ struct Presenter::Impl
     struct HdTexture
     {
         std::weak_ptr<SDL_Surface> owner;
-        TextureHandle texture;
+        SpriteImage sprite;
         uint64_t used{ };
         TextureHandle coverage;
         bool coverageTried{ };
@@ -236,7 +238,7 @@ struct Presenter::Impl
 
     struct IndexedTexture
     {
-        TextureHandle texture;
+        SpriteImage sprite;
         uint64_t used{ };
     };
 
@@ -657,7 +659,7 @@ struct Presenter::Impl
         return false;
     }
 
-    SDL_Texture* cachedHdTexture(SDL_Renderer* renderer, const std::shared_ptr<SDL_Surface>& image)
+    HdTexture& hdEntry(const std::shared_ptr<SDL_Surface>& image)
     {
         ++hdUseTick;
         if (auto it = hdTextures.find(image.get()); it != hdTextures.end())
@@ -665,7 +667,7 @@ struct Presenter::Impl
             if (it->second.owner.lock() == image)
             {
                 it->second.used = hdUseTick;
-                return it->second.texture.get();
+                return it->second;
             }
             hdTextures.erase(it);
         }
@@ -686,13 +688,28 @@ struct Presenter::Impl
                 hdTextures.erase(oldest);
             }
         }
-        TextureHandle tex;
-        tex = stats.textureFrom(renderer, image.get());
-        if (!tex) return nullptr;
-        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-        SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
-        auto [it, _] = hdTextures.insert_or_assign(image.get(), HdTexture{ image, std::move(tex), hdUseTick });
-        return it->second.texture.get();
+        return hdTextures.emplace(image.get(), HdTexture{ image, { }, hdUseTick }).first->second;
+    }
+
+    bool drawArt(const std::shared_ptr<SDL_Surface>& image, SDL_Rect src, SDL_FRect dst, SDL_Color color)
+    {
+        auto& sprite = hdEntry(image).sprite;
+        if (!sprites.resident(sprite) && !sprites.upload(sprite, image.get(), SDL_SCALEMODE_LINEAR)) return false;
+        return sprites.draw(sprite, src, dst, color);
+    }
+
+    // Projection and tint passes change blend modes and need the full texture.
+    SDL_Texture* cachedHdTexture(SDL_Renderer* renderer, const std::shared_ptr<SDL_Surface>& image)
+    {
+        auto& tex = hdEntry(image).sprite.texture;
+        if (!tex)
+        {
+            tex = stats.textureFrom(renderer, image.get());
+            if (!tex || !SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND)
+                || !SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR))
+                tex.reset();
+        }
+        return tex;
     }
 
     // The night tint changes through the cycle. Reuse the same coverage for
@@ -753,7 +770,7 @@ struct Presenter::Impl
             if (it->second.owner.lock() == h.image)
             {
                 it->second.used = tintedUseTick;
-                return it->second.texture.get();
+                return it->second.sprite.texture;
             }
             tintedHdTextures.erase(it);
         }
@@ -810,8 +827,8 @@ struct Presenter::Impl
         if (!stats.update(tex, &area, upload.data(), w * 4)) return nullptr;
         SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
         SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
-        auto [it, _] = tintedHdTextures.insert_or_assign(key, HdTexture{ h.image, std::move(tex), tintedUseTick });
-        return it->second.texture.get();
+        auto [it, _] = tintedHdTextures.insert_or_assign(key, HdTexture{ h.image, { std::move(tex) }, tintedUseTick });
+        return it->second.sprite.texture;
     }
 
     static uint64_t hashPalette(const std::array<uint8_t, 768>& pal)
@@ -827,19 +844,19 @@ struct Presenter::Impl
         return h;
     }
 
-    SDL_Texture* cachedIndexedTexture(SDL_Renderer* renderer, const SpriteDraw& d)
+    SpriteImage* cachedIndexedTexture(const SpriteDraw& d)
     {
         const auto& sp = *d.sprite;
         const int w = sp.surface->w, ht = sp.surface->h;
         if (w <= 0 || ht <= 0 || !sp.id) return nullptr;
         ++indexedUseTick;
         const IndexedKey key{ sp.id, hashPalette(d.palette), d.mixColor, d.mixAlpha, d.shadow };
-        if (auto it = indexedTextures.find(key); it != indexedTextures.end())
+        if (auto it = indexedTextures.find(key); it != indexedTextures.end() && sprites.resident(it->second.sprite))
         {
             it->second.used = indexedUseTick;
-            return it->second.texture.get();
+            return &it->second.sprite;
         }
-        if (indexedTextures.size() >= 128)
+        if (indexedTextures.size() >= 512)
         {
             auto oldest = std::min_element(indexedTextures.begin(), indexedTextures.end(),
                 [](const auto& a, const auto& b)
@@ -863,13 +880,10 @@ struct Presenter::Impl
             RasterTimer timer{ stats.rasterNs };
             executeSprite(local, tmp, 1.f, 1.f, true);
         }
-        TextureHandle tex;
-        tex = stats.textureFrom(renderer, tmp);
-        if (!tex) return nullptr;
-        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-        SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
-        auto [it, _] = indexedTextures.insert_or_assign(key, IndexedTexture{ std::move(tex), indexedUseTick });
-        return it->second.texture.get();
+        SpriteImage image;
+        if (!sprites.upload(image, tmp, SDL_SCALEMODE_NEAREST)) return nullptr;
+        auto [it, _] = indexedTextures.insert_or_assign(key, IndexedTexture{ std::move(image), indexedUseTick });
+        return &it->second.sprite;
     }
 
     bool ensureScratch(SDL_Renderer* renderer, int w, int h, bool linear, TextureHandle*& outTex)
@@ -1270,6 +1284,7 @@ struct Presenter::Impl
         auto& g = gpuContacts;
         accentGeometry(d, sparks, frame, sx, sy, g.verts, g.idx);
         if (g.idx.empty()) return true;
+        if (!sprites.flush()) return false;
         if (!blends(renderer).glow) return localEffects.accent(renderer, stats, d, sparks, g.verts, sx, sy);
         return ensureLightTexture(renderer, accentTexture, false)
             && SDL_RenderGeometry(
@@ -1312,33 +1327,26 @@ struct Presenter::Impl
         {
             const int fade = !d.blocks ? (d.alpha < 100 ? d.alpha : 0) : ((d.alpha >> 8) & 255);
             const auto opacity = Uint8(std::clamp(255 * (100 - fade) / 100, 0, 255));
-            SDL_Texture* tex;
             const SDL_FRect dst{ bounds.x * sx, bounds.y * sy, hd ? h.source.w * sx / h.scale : bounds.w * sx,
                 hd ? h.source.h * sy / h.scale : bounds.h * sy };
-            SDL_FRect src;
-            const bool original = hd && !d.mixAlpha && !d.shadow;
-            if (hd)
+            const SDL_Color color{ 255, 255, 255, opacity };
+            if (!hd)
             {
-                if (!d.shadow && d.mixAlpha > 0 && d.mixAlpha <= 100)
-                {
-                    if (auto drawn = drawLitSprite(renderer, d, dst, opacity)) return *drawn;
-                }
-                src = asFloat(h.source);
-                tex = original ? cachedHdTexture(renderer, h.image) :
-                                 cachedTintedHdTexture(renderer, h, d.mixColor, d.mixAlpha, d.shadow);
+                auto* image = cachedIndexedTexture(d);
+                return image && sprites.draw(*image, { 0, 0, bounds.w, bounds.h }, dst, color);
             }
-            else
-                tex = cachedIndexedTexture(renderer, d);
-            if (!tex) return false;
-            SDL_SetTextureAlphaMod(tex, opacity);
-            SDL_SetTextureColorMod(tex, 255, 255, 255);
-            return SDL_RenderTexture(renderer, tex, original ? &src : nullptr, &dst);
+            if (!d.mixAlpha && !d.shadow) return drawArt(h.image, h.source, dst, color);
+            if (!sprites.flush()) return false;
+            if (!d.shadow && d.mixAlpha > 0 && d.mixAlpha <= 100)
+                if (auto drawn = drawLitSprite(renderer, d, dst, opacity)) return *drawn;
+            auto* tex = cachedTintedHdTexture(renderer, h, d.mixColor, d.mixAlpha, d.shadow);
+            return tex && SDL_SetTextureAlphaMod(tex, opacity) && SDL_RenderTexture(renderer, tex, nullptr, &dst);
         }
 
         const int scale = hd ? h.scale : 1;
         const int pw = clipped.w * scale, ph = clipped.h * scale;
         TextureHandle* tex = nullptr;
-        if (!ensureScratch(renderer, pw, ph, hd, tex)) return false;
+        if (!sprites.flush() || !ensureScratch(renderer, pw, ph, hd, tex)) return false;
         const SDL_Rect clear{ 0, 0, pw, ph };
         SDL_SetSurfaceClipRect(spriteScratch, &clear);
         SDL_FillSurfaceRect(spriteScratch, &clear, 0);
@@ -1403,6 +1411,8 @@ struct Presenter::Impl
     {
         const auto& area = draw.source;
         if (area.w <= 0 || area.h <= 0) return true;
+        if (draw.art && !draw.titleTime) return drawArt(draw.art, area, asFloat(dst), draw.modulation);
+        if (!sprites.flush()) return false;
         const bool cache = draw.cacheKey && draw.image->format == SDL_PIXELFORMAT_ARGB8888 && area.x >= 0 && area.y >= 0
             && area.x <= draw.image->w - area.w && area.y <= draw.image->h - area.h;
         TextureHandle temporary;
@@ -1433,17 +1443,14 @@ struct Presenter::Impl
         return SDL_RenderTexture(renderer, tex, cache ? nullptr : &src, &rect);
     }
 
-    bool drawGlyph(SDL_Renderer* renderer, const Glyph& text, SDL_Rect dst, float scale)
+    bool drawGlyph(const Glyph& text, SDL_Rect dst, float scale)
     {
         auto& glyph = glyphImage(text, scale);
         if (!glyph.image) return true;
-        if (!glyph.texture) glyph.texture = stats.textureFrom(renderer, glyph.image);
-        if (!glyph.texture) return false;
-        const auto c = text.color;
-        SDL_SetTextureColorMod(glyph.texture, c.r, c.g, c.b);
-        SDL_SetTextureAlphaMod(glyph.texture, c.a);
+        if (!sprites.resident(glyph.sprite) && !sprites.upload(glyph.sprite, glyph.image, SDL_SCALEMODE_NEAREST))
+            return false;
         const auto rect = asFloat({ dst.x, dst.y, glyph.image->w, glyph.image->h });
-        return SDL_RenderTexture(renderer, glyph.texture, nullptr, &rect);
+        return sprites.draw(glyph.sprite, { 0, 0, glyph.image->w, glyph.image->h }, rect, text.color);
     }
 
     // UI clips stay in screen coordinates even when a map layer is zoomed.
@@ -1459,7 +1466,8 @@ struct Presenter::Impl
             {
                 clip = command.clip;
                 const auto area = scaled(clip, uiX, uiY);
-                if (!SDL_SetRenderClipRect(renderer, SDL_RectsEqual(&clip, &frame) ? nullptr : &area))
+                if (!sprites.flush()
+                    || !SDL_SetRenderClipRect(renderer, SDL_RectsEqual(&clip, &frame) ? nullptr : &area))
                 {
                     ok = false;
                     break;
@@ -1476,11 +1484,13 @@ struct Presenter::Impl
                 ok = drawSpriteOverlay(renderer, *sprite, bounds, sx, sy);
             }
             else if (const auto* text = std::get_if<Glyph>(&op))
-                ok = drawGlyph(renderer, *text, dst, sy);
+                ok = drawGlyph(*text, dst, sy);
             else if (dst.w <= 0 || dst.h <= 0)
                 continue;
             else if (const auto* blit = std::get_if<Blit>(&op))
                 ok = drawBlit(renderer, *blit, dst);
+            else if (!sprites.flush())
+                ok = false;
             else if (const auto* cursor = std::get_if<FloorCursor>(&op))
                 ok = cursor->draw(renderer, dst);
             else if (const auto* style = std::get_if<ui::PanelDraw>(&op))
@@ -1493,7 +1503,8 @@ struct Presenter::Impl
                 ok = false;
             if (!ok) break;
         }
-        if (!SDL_RectsEqual(&clip, &frame)) SDL_SetRenderClipRect(renderer, nullptr);
+        if (!sprites.flush()) ok = false;
+        if (!SDL_RectsEqual(&clip, &frame) && !SDL_SetRenderClipRect(renderer, nullptr)) ok = false;
         return ok;
     }
 
@@ -2007,6 +2018,7 @@ void Presenter::shutdown()
     impl_->localEffects = { };
     impl_->tintedHdTextures.clear();
     impl_->indexedTextures.clear();
+    impl_->sprites = { };
     impl_->gpuContacts = { };
     for (auto& entry : impl_->cachedBlits) entry = { };
     impl_->spriteScratch.reset();
@@ -2114,6 +2126,8 @@ bool Presenter::drawAccelerated(SDL_Renderer* renderer, int w, int h, SurfaceHan
     }
     const auto& first = impl_->commands.front().operation;
     const auto* map = std::get_if<Impl::MapPage>(&first);
+    if (stats.driver == "none") stats.begin(renderer);
+    impl_->sprites.begin(renderer, stats);
     if (map)
     {
         if (!impl_->presentPage(renderer, *map, w, h)) return fail("page");

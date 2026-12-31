@@ -1017,6 +1017,7 @@ void acceleratedEffects(const char* driver)
 
     // The two halves share an opaque diagonal. Filtering each half before
     // composition would show the black background along that diagonal.
+    p.stats.begin(renderer);
     p.fill(screen, nullptr, 0);
     for (bool upper : { false, true })
     {
@@ -1038,6 +1039,8 @@ void acceleratedEffects(const char* driver)
     SDL_FillSurfaceRect(reference, nullptr, 0xff182432);
     SDL_FillSurfaceRect(reference, &pixels, 0xffcc7722);
     check(p.drawAccelerated(renderer, 128, 96, &capture), "Capture a scaled world with a full-resolution label");
+    check(p.stats.quads == 2 && (!p.stats.hardware() || p.stats.batches == 1),
+        "The two terrain sprites share one atlas submission");
     verify(capture);
     p.stats.begin(renderer);
     p.rectangle(view, 0xff182432, 0, 100, false);

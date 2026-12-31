@@ -1,4 +1,4 @@
-"""Correct Dragon DOS 1.2 island invitations, quest events and the rescue battle."""
+"""One-time Dragon DOS 1.2 corrections for events, battles and the world map."""
 
 from hashlib import sha256
 from pathlib import Path
@@ -154,6 +154,14 @@ def corrections(game: Path, *, skip_unknown: bool = False) -> dict[Path, tuple[b
             if not skip_unknown:
                 raise
             print(f"{exc}. Skipped rescue battle correction.")
+    buildings = resource / "building.002"
+    if buildings.is_file():
+        original = buildings.read_bytes()
+        # Only the stock DOS map. Remove MMAP 1209 at (52, 223) obscuring
+        # Lingjiu Palace. No buildx/buildy cells reference this rock.
+        if sha256(original).hexdigest() == "de6944c7f914e03217595056a5d3c402575faca08dee5cce682bdf067cb5b7c3":
+            pos = 2 * (223 * 480 + 52)
+            changes[buildings] = original, original[:pos] + b"\0\0" + original[pos + 2:]
     return changes
 
 
@@ -193,9 +201,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         if not repair(args.game, args.backup):
-            print("Dragon events and battle data are already corrected.")
+            print("No matching Dragon data corrections needed.")
         elif args.backup:
-            print(f"Corrected Dragon events and battle data. Originals saved in {args.backup}")
+            print(f"Corrected Dragon data. Originals saved in {args.backup}")
         else:
             print("Dragon data needs correction. Supply --backup DIRECTORY to apply it.")
     except (OSError, ValueError, RuntimeError) as exc:

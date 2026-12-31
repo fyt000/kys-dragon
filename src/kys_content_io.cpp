@@ -174,9 +174,6 @@ std::unique_ptr<const GameContent> loadGameContent(
     readFileInto(std::as_writable_bytes(std::span{ content.earth }), content.appPath + "resource/earth.002");
     readFileInto(std::as_writable_bytes(std::span{ content.surface }), content.appPath + "resource/surface.002");
     readFileInto(std::as_writable_bytes(std::span{ content.building }), content.appPath + "resource/building.002");
-    // The stray crag in front of Lingjiu Palace has no collision footprint.
-    if (content.building[221][51] == 1446 * 2 && content.building[223][52] == 1209 * 2)
-        content.building[223][52] = 0;
     readFileInto(std::as_writable_bytes(std::span{ content.buildX }), content.appPath + "resource/buildy.002");
     readFileInto(std::as_writable_bytes(std::span{ content.buildY }), content.appPath + "resource/buildx.002");
 

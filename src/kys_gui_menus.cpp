@@ -1431,7 +1431,9 @@ UiTask<int> GuiMenus::menuLoadAtBeginning()
         }
         session.resetPresentation();
         co_await session.playGuiGameEvents();
-        co_await session.playScreenFade(true);
+        // The restored map is already live. Dissolve from the last title frame
+        // instead of fading the destination to black before exploration starts.
+        co_await session.changeMap();
     }
     co_return sel;
 }

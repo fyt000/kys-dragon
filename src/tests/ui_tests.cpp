@@ -721,8 +721,11 @@ void playthroughMenu(const char* gamePath, const char* slots)
         fixture.game.advanceAutomatic({ 0 });
         co_return;
     };
-    fixture.callbacks.playScreenFade = [](bool) -> UiTask<void>
+    int transitions = 0;
+    fixture.callbacks.changeMap = [&]() -> UiTask<void>
     {
+        check(fixture.display.layers.empty(), "load picker closes before revealing the map");
+        ++transitions;
         co_return;
     };
     for (int index = 0; index < 10; ++index)
@@ -736,6 +739,7 @@ void playthroughMenu(const char* gamePath, const char* slots)
         for (int row = 0; row < index; ++row) enqueue(ui, SDL_EVENT_KEY_DOWN, SDLK_DOWN);
         enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
         check(!ui.iterate() && selected == index, "load selected manual slot");
+        check(transitions == index + 1, "each title load reveals the saved map once");
         const auto& state = fixture.game.state();
         const int scene = state.control.location == 0 ? -1 : state.exploration.currentScene;
         const auto& e = state.exploration;

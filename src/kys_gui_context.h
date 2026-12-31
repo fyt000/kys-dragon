@@ -79,7 +79,6 @@ private:
     UiTask<void> playEnding(const EndingEvent& ending);
     UiTask<void> playIntroduction(std::string text);
     UiTask<void> playExtendedDialogue(const ExtendedDialogueEvent& dialogue);
-    UiTask<void> playScreenFade(bool out);
     UiTask<void> changeMap();
     UiTask<void> playItemChange(const ItemChangeEvent& change);
     UiTask<void> playBattleStarted(const BattleStartedEvent& started);

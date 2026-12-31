@@ -13,7 +13,7 @@ struct GuiSessionCallbacks
 {
     std::function<void()> resetPresentation;
     std::function<UiTask<void>()> driveGuiGameOperation, driveGuiGameStep, playGuiGameEvents;
-    std::function<UiTask<void>(bool)> playScreenFade;
+    std::function<UiTask<void>()> changeMap;
     std::function<UiTask<void>(int)> showSceneName;
     std::function<UiTask<int>()> walkInScene;
     std::function<UiTask<ActionResult>(int)> useGuiItem;

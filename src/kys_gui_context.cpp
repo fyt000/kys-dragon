@@ -40,9 +40,9 @@ GuiSession::GuiSession(Game& game) : view(game.view()), owner(game)
     {
         resetPresentation();
     };
-    callbacks.playScreenFade = [this](bool out)
+    callbacks.changeMap = [this]
     {
-        return playScreenFade(out);
+        return changeMap();
     };
     callbacks.showSceneName = [this](int scene)
     {
@@ -360,12 +360,6 @@ UiTask<int> GuiSession::menu(std::vector<std::string> options, int selected)
 }
 
 UiTask<void> GuiSession::animate(SceneAnimationEvent animation) { co_await playSceneAnimation(animation); }
-
-UiTask<void> GuiSession::playScreenFade(bool out)
-{
-    co_await fade(out);
-    co_return;
-}
 
 UiTask<void> GuiSession::changeMap()
 {

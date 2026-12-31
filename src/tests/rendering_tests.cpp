@@ -1042,7 +1042,8 @@ void acceleratedEffects(const char* driver)
     p.stats.begin(renderer);
     p.rectangle(view, 0xff182432, 0, 100, false);
     p.fill(screen, &label, 0xffcc7722);
-    check(p.drawAccelerated(renderer, 128, 96, &capture) && p.stats.hardware() && p.stats.path == "layers"
+    check(p.drawAccelerated(renderer, 128, 96, &capture)
+            && p.stats.hardware() == (std::string_view(driver) != SDL_SOFTWARE_RENDERER) && p.stats.path == "layers"
             && !p.stats.uploadBytes && p.stats.readbackBytes == 128 * 96 * 4,
         "UI needs no cached background upload");
     verify(capture);

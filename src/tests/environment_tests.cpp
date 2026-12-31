@@ -1586,8 +1586,8 @@ void battleTravel(Kit& kit)
             "Flattened battle plan must preserve ground-before-buildings order with EXPAND_GROUND=0");
     }
 
-    Picture lawn(4, 0, 0, 80, 45);
-    lighting.beginMapArea({ 0, 0, 80, 45 }, options, MapKind::Battle, true);
+    Picture lawn(4, 0, 0, 160, 90);
+    lighting.beginMapArea({ 0, 0, 160, 90 }, options, MapKind::Battle, true);
     lighting.place(lawn.draw);
     lighting.beginView(0, 0);
     lighting.battleEffect(40, 22, glow);
@@ -1596,6 +1596,40 @@ void battleTravel(Kit& kit)
     lighting.paintContacts(pool.get(), 2, 2, options, { 0, 0, 160, 90 });
     require((pixel(pool.get(), 80, 44) & 255) > (base & 255), "A cyan effect must light its ground receiver");
     require(pixel(pool.get(), 0, 0) == base, "An effect must stay local");
+    // SDL's software renderer has no custom MAX or screen blend. It must
+    // still reuse the terrain and submit only the affected effect layers.
+    {
+        auto page = image(160, 90, base), result = image(160, 90, 0), reference = image(160, 90, base);
+        RendererHandle driver;
+        driver = SDL_CreateSoftwareRenderer(result.get());
+        SurfaceHandle frame;
+        frame = SDL_CreateSurface(160, 90, SDL_PIXELFORMAT_ARGB8888);
+        Presenter layers;
+        layers.bindTarget(frame);
+        const SDL_Rect viewport{ 0, 0, 160, 90 };
+        layers.mapPage(page.get(), viewport, nullptr, { }, { }, 1);
+        require(driver && layers.present(driver) && SDL_RenderPresent(driver), "Prime the contact page");
+        Picture fighter(2, 20, 22, 10, 16);
+        fighter.draw.hd.x = 5;
+        fighter.draw.hd.y = 16;
+        lighting.fighter(fighter.draw, std::array<std::array<float, 2>, 1>{ { { 0, 0 } } });
+        lighting.paintContacts(reference.get(), 1, 1, options, viewport);
+        layers.stats.begin(driver);
+        layers.mapPage(page.get(), viewport, nullptr, { }, { }, 1);
+        layers.setBattleContacts(&lighting, options);
+        require(layers.present(driver) && SDL_RenderPresent(driver) && layers.canStagePage()
+                && layers.stats.localFallback == "contacts" && !layers.stats.readbackBytes
+                && layers.stats.uploadBytes < 160 * 90 * 4,
+            "Local contacts must not transfer the whole frame");
+        for (int y = 0; y < 90; ++y)
+            for (int x = 0; x < 160; ++x)
+                for (int shift : { 0, 8, 16 })
+                {
+                    const auto a = pixel(result.get(), x, y), b = pixel(reference.get(), x, y);
+                    require(std::abs(int(a >> shift & 255) - int(b >> shift & 255)) <= 3,
+                        "Clipped shadow or light differs from direct rendering");
+                }
+    }
     lighting.clearFighters();
     require(!lighting.hasFighters(), "Effect lights must expire with the contact queue");
     glow.strength = 0;

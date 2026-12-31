@@ -90,6 +90,7 @@ private:
     std::vector<Tile> tiles;
 };
 
+void paintAccent(const SpriteDraw& draw, SDL_Surface* target, SDL_Rect clip, float sx, float sy, bool sparks);
 void accentGeometry(const SpriteDraw& draw, bool sparks, SDL_Rect frame, float sx, float sy,
     std::vector<SDL_Vertex>& vertices, std::vector<int>& indices);
 void executeSprite(

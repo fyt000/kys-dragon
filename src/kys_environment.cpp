@@ -2330,7 +2330,9 @@ struct Environment::Impl
     }
 
     Forecast climate() const;
-    void contacts(SDL_Surface* target, float sx, float sy, const Daylight& light, const SDL_Rect& clip);
+    void contacts(
+        SDL_Surface* target, float sx, float sy, const Daylight& light, const SDL_Rect& clip, bool transparent);
+    void lightPools(SDL_Surface* target, float sx, float sy, const Daylight& light, const SDL_Rect& clip);
     void render(SDL_Surface* target, float sx, float sy, Forecast weather, SDL_Surface* source = nullptr,
         const SDL_Rect* strip = nullptr, LightningPath* lightning = nullptr, RainMask* mask = nullptr,
         NightLights* lights = nullptr, bool coveredByPage = false);
@@ -3219,22 +3221,22 @@ bool Environment::buildBattleContactMasks(SDL_Rect viewport, const EnvironmentOp
 }
 
 void Environment::paintContacts(
-    SDL_Surface* target, float sx, float sy, const EnvironmentOptions& settings, SDL_Rect clip)
+    SDL_Surface* target, float sx, float sy, const EnvironmentOptions& settings, SDL_Rect clip, ContactPass pass)
 {
     if (!active() || !impl->ready || !hasFighters() || !target || clip.w <= 0 || clip.h <= 0) return;
     impl->options = settings;
     const auto weather = impl->climate();
     const Daylight light(settings, weather);
-    if (int64_t(clip.w) * clip.h < 256 * 256 || clip.h < 96)
+    auto paint = [&](int first, int end)
     {
-        impl->contacts(target, sx, sy, light, clip);
-        return;
-    }
-    rasterBands(clip.h, 48,
-        [&](int first, int end)
-        {
-            impl->contacts(target, sx, sy, light, { clip.x, clip.y + first, clip.w, end - first });
-        });
+        const SDL_Rect band{ clip.x, clip.y + first, clip.w, end - first };
+        if (pass != ContactPass::Lights) impl->contacts(target, sx, sy, light, band, pass == ContactPass::Shadows);
+        if (pass != ContactPass::Shadows) impl->lightPools(target, sx, sy, light, band);
+    };
+    if (int64_t(clip.w) * clip.h < 256 * 256 || clip.h < 96)
+        paint(0, clip.h);
+    else
+        rasterBands(clip.h, 48, paint);
 }
 
 namespace
@@ -3277,8 +3279,14 @@ void radial(SDL_Surface* target, SDL_Rect clip, float sx, float sy, float cx, fl
 // The presenter has queued the actors but has not composited them yet.
 // Project onto visible receiving materials only. No depth writes and no
 // mutations of the cached terrain, even for an airborne or overlapping pose.
-void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const Daylight& light, const SDL_Rect& clip)
+void Environment::Impl::contacts(
+    SDL_Surface* target, float sx, float sy, const Daylight& light, const SDL_Rect& clip, bool transparent)
 {
+    const auto composite = [transparent](uint32_t below, uint32_t color, int alpha)
+    {
+        return transparent ? argbOver(color, below, alpha) : blend(below, color, alpha);
+    };
+
     // Work on this band's occupied region only. Reflections land first, then
     // apply the strongest cast and the strongest contact once per pixel.
     struct Coverage
@@ -3382,7 +3390,7 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
                     {
                         const float wobble = wet ? 1.25f * std::sin(dy * .44f + float(light.tick % 8000) * .00236f) : 0;
                         const auto mirror = sample(dx + wobble, foot - drop);
-                        dst[x] = blend(dst[x], mirror, (int(mirror >> 24) * power) >> 8);
+                        dst[x] = composite(dst[x], mirror, (int(mirror >> 24) * power) >> 8);
                     }
                 }
                 if (!shadeRow || x < area.x || x >= area.x + area.w || y < area.y || y >= area.y + area.h) continue;
@@ -3444,9 +3452,13 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
         {
             const auto [cast, contact] = shadows[v * area.w + u];
             const int alpha = cast + contact - ((cast * contact) >> 8);
-            if (alpha) dst[u] = blend(dst[u], ContactShadow::color, alpha);
+            if (alpha) dst[u] = composite(dst[u], ContactShadow::color, alpha);
         }
     }
+}
+
+void Environment::Impl::lightPools(SDL_Surface* target, float sx, float sy, const Daylight& light, const SDL_Rect& clip)
+{
     for (const auto& pool : pools)
     {
         const int strength = pool.energy(light.sun, light.haze) >> 8;

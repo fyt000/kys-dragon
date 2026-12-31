@@ -4,6 +4,7 @@
 #include "kys_acrylic.h"
 #include "kys_bands.h"
 #include "kys_environment.h"
+#include "kys_effect_layers.h"
 #include "kys_gui_resources.h"
 #include "kys_title_dragon.h"
 #include <algorithm>
@@ -164,7 +165,15 @@ struct Presenter::Impl
     };
 
     std::unordered_map<SDL_Surface*, HdTexture> hdTextures;
-    bool coverageUnsupported{ };
+    std::optional<RendererBlends> capabilities;
+    EffectLayers localEffects;
+
+    const RendererBlends& blends(SDL_Renderer* renderer)
+    {
+        if (!capabilities) capabilities.emplace(renderer, stats);
+        return *capabilities;
+    }
+
     uint64_t hdUseTick{ };
 
     struct TintedKey
@@ -692,7 +701,11 @@ struct Presenter::Impl
     // A failed draw after that point must discard the partially drawn frame.
     std::optional<bool> drawLitSprite(SDL_Renderer* renderer, const HdDraw& draw, SDL_FRect dst, Uint8 opacity)
     {
-        if (coverageUnsupported) return std::nullopt;
+        if (!blends(renderer).tint)
+        {
+            stats.localFallback = "tint";
+            return std::nullopt;
+        }
         const auto& h = draw.hd;
         auto* art = cachedHdTexture(renderer, h.image);
         if (!art) return std::nullopt;
@@ -708,12 +721,9 @@ struct Presenter::Impl
             auto* parent = SDL_GetRenderTarget(renderer);
             if (!SDL_SetRenderTarget(renderer, alpha)) return std::nullopt;
             // Keep white RGB, copy only the sprite's original alpha.
-            const auto coverage = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_ONE,
-                SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ZERO, SDL_BLENDOPERATION_ADD);
-            coverageUnsupported = !SDL_SetTextureBlendMode(art, coverage);
-            const bool drawn = !coverageUnsupported && SDL_SetRenderDrawColor(renderer, 255, 255, 255, 0)
-                && SDL_RenderClear(renderer) && SDL_SetTextureAlphaMod(art, 255)
-                && SDL_RenderTexture(renderer, art, nullptr, nullptr);
+            const bool drawn = SDL_SetTextureBlendMode(art, RendererBlends::coverage)
+                && SDL_SetRenderDrawColor(renderer, 255, 255, 255, 0) && SDL_RenderClear(renderer)
+                && SDL_SetTextureAlphaMod(art, 255) && SDL_RenderTexture(renderer, art, nullptr, nullptr);
             const bool restored = SDL_SetTextureBlendMode(art, SDL_BLENDMODE_BLEND);
             if (!SDL_SetRenderTarget(renderer, parent) || !restored) return false;
             if (!drawn || !SDL_SetTextureBlendMode(alpha, SDL_BLENDMODE_ADD)
@@ -993,6 +1003,9 @@ struct Presenter::Impl
         if (!battleContacts.light || !map.page) return true;
         const auto data = battleContacts.light->gpuBattleContacts(battleContacts.settings);
         if (data.fighters.empty() && data.pools.empty()) return true;
+        const auto& modes = blends(renderer);
+        if (!modes.shadows || (!modes.glow && !data.pools.empty()))
+            return localEffects.contacts(renderer, stats, *battleContacts.light, battleContacts.settings, data, sx, sy);
         if (!ensureSoftRadial(renderer)) return false;
 
         auto& g = gpuContacts;
@@ -1035,43 +1048,8 @@ struct Presenter::Impl
             g.masksValid = true;
         }
 
-        // The shadow pass needs MAX. Leave the queued page intact for the
-        // software compositor if the driver cannot union alpha coverage.
-        SDL_BlendMode strongest = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE,
-            SDL_BLENDOPERATION_MAXIMUM, SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_MAXIMUM);
-        const SDL_BlendMode subtractShade = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE,
-            SDL_BLENDOPERATION_REV_SUBTRACT, SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_REV_SUBTRACT);
-        const SDL_BlendMode tintShadow = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ZERO,
-            SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_SRC_ALPHA, SDL_BLENDOPERATION_ADD);
-        if (!data.fighters.empty())
-        {
-            if (!SDL_SetTextureBlendMode(g.softRadial, strongest))
-            {
-                // GLES3 has core MAX, even when SDL gates color MAX on the
-                // GLES2 extension. Only alpha matters until the tint pass.
-                int major{ };
-                if (std::string_view(SDL_GetRendererName(renderer)) != "opengles2"
-                    || !SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &major) || major < 3)
-                    return false;
-                strongest = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_ONE,
-                    SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_MAXIMUM);
-                if (!SDL_SetTextureBlendMode(g.softRadial, strongest)) return false;
-            }
-            SDL_SetTextureBlendMode(g.softRadial, SDL_BLENDMODE_BLEND);
-            if (data.sun && !SDL_SetTextureBlendMode(g.sunMask, subtractShade)) return false;
-        }
-
-        // premulOver produces premultiplied RGBA in g.target; maskAlpha scales both RGB & A by mask alpha;
-        // screenBlend implements exact screenLight(dst, src) = dst + (1 - dst) * src.
-        const SDL_BlendMode premulOver = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_SRC_ALPHA,
-            SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ONE,
-            SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD);
-        const SDL_BlendMode maskAlpha = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_SRC_ALPHA,
-            SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_SRC_ALPHA, SDL_BLENDOPERATION_ADD);
-        const SDL_BlendMode screenBlend
-            = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_COLOR,
-                SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
-
+        if (data.sun && !data.fighters.empty() && !SDL_SetTextureBlendMode(g.sunMask, RendererBlends::subtractShade))
+            return false;
         auto* parentTarget = SDL_GetRenderTarget(renderer);
         const SDL_FRect fullDst{ 0.f, 0.f, frame.w * sx, frame.h * sy };
         auto clearMaskTarget = [&]() -> bool
@@ -1085,7 +1063,8 @@ struct Presenter::Impl
         auto finishMaskPass = [&](TextureHandle& maskTex, SDL_BlendMode compositeMode, Uint8 alpha = 255) -> bool
         {
             const bool masked
-                = SDL_SetTextureBlendMode(maskTex, compositeMode == SDL_BLENDMODE_BLEND ? tintShadow : maskAlpha)
+                = SDL_SetTextureBlendMode(maskTex,
+                      compositeMode == SDL_BLENDMODE_BLEND ? RendererBlends::tintShadow : RendererBlends::maskAlpha)
                 && SDL_RenderTexture(renderer, maskTex, nullptr, nullptr);
             if (!SDL_SetRenderTarget(renderer, parentTarget) || !masked
                 || !SDL_SetTextureBlendMode(g.target, compositeMode))
@@ -1097,7 +1076,7 @@ struct Presenter::Impl
         auto shadowGeometry = [&](SDL_Texture* texture)
         {
             if (g.idx.empty()) return true;
-            const bool ok = SDL_SetTextureBlendMode(texture, strongest)
+            const bool ok = SDL_SetTextureBlendMode(texture, modes.strongest)
                 && SDL_RenderGeometry(
                     renderer, texture, g.verts.data(), int(g.verts.size()), g.idx.data(), int(g.idx.size()));
             SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
@@ -1150,7 +1129,8 @@ struct Presenter::Impl
                 g.idx.clear();
                 pushQuad(left, footY, left + w, footY, left + w, footY + dropH, left, footY + dropH, u0, v1, u1, v0,
                     { 1.f, 1.f, 1.f, 0.95f }, { 1.f, 1.f, 1.f, 0.0f });
-                SDL_SetTextureBlendMode(tex, premulOver);
+                // Standard over onto transparent black produces premultiplied color.
+                SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
                 const bool ok = SDL_RenderGeometry(
                     renderer, tex, g.verts.data(), int(g.verts.size()), g.idx.data(), int(g.idx.size()));
                 SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
@@ -1253,7 +1233,7 @@ struct Presenter::Impl
                 SDL_SetRenderTarget(renderer, parentTarget);
                 return false;
             }
-            if (!finishMaskPass(g.groundMask, screenBlend)) return false;
+            if (!finishMaskPass(g.groundMask, RendererBlends::screen)) return false;
         }
         return true;
     }
@@ -1274,12 +1254,9 @@ struct Presenter::Impl
                     pixels[y * size + x]
                         = 0xff000000u | Uint32(std::lround(f * f * f * (halo ? f : 1.f) * 255)) * 0x010101u;
                 }
-            const auto screenLight
-                = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_COLOR,
-                    SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
             TextureHandle texture;
             texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, size, size);
-            if (!texture || !SDL_SetTextureBlendMode(texture, screenLight)
+            if (!texture || !SDL_SetTextureBlendMode(texture, RendererBlends::screen)
                 || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR)
                 || !stats.update(texture, nullptr, pixels.data(), size * 4))
                 return false;
@@ -1292,10 +1269,11 @@ struct Presenter::Impl
     {
         auto& g = gpuContacts;
         accentGeometry(d, sparks, frame, sx, sy, g.verts, g.idx);
-        return g.idx.empty()
-            || (ensureLightTexture(renderer, accentTexture, false)
-                && SDL_RenderGeometry(
-                    renderer, accentTexture, g.verts.data(), int(g.verts.size()), g.idx.data(), int(g.idx.size())));
+        if (g.idx.empty()) return true;
+        if (!blends(renderer).glow) return localEffects.accent(renderer, stats, d, sparks, g.verts, sx, sy);
+        return ensureLightTexture(renderer, accentTexture, false)
+            && SDL_RenderGeometry(
+                renderer, accentTexture, g.verts.data(), int(g.verts.size()), g.idx.data(), int(g.idx.size()));
     }
 
     bool drawSpriteOverlay(SDL_Renderer* renderer, const SpriteDraw& d, SDL_Rect frame, float sx, float sy)
@@ -1551,14 +1529,21 @@ struct Presenter::Impl
         return ok;
     }
 
-    bool drawPage(SDL_Renderer* renderer)
+    bool drawPage(SDL_Renderer* renderer, const MapPage* localLights = nullptr)
     {
         if (!SDL_RenderTexture(renderer, pageTexture, &pageView, nullptr)) return false;
         // Match the software pass, where lamp halos precede the moving cave light.
-        if (!nightIndices.empty()
-            && !SDL_RenderGeometry(renderer, nightTexture, nightVertices.data(), int(nightVertices.size()),
-                nightIndices.data(), int(nightIndices.size())))
-            return false;
+        if (!nightIndices.empty())
+        {
+            if (localLights)
+            {
+                if (!localEffects.lamps(renderer, stats, *localLights->lights, localLights->lightView, nightVertices))
+                    return false;
+            }
+            else if (!SDL_RenderGeometry(renderer, nightTexture, nightVertices.data(), int(nightVertices.size()),
+                         nightIndices.data(), int(nightIndices.size())))
+                return false;
+        }
         if (!caveIndices.empty())
         {
             SDL_BlendMode previous;
@@ -1617,7 +1602,8 @@ struct Presenter::Impl
         auto end = commands.size();
         const FloorCursor* cursor = nullptr;
         const bool hasContacts = battleContacts.light && battleContacts.light->hasFighters();
-        if (end > 1 && !hasContacts)
+        const bool localLights = map.lights && !blends(renderer).glow;
+        if (end > 1 && !hasContacts && !localLights)
         {
             const auto& overlay = commands.back();
             if (const auto* fade = std::get_if<Rectangle>(&overlay.operation);
@@ -1645,7 +1631,7 @@ struct Presenter::Impl
         nightIndices.clear();
         if (map.lights)
         {
-            if (!ensureLightTexture(renderer, nightTexture, true)) return false;
+            if (!localLights && !ensureLightTexture(renderer, nightTexture, true)) return false;
             map.lights->geometry(map.lightView, width, height, light, nightVertices, nightIndices);
         }
         rainIndices.clear();
@@ -1661,11 +1647,11 @@ struct Presenter::Impl
             if (!rainTexture) return false;
             map.rain.geometry(width, height, light, rainVertices, rainIndices);
         }
-        if (end > 1 || hasContacts)
+        if (end > 1 || hasContacts || localLights)
         {
             const auto terrain = [&]
             {
-                return drawPage(renderer)
+                return drawPage(renderer, localLights ? &map : nullptr)
                     && drawBattleContacts(renderer, map, frame, float(width) / frame.w, float(height) / frame.h)
                     && drawLayers(renderer, std::span(commands).subspan(1, end - 1), frame, width, height);
             };
@@ -2017,7 +2003,8 @@ void Presenter::shutdown()
     impl_->framePanels.clear();
     impl_->acrylic = { };
     impl_->hdTextures.clear();
-    impl_->coverageUnsupported = false;
+    impl_->capabilities.reset();
+    impl_->localEffects = { };
     impl_->tintedHdTextures.clear();
     impl_->indexedTextures.clear();
     impl_->gpuContacts = { };

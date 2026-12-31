@@ -458,7 +458,7 @@ template <class Spot> static void effectSpots(const SpriteDraw& d, bool sparks, 
     }
 }
 
-static void paintAccent(const SpriteDraw& d, SDL_Surface* target, SDL_Rect clip, float sx, float sy, bool sparks)
+void paintAccent(const SpriteDraw& d, SDL_Surface* target, SDL_Rect clip, float sx, float sy, bool sparks)
 {
     const int x0 = std::max(clip.x, int(std::round(d.clip.x * sx)));
     const int y0 = std::max(clip.y, int(std::round(d.clip.y * sy)));

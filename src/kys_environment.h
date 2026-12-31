@@ -273,7 +273,16 @@ public:
     bool buildBattleContactMasks(SDL_Rect viewport, const EnvironmentOptions& settings,
         std::vector<uint32_t>& groundMask, std::vector<uint32_t>& sunMask, std::vector<uint32_t>& reflectMask,
         bool& hasReflective) const;
-    void paintContacts(SDL_Surface* target, float sx, float sy, const EnvironmentOptions& settings, SDL_Rect clip);
+    // A driver without custom blend modes takes the same two passes as
+    // separate transparent shadow/reflection and black light layers.
+    enum class ContactPass
+    {
+        Combined,
+        Shadows,
+        Lights
+    };
+    void paintContacts(SDL_Surface* target, float sx, float sy, const EnvironmentOptions& settings, SDL_Rect clip,
+        ContactPass pass = ContactPass::Combined);
     void paint(SDL_Surface* target, float sx, float sy);
     // A moving page has no fixed screen horizon. Apply it after cropping
     // and compositing the traveller, before any interface overlays.

@@ -101,7 +101,9 @@ public:
     int16_t& inventoryWord(int byteOffset) const
     {
         static_assert(sizeof(TItemList) == 4);
-        auto& stack = campaign_.inventory().at(size_t(byteOffset) / sizeof(TItemList));
+        const auto index = size_t(byteOffset) / sizeof(TItemList);
+        if (index >= campaign_.inventory().size()) throw std::runtime_error("Invalid inventory byte offset");
+        auto& stack = campaign_.inventory()[index];
         return byteOffset % sizeof(TItemList) < sizeof(stack.Number) ? stack.Number : stack.Amount;
     }
 
@@ -119,7 +121,8 @@ private:
 
 namespace scriptAddress
 {
-inline constexpr int inventory = 0x18FE2C, inventoryEnd = inventory + 200 * sizeof(TItemList), palette = 0x051C83;
+inline constexpr int inventory = 0x18FE2C, inventoryEnd = inventory + dosInventorySlots * sizeof(TItemList),
+                     palette = 0x051C83;
 inline constexpr int sceneX = 0x1D295A, sceneY = 0x1D295C, scene = 0x1D295E;
 inline constexpr int worldX = 0x1C0B88, worldY = 0x1C0B8C, clock = 0x1C0B90;
 inline constexpr int alwaysOne = 0x05B53A, facing = 0x0544F2, scriptWord = 0x1E6ED6;

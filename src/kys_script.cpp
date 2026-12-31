@@ -335,7 +335,8 @@ ScriptAdvanceResult ScriptMachine::advance()
     case event::SetTile:
     {
         const int sceneId = args[0] == event::currentTarget ? state.exploration.currentScene : args[0];
-        ScriptCampaignAccess(campaign_).sceneTiles(sceneId)[args[1]][args[3]][args[2]] = args[4];
+        const auto plane = args[1], y = args[2], x = args[3];
+        ScriptCampaignAccess(campaign_).sceneTile(sceneId, plane, x, y) = args[4];
         break;
     }
     case event::IfHasItem:
@@ -557,7 +558,7 @@ void ScriptMachine::offsetScripts(int snum, int en, int add1, int add2, int add3
 {
     const ScriptCampaignAccess records(campaign_);
     if (snum == event::currentTarget) { snum = view_.state.exploration.currentScene; }
-    auto& event = records.sceneEvents(snum)[en];
+    auto& event = records.sceneEvent(snum, en);
     event[scene::EventTalkScript] += add1;
     event[scene::EventItemScript] += add2;
     event[scene::EventStepScript] += add3;
@@ -624,7 +625,7 @@ void ScriptMachine::replaceTile(int snum, int layernum, int oldpic, int newpic)
 {
     const ScriptCampaignAccess records(campaign_);
     if (snum == event::currentTarget) { snum = view_.state.exploration.currentScene; }
-    for (auto& row : records.sceneTiles(snum)[layernum])
+    for (auto& row : records.scenePlane(snum, layernum))
         for (auto& tile : row)
             if (tile == oldpic) tile = newpic;
     if (snum == view_.state.exploration.currentScene) { events_.emplace_back(SceneRefreshEvent{ }); }

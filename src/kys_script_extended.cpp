@@ -136,7 +136,8 @@ void ScriptMachine::executeExtended(std::span<const int16_t> args, int& next)
         else
             memory.word(args[5]) = cell;
         // The byte flag masks the indexed cell even on reads.
-        if (args[2] == 1) cell &= 0xff;
+        constexpr int byteAccess = 1;
+        if (args[2] == byteAccess) cell = uint8_t(cell);
         break;
     }
     case Extended::Arithmetic:
@@ -194,7 +195,8 @@ void ScriptMachine::executeExtended(std::span<const int16_t> args, int& next)
     case Extended::Format:
     {
         const auto format = memory.string(args[3]);
-        char buffer[256]{ };
+        constexpr int formatBufferBytes = 256;
+        char buffer[formatBufferBytes]{ };
         std::snprintf(buffer, sizeof(buffer), format.data(), value(4, 0));
         memory.writeString(args[2], buffer);
         break;
@@ -244,9 +246,8 @@ void ScriptMachine::executeExtended(std::span<const int16_t> args, int& next)
     case Extended::ReadEvent:
     {
         const int slot = value(3, 1), index = value(4, 2);
-        if (unsigned(slot) >= scene::eventSlots || unsigned(index) >= scene::EventFieldCount)
-            throw std::runtime_error("Invalid event field");
-        auto& field = records.sceneEvents(value(2, 0))[slot][index];
+        if (unsigned(index) >= scene::EventFieldCount) throw std::runtime_error("Invalid event field");
+        auto& field = records.sceneEvent(value(2, 0), slot)[index];
         if (code == Extended::WriteEvent)
             field = value(5, 3);
         else
@@ -257,8 +258,7 @@ void ScriptMachine::executeExtended(std::span<const int16_t> args, int& next)
     case Extended::ReadTile:
     {
         const int layer = value(3, 1), y = value(4, 2), x = value(5, 3);
-        if (unsigned(layer) >= scene::PlaneCount || !scene::valid(x, y)) throw std::runtime_error("Invalid scene tile");
-        auto& tile = records.sceneTiles(value(2, 0))[layer][x][y];
+        auto& tile = records.sceneTile(value(2, 0), layer, x, y);
         if (code == Extended::WriteTile)
             tile = value(6, 4);
         else
@@ -327,6 +327,7 @@ void ScriptMachine::executeExtended(std::span<const int16_t> args, int& next)
         const auto& battle = state.battle;
         if (args[5] != 0)
         {
+            if (!scene::valid(battle.battleAimX, battle.battleAimY)) throw std::runtime_error("Invalid battle aim");
             memory.word(args[4]) = battle.actorAt(battle.battleAimX, battle.battleAimY);
             break;
         }
@@ -346,7 +347,8 @@ void ScriptMachine::executeExtended(std::span<const int16_t> args, int& next)
         // one signed word relative to the next instruction in this frame.
         const int offset = value(3, 0);
         const auto replacement = memory.word(args[2]);
-        if (offset == -1)
+        constexpr int relativeJump = -1;
+        if (offset == relativeJump)
         {
             next += replacement;
             break;

@@ -1119,6 +1119,86 @@ TEST_CASE("Script arithmetic keeps signed division and comparison flag semantics
     CHECK(f->data.x50[0x7000] == 1);
 }
 
+TEST_CASE("DOS record instructions address either byte of a packed word", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    // A scene record is 52 bytes. Slot 200 is addressable even with no scenes loaded.
+    f->start({ 50, 16, 0, 2, 200, 51, 123, 0, 50, 17, 0, 2, 200, 50, 1, 0, 7 });
+    f->advance();
+    CHECK(f->campaign.view().scenes[200].JumpX2 == 123);
+    CHECK(f->data.x50[1] == 123);
+    f->start({ 50, 16, 0, 2, -1, 0, 99, 0, 7 });    // Negative record IDs are ignored.
+    CHECK_NOTHROW(f->advance());
+    f->start({ 50, 17, 0, 2, 201, 0, 1, 0, 7 });
+    CHECK_THROWS_AS(f->advance(), std::runtime_error);
+    f->start({ 50, 16, 0, 2, 200, 52, 99, 0, 7 });
+    CHECK_THROWS_AS(f->advance(), std::runtime_error);
+    f->start({ 50, 17, 0, 2, 0, -1, 1, 0, 7 });
+    CHECK_THROWS_AS(f->advance(), std::runtime_error);
+}
+
+TEST_CASE(
+    "Script maps have separate capacity from scene records and store tiles in Y/X operand order", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    f->start({ 17, 400, 1, 63, 7, 42, 50, 24, 0, 400, 1, 63, 7, 1, 50, 23, 0, 400, 5, 7, 63, 90, 50, 21, 0, 400, 199,
+        10, 12, 0, 50, 22, 0, 400, 199, 10, 2, 0, 7 });
+    f->advance();
+    const auto& state = f->campaign.view();
+    CHECK(state.sceneTiles[400][scene::Building][7][63] == 42);
+    CHECK(state.sceneTiles[400][scene::UpperElevation][63][7] == 90);
+    CHECK(state.sceneEvents[400][199][scene::EventX] == 12);
+    CHECK(f->data.x50[1] == 42);
+    CHECK(f->data.x50[2] == 12);
+    f->start({ 17, 401, 1, 0, 0, 1, 7 });
+    CHECK_THROWS_AS(f->advance(), std::runtime_error);
+    f->start({ 17, 0, 6, 0, 0, 1, 7 });
+    CHECK_THROWS_AS(f->advance(), std::runtime_error);
+    f->start({ 50, 23, 0, 400, 0, 64, 0, 1, 7 });
+    CHECK_THROWS_AS(f->advance(), std::runtime_error);
+    f->start({ 50, 21, 0, 400, 200, 0, 12, 0, 7 });
+    CHECK_THROWS_AS(f->advance(), std::runtime_error);
+    f->start({ 50, 22, 0, -1, 0, 0, 2, 0, 7 });
+    CHECK_THROWS_AS(f->advance(), std::runtime_error);
+}
+
+TEST_CASE("Battle scripts use actor byte offsets and whole effect rectangles", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    f->start({ 50, 31, 0, 199, 14, 2, 0, 0, 50, 30, 0, 199, 15, 1, 0, 0, 50, 46, 0, 62, 61, 2, 3, 99, 7 });
+    f->advance();
+    CHECK(f->combat.battleRoles[199].Acted == BattleTurn::Moved);
+    CHECK(f->data.x50[1] == 2);
+    const auto& effect = f->combat.battleField[battle::Effect];
+    CHECK(effect[62][61] == 99);
+    CHECK(effect[63][63] == 99);
+    f->start({ 50, 31, 0, 200, 0, 1, 0, 0, 7 });
+    CHECK_THROWS_AS(f->advance(), std::runtime_error);
+    f->start({ 50, 46, 0, 63, 63, 2, 1, 0, 7 });
+    CHECK_THROWS_AS(f->advance(), std::runtime_error);
+    CHECK(effect[63][63] == 99);
+}
+
+TEST_CASE("DOS inventory addresses select two words per slot and respect the loaded inventory", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    auto data = std::make_unique<CampaignData>();
+    data->inventory = { { 5, 2 }, { 6, 3 } };
+    f->campaign.restore(std::move(*data));
+    constexpr int16_t low = int16_t(0xfe2c), high = 0x18;
+    f->start({ 50, 25, 0, 0, low, high, 8, 5, 50, 25, 0, 0, low, high, 9, 6, 50, 26, 0, 0, low, high, 1, 4, 50, 26, 0,
+        0, low, high, 2, 7, 7 });
+    f->advance();
+    CHECK(f->campaign.view().inventory[1].Number == 8);
+    CHECK(f->campaign.view().inventory[1].Amount == 9);
+    CHECK(f->data.x50[1] == 8);
+    CHECK(f->data.x50[2] == 9);
+    f->start({ 50, 25, 0, 0, low, high, 4, 8, 7 });
+    CHECK_THROWS_AS(f->advance(), std::runtime_error);
+    f->start({ 50, 26, 0, 0, low, high, 1, 8, 7 });
+    CHECK_THROWS_AS(f->advance(), std::runtime_error);
+}
+
 TEST_CASE("Script patches are relative and private to the current invocation", "[gameplay][script]")
 {
     auto f = std::make_unique<ScriptFixture>();

@@ -61,7 +61,7 @@ struct GameContent
     int maxLevel = 30;
     int maxWeaponMatch = 7;
     int minKnowledge = 80;
-    int maxItemAmount = 200;
+    int maxItemAmount = dosInventorySlots;
     int initialMaxAddPro = 0, initialSemiRealTime = 0;
     double initialExpRate = 1.0;
     rules::Configuration initialRuleConfig;

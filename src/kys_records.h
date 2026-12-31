@@ -17,6 +17,7 @@ struct TItemList
 // Fixed dimensions of the original records. A role's learned slots and a
 // technique's proficiency levels are independent, even though both are ten.
 inline constexpr int partyCapacity = 6, enemyCapacity = 20, personalItemSlots = 4;
+inline constexpr int dosInventorySlots = 200;
 inline constexpr int animationGroups = 5, recipeSlots = 5, shopSlots = 5;
 inline constexpr int magicSlots = 10, magicLevels = 10, proficiencyPerLevel = 100;
 inline constexpr int maxProficiency = magicLevels * proficiencyPerLevel - 1;

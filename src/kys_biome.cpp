@@ -120,15 +120,12 @@ const Binding* Kit::get(const HdRecord* record, MapKind map) const
     if (!record || size_t(record->id) >= bank.size()) { return nullptr; }
     const auto& b = bank[record->id];
     if (b.id < 0 || b.source != record->source) { return nullptr; }
-    if (b.mask[2] && (b.mask[2] != record->width || b.mask[3] != record->height)) { return nullptr; }
-    if (b.relief[2]
-        && (b.relief[2] * record->scale != K * record->width || b.relief[3] * record->scale != K * record->height))
+    const auto fits = [&](int w, int h)
     {
-        return nullptr;
-    }
-    if (b.surface.size[0]
-        && (b.surface.size[0] * record->scale != K * record->width
-            || b.surface.size[1] * record->scale != K * record->height))
+        return !w || (w * record->scale == K * record->width && h * record->scale == K * record->height);
+    };
+    if ((b.mask[2] && (b.mask[2] != record->width || b.mask[3] != record->height)) || !fits(b.relief[2], b.relief[3])
+        || !fits(b.surface.size[0], b.surface.size[1]))
     {
         return nullptr;
     }
@@ -149,11 +146,10 @@ void Kit::bind(const std::vector<Material>& input, std::vector<Binding>& output,
             || (rw
                 && (!relief || !worldMap || rx > relief->w - rw || ry > relief->h - rh
                     || (item.kind != Object && item.kind != Tree) || w))
-            || (item.pond && (item.kind != Water || w)) || (item.aquatic && (item.pond || w)) || item.latticeSlope < -1
-            || item.latticeSlope > 1 || item.lantern < 0 || item.lantern > atlas::accentSide || item.radius < 0
-            || item.radius > 256 || item.power < 0 || item.power > 255
-            || (item.sconce && (worldMap || !item.radius || item.lantern)) || (item.iceBank && (!worldMap || !w))
-            || (item.flat && (!worldMap || item.kind != Object))
+            || (item.pond && (item.kind != Water || w)) || (item.aquatic && (item.pond || w)) || item.lantern < 0
+            || item.lantern > atlas::accentSide || item.radius < 0 || item.radius > 256 || item.power < 0
+            || item.power > 255 || (item.sconce && (worldMap || !item.radius || item.lantern))
+            || (item.iceBank && (!worldMap || !w)) || (item.flat && (!worldMap || item.kind != Object))
             || (item.dune && (!worldMap || item.kind != Object || item.flat))
             || (item.bridge && (!worldMap || item.kind != Road)) || item.lightX < -512 || item.lightX > 512
             || item.lights.size() > 32 || item.settlement == item.lights.empty()
@@ -195,8 +191,7 @@ void Kit::addSurfaces(std::vector<Surface>& input, std::vector<Binding>& bank)
         const auto [start, rise] = s.face;
         if (b.id != s.id || b.source != s.source || b.surface.id >= 0 || s.family.empty() || w < 0 || w > 8192 || h < 0
             || h > 8192 || (!w) != (!h) || (w ? s.sole < 0 || s.sole >= h : s.sole != -1)
-            || (s.gloss != -1 && (s.gloss < 0 || s.gloss > 255 || (b.kind != Floor && b.kind != Paving)))
-            || (s.opening != -1 && (!pane(b.finish) || s.opening < 0 || s.opening > 255))
+            || (s.gloss && b.kind != Floor && b.kind != Paving) || (s.opening && !pane(b.finish))
             || (s.petals && b.kind != Tree))
         {
             throw std::runtime_error("Invalid or duplicate surface for picture " + std::to_string(s.id));
@@ -228,7 +223,7 @@ void Kit::addSurfaces(std::vector<Surface>& input, std::vector<Binding>& bank)
         }
         if (pw ? b.finish != Finish::Paper || !panes || pw != w || ph != h || x < 0 || y < 0 || x > panes->w - w
                     || y > panes->h - h :
-                 x || y || ph || (w && b.finish == Finish::Paper))
+                 x || y || ph || ((w || s.opening) && b.finish == Finish::Paper))
         {
             throw std::runtime_error("Invalid pane for picture " + std::to_string(s.id));
         }
@@ -314,7 +309,6 @@ Kit::Kit(std::string root)
     fields.load(root + "frost.png", fields.frost);
     fields.load(root + "foam.png", fields.foam);
     fields.load(root + "puddles.png", fields.puddles);
-    // Earlier kits and readers still use the unchanged v1 manifest.
     if (std::filesystem::exists(root + "interiors.json"))
     {
         InteriorIndex interiors;
@@ -344,20 +338,6 @@ Kit::Kit(std::string root)
         addSurfaces(surfaces.scene, scene);
         addSurfaces(surfaces.battle, battle);
         addSurfaces(surfaces.world, world);
-    }
-    // Dragon's hidden path (497) and deep mud (662) have identical art.
-    // Keep the v1 soil fallback for older kits without mixed banks.
-    else if (scene.size() > 662 && scene[497].source == 50889301u && scene[662].source == scene[497].source
-        && scene[637].mask[2])
-    {
-        for (auto& b : scene)
-        {
-            if ((b.id == 497 || (b.id >= 637 && b.id <= 674)) && (b.kind == Soil || b.kind == Grass))
-            {
-                b.finish = Finish::Marsh;
-            }
-        }
-        if (scene[495].source == 605789923u && scene[495].mask[2]) { scene[495].finish = Finish::Marsh; }
     }
 }
 }    // namespace kysppc::biome

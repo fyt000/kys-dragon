@@ -20,7 +20,7 @@ enum class WindowSource : uint8_t
 struct WindowLight
 {
     WindowSource source{ };
-    uint8_t power{ };    // Warm light from the room behind the pane.
+    uint8_t power{ };    // Daylight through the opening or warm fill from the room behind it.
     int reach{ };        // Logical pixels in front of the window.
     bool operator==(const WindowLight&) const = default;
 };

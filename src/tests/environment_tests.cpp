@@ -66,6 +66,12 @@ struct Kit
 
     void write(const std::string& body) { std::ofstream(root / "biome.json") << body; }
 
+    void surfaces(std::string_view scene, std::string_view world = { })
+    {
+        std::ofstream(root / "surfaces.json")
+            << R"({"version":1,"density":2,"scene":[)" << scene << R"(],"world":[)" << world << "]}";
+    }
+
     void mask(bool valid = true)
     {
         auto src = image(2048, 2, 0xff050505u);
@@ -819,23 +825,19 @@ void ambientLife(Kit& kit)
         env.beginView(0, 0);
         return paint(env);
     };
-    // Identical base buffer and material. Only the source foliage palette
-    // should determine which drifting particles are selected.
-    const auto petals = forest(red), plain = forest(green);
-    require(petals == forest(red) && petals != plain, "Petals must be deterministic and tied to red foliage");
-    const auto surfaces = kit.root / "surfaces.json";
+    const auto plain = forest(green);
+    require(forest(red) == plain, "A red canopy alone must not produce petals");
     auto labelled = [&](std::string_view tags, const Picture& tree)
     {
-        std::ofstream(surfaces) << R"({"version":1,"density":2,"scene":[{"id":25,"source":25,)" << tags << "}]}";
+        kit.surfaces(std::string(R"({"id":25,"source":25,)") + std::string(tags) + "}");
         env.open(options);
         return forest(tree);
     };
-    require(labelled(R"("family":"evergreen")", red) == plain, "A labelled evergreen must ignore the old color guess");
-    require(labelled(R"("family":"blossoms","petals":true)", green) == petals, "Missing registered blossom petals");
     const auto autumn = labelled(R"("family":"autumn")", green);
+    const auto petals = labelled(R"("family":"blossoms","petals":true)", green);
+    require(petals == forest(red) && petals != plain, "Petals must depend on the tag alone");
     require(autumn != plain && autumn != petals, "Autumn leaves must differ from blossom petals");
-    fs::remove(surfaces);
-    env.open(options);
+    fs::remove(kit.root / "surfaces.json");
     options.weather = Weather::Mist;
     env.setOptions(options);
     const auto mist = forest(red);
@@ -921,7 +923,12 @@ void scrollingMaterials(Kit& kit)
 {
     auto options = kit.options;
     Environment rolling, reference;
+    kit.surfaces({ }, R"({"id":6,"source":6,"family":"brick","size":[10,54],"sole":53,
+                         "contact":[53,53,53,53,53,53,53,53,53,53]},
+                        {"id":9,"source":9,"family":"village","size":[20,24],"sole":23,
+                         "contact":[22,22,22,22,22,22,22,22,22,22,22,22,22,22,22,22,22,22,22,22]})");
     reference.open(options);
+    fs::remove(kit.root / "surfaces.json");
     rolling.shareKit(reference);
     Picture sea(1, -500, -200, 630, 390), meadow(4, -100, -100, 66, 220), ridge(8, -61, 28, 30, 20),
         town(9, -62, 26, 10, 12), bridge(12, -44, 14, 53, 6), walker(2, -17, 8, 8, 27), dune(14, -56, 21, 60, 6),
@@ -2315,7 +2322,9 @@ void battleShadowCoverage(Kit& kit)
     options.weather = Weather::Clear;
     options.reflections = false;
     options.light = Sunlight::Golden;
+    kit.surfaces(R"({"id":25,"source":25,"family":"evergreen","size":[120,132],"sole":131})");
     env.open(options);
+    fs::remove(kit.root / "surfaces.json");
     int16_t tiles[2][64][64]{ };
     env.layout(tiles, { }, MapKind::Battle);
     constexpr int w = 160, h = 96;
@@ -2479,7 +2488,7 @@ void wallProjection(Kit& kit)
     Picture lawn(4, 0, 0, 80, 45), wall(6, 40, -24, 18, 40, 0);
     auto render = [&](bool cap, bool gap)
     {
-        for (int x = 0; x < 36; ++x)
+        for (int x = 0; x < biome::wallSpan; ++x)
             for (int y = 0; y < 80; ++y)
                 pixel(wall.draw.hd.image.get(), x, y)
                     = y >= x / 2 + (cap ? std::max(0, 15 - x) : 0) && y <= 60 + x / 2 ? 0xffffffff : 0;
@@ -2493,7 +2502,23 @@ void wallProjection(Kit& kit)
         env.beginView(0, 0);
         return paint(env);
     };
+    auto wallProfile = [&](int width, int start)
+    {
+        std::string contacts;
+        for (int x = 0; x < width; ++x)
+        {
+            if (x) contacts += ',';
+            const int u = x - start;
+            contacts += std::to_string(u >= 0 && u < biome::wallSpan ? 60 + u / 2 : -1);
+        }
+        kit.surfaces(R"({"id":6,"source":6,"family":"brick","size":[)" + std::to_string(width)
+            + R"(,80],"sole":77,"face":[)" + std::to_string(start) + R"(,60],"contact":[)" + contacts + "]}");
+        env.open(options);
+    };
+    const auto unprofiled = render(false, false);
+    wallProfile(biome::wallSpan, 0);
     auto straight = render(false, false), capped = render(true, false), gap = render(true, true);
+    require(straight != unprofiled, "Wall geometry must come from the registered profile");
     int changed = 0;
     for (int y = 0; y < 90; ++y)
         for (int x = 0; x < 76; ++x)
@@ -2507,6 +2532,7 @@ void wallProjection(Kit& kit)
     // Wide roofed walls (like GARDEN 874) carry overhanging eaves and a rear
     // side return outside their 18x9 straight face. Neither may create darker
     // overlap bands across adjacent bays or phantom shadows behind the wall.
+    wallProfile(60, 12);
     Picture roofed(6, 34, -24, 30, 40, 0);
     for (int x = 0; x < 60; ++x)
         for (int y = 0; y < 80; ++y)
@@ -2530,10 +2556,11 @@ void wallProjection(Kit& kit)
             require(roofedOut[y * 160 + x] == straight[y * 160 + x],
                 "Overhanging eaves or return faces polluted the straight wall shadow");
 
+    fs::remove(kit.root / "surfaces.json");
+    env.open(options);
     Picture frame(5, 46, 5, 10, 22);
     frame.record.y = 28;
-    require(env.wallHanging(&wall.record, &frame.record, 4, 14) && !env.wallHanging(&lawn.record, &frame.record, 4, 14),
-        "Suspended art needs a registered supporting wall");
+    require(!env.wallHanging(&wall.record, &frame.record, 4, 14), "A high anchor alone must not mount a prop");
     auto mounted = [&](bool show)
     {
         env.beginScene(80, 45, 0, 0);
@@ -2755,6 +2782,11 @@ void marshSurface()
         env.beginView(0, 0);
         return paint(env);
     };
+    require(render(662, true) == render(662, false), "A matching picture ID and CRC alone must not create a marsh");
+    kit.surfaces(R"({"id":495,"source":605789923,"family":"marshGround"},
+                    {"id":497,"source":50889301,"family":"marshGround"},
+                    {"id":662,"source":50889301,"family":"marshGround"})");
+    env.open(options);
     const auto wet = render(662, true);
     require(wet == render(497, true), "Marsh highlights must not reveal the submerged path");
     require(wet != render(662, false), "Marsh reflections respond to the reflection switch");
@@ -2996,8 +3028,11 @@ void windowSides()
         cell(0).blocked = true;
         require(test().source == WindowSource::Blocked, "Outdoor walls must not illuminate either side");
         for (int n = 1; n <= 7; ++n) cell(n).floor = Finish::Stone;
+        require(test().source == WindowSource::Blocked, "An unregistered opening must not admit daylight");
+        panel.surface.opening = 71;
         const auto sky = test();
-        require(sky.reach == 6 * 18 && sky.source == WindowSource::Daylight, "Daylight must enter only the front room");
+        require(sky.reach == 6 * 18 && sky.source == WindowSource::Daylight && sky.power == panel.surface.opening,
+            "Daylight must enter only the front room at the registered strength");
         cell(3).blocked = true;
         require(test().reach == 2 * 18, "A second wall must stop the daylight");
         cell(3).blocked = false;
@@ -3039,6 +3074,7 @@ void roomLighting()
     biome::Interiors layout;
     biome::Binding pane, lamp;
     pane.finish = Finish::Paper;
+    pane.surface.opening = 87;
     pane.slope = 1;
     auto cell = [&](int i) -> biome::Interiors::Cell&
     {
@@ -3124,11 +3160,6 @@ void raisedSceneArt(Kit& kit, Environment& env, Picture& panel, Picture& prop)
 
 void paneSurfaces(Kit& kit)
 {
-    const auto surface = kit.root / "surfaces.json";
-    auto write = [&](std::string_view rows)
-    {
-        std::ofstream(surface) << R"({"version":1,"density":2,"scene":[)" << rows << "]}";
-    };
     auto mask = image(2048, 36, 0xff000000u);
     for (int y = 6; y < 14; ++y)
         for (int x = 5; x < 19; ++x) pixel(mask.get(), x, y) = 0xffffffffu;
@@ -3149,16 +3180,17 @@ void paneSurfaces(Kit& kit)
             R"({"id":5,"source":5,"family":"hanging","mount":{"on":[[6,-14,513]]}})",
             R"({"id":3,"source":3,"family":"stone"},{"id":3,"source":3,"family":"wood"})" })
     {
-        write(invalid);
+        kit.surfaces(invalid);
         rejects(
             [&]
             {
                 env.open(options);
             });
     }
-    const std::string paper = R"({"id":20,"source":20,"family":"chalk","size":[24,36],"sole":35,"pane":[0,0,24,36],
+    const std::string paper
+        = R"({"id":20,"source":20,"family":"chalk","size":[24,36],"sole":35,"opening":83,"pane":[0,0,24,36],
               "contact":[35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35]})";
-    write(paper + R"(,
+    kit.surfaces(paper + R"(,
              {"id":5,"source":5,"family":"hanging","mount":{"limit":7,"on":[[6,-14,11]]}},
              {"id":26,"source":26,"family":"paving","gloss":255})");
     env.open(options);
@@ -3263,9 +3295,10 @@ void paneSurfaces(Kit& kit)
         "A configured room must affect both the paper and its reflection");
 
     // The same painted stone can be matte, worn or polished in a mod.
-    auto reflectionAt = [&](int gloss)
+    auto reflectionAt = [&](std::optional<int> value)
     {
-        write(R"({"id":3,"source":3,"family":"stone","gloss":)" + std::to_string(gloss) + "}");
+        const int gloss = value.value_or(0);
+        kit.surfaces(value ? R"({"id":3,"source":3,"family":"stone","gloss":)" + std::to_string(gloss) + "}" : "");
         Environment battle;
         battle.open(options);
         battle.layout(tiles, sprites, MapKind::Battle);
@@ -3287,14 +3320,15 @@ void paneSurfaces(Kit& kit)
         return pixel(out.get(), 40, 32) & 255;
     };
     const auto matteFloor = reflectionAt(0), worn = reflectionAt(94), polished = reflectionAt(218);
-    require(matteFloor == 0 && worn > 0 && polished > worn, "Software fighter mirror ignored floor gloss");
+    require(matteFloor == 0 && reflectionAt({ }) == matteFloor && worn > 0 && polished > worn,
+        "Missing gloss must be matte and authored gloss must control the software mirror");
 
     // A WMP-only export must load its own pane atlas without borrowing SMP.
     kit.write(kit.manifest.substr(0, kit.manifest.find(R"(,"scene":)"))
         + R"(,"battle":[{"id":20,"source":20,"kind":9,"window":true}]})");
     std::ofstream(kit.root / "interiors.json")
         << R"({"version":1,"battle":[{"id":20,"source":20,"finish":"paper","slope":1}]})";
-    std::ofstream(surface) << R"({"version":1,"density":2,"battle":[)" << paper << "]}";
+    std::ofstream(kit.root / "surfaces.json") << R"({"version":1,"density":2,"battle":[)" << paper << "]}";
     biome::Kit battle(kit.root.string());
     const auto* binding = battle.get(&panel.record, MapKind::Battle);
     require(binding && binding->surface.pane[2] == 24 && battle.panes && !battle.get(&panel.record, MapKind::Scene),
@@ -3632,7 +3666,11 @@ void interiors(Kit& kit)
     require(pixels(display.get()) == pixels(combined.get()), "Deferred lamps and cave light must compose once");
     presenter.shutdown();
     options = kit.options;
-    env.setOptions(options);
+    kit.save("panes", image(2048, 2, 0xffffffff));
+    kit.surfaces(
+        R"({"id":20,"source":20,"family":"paper","size":[2,2],"sole":1,"contact":[1,1],"pane":[0,0,2,2],"opening":96},
+                    {"id":21,"source":21,"family":"paper","size":[2,2],"sole":1,"contact":[1,1],"pane":[0,0,2,2],"opening":96})");
+    env.open(options);
     for (auto& line : tiles[0]) std::fill_n(line, 64, 6);
     auto project = [&](Picture& panel, bool blocked)
     {

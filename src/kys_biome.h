@@ -110,7 +110,7 @@ struct Material
     std::array<int, 4> mask{ }, relief{ };
     int lightX{ }, lightY{ }, radius{ }, power{ 255 };
     bool aquatic{ }, pond{ }, window{ }, settlement{ }, dune{ }, sconce{ }, iceBank{ }, flat{ }, bridge{ };
-    int lantern{ }, latticeSlope{ };
+    int lantern{ };
     std::vector<std::array<int, 2>> lights;
 };
 
@@ -129,7 +129,8 @@ struct Surface
     std::string family;
     std::array<int, 2> size{ }, face{ };
     std::array<int, 4> pane{ };
-    int sole = -1, gloss = -1, opening = -1;
+    int sole = -1;
+    uint8_t gloss{ }, opening{ };
     std::vector<int16_t> contact;
     std::optional<Mount> mount;
     bool petals{ };

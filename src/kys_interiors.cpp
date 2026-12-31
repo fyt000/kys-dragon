@@ -53,7 +53,7 @@ void Interiors::connectRooms()
 // daylight and light escaping towards the viewer travel in opposite directions.
 WindowLight Interiors::window(int i, int j, const Binding* panel) const
 {
-    if (!scene::valid(i, j) || !panel || !pane(panel->finish) || cells[scene::index(i, j)].scenery != panel)
+    if (!scene::valid(i, j) || !panel || !panel->surface.opening || cells[scene::index(i, j)].scenery != panel)
     {
         return { };
     }
@@ -101,7 +101,7 @@ WindowLight Interiors::window(int i, int j, const Binding* panel) const
         if (!scene::valid(i, j) || !cells[scene::index(i, j)].room()) { break; }
     }
     if (!count) return { };
-    return { WindowSource::Daylight, 0, count * iso::stepX };
+    return { WindowSource::Daylight, panel->surface.opening, count * iso::stepX };
 }
 
 void Interiors::connect(RoomLighting settings)

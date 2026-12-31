@@ -289,21 +289,20 @@ struct Receiver
     Finish finish{ };
     uint8_t shaft{ }, skylight{ }, heat{ }, clearance{ };
 
-    int reflectance(int rain) const { return kind == Paving ? std::min(255, gloss + (rain >> 2)) : gloss; }
+    bool polished() const { return kind == Floor && gloss && !cloth(finish); }
+
+    int reflectance(int rain) const { return kind == Paving && gloss ? std::min(255, gloss + (rain >> 2)) : gloss; }
 
     // Paving only needs a longer traveller patch where the actor can
     // obscure reflected window light. Test the terrain before stamping it.
     bool reflectsTraveller() const
     {
-        return kind == Water || (kind == Floor && !cloth(finish)) || (kind == Cave && !caveFace(finish))
-            || (kind == Paving && mirrorLight);
+        return kind == Water || polished() || (kind == Cave && !caveFace(finish))
+            || (kind == Paving && gloss && mirrorLight);
     }
 
     bool reflectsFighters(int rain) const
-    {
-        return kind == Water || caveFloor(finish) || (kind == Floor && !cloth(finish) && gloss)
-            || (kind == Paving && rain);
-    }
+    { return kind == Water || caveFloor(finish) || polished() || (kind == Paving && gloss && rain); }
 
     // Use the same receiver for the GPU contact mask and software mirror.
     int fighterReflection(int power, int rain, const Fields& fields, int u, int v) const
@@ -339,34 +338,105 @@ struct Imprint
     const CachedSprite* legacy{ };
     SDL_Rect bounds{ };
     bool sheltered{ }, fixture{ }, mounted{ }, naturalWater{ };
-    std::vector<int16_t> contact;
     Finish finish{ };
     WindowLight window;
-    int order = -1;
-    int faceStart{ }, faceHeight{ };
-    int sole{ };
+    int order = -1, sole = -1, maskStep{ };
     uint8_t footLight{ }, footHeat{ }, roomLight{ };
     const Surface* profile{ };
+    std::vector<int16_t> frameContact;
 
-    // One transmission sample drives both the visible paper and its mirror.
-    // Open grilles already show the tiles behind them through sprite alpha.
-    uint8_t transmitted(const Kit& kit, int u, int v, uint32_t color) const
+    // Sample the center of a material cell, even for a downscaled atlas.
+    int texel(int i) const { return (2 * i + 1) * image.scale / (2 * K); }
+
+    const uint32_t* scanline(int v) const { return row(image.image.get(), image.source.y + texel(v)) + image.source.x; }
+
+    const uint32_t* maskRow(const Kit& kit, int v) const
     {
-        if (window.source != WindowSource::Room) return 0;
-        int value;
-        if (profile && profile->pane[2])
+        if (!binding || !binding->mask[2]) return nullptr;
+        const auto [x, y, w, h] = binding->mask;
+        return row(kit.masks.get(), y + v * h / bounds.h) + x;
+    }
+
+    int materialAt(const uint32_t* mask, int u) const
+    {
+        if (!mask) return kind;
+        return blue(mask[maskStep ? u * maskStep : u * binding->mask[2] / bounds.w]);
+    }
+
+    bool shelters(int k) const { return indoor(k) || (raised(kind) && (sheltered || k == Wall)); }
+
+    bool covered(int u, int v) const { return legacy->coverage[(v / K) * legacy->surface->w + u / K]; }
+
+    // Actors and animated events change silhouette from frame to frame.
+    // Only wide events need individual columns. People share a single sole.
+    void frameFootprint(bool world)
+    {
+        const int w = bounds.w, h = bounds.h;
+        const int threshold = std::max(1, image.source.w / 66);
+        for (sole = h - 1; sole > 0; --sole)
         {
-            const auto& mask = profile->pane;
-            value = blue(row(kit.panes.get(), mask[1] + v)[mask[0] + u]);
+            const auto* line = scanline(sole);
+            int hits = 0;
+            for (int i = 0; i < image.source.w && hits < threshold; ++i) hits += (line[i] >> 24) >= 155;
+            if (hits >= threshold) break;
         }
-        else
+        if (kind != Object || (!world && w <= h)) return;
+        frameContact.assign(w, -1);
+        for (int u = 0; u < w; ++u)
         {
-            // Older kits lack a mask. Restrict their fallback to the upper
-            // paper bay, never the entire warm-coloured wall or its base.
-            const int t = v - binding->slope * (u + bounds.x - x * K) / 2;
-            if (t < 7 * K || t > bounds.h * 40 / 100 || red(color) <= blue(color) + 9) return 0;
-            value = clamp8(3 * (green(color) - 92));
+            const int sx = texel(u);
+            for (int v = h - 1; v >= 0; --v)
+                if ((scanline(v)[sx] >> 24) >= 127)
+                {
+                    frameContact[u] = std::min(baseline(), v + 3 * K);
+                    break;
+                }
         }
+    }
+
+    int baseline() const { return std::max(0, sole - std::min(bounds.h / 16, 4 * K)); }
+
+    bool locate(bool world)
+    {
+        if (legacy)
+        {
+            const auto* base = legacy->surface.get();
+            if (!base || legacy->coverage.size() != size_t(base->w) * base->h) return false;
+            const int adjust = base->format == SDL_PIXELFORMAT_INDEX8;
+            if (adjust && base->w <= 1 && base->h <= 1) return false;
+            bounds
+                = { (x - legacy->anchorX + adjust) * K, (y - legacy->anchorY + adjust) * K, base->w * K, base->h * K };
+            return true;
+        }
+        bounds = { (x - image.x) * K, (y - image.y) * K, image.source.w * K / image.scale,
+            image.source.h * K / image.scale };
+        if (bounds.w < 1 || bounds.h < 1) return false;
+        // Registered art normally samples one or two mask texels per cell.
+        // Connected variants can require fractional remapping.
+        if (binding && binding->mask[2] && binding->mask[2] % bounds.w == 0) maskStep = binding->mask[2] / bounds.w;
+        if (mounted || !raised(kind) || (binding && (binding->flat || binding->dune))) return true;
+        if (binding && binding->surface.sole >= 0)
+        {
+            // A cropped frame cannot index the full canvas contact or pane.
+            if (binding->surface.size == std::array{ bounds.w, bounds.h })
+            {
+                profile = &binding->surface;
+                sole = profile->sole;
+            }
+            else
+                window = { };
+        }
+        else if (kind == Person || (kind == Object && binding && binding->surface.family == "events"))
+            frameFootprint(world);
+        return true;
+    }
+
+    // The same authored mask drives the visible paper and its mirror.
+    uint8_t transmitted(const Kit& kit, int u, int v) const
+    {
+        if (window.source != WindowSource::Room || !profile) return 0;
+        const auto& mask = profile->pane;
+        const int value = blue(row(kit.panes.get(), mask[1] + v)[mask[0] + u]);
         return uint8_t(value * window.power / 255);
     }
 };
@@ -486,34 +556,13 @@ struct Grid
             }
     }
 
-    void lattice(int cx, int cy, int slope)
-    {
-        // The projected stripes are clipped to tiled indoor receivers later.
-        for (int i = 0; i < 74 * K; ++i)
-            for (int j = -9 * K; j <= 9 * K; ++j)
-            {
-                const int x = cx + i * bearing / 8, y = cy + i / 3 + j;
-                if (!inside(x, y)) continue;
-                const int u = (i / 2 + j * slope + 90 * K) % (7 * K);
-                const int v = (j + 30 * K) % (6 * K);
-                const int stripe = (u < K || v < K) ? 42 : 200;
-                const int opacity = std::min({ stripe, 11 * (9 * K - std::abs(j)), 4 * (74 * K - i), 6 * i });
-                auto& p = pixel(x, y);
-                p.beam = uint8_t(std::max(int(p.beam), opacity));
-            }
-    }
-
     void projectPane(const Imprint& pane, const Fields& f)
     {
-        if (pane.window.source == WindowSource::Blocked) return;
         const bool warm = pane.window.source == WindowSource::Room;
         const int cx = pane.x * K, cy = (pane.y - 6) * K, slope = pane.binding->slope;
         const int span = std::min(89 + std::abs(bearing) * 3, pane.window.reach + 7) * K;
         const int side = std::clamp(160 - 13 * slope * bearing, 44, 256);
-        const int opening = pane.profile && pane.profile->opening >= 0 ? pane.profile->opening :
-            pane.finish == Finish::Paper                               ? 96 :
-                                                                         42;
-        const int power = side * opening / 256;
+        const int power = side * pane.window.power / 256;
         if (!warm && !power) return;
         const int halfWidth = warm ? 14 * K + span / 4 : iso::stepY * K;
         // Work back from the receiver into the panel's two isometric
@@ -634,15 +683,18 @@ struct Grid
 
     // A dune is a sloping landform. Sweep its footprint down-sun with
     // decreasing strength, avoiding disconnected upright sprite shadows.
-    void duneShadow(const HdSample& image, int left, int top, int w, int h)
+    void duneShadow(const Imprint& item)
     {
+        const auto [left, top, w, h] = item.bounds;
+        // The lee of a wide ridge can extend farther than its height.
+        const int margin = (w + h) / 3;
+        if (top >= last || top + h + margin / 3 < first || left >= lastX + margin || left + w + margin < firstX) return;
         for (int v = 0; v < h; ++v)
         {
-            const auto* line
-                = row(image.image.get(), image.source.y + (2 * v + 1) * image.scale / (2 * K)) + image.source.x;
+            const auto* line = item.scanline(v);
             int start = 0, end = w;
-            while (start < end && (line[(2 * start + 1) * image.scale / (2 * K)] >> 24) < 128) ++start;
-            while (end > start && (line[(2 * end - 1) * image.scale / (2 * K)] >> 24) < 128) --end;
+            while (start < end && (line[item.texel(start)] >> 24) < 128) ++start;
+            while (end > start && (line[item.texel(end - 1)] >> 24) < 128) --end;
             if (end == start) continue;
             const int slope = 2 * std::min(v, h - v);
             const int span = end - start;
@@ -669,131 +721,8 @@ struct Grid
         }
     }
 
-    // Project each cutout from its own baseline. For isometric wall pieces,
-    // the opaque bottom varies by column. Color and alpha stay in the mirror
-    // buffer until the compositing pass selects an uncovered water pixel.
-    void prepare(Imprint& item, const Kit& kit) const
-    {
-        const auto& image = item.image;
-        const auto* binding = item.binding;
-        const int kind = item.kind;
-        if (item.mounted || !raised(kind) || (binding && (binding->dune || binding->flat))) return;
-        const auto [left, top, w, h] = item.bounds;
-        if (w < 1 || h < 1 || left >= width + h || left + w + h < 0 || top > height || top + 3 * h < 0) return;
-        if (item.profile)
-        {
-            item.sole = item.profile->sole;
-            item.faceStart = item.profile->face[0];
-            item.faceHeight = item.profile->face[1];
-            return;
-        }
-        const bool relief = world && binding && binding->relief[2] == w && binding->relief[3] == h;
-        const bool wall = kind == Wall;
-        // Legacy anchors may be well below the feet, particularly on the
-        // main map. Measure solid contact and ignore painted soft shadows.
-        int foot = h - 1;
-        for (; foot > 0; --foot)
-        {
-            const int sy = image.source.y + (2 * foot + 1) * image.scale / (2 * K);
-            const auto* line = row(image.image.get(), sy) + image.source.x;
-            int hits = 0;
-            for (int i = 0; i < image.source.w; ++i) hits += (line[i] >> 24) >= 155;
-            if (hits >= std::max(1, image.source.w / 66)) break;
-        }
-        item.sole = foot;
-        foot = std::max(0, foot - std::min(h / 16, 4 * K));
-        const bool broad = kind == Object && (world || w > h);
-        std::vector<int> contactLine;
-        if (broad && relief)
-        {
-            // Find the first raised texel above the painted grass, sand or
-            // snow. Individual blades would make long parallel gaps in a
-            // mountain shadow, so smooth the ground contact across columns.
-            contactLine.assign(w, -1);
-            for (int u = 0; u < w; ++u)
-            {
-                const int sx = image.source.x + (2 * u + 1) * image.scale / (2 * K);
-                for (int v = h - 1; v >= 0; --v)
-                {
-                    const int sy = image.source.y + (2 * v + 1) * image.scale / (2 * K);
-                    if ((row(image.image.get(), sy)[sx] >> 24) < 127) continue;
-                    if (green(row(kit.relief.get(), binding->relief[1] + v)[binding->relief[0] + u]) >= 112) continue;
-                    contactLine[u] = v;
-                    break;
-                }
-            }
-        }
-        item.contact.assign(w, -1);
-        for (int u = 0; u < w; ++u)
-        {
-            const int sx = image.source.x + (2 * u + 1) * image.scale / (2 * K);
-            auto& base = item.contact[u];
-            if (broad && relief)
-            {
-                if (contactLine[u] < 0) continue;
-                int sum = 0, count = 0;
-                for (int i = std::max(0, u - 6); i < std::min(w, u + 7); ++i)
-                    if (contactLine[i] >= 0)
-                    {
-                        sum += contactLine[i];
-                        ++count;
-                    }
-                base = std::min(foot, (sum + count / 2) / count);
-                continue;
-            }
-            if (!wall && !broad)
-            {
-                base = foot;
-                continue;
-            }
-            for (int v = h - 1; v >= 0; --v)
-            {
-                const int sy = image.source.y + (2 * v + 1) * image.scale / (2 * K);
-                const uint32_t color = row(image.image.get(), sy)[sx];
-                if ((color >> 24) < 127) continue;
-                base = wall ? v : std::min(foot, v + 3 * K);
-                break;
-            }
-        }
-        if (!wall || world || w < wallSpan || h < 31 * K) return;
-        // A straight bay has an 18 by 9 front edge. Its diamond cap
-        // recedes at one end, while the short return face recedes at the
-        // other. Recover the height from the middle of the long face only.
-        // Leave corners, openings and irregular silhouettes on the mask path.
-        constexpr int span = wallSpan;
-        for (int start = 0; start + span <= w; ++start)
-        {
-            const int base = item.contact[start];
-            const int sign = item.contact[start + span - 1] > base ? 1 : -1;
-            bool straight = true;
-            for (int i = 0; i < span; ++i)
-            {
-                const int v = item.contact[start + i];
-                if (v < h * 2 / 3 || std::abs(2 * (v - base) - sign * i) > 3)
-                {
-                    straight = false;
-                    break;
-                }
-            }
-            if (!straight) continue;
-            const int mid = start + span / 2;
-            const int sx = image.source.x + (2 * mid + 1) * image.scale / (2 * K);
-            int rise = 0;
-            for (; rise < item.contact[mid]; ++rise)
-            {
-                const int sy = image.source.y + (2 * (item.contact[mid] - rise) + 1) * image.scale / (2 * K);
-                if ((row(image.image.get(), sy)[sx] >> 24) < 127) break;
-            }
-            if (rise < h * 2 / 3) continue;
-            item.faceStart = start;
-            item.faceHeight = rise - 1;
-            break;
-        }
-    }
-
     void projectPerson(const Imprint& item)
     {
-        const auto& image = item.image;
         const auto [left, top, w, h] = item.bounds;
         const int foot = item.sole, base = top + foot;
         const int rise = shadowRise(bearing), reach = foot * bearing / 8;
@@ -829,15 +758,14 @@ struct Grid
         {
             const int y = base + z * rise / 32, x = left + z * bearing / 8;
             if (!moving && (y < first || y >= last)) continue;
-            const int sy = image.source.y + (2 * (foot - z) + 1) * image.scale / (2 * K);
-            const auto* src = row(image.image.get(), sy) + image.source.x;
+            const auto* src = item.scanline(foot - z);
             const float opacity
                 = fullTerrainShadow / 255.f * shape.silhouette * characterShadowOpacity(float(z) / foot);
             const int start = moving ? 0 : std::max(0, firstX - x);
             const int end = moving ? w : std::min(w, lastX - x);
             for (int u = start; u < end; ++u)
             {
-                const auto alpha = src[(2 * u + 1) * image.scale / (2 * K)] >> 24;
+                const auto alpha = src[item.texel(u)] >> 24;
                 deposit(x + u, y, uint8_t(alpha * opacity));
             }
         }
@@ -860,22 +788,21 @@ struct Grid
         }
     }
 
+    // A diagonal step across both axes leaves a one-pixel gap along a wall.
+    void cast(int x, int y, uint8_t shade, bool bridge)
+    {
+        if (inside(x, y)) pixel(x, y).shadow = std::max(pixel(x, y).shadow, shade);
+        if (bridge && inside(x, y - 1)) pixel(x, y - 1).shadow = std::max(pixel(x, y - 1).shadow, shade);
+    }
+
     void project(const Imprint& item, const Kit& kit)
     {
-        const auto& image = item.image;
         const auto* binding = item.binding;
         const auto [left, top, w, h] = item.bounds;
-        if (binding && binding->dune)
-        {
-            // The lee of a wide ridge can extend farther than its height.
-            const int reach = (w + h) / 3;
-            if (top < last && top + h + reach / 3 >= first && left < lastX + reach && left + w + reach >= firstX)
-                duneShadow(image, left, top, w, h);
-            return;
-        }
         if (top >= last || top + 3 * h < first || left >= lastX + h || left + w + h < firstX) return;
         const int kind = item.kind;
-        const bool wall = kind == Wall, broad = kind == Object && (world || w > h);
+        const auto& contact = item.profile ? item.profile->contact : item.frameContact;
+        const bool wall = kind == Wall, broad = kind == Object && !contact.empty();
         if (kind == Person) projectPerson(item);
         // The cached shadow filter softens this short, directionless footprint.
         // The moving player also needs contact on rocks outside a sunbeam.
@@ -901,54 +828,41 @@ struct Grid
         // shadows into this band. Reflections stay in their own column.
         const int reach = h * bearing / (longShadow ? 8 : 10);
         const int u0 = std::max(0, firstX - left - std::max(0, reach));
-        const auto& contact = item.profile ? item.profile->contact : item.contact;
-        const int uniformFoot = std::max(0, item.sole - std::min(h / 16, 4 * K));
-        const int u1 = std::min(item.profile ? w : int(contact.size()), lastX - left - std::min(0, reach));
-        if (item.faceHeight)
+        const int uniformFoot = item.baseline();
+        const int u1 = std::min(w, lastX - left - std::min(0, reach));
+        const auto [faceStart, faceHeight] = item.profile ? item.profile->face : std::array<int, 2>{ };
+        if (faceHeight)
         {
             // Project a straight 18x9 wall bay solely from its front baseline so
             // overhanging roof eaves and hidden side returns never double-shade
             // adjacent bays or drop phantom roof shadows behind the wall.
             constexpr int span = wallSpan;
-            const int base0 = contact[item.faceStart];
-            const int sign = contact[item.faceStart + span - 1] > base0 ? 1 : -1;
+            const int base0 = contact[faceStart];
+            const int sign = contact[faceStart + span - 1] > base0 ? 1 : -1;
             const int rise = shadowRise(bearing);
             const int minBase = top + std::min(base0, base0 + (sign * span) / 2);
             const int maxBase = top + std::max(base0, base0 + (sign * span) / 2);
             const int begin = std::max(1, ((first - maxBase) * 32 + rise - 1) / rise);
-            const int end = std::min(item.faceHeight, ((last - minBase + 1) * 32 - 1) / rise);
+            const int end = std::min(faceHeight, ((last - minBase + 1) * 32 - 1) / rise);
             for (int elevation = begin; elevation <= end; ++elevation)
             {
                 const int dx = elevation * bearing / 8, dy = elevation * rise / 32;
                 const bool bridge = dx != (elevation - 1) * bearing / 8 && dy != (elevation - 1) * rise / 32;
                 const uint8_t shade = uint8_t(std::max(64, 158 - elevation / 4));
-                const bool checkHole = elevation < item.faceHeight - 9 * K;
-                const int xBase = left + item.faceStart + dx;
+                const bool checkHole = elevation < faceHeight - 9 * K;
+                const int xBase = left + faceStart + dx;
                 const int i0 = std::max(0, firstX - xBase);
                 const int i1 = std::min(span, lastX - 1 - xBase);
                 for (int i = i0; i <= i1; ++i)
                 {
                     if (checkHole)
                     {
-                        const int ui = item.faceStart + std::clamp(i, 1, span - 2);
+                        const int ui = faceStart + std::clamp(i, 1, span - 2);
                         const int rowY = contact[ui] - elevation;
                         if (rowY < 0) continue;
-                        const int sx = image.source.x + (2 * ui + 1) * image.scale / (2 * K);
-                        const int sy = image.source.y + (2 * rowY + 1) * image.scale / (2 * K);
-                        if ((row(image.image.get(), sy)[sx] >> 24) < 127) continue;
+                        if ((item.scanline(rowY)[item.texel(ui)] >> 24) < 127) continue;
                     }
-                    const int shadeX = xBase + i;
-                    const int shadeY = top + base0 + (sign * i) / 2 + dy;
-                    if (inside(shadeX, shadeY))
-                    {
-                        auto& p = pixel(shadeX, shadeY);
-                        p.shadow = std::max(p.shadow, shade);
-                    }
-                    if (bridge && inside(shadeX, shadeY - 1))
-                    {
-                        auto& p = pixel(shadeX, shadeY - 1);
-                        p.shadow = std::max(p.shadow, shade);
-                    }
+                    cast(xBase + i, top + base0 + (sign * i) / 2 + dy, shade, bridge);
                 }
             }
         }
@@ -956,8 +870,8 @@ struct Grid
         {
             const int base = contact.empty() ? uniformFoot : contact[u], x = left + u, level = top + base;
             if (base < 1 || level >= last || level + (wall ? 2 * base + 1 : base) < first) continue;
-            const int sx = image.source.x + (2 * u + 1) * image.scale / (2 * K);
-            if (!item.faceHeight && kind != Person)
+            const int sx = item.texel(u);
+            if (!faceHeight && kind != Person)
             {
                 const int rise = shadowRise(bearing), run = broad ? 48 : 32;
                 const int begin = std::max(1, ((first - level) * run + rise - 1) / rise);
@@ -965,25 +879,14 @@ struct Grid
                 const int denom = longShadow ? 8 : 10;
                 for (int elevation = begin; elevation <= end; ++elevation)
                 {
-                    const int sy = image.source.y + (2 * (base - elevation) + 1) * image.scale / (2 * K);
-                    if ((row(image.image.get(), sy)[sx] >> 24) < 127) continue;
+                    if ((item.scanline(base - elevation)[sx] >> 24) < 127) continue;
                     const int dx = elevation * bearing / denom;
                     const int dy = elevation * rise / run;
-                    const int shadeX = x + dx;
-                    const int shadeY = level + dy;
                     const uint8_t shade = uint8_t(std::max(
                         wall ? 64 : 78, wall ? 158 - elevation / 4 : (world && broad ? 177 : 196) - elevation / 3));
-                    if (inside(shadeX, shadeY))
-                    {
-                        auto& p = pixel(shadeX, shadeY);
-                        p.shadow = std::max(p.shadow, shade);
-                    }
-                    if (wall && dx != (elevation - 1) * bearing / denom && dy != (elevation - 1) * rise / run
-                        && inside(shadeX, shadeY - 1))
-                    {
-                        auto& p = pixel(shadeX, shadeY - 1);
-                        p.shadow = std::max(p.shadow, shade);
-                    }
+                    const bool bridge
+                        = wall && dx != (elevation - 1) * bearing / denom && dy != (elevation - 1) * rise / run;
+                    cast(x + dx, level + dy, shade, bridge);
                 }
             }
             if (x < firstX || x >= lastX) continue;
@@ -991,8 +894,7 @@ struct Grid
             const int to = std::min(base, last - level - 1);
             for (int elevation = from; elevation <= to; ++elevation)
             {
-                const int sy = image.source.y + (2 * (base - elevation) + 1) * image.scale / (2 * K);
-                const uint32_t color = row(image.image.get(), sy)[sx];
+                const uint32_t color = item.scanline(base - elevation)[sx];
                 if ((color >> 24) < 127) continue;
                 // A polished floor returns a short, muted reflection. The
                 // sloping bank permits a longer image in the water. Fill the
@@ -1000,179 +902,166 @@ struct Grid
                 const int y = top + base + elevation;
                 const int strength = std::max(85, 248 - elevation / 2);
                 const uint32_t mirror = (color & 0xffffffu) | (uint32_t(strength) << 24);
-                if (inside(x, y) && !pixel(x, y).stone && (!wall || pixel(x, y).kind != Water))
+                auto reflect = [&](Receiver& p)
                 {
-                    auto& p = pixel(x, y);
                     p.mirror = mirror;
-                    p.mirrorLight = item.transmitted(kit, u, base - elevation, color);
+                    p.mirrorLight = item.transmitted(kit, u, base - elevation);
                     p.mirrorActor = kind == Person;
                     p.mirrorWall = wall;
+                };
+                if (y >= first && y < last)
+                {
+                    auto& p = pixel(x, y);
+                    if (!p.stone && (!wall || p.kind != Water)) reflect(p);
                 }
                 if (wall)
-                {
                     for (int j = std::max(first, y + elevation); j < std::min(last, y + elevation + 2); ++j)
                     {
                         auto& p = pixel(x, j);
-                        if (p.kind != Water) continue;
-                        p.mirror = mirror;
-                        p.mirrorActor = false;
-                        p.mirrorWall = true;
-                        p.mirrorLight = item.transmitted(kit, u, base - elevation, color);
+                        if (p.kind == Water) reflect(p);
                     }
-                }
             }
         }
     }
 
-    // An ID substituted by a mod may have no matching HD image at all.
-    // Preserve the opaque legacy pixels instead of painting the ground behind them.
-    void legacy(const CachedSprite& sprite, int px, int py)
+    void stampSurface(const Imprint& item, const Kit& kit)
     {
-        if (!sprite.surface) return;
-        const int w = sprite.surface->w, h = sprite.surface->h;
-        const int indexed = sprite.surface->format == SDL_PIXELFORMAT_INDEX8;
-        if ((indexed && w <= 1 && h <= 1) || sprite.coverage.size() != size_t(w) * h) return;
-        const int left = (px - sprite.anchorX + indexed) * K, top = (py - sprite.anchorY + indexed) * K;
-        for (int y = std::max(first, top); y < std::min(last, top + h * K); ++y)
-            for (int x = std::max(firstX, left); x < std::min(lastX, left + w * K); ++x)
-                if (sprite.coverage[((y - top) / K) * w + (x - left) / K]) pixel(x, y) = { };
+        const auto [left, top, w, h] = item.bounds;
+        const auto* binding = item.binding;
+        const int reach = binding && binding->bridge ? 6 * K : 0;
+        // A plank outside a strip can still cast into it. Read the
+        // source pixel and clip writes to the owned rectangle.
+        const int side = reach ? std::abs(bearing / 2) : 0;
+        const int x0 = std::max(left, firstX - side), x1 = std::min(left + w, lastX + side);
+        const int y0 = std::max(top, first - reach), y1 = std::min(top + h, last);
+        if (x0 >= x1 || y0 >= y1) return;
+        const auto& image = item.image;
+        const int kind = item.kind;
+        const bool relief = world && binding && binding->relief[2] == w && binding->relief[3] == h;
+        const uint8_t gloss = binding ? binding->surface.gloss : 0;
+        for (int y = y0; y < y1; ++y)
+        {
+            const int sy = image.source.y + item.texel(y - top);
+            const auto* src = row(image.image.get(), sy) + image.source.x;
+            const auto* response
+                = relief ? row(kit.relief.get(), binding->relief[1] + y - top) + binding->relief[0] : nullptr;
+            const auto* mask = item.maskRow(kit, y - top);
+            auto* out = y < first ? nullptr : &pixel(0, y);
+            for (int x = x0; x < x1; ++x)
+            {
+                const int u = item.texel(x - left);
+                const uint32_t c = src[u];
+                if ((c >> 24) < (kind == None ? 1u : 128u)) continue;
+                if (reach)
+                {
+                    // A plank can cast into the following band. Sample its
+                    // upstream pixels but only write to our own destination.
+                    const int dx = x + bearing / 2;
+                    for (int offset : { 2 * K, 4 * K, 6 * K })
+                        if (inside(dx, y + offset))
+                        {
+                            auto& level = pixel(dx, y + offset).deckShade;
+                            if (level < 3) ++level;
+                        }
+                    if (y < first || x < firstX || x >= lastX) continue;
+                }
+                const int k = item.materialAt(mask, x - left);
+                auto& p = out[x];
+                // Some of the contour pieces contain opaque black ceiling
+                // beside real rock. Inspect only the registered source
+                // sample, never the composited screen or an actor's pixels.
+                if (caveFace(item.finish) && std::max({ red(c), green(c), blue(c) }) <= 4)
+                {
+                    p = { };
+                    continue;
+                }
+                // A traveller can hide land or water. Its silhouette
+                // must not move the shoreline underneath it.
+                if (world && k == Person && p.kind != Person) p.surfBelow = carriesSurf(p.kind);
+                p.kind = uint8_t(k < Count ? k : None);
+                p.finish = item.finish;
+                if (!binding && k == Person)
+                {
+                    p.skylight = item.footLight;
+                    p.heat = item.footHeat;
+                }
+                // Solid walls drawn in front block diffuse light from the
+                // lamps behind them. A torch mounted later still lights its
+                // own wall. Window transmission is tracked separately.
+                if (k == Wall && !world) p.lamp = 0;
+                if (ground(k))
+                {
+                    p.substrate = p.kind;
+                    if (world) terrain[y * width + x] = c;
+                }
+                p.pond = binding && binding->pond && !item.naturalWater && k == Water;
+                p.dune = binding && binding->dune;
+                p.iceBank = k == Rock && binding && binding->iceBank;
+                p.stone = 0;
+                p.detail = 0;
+                p.fixture = 0;
+                // Room fill belongs only to the surviving surface sample.
+                // Lamp spill (glow) deliberately survives later draw calls.
+                p.lit = item.roomLight ? uint8_t(item.roomLight * std::min(256, green(c) + 72) >> 10) : 0;
+                p.gloss = gloss;
+                p.rimLight = p.apron = p.lake = 0;
+                if (!world && k == Person && item.sheltered)
+                {
+                    // A one-pixel step toward the opening picks up exposed
+                    // shoulders and hair without tracing a full outline.
+                    const int dx = u - int(std::lround(shaftSlope(bearing) * image.scale));
+                    const int above = sy - image.scale;
+                    p.rimLight = above < image.source.y || unsigned(dx) >= unsigned(image.source.w) ?
+                        255 :
+                        255 - (row(image.image.get(), above)[image.source.x + dx] >> 24);
+                }
+                if (response)
+                {
+                    const auto channels = response[x - left];
+                    p.rimLight = uint8_t(red(channels));
+                    p.lake = uint8_t(blue(channels));
+                    if (p.substrate == Grass || p.substrate == Snow || p.substrate == Sand)
+                        p.apron = uint8_t(green(channels));
+                }
+                if (item.window.source == WindowSource::Room)
+                    p.lit = std::max(p.lit, item.transmitted(kit, x - left, y - top));
+                p.shelter = !world && item.shelters(k);
+            }
+        }
     }
 
     void stamp(const Imprint& item, const Kit& kit)
     {
-        const auto& image = item.image;
+        const auto [left, top, w, h] = item.bounds;
+        // A classic sprite can still hide the HD ground behind it.
+        if (item.legacy)
+        {
+            for (int y = std::max(first, top); y < std::min(last, top + h); ++y)
+                for (int x = std::max(firstX, left); x < std::min(lastX, left + w); ++x)
+                    if (item.covered(x - left, y - top)) pixel(x, y) = { };
+            return;
+        }
         const auto* binding = item.binding;
         const int px = item.x, py = item.y, kind = item.kind;
-        const auto [left, top, w, h] = item.bounds;
-        if (w <= 0 || h <= 0) return;
-        const bool relief = world && binding && binding->relief[2] == w && binding->relief[3] == h;
-        if (!item.mounted && raised(kind) && !(binding && binding->flat)) project(item, kit);
-        const bool peg = kind == Object && binding && binding->lantern;
-        const bool fixture = item.fixture;
-        if (binding && binding->radius && (!binding->lantern || fixture))
+        if (binding && binding->dune)
+            duneShadow(item);
+        else if (item.sole >= 0)
+            project(item, kit);
+        if (binding && binding->radius && (!binding->lantern || item.fixture))
             emitter((px + binding->lightX) * K, (py + binding->lightY) * K, binding->radius * K, py * K,
                 binding->lantern != 0, binding->power, binding->sconce);
-        if (binding && binding->window)
-        {
-            if (kit.fields.crag.empty())
-                lattice(px * K, py * K, 1);
-            else if (pane(item.finish))
-                projectPane(item, kit.fields);
-        }
-        const bool mixed = binding && binding->mask[2] > 0;
-        // Registered artwork normally samples exactly 1 or 2 mask texels
-        // per receiver. Keep fractional remapping for connected variants.
-        const int maskStep = mixed && binding->mask[2] % w == 0 ? binding->mask[2] / w : 0;
-        const auto gloss = uint8_t(binding && binding->surface.gloss >= 0 ? binding->surface.gloss : 255);
-        const int reach = binding && binding->bridge ? 6 * K : 0;
-        // A plank outside a page or strip can still cast into it. Read
-        // that source pixel and clip the writes to the owned rectangle.
-        const int side = reach ? std::abs(bearing / 2) : 0;
-        const int x0 = std::max(left, firstX - side), x1 = std::min(left + w, lastX + side);
-        if (x0 < x1)
-            for (int y = std::max(top, first - reach); y < std::min(top + h, last); ++y)
-            {
-                const int sy = image.source.y + (2 * (y - top) + 1) * image.scale / (2 * K);
-                const auto* src = row(image.image.get(), sy) + image.source.x;
-                const auto* response
-                    = relief ? row(kit.relief.get(), binding->relief[1] + y - top) + binding->relief[0] : nullptr;
-                const auto* mask = mixed ?
-                    row(kit.masks.get(), binding->mask[1] + (y - top) * binding->mask[3] / h) + binding->mask[0] :
-                    nullptr;
-                auto* out = y < first ? nullptr : &pixel(0, y);
-                for (int x = x0; x < x1; ++x)
-                {
-                    const int u = (2 * (x - left) + 1) * image.scale / (2 * K);
-                    const uint32_t c = src[u];
-                    if ((c >> 24) < (kind == None ? 1u : 128u)) continue;
-                    if (reach)
-                    {
-                        // A plank can cast into the following band. Sample its
-                        // upstream pixels but only write to our own destination.
-                        const int dx = x + bearing / 2;
-                        for (int offset : { 2 * K, 4 * K, 6 * K })
-                            if (inside(dx, y + offset))
-                            {
-                                auto& level = pixel(dx, y + offset).deckShade;
-                                if (level < 3) ++level;
-                            }
-                        if (y < first || x < firstX || x >= lastX) continue;
-                    }
-                    const int k = mask ?
-                        blue(mask[maskStep ? (x - left) * maskStep : (x - left) * binding->mask[2] / w]) :
-                        kind;
-                    auto& p = out[x];
-                    // Some of the contour pieces contain opaque black ceiling
-                    // beside real rock. Inspect only the registered source
-                    // sample, never the composited screen or an actor's pixels.
-                    if (caveFace(item.finish) && std::max({ red(c), green(c), blue(c) }) <= 4)
-                    {
-                        p = { };
-                        continue;
-                    }
-                    // A traveller can hide land or water. Its silhouette
-                    // must not move the shoreline underneath it.
-                    if (world && k == Person && p.kind != Person) p.surfBelow = carriesSurf(p.kind);
-                    p.kind = uint8_t(k < Count ? k : None);
-                    p.finish = item.finish;
-                    if (!binding && k == Person)
-                    {
-                        p.skylight = item.footLight;
-                        p.heat = item.footHeat;
-                    }
-                    // Solid walls drawn in front block diffuse light from the
-                    // lamps behind them. A torch mounted later still lights its
-                    // own wall. Window transmission is tracked separately.
-                    if (k == Wall && !world) p.lamp = 0;
-                    if (ground(k))
-                    {
-                        p.substrate = p.kind;
-                        if (world) terrain[y * width + x] = c;
-                    }
-                    p.pond = binding && binding->pond && !item.naturalWater && k == Water;
-                    p.dune = binding && binding->dune;
-                    p.iceBank = k == Rock && binding && binding->iceBank;
-                    p.stone = 0;
-                    p.detail = 0;
-                    p.fixture = 0;
-                    // Room fill belongs only to the surviving surface sample.
-                    // Lamp spill (glow) deliberately survives later draw calls.
-                    p.lit = item.roomLight ? uint8_t(item.roomLight * std::min(256, green(c) + 72) >> 10) : 0;
-                    p.gloss = gloss;
-                    p.rimLight = p.apron = p.lake = 0;
-                    if (!world && k == Person && item.sheltered)
-                    {
-                        // A one-pixel step toward the opening picks up exposed
-                        // shoulders and hair without tracing a full outline.
-                        const int dx = u - int(std::lround(shaftSlope(bearing) * image.scale));
-                        const int above = sy - image.scale;
-                        p.rimLight = above < image.source.y || unsigned(dx) >= unsigned(image.source.w) ?
-                            255 :
-                            255 - (row(image.image.get(), above)[image.source.x + dx] >> 24);
-                    }
-                    if (response)
-                    {
-                        const auto channels = response[x - left];
-                        p.rimLight = uint8_t(red(channels));
-                        p.lake = uint8_t(blue(channels));
-                        if (p.substrate == Grass || p.substrate == Snow || p.substrate == Sand)
-                            p.apron = uint8_t(green(channels));
-                    }
-                    if (item.window.source == WindowSource::Room)
-                        p.lit = std::max(p.lit, item.transmitted(kit, x - left, y - top, c));
-                    p.shelter = uint8_t(!world && (indoor(k) || (raised(kind) && (item.sheltered || k == Wall))));
-                }
-            }
-        if (fixture)
+        if (item.window.source != WindowSource::Blocked) projectPane(item, kit.fields);
+        stampSurface(item, kit);
+        if (item.fixture)
             accent(kit, binding->lantern - 1, (px + binding->lightX) * K, (py + binding->lightY) * K,
-                (peg ? 21 : 26) * K, peg ? Object : Wall);
+                (kind == Object ? 21 : 26) * K, kind == Object ? Object : Wall);
         if (world && binding && binding->settlement)
             for (auto [dx, dy] : binding->lights) villageLight((px + dx) * K, (py + dy) * K);
+        if (item.rim) rim(kit, item.rim, px, py);
     }
 
     void rim(const Kit& kit, int slot, int px, int py)
     {
-        if (!slot) return;
         static_assert(atlas::density % K == 0);
         constexpr int stride = atlas::density / K;
         const int left = (px - iso::groundAnchorX) * K, top = (py - iso::groundAnchorY) * K;
@@ -1252,6 +1141,18 @@ struct Region : Grid
         return filtered.empty() ? pixel(x, y).shadow : filtered[y * width + x].shadow;
     }
 
+    void copyLighting(const Region& src)
+    {
+        bearing = src.bearing;
+        details = src.details;
+        halos = src.halos;
+        blossoms = src.blossoms;
+        autumn = src.autumn;
+        interiors.cavern = src.interiors.cavern;
+        interiors.rockVoid = src.interiors.rockVoid;
+        interiors.underground = src.interiors.underground;
+    }
+
     void copyForeground(Receiver* dst, int x, int y, int count) const
     {
         const int offset = y * width + x;
@@ -1267,7 +1168,6 @@ struct Region : Grid
     }
 
     int rasterRow{ };
-    bool preparedItems{ };
 
     struct Filters
     {
@@ -1315,7 +1215,7 @@ struct Region : Grid
         const bool reuse = scrolling && retain && worldMap == world && w * K == width && h * K == height
             && bearing == direction && details == options.details;
         const SDL_Point delta{ x * K - originX, y * K - originY };
-        if (reuse && !preparedItems && !rasterRow && !previous.empty())
+        if (reuse && !rasterRow && !previous.empty())
         {
             // Cancelled during the color pass, before slide() touched
             // anything. The input grid still belongs to the earlier page.
@@ -1325,11 +1225,11 @@ struct Region : Grid
         else
         {
             previous.clear();
-            if (reuse && (preparedItems || rasterRow) && rasterRow < height)
+            if (reuse && rasterRow && rasterRow < height)
                 unfinishedRows();
             else
                 changed.clear();
-            if (reuse && (preparedItems || rasterRow))
+            if (reuse && rasterRow)
             {
                 shift = delta;
                 previous.swap(items);
@@ -1350,7 +1250,6 @@ struct Region : Grid
         halos.clear();
         blossoms = autumn = false;
         rasterRow = 0;
-        preparedItems = false;
         filters = { };
         material.resize(size_t(width) * height);
         pixels = material;
@@ -1370,21 +1269,13 @@ struct Region : Grid
             if (unsigned(u) >= unsigned(d.bounds.w) || unsigned(v) >= unsigned(d.bounds.h)) continue;
             if (d.legacy)
             {
-                if (d.legacy->coverage[(v / K) * d.legacy->surface->w + u / K]) return 0;
+                if (d.covered(u, v)) return 0;
                 continue;
             }
-            const auto& image = d.image;
-            const auto color = row(image.image.get(),
-                image.source.y
-                    + (2 * v + 1) * image.scale / (2 * K))[image.source.x + (2 * u + 1) * image.scale / (2 * K)];
+            const auto color = d.scanline(v)[d.texel(u)];
             if ((color >> 24) < (d.kind == None ? 1u : 128u)) continue;
-            int k = d.kind;
-            if (d.binding && d.binding->mask[2])
-            {
-                const auto [mx, my, w, h] = d.binding->mask;
-                k = blue(row(kit.masks.get(), my + v * h / d.bounds.h)[mx + u * w / d.bounds.w]);
-            }
-            if (shelter) return indoor(k) || (raised(d.kind) && (d.sheltered || k == Wall));
+            const int k = d.materialAt(d.maskRow(kit, v), u);
+            if (shelter) return d.shelters(k);
             if (ground(k)) return k;
         }
         return 0;
@@ -1392,35 +1283,19 @@ struct Region : Grid
 
     void queue(Imprint d, const Kit& kit, int order)
     {
+        if (!d.locate(world)) return;
         d.order = order;
         if (d.finish == Finish::HotRock) retain = false;
-        if (d.legacy)
+        // Resolve probes in placement order, before concurrent strip replay.
+        if (!world && raised(d.kind)) d.sheltered = sampleBelow(d.x * K, (d.y - 5) * K, true, kit) != 0;
+        if (details && d.binding)
         {
-            const auto* base = d.legacy->surface.get();
-            if (!base || d.legacy->coverage.size() != size_t(base->w) * base->h) return;
-            const int adjust = base->format == SDL_PIXELFORMAT_INDEX8;
-            if (adjust && base->w <= 1 && base->h <= 1) return;
-            d.bounds = { (d.x - d.legacy->anchorX + adjust) * K, (d.y - d.legacy->anchorY + adjust) * K, base->w * K,
-                base->h * K };
-        }
-        else
-        {
-            const auto& h = d.image;
-            d.bounds = { (d.x - h.x) * K, (d.y - h.y) * K, h.source.w * K / h.scale, h.source.h * K / h.scale };
-            if (d.binding && d.binding->surface.sole >= 0
-                && d.binding->surface.size == std::array{ d.bounds.w, d.bounds.h })
-                d.profile = &d.binding->surface;
-            if (!world && raised(d.kind)) d.sheltered = sampleBelow(d.x * K, (d.y - 5) * K, true, kit) != 0;
-            if (details && d.binding && d.binding->lantern)
+            const auto& b = *d.binding;
+            if (b.lantern)
             {
                 const int below = sampleBelow(d.x * K, d.y * K, false, kit);
                 d.fixture = d.kind != Object || below == Grass || below == Paving;
             }
-        }
-        // Collect once in placement order, before concurrent strip replay.
-        if (details && d.binding)
-        {
-            const auto& b = *d.binding;
             const int x = d.x + originX / K, y = d.y + originY / K;
             if (b.radius && (!b.lantern || d.fixture))
                 halos.push_back({ x + b.lightX, y + b.lightY, std::clamp(b.radius / 2, 9, 24), b.power, !b.lantern });
@@ -1428,19 +1303,6 @@ struct Region : Grid
                 for (auto [dx, dy] : b.lights) halos.push_back({ x + dx, y + dy, 10, 195, false });
             if (d.kind == Tree && b.surface.petals) blossoms = true;
             if (!world && d.kind == Tree && b.surface.family == "autumn") autumn = true;
-            if (!world && !blossoms && d.kind == Tree && b.surface.id < 0)
-            {
-                const auto& h = d.image;
-                int reds = 0;
-                for (int v = 0; v < 8; ++v)
-                    for (int u = 0; u < 8; ++u)
-                    {
-                        const auto c = row(h.image.get(),
-                            h.source.y + (2 * v + 1) * h.source.h / 16)[h.source.x + (2 * u + 1) * h.source.w / 16];
-                        if ((c >> 24) > 128 && red(c) > 130 && red(c) > green(c) + 55 && red(c) > blue(c) + 26) ++reds;
-                    }
-                blossoms = reds >= 5;
-            }
         }
         items.push_back(std::move(d));
     }
@@ -1486,14 +1348,13 @@ struct Region : Grid
                 r.w += 8;
                 r.h += 6 * K;
             }
-            if (raised(item.kind))
+            if (item.sole >= 0)
             {
                 // Projected shadow and the longer reflection of a wall.
                 const int reach = (std::abs(bearing) * r.h + 7) / 8;
                 if (bearing < 0) r.x -= reach;
                 r.w += reach;
-                // The fallback oval also extends toward the sun. Account for
-                // both the previous and the new pose before prepare() runs.
+                // The soft oval also extends toward the sun.
                 if (item.kind == Person)
                 {
                     if (bearing > 0) r.x -= ovalBehindFeet * K;
@@ -1554,22 +1415,12 @@ struct Region : Grid
     bool rasterize(const Kit& kit, int rows)
     {
         if (rasterRow >= height) return true;
+        if (rows <= 0) return false;
         const bool small = !retain && pixels.size() <= 131072;
-        if (!preparedItems)
+        if (!rasterRow)
         {
             if (retain) overlap = slide();
             previous.clear();
-            // Contact geometry is read-only while the bands replay the commands.
-            auto prep = [&](int begin, int end)
-            {
-                for (int i = begin; i < end; ++i) prepare(items[i], kit);
-            };
-            if (small)
-                prep(0, int(items.size()));
-            else
-                rasterBands(int(items.size()), 12, prep);
-            preparedItems = true;
-            if (rows < height) return false;
         }
         const int count = std::min(rows, height - rasterRow);
         const auto paint = [&](int left, int right, int begin, int end)
@@ -1585,16 +1436,7 @@ struct Region : Grid
                 std::fill_n(pixels.data() + y * width + left, right - left, Receiver{ });
                 if (world) std::fill_n(terrain.data() + y * width + left, right - left, 0u);
             }
-            for (const auto& item : items)
-            {
-                if (item.legacy)
-                    strip.legacy(*item.legacy, item.x, item.y);
-                else
-                {
-                    strip.stamp(item, kit);
-                    if (item.rim) strip.rim(kit, item.rim, item.x, item.y);
-                }
-            }
+            for (const auto& item : items) strip.stamp(item, kit);
             // The last decoration only reads and writes this band's receivers.
             // The centers still come from the same absolute grid on both sides.
             if (details) strip.scatter(kit);
@@ -1719,19 +1561,17 @@ struct Region : Grid
         if (!world && (hot.w || !interiors.openings.empty()))
             for (const auto& item : items)
             {
-                if (item.kind != Person || !item.sole) continue;
+                if (item.kind != Person || item.sole <= 0) continue;
                 const auto [x, y, w, h] = item.bounds;
                 const int u = x + w / 2, v = y + item.sole + K;
                 const auto floor = inside(u, v) && pixel(u, v).kind == Cave ? pixel(u, v) : Receiver{ };
-                const auto& im = item.image;
                 for (int j = std::max(0, y); j < std::min(height, y + h); ++j)
                 {
-                    const int sy = im.source.y + (2 * (j - y) + 1) * im.scale / (2 * K);
-                    const auto* src = row(im.image.get(), sy) + im.source.x;
+                    const auto* src = item.scanline(j - y);
                     for (int i = std::max(0, x); i < std::min(width, x + w); ++i)
                     {
                         auto& p = pixel(i, j);
-                        if (p.kind != Person || (src[(2 * (i - x) + 1) * im.scale / (2 * K)] >> 24) < 128) continue;
+                        if (p.kind != Person || (src[item.texel(i - x)] >> 24) < 128) continue;
                         p.heat = floor.heat;
                         p.skylight = floor.skylight;
                         p.finish = floor.finish;
@@ -2359,21 +2199,18 @@ struct PlayerPatch
     {
         bounds = { };
         if (!draw.sprite) return;
-        const auto& image = draw.hd;
         const int x = draw.x + draw.blockX, y = draw.y + draw.blockY;
-        SDL_Rect rect{ }, screen{ 0, 0, map.width, map.height };
-        if (image.image)
+        Imprint actor{ draw.hd, x, y, Person };
+        if (!draw.hd.image) actor.legacy = draw.sprite;
+        if (!actor.locate(map.world)) return;
+        SDL_Rect rect = actor.bounds, screen{ 0, 0, map.width, map.height };
+        if (!actor.legacy)
         {
-            const int w = image.source.w * K / image.scale, h = image.source.h * K / image.scale;
             constexpr int margin = ovalBehindFeet * K + 3;    // Oval behind the feet and horizontal filter.
-            rect = { (x - image.x) * K - (map.bearing < 0 ? h : 0) - margin, (y - image.y) * K - 2, w + h + 2 * margin,
-                2 * h + 5 };
-        }
-        else if (const auto* base = draw.sprite->surface.get())
-        {
-            const int indexed = base->format == SDL_PIXELFORMAT_INDEX8;
-            rect = { (x - draw.sprite->anchorX + indexed) * K, (y - draw.sprite->anchorY + indexed) * K, base->w * K,
-                base->h * K };
+            rect.x -= (map.bearing < 0 ? rect.h : 0) + margin;
+            rect.y -= 2;
+            rect.w += rect.h + 2 * margin;
+            rect.h = 2 * rect.h + 5;
         }
         if (!SDL_GetRectIntersection(&rect, &screen, &bounds)) return;
         if (!landscape)
@@ -2382,13 +2219,9 @@ struct PlayerPatch
             for (int v = 0; v < bounds.h; ++v)
                 std::copy_n(&map.pixel(bounds.x, bounds.y + v), bounds.w, saved.data() + v * bounds.w);
         }
-        if (image.image)
+        if (!actor.legacy)
         {
-            Imprint actor{ image, x, y, Person };
-            actor.bounds = { (x - image.x) * K, (y - image.y) * K, image.source.w * K / image.scale,
-                image.source.h * K / image.scale };
             actor.sheltered = map.inside(x * K, (y - 5) * K) && map.pixel(x * K, (y - 5) * K).shelter;
-            map.prepare(actor, kit);
             // A tall sprite must sample its landing, not the shaft painted
             // on the distant cliff behind its head. Do this before stamping.
             const int footX = actor.bounds.x + actor.bounds.w / 2, footY = actor.bounds.y + actor.sole;
@@ -2400,10 +2233,8 @@ struct PlayerPatch
                 actor.footHeat = floor.heat;
                 actor.finish = floor.finish;
             }
-            map.stamp(actor, kit);
         }
-        else
-            map.legacy(*draw.sprite, x, y);
+        map.stamp(actor, kit);
         // Mirror executeSprite's block comparison at each material sample.
         // A partially revealed actor is visible, so decals cannot cover it.
         if (!draw.blocks || draw.alpha < 100) return;
@@ -2675,14 +2506,8 @@ void Environment::copyMapArea(const Environment& landscape, SDL_Rect area)
         throw std::out_of_range("Actor crop outside the source terrain");
     const auto kind = landscape.impl->mapKind();
     beginMapArea(area, landscape.impl->options, kind);
-    dst.bearing = src.bearing;
+    dst.copyLighting(src);
     dst.cave = src.cave;
-    dst.halos = src.halos;
-    dst.blossoms = src.blossoms;
-    dst.autumn = src.autumn;
-    dst.interiors.cavern = src.interiors.cavern;
-    dst.interiors.rockVoid = src.interiors.rockVoid;
-    dst.interiors.underground = src.interiors.underground;
     dst.filtered.clear();
     // World actors cast shadows before the penumbra filter. Scene and battle
     // actors are projected onto already filtered pixels, after testing depth.
@@ -2710,11 +2535,7 @@ void Environment::beginWorldPatch(
     impl->options = settings;
     auto& dst = impl->map;
     place(actor);
-    for (auto& item : dst.items)
-    {
-        dst.prepare(item, impl->kit);
-        dst.stamp(item, impl->kit);
-    }
+    for (const auto& item : dst.items) dst.stamp(item, impl->kit);
 }
 
 void Environment::beginScenePatch(const Environment& landscape, SDL_Rect area, SpriteDraw draw)
@@ -2729,14 +2550,7 @@ void Environment::beginScenePatch(const Environment& landscape, SDL_Rect area, S
     dst.height = dst.last = std::min(src.height, (area.y + area.h + guard) * K) - y * K;
     dst.originX = src.originX + x * K;
     dst.originY = src.originY + y * K;
-    dst.bearing = src.bearing;
-    dst.details = src.details;
-    dst.halos = src.halos;
-    dst.blossoms = src.blossoms;
-    dst.autumn = src.autumn;
-    dst.interiors.cavern = src.interiors.cavern;
-    dst.interiors.rockVoid = src.interiors.rockVoid;
-    dst.interiors.underground = src.interiors.underground;
+    dst.copyLighting(src);
     dst.material.resize(size_t(dst.width) * dst.height);
     dst.pixels = dst.material;
     for (int i = 0; i < dst.height; ++i) src.copyForeground(&dst.pixel(0, i), x * K, y * K + i, dst.width);
@@ -3035,20 +2849,11 @@ std::optional<Environment::Hanging> Environment::wallHanging(
     if (!active()) return { };
     const auto* wall = impl->kit.get(support, MapKind::Scene);
     const auto* art = impl->kit.get(ornament, MapKind::Scene);
-    if (!wall || wall->kind != Wall || !art || art->kind != Object || art->radius) return { };
-    if (const auto& mount = art->surface.mount)
-    {
-        for (auto [id, offset, lift] : mount->on)
-            if (wall->id == id) return Hanging{ offset, wallHeight + lift };
-        return Hanging{ 0, mount->limit ? std::min(height, wallHeight + mount->limit) : height };
-    }
-    // Pre-surface kits identified wall art by its high anchor.
-    if (art->surface.id >= 0 || ornament->height <= 0 || ornament->scale <= 0
-        || ornament->y <= ornament->height / ornament->scale)
-        return { };
-    if (art->source == 318095596u && (wall->source == 870652597u || wall->source == 969655964u))
-        return Hanging{ -14, wallHeight + 11 };
-    return Hanging{ 0, ornament->height >= 30 * ornament->scale ? std::min(height, wallHeight + 7) : height };
+    if (!wall || wall->kind != Wall || !art || !art->surface.mount) return { };
+    const auto& mount = *art->surface.mount;
+    for (auto [id, offset, lift] : mount.on)
+        if (wall->id == id) return Hanging{ offset, wallHeight + lift };
+    return Hanging{ 0, mount.limit ? std::min(height, wallHeight + mount.limit) : height };
 }
 
 void Environment::beginScene(int width, int height, int originX, int originY)
@@ -4798,7 +4603,7 @@ void Environment::Impl::render(SDL_Surface* target, float sx, float sy, Forecast
                 int ambient = 205, highlight = 0;
                 if (k == Floor)
                 {
-                    if (reflect && p.mirror && p.gloss && !cloth(p.finish))
+                    if (reflect && p.mirror && p.polished())
                     {
                         const uint32_t color = p.mirror;
                         const int opacity = ((color >> 24) * (cloud + 96) * p.gloss) >> 19;
@@ -4809,26 +4614,13 @@ void Environment::Impl::render(SDL_Surface* target, float sx, float sy, Forecast
                             b = lerp8(b, blue(color), opacity);
                         }
                     }
-                    if (p.finish != Finish::Plain)
-                    {
-                        const int shade = std::max(0, 58 - int(clearance ? clearance[ix] : p.clearance));
-                        ambient = 149 + (cloud >> 2) - shade;
-                        highlight = (exposure * sun) >> 11;
-                        if (p.finish == Finish::Wood)
-                            for (auto& sample : samples) sample.r += 5;
-                    }
-                    else
-                    {
-                        ambient = 141 + (cloud >> 2);
-                        highlight = (exposure * sun) >> 11;
-                        const int beam = p.beam * sun >> 8;
-                        for (auto& [r, g, b, base] : samples)
-                        {
-                            r += beam * 3 / 5;
-                            g += beam * 2 / 5;
-                            b += beam / 6;
-                        }
-                    }
+                    const int shade = p.finish == Finish::Plain ?
+                        8 :
+                        std::max(0, 58 - int(clearance ? clearance[ix] : p.clearance));
+                    ambient = 149 + (cloud >> 2) - shade;
+                    highlight = (exposure * sun) >> 11;
+                    if (p.finish == Finish::Wood)
+                        for (auto& sample : samples) sample.r += 5;
                     for (auto& sample : samples) sample.b += std::max(0, cloud - 120) / 5;
                 }
                 else if (k == Cave)
@@ -5049,7 +4841,7 @@ void Environment::Impl::render(SDL_Surface* target, float sx, float sy, Forecast
                     }
                 }
             }
-            if (p.beam && !kit.fields.crag.empty() && (k == Floor || (k == Object && p.shelter)))
+            if (p.beam && (k == Floor || (k == Object && p.shelter)))
             {
                 // Keep joints dark and let a small amount of warm bounce
                 // reach the furniture, without stencilling light on actors.

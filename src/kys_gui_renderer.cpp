@@ -307,10 +307,11 @@ std::optional<int> GuiRenderer::drawSprite(
     draw.depth = options.depth;
     draw.mixColor = options.mixColor;
     draw.mixAlpha = options.mixAlpha;
-    const bool battleScroll = gui->scrolling && view.state.control.location == 2;
-    if (options.useDepth && battleScroll)
+    // A queued battle can still be on screen after the campaign has returned
+    // to a scene. Depth and contact lighting belong to the displayed page.
+    const auto depth = options.useDepth && gui->scrolling ? gui->map.battleDepth() : MapScroll::BattleDepth{ };
+    if (depth.blocks)
     {
-        const auto depth = gui->map.battleDepth();
         draw.blocks = depth.blocks;
         draw.coarseBlocks = depth.coarseBlocks;
         draw.blockScale = depth.scale;
@@ -354,7 +355,7 @@ std::optional<int> GuiRenderer::drawSprite(
             const auto& art = alternate ? *alternate : *draw.sprite->hd;
             if (preferences.environment.battles() && art.feet)
             {
-                if (battleScroll)
+                if (depth.blocks)
                     gui->map.addBattleFighter(draw, *art.feet);
                 else
                     gui->environment.fighter(draw, *art.feet);
@@ -364,7 +365,7 @@ std::optional<int> GuiRenderer::drawSprite(
                 if (preferences.combat.extras != CombatArtwork::VfxExtras::Disabled) draw.accent = &*art.accent;
                 if (preferences.environment.battles())
                 {
-                    if (battleScroll)
+                    if (depth.blocks)
                         gui->map.addBattleEffect(draw.x, draw.y, *art.accent);
                     else
                         gui->environment.battleEffect(draw.x, draw.y, *art.accent);

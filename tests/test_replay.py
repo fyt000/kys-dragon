@@ -594,7 +594,7 @@ class ReplayTests(unittest.TestCase):
                          and (VFX/"pack.json").is_file(), "Local combat packs required")
     def test_combat_layers_preserve_replay(self):
         # Select terrain explicitly to isolate the baseline from any installed fighters.
-        common = ["--steps","11","--size","640x360","--motion","--hd",GAME/"hd","--biomes",BIOMES,
+        common = ["--steps","11,16","--size","640x360","--motion","--hd",GAME/"hd","--biomes",BIOMES,
                   "--battle-biomes","--weather","clear","--at-ms","1250"]
         baseline,_ = self.invoke("--record",self.record,commands=self.actions)
         keys = ["stock","fighters","eft","default","explicit"]
@@ -610,13 +610,14 @@ class ReplayTests(unittest.TestCase):
             logs.append((self.root/tag/"frames.jsonl").read_bytes())
         self.assertEqual(len(set(logs)),1)
         frames = list(map(json.loads,logs[0].splitlines()))
-        self.assertTrue(any("-eft24-" in r["file"] for r in frames))
+        # Effects queued before victory must still use the battle's depth and lighting.
+        self.assertEqual({r["location"] for r in frames if "-eft" in r["file"]}, {1, 2})
         self.assertTrue(any("-fight-" in r["file"] for r in frames))
         for r in frames:
-            self.assertEqual(r["rng"],baseline[10]["state"]["rng_state"])
+            self.assertEqual(r["rng"],baseline[r["step"]-1]["state"]["rng_state"])
             self.assertEqual(r["environment"]["timeMs"],1250)
             stock,actors,eft,default,explicit = [(self.root/k/r["file"]).read_bytes() for k in keys]
-            self.assertNotEqual(stock,actors)
+            self.assertEqual(stock!=actors, r["location"] == 2 or "-fight-" in r["file"] or "-eft" in r["file"])
             self.assertEqual(default,explicit)
             self.assertEqual(actors!=eft,"-eft" in r["file"])
             self.assertEqual(eft!=default,"-eft" in r["file"])

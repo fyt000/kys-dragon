@@ -20,21 +20,19 @@ bool assetReady(const std::string& path)
 {
     // Avoid entering Asyncify for an optional read. The synchronous
     // fallback will wait for the same file if it is actually needed.
-    return EM_ASM_INT(
-               {
-                   try
-                   {
-                       return FS.lookupPath(UTF8ToString($0)).node.dragonLoaded ? 1 : 0;
-                   } catch (_) { return 0; }
-               },
-               path.c_str())
-        != 0;
+    return EM_ASM_INT({
+        try { return FS.lookupPath(UTF8ToString($0)).node.dragonLoaded ? 1 : 0; }
+        catch (_) { return 0; }
+    },path.c_str()) != 0;
 }
 
 ArtworkStatus requestAssetFiles(const std::string& paths, bool speculative)
 {
-    return static_cast<ArtworkStatus>(
-        EM_ASM_INT({ return Module.prefetchArtwork(UTF8ToString($0), !!$1); }, paths.c_str(), int(speculative)));
+    // clang-format off
+    return static_cast<ArtworkStatus>(EM_ASM_INT({
+        return Module.prefetchArtwork(UTF8ToString($0), !!$1);
+    }, paths.c_str(), int(speculative)));
+    // clang-format on
 }
 #else
 bool usesAssetBundles() { return false; }

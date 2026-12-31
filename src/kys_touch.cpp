@@ -50,11 +50,7 @@ void TouchInput::frame()
     env->DeleteLocalRef(type);
     env->DeleteLocalRef(activity);
 #else
-    EM_ASM(
-        {
-            if (Module.touchControls) Module.touchControls.setMode(UTF8ToString($0));
-        },
-        name);
+    EM_ASM({ if (Module.touchControls) Module.touchControls.setMode(UTF8ToString($0)); }, name);
 #endif
 #endif
 }

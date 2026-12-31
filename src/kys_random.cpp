@@ -17,16 +17,13 @@ uint32_t systemRandomSeed()
 {
 #ifdef __EMSCRIPTEN__
     return EM_ASM_INT({
-        try
-        {
-            return globalThis.crypto.getRandomValues(new Uint32Array(1))[0];
-        } catch (error)
-        {
+        try { return globalThis.crypto.getRandomValues(new Uint32Array(1))[0]; }
+        catch (error) {
             // No cryptographic source (for example an older, insecure browser).
             // Mix wall time, high-resolution time and a per-process serial.
             Module.kysSeedSerial = ((Module.kysSeedSerial || 0) + 1) >>> 0;
-            return (Date.now() ^ Math.floor(performance.now() * 1000000) ^ Math.imul(Module.kysSeedSerial, 0x9e3779b9))
-                >>> 0;
+            return (Date.now() ^ Math.floor(performance.now() * 1000000) ^
+                Math.imul(Module.kysSeedSerial, 0x9e3779b9)) >>> 0;
         }
     });
 #else

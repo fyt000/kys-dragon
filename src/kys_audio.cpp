@@ -19,12 +19,12 @@ extern "C" EMSCRIPTEN_KEEPALIVE void web_audio_focus(MIX_Mixer* mixer, int activ
 { MIX_SetMixerGain(mixer, active ? 1.0f : 0.0f); }
 
 // Browser events still run when the game loop is throttled in a background tab.
-EM_JS(void, watchAudioFocus, (MIX_Mixer * mixer), {
-    Module.audioFocusController ?.abort();
+EM_JS(void, watchAudioFocus, (MIX_Mixer* mixer), {
+    Module.audioFocusController?.abort();
     if (!mixer) return;
     const controller = Module.audioFocusController = new AbortController();
-    const options = { signal: controller.signal };
-    const update = () = > _web_audio_focus(mixer, !document.hidden && document.hasFocus());
+    const options = {signal: controller.signal};
+    const update = () => _web_audio_focus(mixer, !document.hidden && document.hasFocus());
     document.addEventListener('visibilitychange', update, options);
     window.addEventListener('blur', update, options);
     window.addEventListener('focus', update, options);

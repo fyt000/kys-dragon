@@ -170,13 +170,32 @@ python -B -m tools.playthrough --launch
 
 ## 测试
 
+### 不需要游戏数据的默认测试
+
+原生单元测试用 Catch2 3 编写，由 CTest 逐例发现和运行。`./build.ps1` 会启用 vcpkg 清单的 `tests` 功能。默认配置不读取本机的游戏副本，不复制或修复剧情数据。存读档测试在临时目录中生成最小的 DOS 记录。Python 工具测试用 `unittest`，网页测试用 `node:test`。
+
 ```powershell
+./build.ps1
 ctest --test-dir build/Release --output-on-failure
 python -m pip install -r tools/hd/requirements.txt -r web/requirements.txt
 python -B -m unittest discover -s tests
 node --test web/asset-store.test.cjs web/runtime.test.cjs web/save-backup.test.cjs web/launcher.test.cjs
 ```
 
-构建桌面版和网页高清包后，可运行 `python -B -m unittest discover -s tests -p test_replay.py -k packaged_world -v`。测试从 `web/dist` 提取资源，用同一套 WebP 图片对比压缩前后的大地图，检查五个地点在开启和关闭环境系统时的画面。
+仅测后端可用 `./build.ps1 -Headless` 和 `ctest --test-dir build/Release-headless --output-on-failure`。也可直接使用 Catch2 的标签筛选，例如 `./build/Release/kys_gameplay_tests.exe '[save],[travel]'`。硬件加速对照需[单独选择渲染器](artwork/COMBAT.md)，不随普通测试运行。
+
+### 本地集成测试
+
+先按上文准备游戏副本。原生集成测试直接读取该副本，用独立目录存档。剧情用例要求已完成[初始化时的剧情修复](苍龙逐日.md#安装与验证)。测试不会代为安装修复。省略 `KYS_GAME` 时默认读取仓库的 `game-data/`。
+
+```powershell
+./build.ps1 -IntegrationTests
+ctest --test-dir build/Release -L integration --output-on-failure
+python -B -m unittest discover -s tests -p 'integration_*.py' -v
+```
+
+`-IntegrationTests` 对应 CMake 的 `KYS_INTEGRATION_TESTS=ON`。此配置下用 `-L unit` 只跑原生单元测试，省略标签会跑两组。再次运行 `./build.ps1` 即恢复默认配置。修复工具的备份、回滚等维护检查[单独运行](苍龙逐日.md#安装与验证)。
+
+构建桌面版和网页高清包后，可运行 `python -B -m unittest discover -s tests -p integration_replay.py -k packaged_world -v`。测试从 `web/dist` 提取资源，用同一套 WebP 图片对比压缩前后的大地图，检查五个地点在开启和关闭环境系统时的画面。
 
 缺少程序或资源时，相关测试会跳过。`KYS_BIN` 指定程序目录，`KYS_BIOMES`、`KYS_FIGHTERS`、`KYS_VFX` 分别指定环境、角色和招式特效包。

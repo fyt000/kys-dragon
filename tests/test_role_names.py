@@ -1,14 +1,13 @@
 """End-to-end display overrides with synthetic DOS records and no game assets."""
 import json
-import os
-from pathlib import Path
 import struct
-import subprocess
-import tempfile
 import unittest
 
-BIN = Path(os.getenv("KYS_BIN", Path(__file__).resolve().parents[1] / "build/Release"))
-EXE = ".exe" if os.name == "nt" else ""
+if __package__:
+    from .native_game import BIN, EXE, NativeGameTest
+else:
+    from native_game import BIN, EXE, NativeGameTest
+
 NAMES = {502: ("加藤段??", "加藤段蔵"), 506: ("柘植清??", "柘植清広"),
          515: ("??珍", "円珍"), 519: ("??本龍馬", "坂本龍馬")}
 LOAD = dict(tool="checkpoint", arguments=dict(action="load", slot=1))
@@ -19,11 +18,10 @@ def search(**args):
 
 
 @unittest.skipUnless((BIN / ("kys_cli" + EXE)).is_file(), "Build the native CLI first")
-class RoleNameTests(unittest.TestCase):
+class RoleNameTests(NativeGameTest):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        super().setUp()
+        self.slots = self.root / "save"
         save, resource, lists = (self.root / d for d in ("save", "resource", "list"))
         for d in (save, resource, lists):
             d.mkdir()
@@ -57,16 +55,9 @@ class RoleNameTests(unittest.TestCase):
             (save / (prefix + "1.grp")).write_bytes(data)
 
     def run_game(self, commands, *args, mcp=False, expected=0):
-        if mcp:
-            commands = [dict(jsonrpc="2.0", method="tools/call", id=i,
-                             params=dict(name=c["tool"], arguments=c["arguments"])) for i, c in enumerate(commands)]
-        result = subprocess.run([BIN / (("kys_mcp" if mcp else "kys_cli") + EXE), "--mod", self.root, *args],
-                                input="".join(json.dumps(c, ensure_ascii=False) + "\n" for c in commands),
-                                text=True, encoding="utf-8", capture_output=True, timeout=15)
-        self.assertEqual(result.returncode, expected, result.stderr or result.stdout[-400:])
+        rows, error = self.invoke(*args, commands=commands, mcp=mcp, expected=expected, mod=self.root, timeout=15)
         if expected:
-            return result.stderr
-        rows = [json.loads(line) for line in result.stdout.splitlines()]
+            return error
         return [json.loads(row["result"]["content"][0]["text"]) for row in rows] if mcp else rows
 
     def test_four_displays_stored_aliases_and_packed_save(self):
@@ -103,6 +94,25 @@ class RoleNameTests(unittest.TestCase):
         self.assertEqual(out[6]["state"]["party"][1]["name"], "AB藤段??")
         self.assertEqual(out[7]["results"][0]["name"], "AB藤段??")
         self.assertEqual(out[8]["results"][0]["name"], "??珍")
+
+    def test_failed_load_keeps_live_records_and_state(self):
+        save = self.root / "save"
+        for prefix in "rsd":
+            data = (save / f"{prefix}1.grp").read_bytes()
+            (save / f"{prefix}2.grp").write_bytes(data[:-1] if prefix == "d" else data)
+        # A complete role file precedes the truncated event file. The live
+        # name would revert if a load installed each section as it read it.
+        edit = dict(tool="debug", arguments=dict(scene=0, role=502, field=4, value=0x4241))
+        loads = [dict(tool="checkpoint", arguments=dict(action="load", slot=i)) for i in (2, 0)]
+        _, changed, truncated, reserved, after = self.run_game(
+            [LOAD, edit, *loads, search(id=502)], "--debug", mcp=True)
+        self.assertTrue(changed["action_result"]["outcome"]["accepted"])
+        for rejected in (truncated, reserved):
+            with self.subTest(slot=rejected["slot"]):
+                self.assertFalse(rejected["outcome"]["accepted"])
+                for field in ("scene", "xy", "party", "inventory", "rng_state"):
+                    self.assertEqual(rejected["state"][field], changed["state"][field], field)
+        self.assertEqual(after["results"][0]["name"], "AB藤段??")
 
     def test_mcp_custom_spelling_opt_out_and_unknown_id(self):
         self.ini.write_text("[dragon_role_names]\nR502=カトウ\nR515=original\nR501=ignore\n", encoding="utf-8")

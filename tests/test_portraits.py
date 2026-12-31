@@ -20,12 +20,11 @@ try:
 except ImportError as exc:
     raise unittest.SkipTest("Install tools/hd/requirements.txt to test portraits") from exc
 
-from tools.hd.legacy import GameData, Sprite, records
+from tools.hd.legacy import Sprite
 from tools.hd.numbered import archive_numbered, numbered
 from tools.hd.pack import Pack, Writer, merge, write_json
 from tools.hd.portrait_review import native_checks
-from tools.hd.portraits import (assignments, bake_cells, dialogue, guards, read_roster,
-                                register, speakers)
+from tools.hd.portraits import assignments, bake_cells, dialogue, guards, register
 from tools.hd.standalone import Tiles
 
 BAKER = Path(os.getenv("KYS_BIN", "build/Release"))/("kys_fighter_baker.exe" if os.name == "nt" else "kys_fighter_baker")
@@ -213,17 +212,3 @@ class PortraitTests(unittest.TestCase):
         sheet_meta["sha256"] = "0"*64
         with self.assertRaises(ValueError):
             register(self.root, metadata, self.root, {})
-
-    @unittest.skipUnless(os.getenv("KYS_GAME"), "Set KYS_GAME to audit the original Dragon archives")
-    def test_installed_owners_and_speakers(self):
-        data = GameData(Path(os.environ["KYS_GAME"]))
-        roster = read_roster(data)
-        talks = records(data.resource/"talk.idx", data.resource/"talk.grp")
-        faces = assignments(roster, set(dialogue(data)), talks)
-        self.assertEqual((len(roster), len(faces), len(list(speakers()))), (589, 27, 52))
-        self.assertEqual({r.get("portrait", r["head"]) for r in roster[497:578]}, {"ninja",217,218,219})
-        self.assertEqual([r["id"] for r in roster[497:516] if not r["battles"]], [502,506,507,515])
-        self.assertNotIn("portrait", roster[93])
-        self.assertEqual(roster[111]["portrait"], "you-ju")
-        self.assertEqual(roster[111]["head"], roster[140]["head"])
-        self.assertNotIn("portrait", roster[140])

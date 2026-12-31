@@ -800,26 +800,50 @@ TEST_CASE_METHOD(SdlEvents, "Settings update the selected preference", "[ui]")
         && ini.getString("system", "CUSTOM", "") == "preserved" && ini.getInt("system", "EXP_RATE", 0) == 2));
 }
 
+TEST_CASE("Arrow taps step immediately and only held keys repeat", "[ui][travel]")
+{
+    using Stride = WalkInput::Stride;
+    WalkInput movement;
+    movement.press(false);
+    CHECK(movement.advance(false, 500) == Stride::Repeat);
+    CHECK(movement.advance(false, 510) == Stride::Wait);
+    CHECK(movement.advance(false, 580) == Stride::Wait);
+    movement.release();
+    CHECK(movement.idle());
+
+    movement.press(false);
+    CHECK(movement.advance(false, 590) == Stride::Repeat);
+    movement.press(false);
+    CHECK(movement.advance(false, 689) == Stride::Wait);
+    CHECK(movement.advance(false, 690) == Stride::Repeat);
+    CHECK(movement.advance(false, 700) == Stride::Repeat);
+    movement.release();
+
+    movement.press(true);
+    CHECK(movement.advance(false, 710) == Stride::Repeat);
+    CHECK(movement.advance(false, 720) == Stride::Repeat);
+}
+
 TEST_CASE("Walking uses the opening stride only once per movement", "[ui][travel]")
 {
     using Stride = WalkInput::Stride;
     WalkInput movement;
-    CHECK(movement.advance(true) == Stride::Wait);
+    CHECK(movement.advance(true, 0) == Stride::Wait);
     movement.press(false);
-    CHECK(movement.advance(true) == Stride::Opening);
+    CHECK(movement.advance(true, 0) == Stride::Opening);
     movement.press(false);    // A key repeat must not restart the opening stride.
-    for (int tick = 0; tick < 3; ++tick) CHECK(movement.advance(true) == Stride::Wait);
-    CHECK(movement.advance(true) == Stride::Repeat);
-    CHECK(movement.advance(true) == Stride::Repeat);
+    for (int tick = 0; tick < 3; ++tick) CHECK(movement.advance(true, 0) == Stride::Wait);
+    CHECK(movement.advance(true, 0) == Stride::Repeat);
+    CHECK(movement.advance(true, 0) == Stride::Repeat);
     movement.release();
     CHECK(movement.idle());
 
     movement.followPath();
-    CHECK(movement.advance(false) == Stride::Repeat);
-    CHECK(movement.advance(false) == Stride::Repeat);
+    CHECK(movement.advance(false, 0) == Stride::Repeat);
+    CHECK(movement.advance(false, 0) == Stride::Repeat);
     movement.stop();
     movement.steer();
-    CHECK(movement.advance(true) == Stride::Opening);
+    CHECK(movement.advance(true, 0) == Stride::Opening);
 }
 
 TEST_CASE("Quick taps survive a single input poll and lost sticks stop movement", "[ui][travel]")
@@ -828,7 +852,7 @@ TEST_CASE("Quick taps survive a single input poll and lost sticks stop movement"
     movement.press(true);
     movement.release();
     movement.checkStick(false);
-    REQUIRE(movement.advance(true) == WalkInput::Stride::Opening);
+    REQUIRE(movement.advance(true, 0) == WalkInput::Stride::Opening);
     movement.finishTick();
     CHECK(movement.idle());
 

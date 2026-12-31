@@ -136,7 +136,8 @@ UiTask<void> GuiExplorationInput::advanceWalk(WalkInput& movement)
             }
         }
     }
-    else if (const auto stride = movement.advance(preferences.walkSlowStart); stride != WalkInput::Stride::Wait)
+    else if (const auto stride = movement.advance(preferences.walkSlowStart, SDL_GetTicks());
+        stride != WalkInput::Stride::Wait)
     {
         const auto& pos = view.state.exploration;
         int direction = world ? pos.worldFacing : pos.sceneFacing;

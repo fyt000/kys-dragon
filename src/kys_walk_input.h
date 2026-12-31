@@ -56,12 +56,26 @@ public:
         if (stick_ && source_ == Source::Keyboard && !held && !release_) stop();
     }
 
-    Stride advance(bool slowStart)
+    Stride advance(bool slowStart, uint64_t nowMs)
     {
         if (idle()) return Stride::Wait;
         constexpr int repeat = 1 + walk::firstStepTicks;
         if (!slowStart)
+        {
+            // Keep the normal pan and poll for key-up while a tap can still end.
+            if (source_ == Source::Keyboard && !stick_)
+            {
+                constexpr uint64_t repeatDelayMs = 100;
+                if (!tick_)
+                {
+                    firstStepMs_ = nowMs;
+                    tick_ = 1;
+                    return Stride::Repeat;
+                }
+                if (tick_ == 1 && nowMs - firstStepMs_ < repeatDelayMs) return Stride::Wait;
+            }
             tick_ = repeat;
+        }
         else if (tick_ < repeat)
             ++tick_;
         if (tick_ == 1) return Stride::Opening;
@@ -76,6 +90,7 @@ public:
 private:
     Source source_ = Source::Idle;
     int tick_ = 0;
+    uint64_t firstStepMs_ = 0;
     bool stick_ = false, release_ = false;
 };
 }    // namespace kysppc

@@ -998,7 +998,7 @@ void GuiRenderer::ensureEnvironment()
 {
     if (!environmentPending) return;
 #ifdef __EMSCRIPTEN__
-    EM_ASM({ Module.prepareMap(); });
+    if (!preferences.environment.directory.empty()) EM_ASM({ Module.prepareMap(); });
 #endif
     gui->environment.open(preferences.environment);
     environmentPending = false;

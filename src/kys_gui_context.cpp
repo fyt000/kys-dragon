@@ -219,7 +219,8 @@ UiTask<void> GuiSession::start()
                 break;
             case 0: titleLayer.hide();
 #ifdef __EMSCRIPTEN__
-                EM_ASM({ Module.preparePlay(); });
+                // This optional prefetch includes the entire biome kit.
+                if (!preferences.environment.directory.empty()) EM_ASM({ Module.preparePlay(); });
 #endif
                 if (co_await startNewGame())
                 {

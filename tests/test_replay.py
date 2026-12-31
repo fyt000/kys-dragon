@@ -643,7 +643,7 @@ class ReplayTests(unittest.TestCase):
             sweeps.append(views)
         self.assertEqual(*sweeps)
 
-    @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (FIGHTERS/"matches.json").is_file()
+    @unittest.skipUnless((BIN/("kys-dragon"+EXE)).is_file() and (FIGHTERS/"pack.json").is_file()
                          and (VFX/"pack.json").is_file(), "Local combat overlays required")
     def test_standalone_combat_packs_leave_classic_maps_intact(self):
         # No default terrain pack. A fighter-only install must retain the

@@ -1119,8 +1119,8 @@ void packTests()
     sheet.rules.push_back(rule);
     int16_t tiles[6][64][64]{ };
     tiles[1][1][1] = tiles[0][0][1] = 2;
-    HdMapCache cache;
-    cache.configure(8, 8, 16);
+    TerrainCache cache;
+    cache.configure(8, 8, 2);
     pack.setDensity(cache.density);
     auto ground = surface(cache.width * 2, cache.height * 2);
     std::vector<int16_t> depth(ground->w * ground->h);

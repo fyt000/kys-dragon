@@ -80,7 +80,6 @@ public:
     decltype(SceneImage::tiles) sceneTiles{ };
     int sceneExpansion{ }, sceneAnimationMode{ };
     bool mapDirty = true;
-    uint64_t classicRevision = 0;
     bool sceneAnimationDirty = false;
     bool battleSnapshotPrepared = false;
 
@@ -94,7 +93,7 @@ public:
     ResourceHandle<SDL_Palette, SDL_DestroyPalette> palette;
     HdPack hd;
     Environment environment;
-    HdMapCache terrain;
+    TerrainCache terrain;
     SpriteGroup mSprites, sSprites, wSprites, eSprites, hSprites;
     SpriteGroup fSprites[1000];
     // Release pending terrain work before its bound sprite groups.

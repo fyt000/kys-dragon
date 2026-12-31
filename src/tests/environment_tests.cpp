@@ -1225,7 +1225,7 @@ void sceneTravel(Kit& kit)
     const int cx = origin.x, cy = origin.y + 32 * 18;
     const SDL_Rect page{ -w / 2 - px, 32 * 18 - h / 2 - py, w + 2 * px, h + 2 * py };
     std::array<uint8_t, 768> palette{ };
-    HdMapCache terrain;
+    TerrainCache terrain;
     const auto update = [&](bool animate, int offset)
     {
         terrain.begin(animate);
@@ -1407,7 +1407,7 @@ void battleTravel(Kit& kit)
     const TPosition origin{ 1552, 234 };
     const int cx = origin.x, cy = origin.y + 32 * 18;
     std::array<uint8_t, 768> palette{ };
-    HdMapCache terrain;
+    TerrainCache terrain;
     terrain.begin(false);
     terrain.add({ &sprites[1], cx, cy, 0, false, false, DrawLayer::Ground });
     terrain.add({ &sprites[6], cx + 4, cy + 2, 128, true, true, DrawLayer::Building });
@@ -1545,7 +1545,7 @@ void battleTravel(Kit& kit)
         sprites[3].surface = SDL_CreateSurface(wr.width / 2, wr.height / 2, SDL_PIXELFORMAT_ARGB8888);
         wr.image = "art/travel/battle3.png";
         kit.save("art/travel/battle3", translucentWall.draw.hd.image);
-        HdMapCache interleaved, ordered, groundOnly;
+        TerrainCache interleaved, ordered, groundOnly;
         interleaved.begin(false);
         interleaved.add({ &sprites[1], cx, cy, 0, false, false, DrawLayer::Ground });
         interleaved.add({ &sprites[3], cx, cy, 64, true, true, DrawLayer::Building });
@@ -1756,7 +1756,7 @@ void worldTravel(Kit& kit, bool backgroundJobs)
     // The dissolve repeats the first world frame. Simulate weather changing
     // indoors with a live lighting clock and deterministic particle motion.
     draw(100, 100, { });
-    HdMapCache scene;
+    TerrainCache scene;
     scene.begin(false);
     scene.add({ &sprites[3], 0, 32 * 18, 0, false, false, DrawLayer::Ground });
     scene.finish();
@@ -2028,8 +2028,8 @@ void toggleCachedLotus(Kit& kit)
     int16_t tiles[6][64][64]{ };
     tiles[0][0][0] = 2;
     env.layout(tiles, sprites);
-    HdMapCache cache;
-    cache.configure(80, 45, 160);
+    TerrainCache cache;
+    cache.configure(80, 45, 2);
     cache.begin(false);
     cache.add({ &plant.sprite, 0, 0, 42, false, true, DrawLayer::Building });
     cache.finish();
@@ -3086,12 +3086,12 @@ void raisedSceneArt(Kit& kit, Environment& env, Picture& panel, Picture& prop)
         kit.save(name, p->draw.hd.image);
     }
     const SDL_Rect page{ -40, 12, 80, 45 }, clip{ 0, 0, 160, 90 };
-    HdMapCache cache;
+    TerrainCache cache;
     std::array<uint8_t, 768> palette{ };
     auto render = [&](Picture& picture, DrawLayer layer, int cell)
     {
         // At this height the screen position alone would select (2, 2).
-        HdMapCache::Placement tile{ &picture.sprite, 0, 36, 1, false, false, layer };
+        TerrainCache::Placement tile{ &picture.sprite, 0, 36, 1, false, false, layer };
         tile.shiftedCell = cell;
         cache.begin(true);
         cache.add(tile);

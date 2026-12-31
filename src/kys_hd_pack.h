@@ -131,7 +131,7 @@ public:
     void trim();
 
 private:
-    friend class HdMapCache;
+    friend class TerrainCache;
     template <class Range, class Select> void prefetch(Range&& placements, Select select) const;
 
     struct Page
@@ -214,7 +214,7 @@ struct MapPlan
 
 // The map is authored in a much larger logical space than the display. Keep
 // lightweight placements for the whole map and rasterize a padded viewport.
-class HdMapCache
+class TerrainCache
 {
 public:
     struct Placement
@@ -232,7 +232,7 @@ public:
     int density = 1;
     bool usesPalette = false;
     int width{ }, height{ };
-    void configure(int w, int h, int outputWidth);
+    void configure(int w, int h, int pixelsPerUnit);
     void begin(bool animated);
 
     void add(Placement p) { placements.push_back(p); }

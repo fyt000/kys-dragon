@@ -10,7 +10,7 @@ namespace kysppc
 {
 struct GameContent;
 class HdPack;
-class HdMapCache;
+class TerrainCache;
 class Presenter;
 
 // World ground is painted in traversal order, then buildings and traveller
@@ -48,11 +48,11 @@ public:
     WorldDraw drawWorld(const GameContent& content, const SpriteGroup& sprites, HdPack& art,
         const Environment& environment, const EnvironmentOptions& settings, Presenter& presenter, int cx, int cy,
         int actor, TPosition shift, int width, int height, int scale, bool defer = false);
-    bool drawScene(HdMapCache& terrain, const SpriteGroup& sprites, HdPack& art, const Environment& environment,
+    bool drawScene(TerrainCache& terrain, const SpriteGroup& sprites, HdPack& art, const Environment& environment,
         const EnvironmentOptions& settings, Presenter& presenter, TPosition origin, const uint8_t* palette, int cx,
         int cy, int actor, int depth, int elevation, TPosition shift, int width, int height, int scale,
         std::optional<TPosition> scriptedActor = { });
-    bool drawBattle(HdMapCache& terrain, const SpriteGroup& sprites, HdPack& art, const Environment& environment,
+    bool drawBattle(TerrainCache& terrain, const SpriteGroup& sprites, HdPack& art, const Environment& environment,
         const EnvironmentOptions& settings, Presenter& presenter, TPosition origin, const uint8_t* palette, int cx,
         int cy, int width, int height, int scale);
     BattleDepth battleDepth() const;

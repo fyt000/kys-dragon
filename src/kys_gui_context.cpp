@@ -384,7 +384,7 @@ UiTask<void> GuiSession::changeMap()
 UiTask<void> GuiSession::fade(bool out)
 {
     auto touchMode = input.touch.enter(TouchMode::Cutscene);
-    if (!out) render.initialScene(0);
+    if (!out) render.initialScene();
     int opacity = out ? 0 : 100;
     auto fadeLayer = render.layer(
         [&]
@@ -946,7 +946,7 @@ UiTask<void> GuiSession::presentEvents(std::span<const PresentationEvent> events
         else if constexpr (std::is_same_v<T, SceneRefreshEvent>)
         {
             display.script.clear();
-            render.initialScene(0);
+            render.initialScene();
             if (preferences.worldAnimationEnabled * preferences.sceneAnimationMode == 0) { render.requestFrame(); }
         }
         co_return;
@@ -1081,7 +1081,7 @@ UiTask<void> GuiSession::playSceneAnimation(const SceneAnimationEvent& animation
         {
             render.drawScene(image);
         });
-    render.initialScene(image, 0);
+    render.initialScene(image);
     auto draw = [&](int milliseconds) -> UiTask<void>
     {
         render.requestFrame();
@@ -1102,7 +1102,7 @@ UiTask<void> GuiSession::playSceneAnimation(const SceneAnimationEvent& animation
                     for (int field = 5; field <= (sprite.fullRange ? 7 : 5); ++field)
                         image.objects[sprite.event][field] = sprite.begin + frame;
             }
-            render.initialScene(image, 1);
+            render.initialScene(image);
             co_await draw(20);
         }
         co_return;

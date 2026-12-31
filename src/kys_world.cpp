@@ -131,7 +131,7 @@ struct Source
     HdPack& art;
     const SpriteGroup& sprites;
     const GameContent* world{ };
-    HdMapCache* scene{ };
+    TerrainCache* scene{ };
     TPosition origin{ };
     const uint8_t* palette{ };
     bool battle{ };
@@ -1268,10 +1268,10 @@ MapScroll::WorldDraw MapScroll::drawWorld(const GameContent& content, const Spri
     return impl->front.page ? WorldDraw::Ready : WorldDraw::Pending;
 }
 
-bool MapScroll::drawScene(HdMapCache& terrain, const SpriteGroup& sprites, HdPack& art, const Environment& environment,
-    const EnvironmentOptions& settings, Presenter& presenter, TPosition origin, const uint8_t* palette, int cx, int cy,
-    int actor, int depth, int elevation, TPosition shift, int width, int height, int scale,
-    std::optional<TPosition> scriptedActor)
+bool MapScroll::drawScene(TerrainCache& terrain, const SpriteGroup& sprites, HdPack& art,
+    const Environment& environment, const EnvironmentOptions& settings, Presenter& presenter, TPosition origin,
+    const uint8_t* palette, int cx, int cy, int actor, int depth, int elevation, TPosition shift, int width, int height,
+    int scale, std::optional<TPosition> scriptedActor)
 {
     if (!scene::valid(cx, cy) || actor == scene::ceilingMarker) return false;
     if (!impl) impl = std::make_unique<Impl>();
@@ -1279,9 +1279,9 @@ bool MapScroll::drawScene(HdMapCache& terrain, const SpriteGroup& sprites, HdPac
         actor, depth, elevation, shift, width, height, scale, backgroundJobs, scriptedActor);
 }
 
-bool MapScroll::drawBattle(HdMapCache& terrain, const SpriteGroup& sprites, HdPack& art, const Environment& environment,
-    const EnvironmentOptions& settings, Presenter& presenter, TPosition origin, const uint8_t* palette, int cx, int cy,
-    int width, int height, int scale)
+bool MapScroll::drawBattle(TerrainCache& terrain, const SpriteGroup& sprites, HdPack& art,
+    const Environment& environment, const EnvironmentOptions& settings, Presenter& presenter, TPosition origin,
+    const uint8_t* palette, int cx, int cy, int width, int height, int scale)
 {
     if (!scene::valid(cx, cy)) return false;
     if (!impl) impl = std::make_unique<Impl>();

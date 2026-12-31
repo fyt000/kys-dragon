@@ -545,15 +545,17 @@ void HdPack::trim()
     }
 }
 
-void HdMapCache::configure(int w, int h, int outputWidth)
+void TerrainCache::configure(int w, int h, int pixelsPerUnit)
 {
-    density = std::clamp((outputWidth + w - 1) / w, 2, 4);
-    width = w + 4 * iso::tileWidth;
-    height = h + 4 * iso::tileHeight;
+    // Classic retains the original full-map depth grid. HD samples only a
+    // padded window, so even a 4x pack does not need a 4x full-map surface.
+    density = pixelsPerUnit;
+    width = w + (density == 1 ? 0 : 4 * iso::tileWidth);
+    height = h + (density == 1 ? 0 : 4 * iso::tileHeight);
     viewport = { };
 }
 
-void HdMapCache::begin(bool animated)
+void TerrainCache::begin(bool animated)
 {
     events.clear();
     if (animated)
@@ -566,14 +568,14 @@ void HdMapCache::begin(bool animated)
     placements.clear();
 }
 
-void HdMapCache::addEvent(int event, int x, int y, int depth)
+void TerrainCache::addEvent(int event, int x, int y, int depth)
 {
     // Even an invisible frame keeps its place in the diagonal traversal.
     events.push_back({ placements.size(), event, y });
     placements.push_back({ nullptr, x, y, depth, false, true, DrawLayer::Event });
 }
 
-void HdMapCache::updateEvents(const SpriteGroup& sprites, const int16_t (&objects)[200][11])
+void TerrainCache::updateEvents(const SpriteGroup& sprites, const int16_t (&objects)[200][11])
 {
     bool changed = false;
     for (const auto& slot : events)
@@ -594,7 +596,7 @@ void HdMapCache::updateEvents(const SpriteGroup& sprites, const int16_t (&object
     }
 }
 
-void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGroup& group, const scene::Grid* tiles,
+void TerrainCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGroup& group, const scene::Grid* tiles,
     int originX, int originY, MapKind kind)
 {
     if (tilesets.empty()) return;
@@ -703,7 +705,7 @@ void HdMapCache::selectTiles(std::span<const HdTileset> tilesets, const SpriteGr
     }
 }
 
-void HdMapCache::finish()
+void TerrainCache::finish()
 {
     if (placements != previous)
     {
@@ -713,7 +715,7 @@ void HdMapCache::finish()
     previous.clear();
 }
 
-void HdMapCache::resolve(
+void TerrainCache::resolve(
     MapPlan& plan, HdPack& hd, SDL_Rect area, int originX, int originY, const uint8_t* palette, bool withEnvironment)
 {
     plan.draws.clear();
@@ -801,12 +803,13 @@ void MapPlan::queue(TileBatch& batch, const Target& target, Environment* environ
     for (const auto& clip : clips)
     {
         if (!clip.w || !clip.h) continue;
-        SDL_FillSurfaceRect(ground, &clip, blocks ? 0xff000000 : 0);
+        SDL_FillSurfaceRect(ground, &clip, blocks && !(buildings && density == 1) ? 0xff000000 : 0);
         if (blocks)
             for (int y = clip.y; y < clip.y + clip.h; ++y)
                 std::fill_n(blocks + y * ground->w + clip.x, clip.w, buildings ? -1 : emptyBlock);
     }
-    if (buildings) SDL_FillSurfaceRect(buildings, nullptr, 0);
+    // The original battle building plane starts at alpha 1.
+    if (buildings) SDL_FillSurfaceRect(buildings, nullptr, density == 1 ? 0x01000000 : 0);
     SpriteDraw draw;
     draw.terrain = true;
     draw.blockScale = density;
@@ -886,7 +889,7 @@ void MapPlan::queue(TileBatch& batch, const Target& target, Environment* environ
     if (actor && !inserted) insert();
 }
 
-SDL_Rect HdMapCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildings, int16_t* blocks,
+SDL_Rect TerrainCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildings, int16_t* blocks,
     const uint8_t* palette, SDL_Rect view, int originX, int originY, Environment* environment)
 {
     // A cached color layer may include the optional aquatic variants even
@@ -895,7 +898,9 @@ SDL_Rect HdMapCache::render(HdPack& hd, SDL_Surface* ground, SDL_Surface* buildi
     if (!viewport.w || view.x < viewport.x || view.y < viewport.y || view.x + view.w > viewport.x + width
         || view.y + view.h > viewport.y + height)
     {
-        viewport = { view.x - (width - view.w) / 2, view.y - (height - view.h) / 2, width, height };
+        viewport = density == 1 ?
+            SDL_Rect{ 0, 0, width, height } :
+            SDL_Rect{ view.x - (width - view.w) / 2, view.y - (height - view.h) / 2, width, height };
         decorated = environment != nullptr;
         const SDL_Rect area{ viewport.x - originX, viewport.y - originY, width, height };
         MapPlan plan;

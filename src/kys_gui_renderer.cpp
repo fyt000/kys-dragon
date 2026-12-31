@@ -272,8 +272,6 @@ void GuiRenderer::drawRectangleWithoutFrame(SDL_Surface* sur, int x, int y, int 
 
 struct GuiRenderer::SpriteOptions
 {
-    SDL_Surface* target = nullptr;
-    const SDL_Rect* clip = nullptr;
     bool useDepth = false;
     int depth = 0;
     int alpha = 0;
@@ -287,17 +285,10 @@ std::optional<int> GuiRenderer::drawSprite(
     const SpriteGroup& pictures, int num, int px, int py, const SpriteOptions& options)
 {
     if (num < 0 || num >= int(pictures.size())) { return std::nullopt; }
-    SDL_Surface* target = options.target ? options.target : gui->surfaces().screen.get();
+    SDL_Surface* target = gui->surfaces().screen;
     const auto viewport = options.viewport;
     const auto* blocks = options.useDepth ? gui->blockImg.data() : nullptr;
     if (!target) { return std::nullopt; }
-    if (gui->hd.hasBase() && (target == gui->surfaces().mapGround || target == gui->surfaces().mapBuildings))
-    {
-        const bool building = target == gui->surfaces().mapBuildings;
-        gui->terrain.add({ &pictures[num], px, py, options.depth, building, blocks != nullptr,
-            building ? DrawLayer::Building : DrawLayer::Ground });
-        return 0;
-    }
     SpriteDraw draw;
     draw.sprite = &pictures[num];
     draw.x = px;
@@ -312,19 +303,13 @@ std::optional<int> GuiRenderer::drawSprite(
         draw.x += viewport.x / 2 - preferences.centerX + pan.x;
         draw.y += viewport.y / 2 - preferences.centerY + pan.y;
     }
-    draw.clip = options.clip ? *options.clip : SDL_Rect{ 0, 0, target->w, target->h };
+    draw.clip = { 0, 0, target->w, target->h };
     draw.alpha = options.alpha;
     draw.depth = options.depth;
     draw.mixColor = options.mixColor;
     draw.mixAlpha = options.mixAlpha;
     draw.blocks = blocks;
-    draw.terrain = target != gui->surfaces().screen;
-    if (draw.terrain)
-    {
-        draw.blockWidth = target->w;
-        draw.blockHeight = target->h;
-    }
-    else if (options.useDepth)
+    if (options.useDepth)
     {
         draw.blockX = gui->blockScreen.x;
         draw.blockY = gui->blockScreen.y;
@@ -334,7 +319,7 @@ std::optional<int> GuiRenderer::drawSprite(
     if (gui->hd.hasBase() || draw.sprite->hd)
     {
         const bool battleScroll = gui->scrolling && view.state.control.location == 2;
-        if (blocks && !draw.terrain && battleScroll)
+        if (blocks && battleScroll)
         {
             const auto depthInfo = gui->map.battleDepth();
             if (depthInfo.blocks)
@@ -350,7 +335,7 @@ std::optional<int> GuiRenderer::drawSprite(
                 draw.blockY = depthInfo.offset.y;
             }
         }
-        else if (blocks && !draw.terrain && gui->hd.hasBase())
+        else if (blocks && gui->hd.hasBase())
         {
             draw.blockScale = gui->terrain.density;
             draw.blockWidth = gui->surfaces().mapGround->w;
@@ -369,9 +354,8 @@ std::optional<int> GuiRenderer::drawSprite(
             draw.hd = gui->hd.sample(*draw.sprite, x, y, world || &pictures == &gui->wSprites);
         }
         if (world && gui->environment.collectingWorld()) gui->environment.place(draw);
-        if (&pictures == &gui->sSprites && draw.blocks && !draw.terrain && gui->environment.active())
-            gui->environment.player(draw);
-        if (draw.blocks && !draw.terrain && draw.hd.image && draw.sprite->hd)
+        if (&pictures == &gui->sSprites && draw.blocks && gui->environment.active()) gui->environment.player(draw);
+        if (draw.blocks && draw.hd.image && draw.sprite->hd)
         {
             const auto& art = alternate ? *alternate : *draw.sprite->hd;
             if (preferences.environment.battles() && art.feet)
@@ -930,11 +914,12 @@ void GuiRenderer::ensureTerrainResolution()
         {
             invalidateMap();
             gui->surfaces().mapBuildings.reset();
-            gui->terrain.configure(screenWidth(), screenHeight(), outputWidth);
+            gui->terrain.configure(screenWidth(), screenHeight(), next);
             w = gui->terrain.width * gui->terrain.density;
             h = gui->terrain.height * gui->terrain.density;
         }
     }
+    if (!gui->hd.hasBase()) gui->terrain.configure(w, h, 1);
     gui->surfaces().mapGround = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
     if (!gui->surfaces().mapGround) { throw std::runtime_error(SDL_GetError()); }
     gui->blockImg.resize(size_t(w) * h, 0);
@@ -1079,29 +1064,17 @@ void GuiRenderer::drawSceneActor(int num, int px, int py, int alpha, int depth)
     drawSprite(gui->sSprites, num, px, py, { .useDepth = true, .depth = depth, .alpha = alpha });
 }
 
-void GuiRenderer::initialSPic(
-    int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int depth, DrawLayer layer, int shiftedCell)
+void GuiRenderer::addSceneTile(int num, int px, int py, int depth, DrawLayer layer, int shiftedCell)
 {
-    ensureMapTiles(MapKind::Scene);
-    if (size_t(num) >= gui->sSprites.size()) { return; }
-    SDL_Surface* pImg = gui->surfaces().mapGround;
-    if (!pImg) { return; }
-    if (areaX + areaW > gui->imageWidth) { areaW = gui->imageWidth - areaX - 1; }
-    if (areaY + areaH > gui->imageHeight) { areaH = gui->imageHeight - areaY - 1; }
-    SDL_Rect area = { areaX, areaY, areaW, areaH };
+    if (size_t(num) >= gui->sSprites.size()) return;
     if (num == scene::ceilingMarker)
     {
         num = 0;
         py -= scene::ceilingLift;
     }
-    if (gui->hd.hasBase())
-    {
-        HdMapCache::Placement tile{ &gui->sSprites[num], px, py, depth, false, true, layer };
-        tile.shiftedCell = shiftedCell;
-        gui->terrain.add(tile);
-        return;
-    }
-    drawSprite(gui->sSprites, num, px, py, { .target = pImg, .clip = &area, .useDepth = true, .depth = depth });
+    TerrainCache::Placement tile{ &gui->sSprites[num], px, py, depth, false, true, layer };
+    tile.shiftedCell = shiftedCell;
+    gui->terrain.add(tile);
 }
 
 // Hold a reference for cachedHdTexture, including loose images without an
@@ -1318,13 +1291,6 @@ void GuiRenderer::drawIPic(int num, int px, int py, Uint64* decodeDeadline)
         }
     }
     drawMPic(id, px, py);
-}
-
-void GuiRenderer::initialBPic(int num, int px, int py, SDL_Surface* img, bool useDepth, int depth)
-{
-    ensureMapTiles(MapKind::Battle);
-    if (num <= 0) return;
-    drawSprite(gui->wSprites, num, px, py, { .target = img, .useDepth = useDepth, .depth = depth });
 }
 
 void GuiRenderer::drawEPic(int num, int px, int py, int depth)
@@ -1707,8 +1673,7 @@ uint32_t GuiRenderer::sceneDepthCrc() const
 void GuiRenderer::drawScene(const SceneImage& image, MapView mode)
 {
     const bool preview = mode == MapView::Preview;
-    if (preview || gui->activeScene != image.scene || gui->mapDirty) { initialScene(image, 0); }
-    else if (gui->sceneAnimationDirty) { initialScene(image, 1); }
+    if (preview || gui->activeScene != image.scene || gui->mapDirty || gui->sceneAnimationDirty) initialScene(image);
 
     gui->scrolling = false;
     // Dialogue and scripted cameras use the same resident page as walking.
@@ -1743,7 +1708,7 @@ void GuiRenderer::drawScene(const SceneImage& image, MapView mode)
         }
     }
     const auto lt = calLtPosOnImageByCenter(cx, cy);
-    loadScenePart(lt.x - pan.x, lt.y - pan.y);
+    blitTerrain(lt.x - pan.x, lt.y - pan.y, false);
     if (!hidePlayer) drawRoleOnScene(image, cx, cy);
     gui->presenter.environment(gui->environment);
     paintFloor();
@@ -1767,11 +1732,9 @@ void GuiRenderer::drawRoleOnScene(const SceneImage& image, int cx, int cy)
     drawSceneActor(pic, pos.x, foot, alpha, depth);
 }
 
-void GuiRenderer::initialScene() { initialScene(0); }
+void GuiRenderer::initialScene() { initialScene(sceneImage()); }
 
-void GuiRenderer::initialScene(int onlyvisible) { initialScene(sceneImage(), onlyvisible); }
-
-void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
+void GuiRenderer::initialScene(const SceneImage& image)
 {
     if (!gui->surfaces().mapGround) { return; }
 
@@ -1784,10 +1747,9 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
     // same scene. Compare the actual tiles, including heights and event
     // locations, before reusing the connected layout across those requests.
     const bool valid = image.scene >= 0 && !gui->mapDirty && gui->activeScene == image.scene;
-    const bool reuse = gui->hd.hasBase() && valid && gui->sceneExpansion == preferences.expandGround
+    const bool reuse = valid && gui->sceneExpansion == preferences.expandGround
         && gui->sceneAnimationMode == preferences.sceneAnimationMode
         && std::memcmp(gui->sceneTiles, image.tiles, sizeof(image.tiles)) == 0;
-    if (!valid || gui->hd.hasBase()) onlyvisible = 0;
     gui->activeScene = image.scene;
     gui->displayedBattleMap = -1;
     gui->mapDirty = false;
@@ -1802,39 +1764,8 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
         SDL_UnlockMutex(gui->mutex);
         return;
     }
-    int x1 = 0, y1 = 0, w = gui->imageWidth, h = gui->imageHeight;
-
-    if (onlyvisible != 0)
-    {
-        TPosition lt;
-        if (image.event >= 0) { lt = calLtPosOnImageByCenter(image.cameraX, image.cameraY); }
-        else
-        {
-            lt = calLtPosOnImageByCenter(image.x, image.y);
-        }
-        x1 = lt.x;
-        y1 = lt.y;
-        w = screenWidth();
-        h = screenHeight();
-    }
-
-    // Rebuild the changed region from terrain, including cleared pixels and
-    // depth. Repainting over the previous object leaves ghosts when it moves.
-    SDL_Rect bounds{ 0, 0, gui->imageWidth, gui->imageHeight }, region{ x1, y1, w, h };
-    SDL_GetRectIntersection(&bounds, &region, &region);
-    if (gui->hd.hasBase())
-        gui->terrain.begin(false);
-    else
-    {
-        ++gui->classicRevision;
-        SDL_SetSurfaceClipRect(gui->surfaces().mapGround, &region);
-        gui->presenter.fill(gui->surfaces().mapGround, &region, 0xff000000);
-        for (int y = region.y; y < region.y + region.h; ++y)
-            std::fill_n(gui->blockImg.begin() + y * gui->imageWidth + region.x, region.w, 0);
-    }
-    // Classic writes directly to the color and depth surfaces here.
-    RasterTimer timer{ gui->presenter.stats.rasterNs, !gui->hd.hasBase() };
-    const auto groundMode = expandGroundOnImg(gui->surfaces().mapGround, image.tiles, MapKind::Scene);
+    gui->terrain.begin(false);
+    const auto groundMode = addGround(image.tiles, MapKind::Scene);
 
     // HD expansion already collected the non-raised ground once. Keep the
     // original second pass in classic mode, including its exact depth writes.
@@ -1849,7 +1780,7 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
                 if (num > 0)
                 {
                     TPosition pos = calPosOnImage(i1, i2);
-                    initialSPic(num, pos.x, pos.y, x1, y1, w, h, 0);
+                    addSceneTile(num, pos.x, pos.y, 0);
                 }
             }
         }
@@ -1858,43 +1789,40 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
     // 按对角线顺序绘制建筑层（保证正确遮挡）
     for (int mini = 0; mini < scene::side; mini++)
     {
-        initialSceneOnePosition(image, mini, mini, x1, y1, w, h, calBlock(mini, mini));
+        addSceneCell(image, mini, mini);
         for (int maxi = mini + 1; maxi < scene::side; maxi++)
         {
-            initialSceneOnePosition(image, maxi, mini, x1, y1, w, h, calBlock(maxi, mini));
-            initialSceneOnePosition(image, mini, maxi, x1, y1, w, h, calBlock(mini, maxi));
+            addSceneCell(image, maxi, mini);
+            addSceneCell(image, mini, maxi);
         }
     }
 
+    std::memcpy(gui->sceneTiles, image.tiles, sizeof(image.tiles));
+    gui->sceneExpansion = preferences.expandGround;
+    gui->sceneAnimationMode = preferences.sceneAnimationMode;
     if (gui->hd.hasBase())
-    {
-        std::memcpy(gui->sceneTiles, image.tiles, sizeof(image.tiles));
-        gui->sceneExpansion = preferences.expandGround;
-        gui->sceneAnimationMode = preferences.sceneAnimationMode;
         gui->terrain.selectTiles(gui->hd.tilesets("scene"), gui->sSprites, image.tiles, gui->imageWidth / 2,
             preferences.centerY + iso::stepY, MapKind::Scene);
+    if (gui->environment.active())
         gui->environment.layout(image.tiles, gui->sSprites, MapKind::Scene, groundMode, image.scene);
-        gui->terrain.finish();
-        gui->terrain.updateEvents(gui->sSprites, image.objects);
-    }
-    else
-        SDL_SetSurfaceClipRect(gui->surfaces().mapGround, nullptr);
+    gui->terrain.finish();
+    gui->terrain.updateEvents(gui->sSprites, image.objects);
     preferences.loadingScene = false;
     SDL_UnlockMutex(gui->mutex);
 }
 
-// 匹配Pascal版: InitialSceneOnePosition(i1, i2, x1, y1, w, h, depth, temp)
-void GuiRenderer::initialSceneOnePosition(
-    const SceneImage& image, int x, int y, int x1, int y1, int w, int h, int depth)
+// 匹配Pascal版: InitialSceneOnePosition(i1, i2, depth, temp)
+void GuiRenderer::addSceneCell(const SceneImage& image, int x, int y)
 {
     if (image.scene < 0) { return; }
+    const int depth = calBlock(x, y);
     TPosition pos = calPosOnImage(x, y);
 
     // 抬高的地面随建筑层绘制。
     if (image.tiles[scene::Elevation][x][y] > 0)
     {
         int num = image.tiles[scene::Ground][x][y] / 2;
-        initialSPic(num, pos.x, pos.y, x1, y1, w, h, depth, DrawLayer::RaisedGround);
+        addSceneTile(num, pos.x, pos.y, depth, DrawLayer::RaisedGround);
     }
 
     // 建筑层1
@@ -1902,8 +1830,7 @@ void GuiRenderer::initialSceneOnePosition(
     {
         int num = image.tiles[scene::Building][x][y] / 2;
         const int elevation = image.tiles[scene::Elevation][x][y];
-        initialSPic(num, pos.x, pos.y - elevation, x1, y1, w, h, depth, DrawLayer::Building,
-            elevation ? scene::index(x, y) : -1);
+        addSceneTile(num, pos.x, pos.y - elevation, depth, DrawLayer::Building, elevation ? scene::index(x, y) : -1);
     }
 
     // 建筑层2
@@ -1923,7 +1850,7 @@ void GuiRenderer::initialSceneOnePosition(
                 layer = DrawLayer::Mounted;
             }
         }
-        initialSPic(num, pos.x + offset, pos.y - elevation, x1, y1, w, h, depth, layer, scene::index(x, y));
+        addSceneTile(num, pos.x + offset, pos.y - elevation, depth, layer, scene::index(x, y));
     }
 
     // 事件图沿用第一层建筑的高度。
@@ -1931,24 +1858,13 @@ void GuiRenderer::initialSceneOnePosition(
         && image.tiles[scene::Event][x][y] < 200)
     {
         const int event = image.tiles[scene::Event][x][y], py = pos.y - image.tiles[scene::Elevation][x][y];
-        if (gui->hd.hasBase())
-            gui->terrain.addEvent(event, pos.x, py, depth);
-        else if (const int num = image.objects[event][5] / 2; num > 0)
-            initialSPic(num, pos.x, py, x1, y1, w, h, depth, DrawLayer::Event);
+        gui->terrain.addEvent(event, pos.x, py, depth);
     }
 }
 
-void GuiRenderer::expandGroundOnImg(SDL_Surface* img)
+GroundMode GuiRenderer::addGround(const scene::Grid* tiles, MapKind kind)
 {
-    if (view.state.control.location == 1 && view.state.exploration.currentScene >= 0)
-        expandGroundOnImg(img, view.state.campaign.sceneTiles[view.state.exploration.currentScene], MapKind::Scene);
-    else if (view.state.control.location == 2)
-        expandGroundOnImg(img, view.state.battle.battleField, MapKind::Battle);
-}
-
-GroundMode GuiRenderer::expandGroundOnImg(SDL_Surface* img, const scene::Grid* tiles, MapKind kind)
-{
-    if (preferences.expandGround == 0 || !img) { return GroundMode::Disabled; }
+    if (preferences.expandGround == 0) { return GroundMode::Disabled; }
 
     const auto& ground = tiles[scene::Ground];
     ensureMapTiles(kind);
@@ -1981,39 +1897,34 @@ GroundMode GuiRenderer::expandGroundOnImg(SDL_Surface* img, const scene::Grid* t
                         if (ground[i][j] > 1) num = ground[i][j] / 2;
                 if (num <= 0) continue;
             }
-            if (sceneMode || num > 0) drawSprite(group, num, pos.x, pos.y, { .target = img });
+            if ((sceneMode || num > 0) && size_t(num) < group.size())
+                gui->terrain.add({ &group[num], pos.x, pos.y, 0, false, false });
         }
     }
     return mode;
 }
 
-void GuiRenderer::loadScenePart(int x1, int y1)
+void GuiRenderer::blitTerrain(int x, int y, bool battle)
 {
-    if (!gui->surfaces().mapGround || !gui->surfaces().screen) { return; }
-    gui->presenter.clear(gui->surfaces().screen);
-    blitTerrain(x1, y1, false);
-}
-
-void GuiRenderer::blitTerrain(int x, int y, bool battle, bool buildings)
-{
-    SDL_Rect src = { x, y, screenWidth(), screenHeight() };
-    SDL_Rect dst = { 0, 0, src.w, src.h };
     auto& surfaces = gui->surfaces();
-    int density = 1;
-    uint64_t cacheKey = gui->classicRevision;
-    if (gui->hd.hasBase())
+    gui->presenter.clear(surfaces.screen);
+    const SDL_Rect dst{ 0, 0, screenWidth(), screenHeight() };
+    SDL_Rect src;
     {
         RasterTimer timer{ gui->presenter.stats.rasterNs };
         src = gui->terrain.render(gui->hd, surfaces.mapGround, battle ? surfaces.mapBuildings.get() : nullptr,
-            gui->blockImg.data(), gui->aCol, src, gui->imageWidth / 2, preferences.centerY + iso::stepY,
+            gui->blockImg.data(), gui->aCol, { x, y, dst.w, dst.h }, gui->imageWidth / 2,
+            preferences.centerY + iso::stepY,
             (!battle || preferences.environment.battles()) && gui->environment.active() ? &gui->environment : nullptr);
-        density = gui->terrain.density;
-        cacheKey = gui->terrain.surfaceRevision();
     }
-    gui->blockScreen.x = src.x / density;
-    gui->blockScreen.y = src.y / density;
-    gui->presenter.blitScaled(buildings ? surfaces.mapBuildings.get() : surfaces.mapGround.get(), &src, surfaces.screen,
-        &dst, gui->hd.hasBase(), cacheKey);
+    gui->blockScreen = { src.x / gui->terrain.density, src.y / gui->terrain.density };
+    const auto layer = [&](SDL_Surface* image)
+    {
+        gui->presenter.blitScaled(
+            image, &src, surfaces.screen, &dst, gui->hd.hasBase(), gui->terrain.surfaceRevision());
+    };
+    layer(surfaces.mapGround);
+    if (battle) layer(surfaces.mapBuildings);
 }
 
 // ---- 战场绘制 ----
@@ -2127,19 +2038,9 @@ void GuiRenderer::initialBFieldImage(const BattleMapImage& map)
     gui->activeScene = -1;
     gui->mapDirty = false;
     gui->battleSnapshotPrepared = false;
-    if (gui->hd.hasBase())
-        gui->terrain.begin(false);
-    else
-    {
-        ++gui->classicRevision;
-        gui->presenter.fill(gui->surfaces().mapGround, nullptr, 0);
-        gui->presenter.fill(
-            gui->surfaces().mapBuildings, nullptr, SDL_MapSurfaceRGBA(gui->surfaces().mapBuildings, 0, 0, 0, 1));
-        // Pascal: FillChar($FF) → 每个 int16_t = -1, 表示"无建筑"(最小深度)
-        memset(gui->blockImg.data(), 0xFF, gui->blockImg.size() * sizeof(int16_t));
-    }
-    RasterTimer timer{ gui->presenter.stats.rasterNs, !gui->hd.hasBase() };
-    const auto groundMode = expandGroundOnImg(gui->surfaces().mapGround, map.tiles, MapKind::Battle);
+    ensureMapTiles(MapKind::Battle);
+    gui->terrain.begin(false);
+    const auto groundMode = addGround(map.tiles, MapKind::Battle);
 
     // Pascal: diagonal order for sumi=0..126, i1=63 downto 0, i2=sumi-i1
     for (int sumi = 0; sumi <= 2 * scene::last; sumi++)
@@ -2147,36 +2048,27 @@ void GuiRenderer::initialBFieldImage(const BattleMapImage& map)
         for (int i1 = scene::last; i1 >= 0; i1--)
         {
             int i2 = sumi - i1;
-            if (i2 >= 0 && i2 <= scene::last) { initialBFieldPosition(map, i1, i2); }
+            if (i2 >= 0 && i2 <= scene::last) { addBattleCell(map, i1, i2); }
         }
     }
     if (gui->hd.hasBase())
-    {
         gui->terrain.selectTiles(gui->hd.tilesets("battle"), gui->wSprites, map.tiles, gui->imageWidth / 2,
             preferences.centerY + iso::stepY, MapKind::Battle);
-        if (preferences.environment.battles())
-            gui->environment.layout(map.tiles, gui->wSprites, MapKind::Battle, groundMode);
-        gui->terrain.finish();
-    }
+    if (gui->environment.active() && preferences.environment.battles())
+        gui->environment.layout(map.tiles, gui->wSprites, MapKind::Battle, groundMode);
+    gui->terrain.finish();
 }
 
-void GuiRenderer::initialBFieldPosition(const BattleMapImage& map, int x, int y)
+void GuiRenderer::addBattleCell(const BattleMapImage& map, int x, int y)
 {
-    TPosition pos = calPosOnImage(x, y);
-    int groundPic = map.tiles[scene::Ground][x][y] / 2;
-    if (preferences.expandGround == 0 && groundPic > 0)
-    {
-        initialBPic(groundPic, pos.x, pos.y, gui->surfaces().mapGround, false, 0);
-    }
+    const auto pos = calPosOnImage(x, y);
+    const int ground = map.tiles[scene::Ground][x][y] / 2;
+    if (!preferences.expandGround && ground > 0 && size_t(ground) < gui->wSprites.size())
+        gui->terrain.add({ &gui->wSprites[ground], pos.x, pos.y, 0, false, false });
 
-    int buildPic = map.tiles[scene::Building][x][y] / 2;
-    if (buildPic > 0)
-    {
-        // Pascal: depth = CalBlock(i1, i2), 与DrawRoleOnBfield中角色depth同一尺度
-        int depth = calBlock(x, y);
-        // Pascal: buildings go to ImgBBuild (needBlock=1)
-        initialBPic(buildPic, pos.x, pos.y, gui->surfaces().mapBuildings, true, depth);
-    }
+    const int building = map.tiles[scene::Building][x][y] / 2;
+    if (building > 0 && size_t(building) < gui->wSprites.size())
+        gui->terrain.add({ &gui->wSprites[building], pos.x, pos.y, calBlock(x, y), true, true, DrawLayer::Building });
 }
 
 void GuiRenderer::loadBfieldPart(int cx, int cy, MapView mode)
@@ -2199,9 +2091,7 @@ void GuiRenderer::loadBfieldPart(int cx, int cy, MapView mode)
         if (gui->scrolling) return;
     }
     TPosition lt = calLtPosOnImageByCenter(cx, cy);
-    gui->presenter.clear(gui->surfaces().screen);
     blitTerrain(lt.x, lt.y, true);
-    blitTerrain(lt.x, lt.y, true, true);
     if (preferences.environment.battles()) gui->presenter.environment(gui->environment);
 }
 

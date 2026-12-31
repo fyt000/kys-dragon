@@ -74,11 +74,7 @@ public:
     void drawScene(const SceneImage& image, MapView mode = MapView::Gameplay);
     uint32_t sceneDepthCrc() const;
     void initialScene();
-    void initialScene(int onlyvisible);
-    void initialScene(const SceneImage& image, int onlyvisible);
-    void expandGroundOnImg(SDL_Surface* img);
-    GroundMode expandGroundOnImg(SDL_Surface* img, const scene::Grid* tiles, MapKind kind);
-    void loadScenePart(int cx, int cy);
+    void initialScene(const SceneImage& image);
     TPosition calPosOnImage(int x, int y);
     TPosition calLtPosOnImageByCenter(int cx, int cy);
     void drawBField(int needProgress = 1);
@@ -88,7 +84,6 @@ public:
         uint32_t mixColor = 0, int mixAlpha = 0, int alpha = 75, bool marked = false);
     void initialBFieldImage();
     void initialBFieldImage(const BattleMapImage& map);
-    void initialBFieldPosition(const BattleMapImage& map, int x, int y);
     void loadBfieldPart(int cx, int cy, MapView mode = MapView::Gameplay);
     int drawBattleCursor(const GuiBattleAim& request, int aimX, int aimY);
     void drawProgress();
@@ -164,12 +159,12 @@ private:
     void drawMPic(int num, int px, int py);
     void drawSceneActor(int num, int px, int py, int alpha, int depth);
     void drawRoleOnScene(const SceneImage& image, int cx, int cy);
-    void initialSceneOnePosition(const SceneImage& image, int x, int y, int x1, int y1, int w, int h, int depth);
+    void addSceneCell(const SceneImage& image, int x, int y);
     int drawStandingFighter(
         const BattleActorImage& image, int face, TPosition pos, int alpha, int depth, uint32_t mixColor, int mixAlpha);
-    void initialSPic(int num, int px, int py, int areaX, int areaY, int areaW, int areaH, int depth,
-        DrawLayer layer = DrawLayer::Ground, int shiftedCell = -1);
-    void initialBPic(int num, int px, int py, SDL_Surface* img, bool useDepth, int depth);
+    void addSceneTile(int num, int px, int py, int depth, DrawLayer layer = DrawLayer::Ground, int shiftedCell = -1);
+    GroundMode addGround(const scene::Grid* tiles, MapKind kind);
+    void addBattleCell(const BattleMapImage& map, int x, int y);
     bool environmentPending = false;
     void ensureEnvironment();
     void textCells(const std::string& word, int x, int y, Uint32 color, int size);
@@ -181,7 +176,7 @@ private:
     void drawWorldLabels();
     int mapDensity(MapView mode);
     TPosition battleCamera{ };
-    void blitTerrain(int x, int y, bool battle, bool buildings = false);
+    void blitTerrain(int x, int y, bool battle);
     void ensureTerrainResolution();
     GuiDisplayState& display;
     GuiPreferences& preferences;

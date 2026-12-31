@@ -10,6 +10,21 @@ struct Opening
     Finish floor;
 };
 
+enum class WindowSource : uint8_t
+{
+    Blocked,
+    Daylight,
+    Room
+};
+
+struct WindowLight
+{
+    WindowSource source{ };
+    uint8_t power{ };    // Warm light from the room behind the pane.
+    int reach{ };        // Logical pixels in front of the window.
+    bool operator==(const WindowLight&) const = default;
+};
+
 // Resolve connections on the original map once. A camera move, an event
 // frame or an expanded ground apron must never create a new light source.
 struct Interiors
@@ -28,16 +43,11 @@ struct Interiors
     std::vector<Opening> openings;
     bool cavern{ }, underground{ }, rockVoid{ };
 
-    struct WindowLight
-    {
-        int reach{ };        // Logical pixels in front of the window. Zero blocks both directions.
-        uint8_t power{ };    // Warm light from the room behind it. Zero with positive reach admits daylight.
-    };
-
     WindowLight window(int i, int j, const Binding* panel) const;
-    void connect();
+    void connect(RoomLighting settings = { });
 
 private:
+    RoomLighting lighting;
     void connectRooms();
     void connectCaves();
 };

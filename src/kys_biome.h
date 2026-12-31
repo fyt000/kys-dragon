@@ -96,6 +96,13 @@ constexpr bool pane(Finish f) { return f == Finish::Paper || f == Finish::Grille
 
 constexpr bool cloth(Finish f) { return f == Finish::Carpet || f == Finish::Hearth; }
 
+// Optional interiors.json overrides, in the same 0..255 units as lamp power.
+struct RoomLighting
+{
+    uint8_t stone = 136, wood = 164, carpet = 188;
+    uint8_t partition = 85;    // Fraction of warm light transmitted to another room.
+};
+
 struct Material
 {
     int id = -1, kind = -1;
@@ -160,6 +167,7 @@ struct Fields
 struct Kit
 {
     Fields fields;
+    RoomLighting roomLighting;
     Image rims, masks, relief, lotus, accents, panes;
     std::array<int, 256> slots{ };
     std::array<int, 2> pivot{ };

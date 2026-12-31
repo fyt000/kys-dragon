@@ -342,18 +342,18 @@ struct Imprint
     bool sheltered{ }, fixture{ }, mounted{ }, naturalWater{ };
     std::vector<int16_t> contact;
     Finish finish{ };
-    int reach{ };
+    WindowLight window;
     int order = -1;
     int faceStart{ }, faceHeight{ };
     int sole{ };
-    uint8_t footLight{ }, footHeat{ }, roomLight{ }, panePower{ };
+    uint8_t footLight{ }, footHeat{ }, roomLight{ };
     const Surface* profile{ };
 
     // One transmission sample drives both the visible paper and its mirror.
     // Open grilles already show the tiles behind them through sprite alpha.
     uint8_t transmitted(const Kit& kit, int u, int v, uint32_t color) const
     {
-        if (!panePower) return 0;
+        if (window.source != WindowSource::Room) return 0;
         int value;
         if (profile && profile->pane[2])
         {
@@ -368,7 +368,7 @@ struct Imprint
             if (t < 7 * K || t > bounds.h * 40 / 100 || red(color) <= blue(color) + 9) return 0;
             value = clamp8(3 * (green(color) - 92));
         }
-        return uint8_t(value * panePower / 255);
+        return uint8_t(value * window.power / 255);
     }
 };
 
@@ -506,16 +506,17 @@ struct Grid
 
     void projectPane(const Imprint& pane, const Fields& f)
     {
-        if (pane.reach <= 0) return;
+        if (pane.window.source == WindowSource::Blocked) return;
+        const bool warm = pane.window.source == WindowSource::Room;
         const int cx = pane.x * K, cy = (pane.y - 6) * K, slope = pane.binding->slope;
-        const int span = std::min(89 + std::abs(bearing) * 3, pane.reach + 7) * K;
+        const int span = std::min(89 + std::abs(bearing) * 3, pane.window.reach + 7) * K;
         const int side = std::clamp(160 - 13 * slope * bearing, 44, 256);
         const int opening = pane.profile && pane.profile->opening >= 0 ? pane.profile->opening :
             pane.finish == Finish::Paper                               ? 96 :
                                                                          42;
         const int power = side * opening / 256;
-        if (!pane.panePower && !power) return;
-        const int halfWidth = pane.panePower ? 14 * K + span / 4 : 9 * K;
+        if (!warm && !power) return;
+        const int halfWidth = warm ? 14 * K + span / 4 : iso::stepY * K;
         // Work back from the receiver into the panel's two isometric
         // axes. Neighbouring windows meet every 18 by 9 logical pixels.
         for (int y = std::max(first, cy - halfWidth / 2); y < std::min(last, cy + (span + halfWidth + 1) / 2); ++y)
@@ -529,7 +530,7 @@ struct Grid
                 const int x = cx + slope * (twice - down);
                 if (!inside(x, y)) continue;
                 auto& p = pixel(x, y);
-                if (pane.panePower)
+                if (warm)
                 {
                     // A diffuse projection broadens away from the sill.
                     // Feather the ends, preserving a continuous pool where
@@ -537,14 +538,14 @@ struct Grid
                     const int width = 6 * K + depth / 4;
                     const int t = std::clamp(256 * (8 * K + width - std::abs(along)) / width, 0, 256);
                     const int edge = t * t * (768 - 2 * t) >> 16;
-                    const int spill = (pane.panePower * edge >> 8) * (span - depth) / span;
+                    const int spill = (pane.window.power * edge >> 8) * (span - depth) / span;
                     p.pool = uint8_t(std::max(int(p.pool), spill));
                     continue;
                 }
                 if (depth < 3 * K) continue;
                 const int u = x + originX, v = y + originY;
                 const int fade = std::min({ 226, (depth - 3 * K) * 6, (span - depth) * 3 });
-                const int bars = std::min(9 * K - std::abs(along), std::abs(along));
+                const int bars = std::min(halfWidth - std::abs(along), std::abs(along));
                 const int rail = std::abs(depth % (23 * K) - 11 * K);
                 const int paneLight = std::min({ 236, 51 + bars * 43, 107 + rail * 24 });
                 const int cloud = f.cloud[Fields::at((u + 2 * slope * v) / 2, v + u / 5)];
@@ -1158,7 +1159,8 @@ struct Grid
                         if (p.substrate == Grass || p.substrate == Snow || p.substrate == Sand)
                             p.apron = uint8_t(green(channels));
                     }
-                    if (item.panePower) p.lit = std::max(p.lit, item.transmitted(kit, x - left, y - top, c));
+                    if (item.window.source == WindowSource::Room)
+                        p.lit = std::max(p.lit, item.transmitted(kit, x - left, y - top, c));
                     p.shelter = uint8_t(!world && (indoor(k) || (raised(kind) && (item.sheltered || k == Wall))));
                 }
             }
@@ -1457,10 +1459,10 @@ struct Region : Grid
         {
             return a.legacy == b.legacy && a.binding == b.binding && a.kind == b.kind && a.rim == b.rim
                 && a.sheltered == b.sheltered && a.fixture == b.fixture && a.mounted == b.mounted
-                && a.finish == b.finish && a.reach == b.reach && a.naturalWater == b.naturalWater
-                && a.roomLight == b.roomLight && a.panePower == b.panePower && a.x * K - dx == b.x * K
-                && a.y * K - dy == b.y * K && a.image.image == b.image.image && a.image.scale == b.image.scale
-                && a.image.x == b.image.x && a.image.y == b.image.y && SDL_RectsEqual(&a.image.source, &b.image.source);
+                && a.finish == b.finish && a.window == b.window && a.naturalWater == b.naturalWater
+                && a.roomLight == b.roomLight && a.x * K - dx == b.x * K && a.y * K - dy == b.y * K
+                && a.image.image == b.image.image && a.image.scale == b.image.scale && a.image.x == b.image.x
+                && a.image.y == b.image.y && SDL_RectsEqual(&a.image.source, &b.image.source);
         };
         const auto affected = [&](const Imprint& item, bool old, const Imprint* other)
         {
@@ -3017,7 +3019,7 @@ void Environment::layout(
                 water.push_back(adj);
             });
     }
-    interiors.connect();
+    interiors.connect(impl->kit.roomLighting);
     interiors.rockVoid = mode != GroundMode::Disabled && (interiors.cavern || mode != GroundMode::Open);
     impl->biome = classifyTerrain(count, snow, sand, trees);
     if (!battle && sceneId >= 0 && impl->visit.scene != sceneId)
@@ -3156,12 +3158,7 @@ HdSample Environment::place(const HdDraw& draw, int x, int y, DrawLayer layer, i
             if (support && support->slope <= 0 && scene::valid(x, y + 1))
                 item.roomLight = std::max(item.roomLight, layout.cells[scene::index(x, y + 1)].roomLight);
         }
-        if (pane(item.finish) && layer != DrawLayer::Ground)
-        {
-            const auto light = layout.window(x, y, b);
-            item.reach = light.reach;
-            item.panePower = light.power;
-        }
+        if (pane(item.finish) && layer != DrawLayer::Ground) item.window = layout.window(x, y, b);
         if (caveFace(item.finish) && !layout.cavern) item.finish = Finish::Plain;
         if (layout.underground && !scenery && b->kind == Paving && !b->mask[2])
         {

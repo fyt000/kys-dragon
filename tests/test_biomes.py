@@ -432,6 +432,10 @@ class BiomeTests(unittest.TestCase):
             before = (root/"kit.zip").read_bytes()
             bake_kit(data, pack, root, target, archive=True)
             self.assertEqual(before, (root/"kit.zip").read_bytes())
+            # Hand-edited settings survive even when the selected tiles have no interior rows.
+            interiors = target / "interiors.json"
+            settings = {"wood": 0, "partition": 51}
+            interiors.write_text(json.dumps({**json.loads(interiors.read_bytes()), "roomLighting": settings}))
             partial = root/"subset"
             catalog = numbered(pack,partial,biomes=target,banks=["scene"],ids=[179])
             self.assertEqual(catalog["biomes"],{"scene":1})
@@ -446,6 +450,7 @@ class BiomeTests(unittest.TestCase):
             with ZipFile(root/"numbered.zip") as z:
                 self.assertFalse(any("private" in name for name in z.namelist()))
                 self.assertIn("biomes/PORTING.md",z.namelist())
+                self.assertEqual(json.loads(z.read("biomes/interiors.json"))["roomLighting"], settings)
                 surface = json.loads(z.read("biomes/surfaces.json"))
                 self.assertEqual([r["id"] for r in surface["scene"]],[179])
                 self.assertFalse(surface["world"])

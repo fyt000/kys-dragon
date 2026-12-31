@@ -2977,6 +2977,7 @@ void windowSides()
 {
     using biome::Finish;
     using biome::Interiors;
+    using biome::WindowSource;
     for (int slope : { 1, -1 })
     {
         Interiors layout;
@@ -2988,7 +2989,7 @@ void windowSides()
         const int di = slope > 0, dj = 1 - di;
         auto cell = [&](int d) -> Interiors::Cell&
         {
-            return layout.cells[(10 + d * di) * 64 + 10 + d * dj];
+            return layout.cells[scene::index(10 + d * di, 10 + d * dj)];
         };
         auto test = [&]()
         {
@@ -2997,15 +2998,17 @@ void windowSides()
         };
         cell(0).scenery = &panel;
         cell(0).blocked = true;
-        require(!test().power && !test().reach, "Outdoor walls must not illuminate either side");
+        require(test().source == WindowSource::Blocked, "Outdoor walls must not illuminate either side");
         for (int n = 1; n <= 7; ++n) cell(n).floor = Finish::Stone;
-        require(test().reach == 6 * 18 && test().power == 0, "Daylight must enter only the front room");
+        const auto sky = test();
+        require(sky.reach == 6 * 18 && sky.source == WindowSource::Daylight, "Daylight must enter only the front room");
         cell(3).blocked = true;
         require(test().reach == 2 * 18, "A second wall must stop the daylight");
         cell(3).blocked = false;
         cell(-1).floor = Finish::Carpet;
         const auto interior = test();
-        require(interior.power && interior.power * 3 <= cell(-1).roomLight, "A partition must have muted transmission");
+        require(interior.source == WindowSource::Room && interior.power == cell(-1).roomLight / 3,
+            "A partition must have muted transmission");
         require(cell(1).roomLight < cell(-1).roomLight, "Room flood crossed an opaque partition");
         cell(3).floor = Finish::Plain;
         cell(2).blocked = true;
@@ -3031,6 +3034,49 @@ void windowSides()
         require(!layout.window(-1, 10, &panel).power && !layout.window(10, 10, &column).power,
             "An apron or substituted image became a window");
     }
+}
+
+void roomLighting()
+{
+    using biome::Finish;
+    using biome::WindowSource;
+    biome::Interiors layout;
+    biome::Binding pane, lamp;
+    pane.finish = Finish::Paper;
+    pane.slope = 1;
+    auto cell = [&](int i) -> biome::Interiors::Cell&
+    {
+        return layout.cells[scene::index(i, 3)];
+    };
+    cell(3).scenery = &pane;
+    cell(3).blocked = true;
+    cell(2).floor = cell(1).floor = Finish::Wood;
+    auto window = [&](biome::RoomLighting settings)
+    {
+        layout.connect(settings);
+        return layout.window(3, 3, &pane);
+    };
+    require(window({ }).power == 164, "Missing room settings must keep the original wood brightness");
+    biome::RoomLighting settings{ .stone = 205, .wood = 0, .carpet = 99, .partition = 51 };
+    require(window(settings).source == WindowSource::Blocked && !cell(1).roomLight && !cell(2).roomLight,
+        "An unlit connected room admitted daylight or retained a previous fill");
+    cell(1).floor = Finish::Carpet;
+    require(window(settings).power == 99 && cell(2).roomLight == 99,
+        "Only finishes present in a room should contribute light");
+    cell(2).floor = Finish::Stone;
+    require(window(settings).power == 205 && cell(1).roomLight == 205, "The strongest finish must fill the room");
+    cell(4).floor = cell(5).floor = cell(6).floor = Finish::Wood;
+    require(window(settings).power == 41, "Partition transmission was ignored");
+    settings.partition = 0;
+    require(window(settings).source == WindowSource::Blocked, "A closed partition became a daylight source");
+    settings.partition = 255;
+    cell(1).floor = cell(2).floor = Finish::Wood;
+    lamp.power = 240;
+    lamp.radius = 30;
+    cell(1).scenery = &lamp;
+    require(window(settings).power == 210, "A dark floor suppressed its registered fixture");
+    cell(2).floor = Finish::Plain;
+    require(window(settings).source == WindowSource::Daylight, "A dark front room must still admit outdoor daylight");
 }
 
 void raisedSceneArt(Kit& kit, Environment& env, Picture& panel, Picture& prop)
@@ -3194,6 +3240,31 @@ void paneSurfaces(Kit& kit)
     panel.record.width += 2;
     require(render(true, false, true) == render(false, false, true), "A stale canvas still used its old window mask");
     panel.record.width -= 2;
+
+    auto tune = [&](std::string_view settings)
+    {
+        std::ofstream(kit.root / "interiors.json") << R"({"version":1,"scene":[{"id":3,"source":3,"finish":"stone"},
+                  {"id":20,"source":20,"finish":"paper","slope":1}],"roomLighting":)"
+                                                   << settings << "}";
+        env.open(options);
+    };
+    for (std::string_view invalid :
+        { R"({"stone":-1})", R"({"wood":256})", R"({"carpet":1.5})", R"({"partition":9999999999})" })
+        rejects(
+            [&]
+            {
+                tune(invalid);
+            });
+    tune(R"({"wood":0})");
+    require(render(true, false, true) == lit, "A partial override changed an unrelated room");
+    tune(R"({"stone":0})");
+    const auto unlit = render(true, false, true);
+    require(unlit[pane] == dark[pane] && unlit[reflection] == dark[reflection],
+        "A zero fill left a lit window or a reflected glow");
+    tune(R"({"stone":255})");
+    const auto bright = render(true, false, true);
+    require(bright[pane] != lit[pane] && bright[reflection] != lit[reflection],
+        "A configured room must affect both the paper and its reflection");
 
     // The same painted stone can be matte, worn or polished in a mod.
     auto reflectionAt = [&](int gloss)
@@ -3646,6 +3717,7 @@ int main()
         marshSurface();
         courtyardMaterials();
         windowSides();
+        roomLighting();
         interiors(kit);
         return 0;
     } catch (const std::exception& e)

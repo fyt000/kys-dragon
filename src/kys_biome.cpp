@@ -33,6 +33,7 @@ struct InteriorIndex
     int version{ };
     std::vector<Interior> scene, battle;
     bool basalt{ };
+    RoomLighting roomLighting;
 };
 
 struct SurfaceIndex
@@ -318,6 +319,7 @@ Kit::Kit(std::string root)
     {
         InteriorIndex interiors;
         readIndex(root + "interiors.json", interiors);
+        roomLighting = interiors.roomLighting;
         addFinishes(interiors.scene, scene);
         addFinishes(interiors.battle, battle);
         fields.load(root + "embers.png", fields.embers);

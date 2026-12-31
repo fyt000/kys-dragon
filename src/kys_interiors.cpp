@@ -6,35 +6,42 @@
 namespace kysppc::biome
 {
 // Compute a diffuse fill once for each connected indoor floor. The old
-// maps rarely place actual lamp sprites indoors. Wood and rugs indicate a
-// furnished room, while a registered fixture gives the strongest fill.
+// maps rarely place actual lamp sprites indoors. Take the strongest fill
+// suggested by the room's floor finishes and any registered fixtures.
 // A floor continuing under a partition must never connect the two sides.
 void Interiors::connectRooms()
 {
-    for (auto& c : cells) { c.roomLight = 0; }
+    std::array<bool, scene::cells> seen{ };
     std::vector<int> room;
     for (int n = 0; n < scene::cells; ++n)
     {
-        if (!cells[n].room() || cells[n].roomLight) { continue; }
+        if (seen[n]) continue;
+        if (!cells[n].room())
+        {
+            cells[n].roomLight = 0;
+            continue;
+        }
         room.assign(1, n);
-        cells[n].roomLight = 1;
-        int light = 136;
+        seen[n] = true;
+        int light = 0;
         for (size_t p = 0; p < room.size(); ++p)
         {
             const int at = room[p];
             const auto& c = cells[at];
-            if (cloth(c.floor)) { light = std::max(light, 188); }
-            if (c.floor == Finish::Wood) { light = std::max(light, 164); }
+            const int fill = cloth(c.floor) ? lighting.carpet :
+                c.floor == Finish::Wood     ? lighting.wood :
+                                              lighting.stone;
+            light = std::max(light, fill);
             if (c.scenery && c.scenery->radius && !c.scenery->lantern)
             {
-                light = std::max(light, c.scenery->power * 7 / 8);
+                const int fixtureFill = c.scenery->power * 7 / 8;
+                light = std::max(light, fixtureFill);
             }
             scene::neighbors(at,
                 [&](int adj)
                 {
-                    auto& next = cells[adj];
-                    if (next.roomLight || !next.room()) return;
-                    next.roomLight = 1;
+                    if (seen[adj] || !cells[adj].room()) return;
+                    seen[adj] = true;
                     room.push_back(adj);
                 });
         }
@@ -44,7 +51,7 @@ void Interiors::connectRooms()
 
 // In the 2:1 projection +i or +j is the visible side of the wall. Incoming
 // daylight and light escaping towards the viewer travel in opposite directions.
-Interiors::WindowLight Interiors::window(int i, int j, const Binding* panel) const
+WindowLight Interiors::window(int i, int j, const Binding* panel) const
 {
     if (!scene::valid(i, j) || !panel || !pane(panel->finish) || cells[scene::index(i, j)].scenery != panel)
     {
@@ -59,7 +66,7 @@ Interiors::WindowLight Interiors::window(int i, int j, const Binding* panel) con
     {
         // A carved vent already shows the actual scene through its alpha.
         // Paper diffuses the light behind it. Interior partitions are dimmer.
-        if (panel->finish != Finish::Paper) { return { }; }
+        if (panel->finish != Finish::Paper || !back.roomLight) { return { }; }
         // A short veranda often shares the floor ID of the hall. Trace
         // towards the courtyard through at most two bays of decking.
         constexpr int verandaDepth = 2;
@@ -81,7 +88,9 @@ Interiors::WindowLight Interiors::window(int i, int j, const Binding* panel) con
             }
             if (!c.room()) { outside = true; }
         }
-        return { reach, uint8_t(outside ? back.roomLight : back.roomLight / 3) };
+        const int power = outside ? back.roomLight : back.roomLight * lighting.partition / 255;
+        if (!power) return { };
+        return { WindowSource::Room, uint8_t(power), reach };
     }
     constexpr int daylightDepth = 6;
     int count = 0;
@@ -91,11 +100,13 @@ Interiors::WindowLight Interiors::window(int i, int j, const Binding* panel) con
         j += dj;
         if (!scene::valid(i, j) || !cells[scene::index(i, j)].room()) { break; }
     }
-    return { count * iso::stepX, 0 };
+    if (!count) return { };
+    return { WindowSource::Daylight, 0, count * iso::stepX };
 }
 
-void Interiors::connect()
+void Interiors::connect(RoomLighting settings)
 {
+    lighting = settings;
     // Preserve the original carpet's fill when details are toggled off.
     // The cave pass may then designate an enclosed patch as hot rock.
     connectRooms();

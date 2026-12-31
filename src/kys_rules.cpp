@@ -129,6 +129,6 @@ GameRuleDescription describeGameRules(RuleView inputs)
 }
 
 int rulesRandomDraw(RuleExecution inputs, int bound)
-{ return bound <= 1 || bound > 30000 ? 0 : inputs.random.next() % bound; }
+{ return usesRandomDraw(bound) ? inputs.random.next() % bound : 0; }
 
 }    // namespace kysppc

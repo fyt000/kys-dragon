@@ -58,6 +58,22 @@ enum class BattleStrategy : int16_t
     Rest = 3
 };
 
+namespace equipment
+{
+enum Slot : int16_t
+{
+    Weapon = 0,
+    Armor = 1,
+    SlotCount
+};
+}
+
+namespace ailment
+{
+// The DOS injury and poison bars split the usual 0..99 scale into thirds.
+inline constexpr int mildLimit = 33, moderateLimit = 66, maximum = 99;
+}
+
 // Keep these as words for the role and item member-pointer tables.
 namespace roleSex
 {

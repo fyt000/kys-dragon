@@ -39,9 +39,11 @@ inline constexpr int speedPerStep = 15, turnSteps = 15, progressSteps = 7, speed
 inline constexpr int turnProgress = 10'000, initialProgressRange = 7'000;
 inline constexpr int attackStamina = 10, poisonStamina = 30, treatmentStamina = 50;
 
-constexpr int hiddenWeaponRange(int skill) { return skill / 15 + 1; }
+inline constexpr int skillPerTile = 15, maxSkillRange = 15;
 
-constexpr int skillRange(int skill) { return std::min(skill / 15 + 1, 15); }
+constexpr int hiddenWeaponRange(int skill) { return skill / skillPerTile + 1; }
+
+constexpr int skillRange(int skill) { return std::min(skill / skillPerTile + 1, maxSkillRange); }
 }
 
 enum class BattleAction

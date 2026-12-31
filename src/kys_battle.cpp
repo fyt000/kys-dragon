@@ -419,14 +419,15 @@ void BattleSystem::useSkill(int actor, BattleSkill skill, bool targeted)
     if (!targeted && poison)
     {
         // After moving, the AI retargets poison. The last equal resistance wins.
-        int resistance = 99;
+        constexpr int poisonImmunity = 100;
+        int resistance = poisonImmunity - 1;
         bool found = false;
         for (int i = 0; i < data_.battleRoleCount; ++i)
         {
             const auto& candidate = data_.battleRoles[i];
             if (candidate.Dead || candidate.Team == user.Team || range[candidate.X][candidate.Y] < 0) continue;
             const auto& enemy = view_.state.campaign.roles[candidate.rnum];
-            if (enemy.DefPoi > resistance || enemy.Poison >= 99) continue;
+            if (enemy.DefPoi > resistance || enemy.Poison >= ailment::maximum) continue;
             resistance = enemy.DefPoi;
             found = true;
             setAim(candidate.X, candidate.Y);
@@ -767,7 +768,7 @@ bool BattleSystem::approachTarget(int actor, AutoTarget goal, int distance)
             best = role.CurrentHP;
             break;
         case AutoTarget::PoisonedAlly:
-            if (role.Poison <= 33 || role.Poison <= best) continue;
+            if (role.Poison <= ailment::mildLimit || role.Poison <= best) continue;
             best = role.Poison;
             break;
         case AutoTarget::LeastResistantEnemy:

@@ -534,12 +534,11 @@ void ScriptMachine::joinParty(int role)
 
 void ScriptMachine::restParty()
 {
-    constexpr int restLimit = 33;
     for (int member : campaign_.view().teamList)
     {
         if (member < 0) continue;
         const auto& role = campaign_.view().roles[member];
-        if (role.Hurt > restLimit || role.Poison > 0) continue;
+        if (role.Hurt > ailment::mildLimit || role.Poison > 0) continue;
         campaign_.setRoleStat(member, &TRole::CurrentHP, role.MaxHP);
         campaign_.setRoleStat(member, &TRole::CurrentMP, role.MaxMP);
         campaign_.setRoleStat(member, &TRole::PhyPower, view_.content.maxPhysicalPower);
@@ -589,7 +588,8 @@ void ScriptMachine::learnMagic(int rnum, int magicnum, int dismode)
 
 void ScriptMachine::addAptitude(int rnum, int iq)
 {
-    iq = std::min(iq, 100 - campaign_.view().roles[rnum].Aptitude);
+    constexpr int maxAptitude = 100;
+    iq = std::min(iq, maxAptitude - campaign_.view().roles[rnum].Aptitude);
     campaign_.changeRoleStat(rnum, &TRole::Aptitude, iq);
     if (iq > 0) events_.emplace_back(ScriptNoticeEvent{ roleDisplayName(view_, rnum), "資質增加", { }, iq });
 }
@@ -616,8 +616,8 @@ void ScriptMachine::setMagic(int rnum, int magiclistnum, int magicnum, int exp)
 void ScriptMachine::addEthics(int ethics)
 {
     campaign_.changeRoleStat(0, &TRole::Ethics, ethics);
-    if (campaign_.view().roles[0].Ethics > 100) { campaign_.setRoleStat(0, &TRole::Ethics, 100); }
-    if (campaign_.view().roles[0].Ethics < 0) { campaign_.setRoleStat(0, &TRole::Ethics, 0); }
+    constexpr int maxEthics = 100;
+    campaign_.setRoleStat(0, &TRole::Ethics, std::clamp<int>(campaign_.view().roles[0].Ethics, 0, maxEthics));
 }
 
 void ScriptMachine::replaceTile(int snum, int layernum, int oldpic, int newpic)

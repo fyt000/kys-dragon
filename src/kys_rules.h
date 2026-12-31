@@ -27,7 +27,7 @@ enum class BattleSkill
 struct MagicRuleInfo
 {
     int effectiveLevel, mpCost;
-    int staminaPerAction = 0, staminaPerStrike = 3;
+    int staminaPerAction = 0, staminaPerStrike = 0;
     bool reportsEffectiveLevel = false, usesCachedTier = false;
 };
 
@@ -79,6 +79,9 @@ struct GameRuleDescription
 GameRuleDescription describeGameRules(RuleView inputs);
 int nextLevelExperience(RuleView inputs, const TRole& role);    // -1 at cap
 int advanceRoleLevels(RuleExecution inputs, TRole& role);       // one settlement; zero when no level is due
+
+// DOS consumes no random draw for singleton or unsupported ranges.
+constexpr bool usesRandomDraw(int bound) { return bound > 1 && bound <= 30'000; }
 
 using RulesRandom = std::function<int(int)>;
 int rulesRandomDraw(RuleExecution inputs, int bound);

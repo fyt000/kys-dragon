@@ -9,7 +9,7 @@ namespace kysppc
 inline auto& assignedItem(auto& role, const TItem& item)
 {
     if (item.ItemType == ItemCategory::PracticeBook) return role.PracticeBook;
-    return role.Equip[item.EquipType == 1 ? 1 : 0];
+    return role.Equip[item.EquipType == equipment::Armor ? equipment::Armor : equipment::Weapon];
 }
 
 struct PracticeProgress

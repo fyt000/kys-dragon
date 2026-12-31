@@ -43,7 +43,7 @@ struct TRole
             uint16_t Exp;
             int16_t CurrentHP, MaxHP, Hurt, Poison, PhyPower;
             uint16_t ExpForMakeItem;
-            int16_t Equip[2];
+            int16_t Equip[equipment::SlotCount];
             int16_t AmiFrameNum[animationGroups], AmiDelay[animationGroups], SoundDelay[animationGroups];
             int16_t MPType, CurrentMP, MaxMP;
             int16_t Attack, Speed, Defence, Medicine, UsePoi, MedPoi, DefPoi;

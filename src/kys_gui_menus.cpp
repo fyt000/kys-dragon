@@ -728,8 +728,12 @@ void GuiMenus::showStatus(int rnum, const TRole& role, int x, int y)
 
 void GuiMenus::drawVitals(const TRole& role, SDL_Rect line)
 {
-    const auto hp = role.Hurt >= 67 ? ui::wounded : role.Hurt >= 34 ? ui::yang : ui::vitality;
-    const auto maxHp = role.Poison >= 67 ? ui::poison : role.Poison >= 34 ? 0xe3caf5u : ui::ivory;
+    const auto hp = role.Hurt > ailment::moderateLimit ? ui::wounded :
+        role.Hurt > ailment::mildLimit                 ? ui::yang :
+                                                         ui::vitality;
+    const auto maxHp = role.Poison > ailment::moderateLimit ? ui::poison :
+        role.Poison > ailment::mildLimit                    ? 0xe3caf5u :
+                                                              ui::ivory;
     const int split = line.x + line.w / 2;
     auto pair = [&](int now, int limit, Uint32 value, Uint32 maximum)
     {

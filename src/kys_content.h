@@ -26,6 +26,14 @@ struct RolePortraitOverride
     std::string packed, variant;
 };
 
+// Each match.bin entry is three consecutive DOS words.
+struct WeaponMatch
+{
+    int16_t weapon, magic, bonus;
+};
+
+static_assert(sizeof(WeaponMatch) == 6);
+
 // Baseline maps, script bytecode and resolved content configuration.
 // Scripts mutate records owned by Campaign.
 struct GameContent
@@ -77,7 +85,7 @@ struct GameContent
     int16_t leaveList[100] = { };
     int16_t effectList[200] = { };
     int16_t levelUpList[100] = { };
-    int16_t matchList[100][3] = { };
+    WeaponMatch matchList[100] = { };
     std::vector<uint8_t> scriptBytes, talkBytes;
     std::vector<int> scriptOffsets, talkOffsets;
     std::vector<TWarData> battles;

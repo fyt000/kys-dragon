@@ -61,8 +61,8 @@ RoleObservation inspectRole(const GameView& game, int id, const TRole& role, boo
 {
     RoleObservation result{ id, roleDisplayName(game, id, role), role.Level, { role.CurrentHP, role.MaxHP },
         { role.CurrentMP, role.MaxMP }, role.MPType, role.PhyPower, role.Hurt, role.Poison, role.Attack, role.Defence,
-        role.Speed, role.Ethics, role.Repute, role.Aptitude, role.Exp, { role.Equip[0], role.Equip[1] },
-        role.PracticeBook, role.ExpForBook,
+        role.Speed, role.Ethics, role.Repute, role.Aptitude, role.Exp,
+        { role.Equip[equipment::Weapon], role.Equip[equipment::Armor] }, role.PracticeBook, role.ExpForBook,
         { role.Medicine, role.MedPoi, role.UsePoi, role.DefPoi, role.Fist, role.Sword, role.Knife, role.Unusual,
             role.HidWeapon, role.Knowledge } };
     for (int slot = 0; slot < magicSlots; ++slot)

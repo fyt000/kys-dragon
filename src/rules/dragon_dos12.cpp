@@ -1,10 +1,12 @@
 #include "kys_battle.h"
 #include "kys_campaign.h"
+#include "kys_game.h"
 #include "kys_rule_execution.h"
 #include "dragon_dos12.h"
 #include "rules_internal.h"
 #include <algorithm>
 #include <bit>
+#include <iterator>
 #include <stdexcept>
 
 namespace kysppc
@@ -14,9 +16,22 @@ namespace rules::dragon_dos12
 {
 namespace
 {
+constexpr int attackStaminaCost = 3, skillStaminaCost = 2;
+constexpr int treatmentMargin = 20;
+constexpr int magicPoisonImmunity = 90, weaponPoisonImmunity = 100;
+
+int mpCost(const TMagic& magic, int level) { return magic.NeedMP * (level / 2); }
+
+// Unlike direct poisoning, magic hits and detox leave exactly 100 intact.
+int16_t adjustedPoison(int16_t value)
+{
+    constexpr int overflowThreshold = 100;
+    return value > overflowThreshold ? ailment::maximum : std::max<int>(value, 0);
+}
+
 int16_t word(int value) { return std::bit_cast<int16_t>(static_cast<uint16_t>(value)); }
 
-int bounded(const RulesRandom& random, int bound) { return bound <= 1 || bound > 30000 ? 0 : random(bound); }
+int bounded(const RulesRandom& random, int bound) { return usesRandomDraw(bound) ? random(bound) : 0; }
 
 int noise(const RulesRandom& random, int bound)
 {
@@ -44,12 +59,12 @@ void rollStartingStats(TRole& role, const RulesRandom& random)
 int effectiveLevel(const TRole& role, const TMagic& magic, int trainedLevel)
 {
     int level = std::clamp(trainedLevel, 1, magicLevels);
-    while (level > 1 && role.CurrentMP < magic.NeedMP * (level / 2)) { --level; }
+    while (level > 1 && role.CurrentMP < mpCost(magic, level)) { --level; }
     return level;
 }
 
 void payMagicCost(TRole& role, const TMagic& magic, int effectiveLevel)
-{ role.CurrentMP = std::max<int>(word(role.CurrentMP - magic.NeedMP * (effectiveLevel / 2)), 0); }
+{ role.CurrentMP = std::max<int>(word(role.CurrentMP - mpCost(magic, effectiveLevel)), 0); }
 
 int levelUp(RuleExecution inputs, TRole& role, const RulesRandom& random)
 {
@@ -61,7 +76,10 @@ int levelUp(RuleExecution inputs, TRole& role, const RulesRandom& random)
     }
     int delta = next - role.Level;
     if (!delta) { return 0; }
-    int tier = role.Aptitude < 30 ? 2 : role.Aptitude < 50 ? 3 : role.Aptitude < 70 ? 4 : role.Aptitude < 90 ? 5 : 6;
+    constexpr int aptitudeThresholds[]{ 30, 50, 70, 90 };
+    constexpr int baseTier = 2;
+    const auto nextTier = std::ranges::upper_bound(aptitudeThresholds, role.Aptitude);
+    const int tier = baseTier + int(nextTier - std::begin(aptitudeThresholds));
     const auto mode = getGrowthMode(inputs);
     while (role.Level < next)
     {
@@ -89,12 +107,21 @@ int levelUp(RuleExecution inputs, TRole& role, const RulesRandom& random)
         role.Attack = word(role.Attack + statGain(inputs.campaign.ruleConfig.growth.attack));
         role.Speed = word(role.Speed + statGain(inputs.campaign.ruleConfig.growth.speed));
         role.Defence = word(role.Defence + statGain(inputs.campaign.ruleConfig.growth.defence));
-        for (int index : { 46, 47, 48, 50, 51, 52 })
+        // Preserve the order of random draws. Only the first three skills are capped.
+        constexpr int growthThreshold = 20, skillCap = 100;
+        constexpr int16_t TRole::* cappedSkills[]{ &TRole::Medicine, &TRole::UsePoi, &TRole::MedPoi };
+        constexpr int16_t TRole::* martial[]{ &TRole::Fist, &TRole::Sword, &TRole::Knife };
+        auto grow = [&](int16_t& skill)
         {
-            if (role.Data[index] > 20) { role.Data[index] = word(role.Data[index] + draw(3)); }
+            if (skill > growthThreshold) skill = word(skill + draw(3));
+        };
+        for (auto skill : cappedSkills)
+        {
+            grow(role.*skill);
+            role.*skill = std::min<int>(role.*skill, skillCap);
         }
+        for (auto skill : martial) grow(role.*skill);
         role.HidWeapon = word(role.HidWeapon + draw(3));
-        for (int index : { 46, 47, 48 }) { role.Data[index] = std::min<int>(role.Data[index], 100); }
     }
     return delta;
 }
@@ -124,13 +151,11 @@ int applyHpHit(RuleExecution inputs, TRole& a, TRole& d, const TMagic& m, int tr
         d.CurrentHP = 0;
         exp = word(exp + d.Level * 10);
     }
-    d.Hurt = std::min<int>(word(d.Hurt + damage / inputs.content.lifeHurt), 99);
+    d.Hurt = std::min<int>(word(d.Hurt + damage / inputs.content.lifeHurt), ailment::maximum);
     int poison = a.AttPoi + trained * m.Poison;
-    if (poison > d.DefPoi && d.DefPoi < 90)
+    if (poison > d.DefPoi && d.DefPoi < magicPoisonImmunity)
     {
-        d.Poison = word(d.Poison + (poison - d.DefPoi) / 15);
-        if (d.Poison > 100) { d.Poison = 99; }
-        d.Poison = std::max<int>(d.Poison, 0);
+        d.Poison = adjustedPoison(word(d.Poison + (poison - d.DefPoi) / 15));
     }
     return damage;
 }
@@ -149,32 +174,31 @@ int applyMpHit(RuleExecution inputs, TRole& a, TRole& d, const TMagic& m, int tr
 
 int usePoison(RuleExecution inputs, const TRole& a, TRole& d)
 {
-    int amount = std::clamp((a.UsePoi - d.DefPoi) / 4, 0, 99);
-    amount = std::min(amount, 99 - d.Poison);
-    d.Poison = std::clamp<int>(word(d.Poison + amount), 0, 99);
+    int amount = std::clamp((a.UsePoi - d.DefPoi) / 4, 0, ailment::maximum);
+    amount = std::min(amount, ailment::maximum - d.Poison);
+    d.Poison = std::clamp<int>(word(d.Poison + amount), 0, ailment::maximum);
     return amount;
 }
 
 int detox(const TRole& a, TRole& d, const RulesRandom& random)
 {
-    int amount = std::clamp<int>(word(a.MedPoi / 3 + noise(random, 10)), 0, 99);
-    if (d.Poison > a.MedPoi + 20) { amount = 0; }
+    int amount = std::clamp<int>(word(a.MedPoi / 3 + noise(random, 10)), 0, ailment::maximum);
+    if (d.Poison > a.MedPoi + treatmentMargin) { amount = 0; }
     amount = std::min<int>(amount, d.Poison);
-    d.Poison = std::max<int>(word(d.Poison - amount), 0);
-    if (d.Poison > 100) { d.Poison = 99; }
+    d.Poison = adjustedPoison(word(d.Poison - amount));
     return amount;
 }
 
 int heal(TRole& a, TRole& d, const RulesRandom& random)
 {
-    if (a.PhyPower < 50) { return 0; }
+    if (a.PhyPower < battle::treatmentStamina) { return 0; }
     int medicine = std::max<int>(a.Medicine, 0);
     int amount = d.Hurt <= 25 ? medicine * 2 :
         d.Hurt <= 50          ? medicine * 3 / 4 :
         d.Hurt <= 75          ? medicine * 2 / 3 :
                                 medicine / 2;
     amount += bounded(random, 5);
-    if (d.Hurt > a.Medicine + 20)
+    if (d.Hurt > a.Medicine + treatmentMargin)
     {
         amount = 0;
         medicine = 0;
@@ -182,23 +206,27 @@ int heal(TRole& a, TRole& d, const RulesRandom& random)
     amount = std::min<int>(amount, d.MaxHP - d.CurrentHP);
     d.CurrentHP = std::min<int>(d.CurrentHP + amount, d.MaxHP);
     d.Hurt = std::max<int>(word(d.Hurt - medicine), 0);
-    a.PhyPower = word(a.PhyPower - 2);
+    a.PhyPower = word(a.PhyPower - skillStaminaCost);
     return amount;
 }
 
 int hiddenWeapon(RuleExecution inputs, const TRole& a, TRole& d, const TItem& item, const RulesRandom& random)
 {
-    int before = d.CurrentHP, divisor = d.Hurt == 0 ? 4 : d.Hurt <= 33 ? 3 : d.Hurt <= 66 ? 2 : 1;
+    int before = d.CurrentHP,
+        divisor = d.Hurt == 0            ? 4 :
+        d.Hurt <= ailment::mildLimit     ? 3 :
+        d.Hurt <= ailment::moderateLimit ? 2 :
+                                           1;
     int change = (word(item.AddCurrentHP / divisor - bounded(random, 5)) - 2 * a.HidWeapon) / 3;
-    d.Hurt = std::clamp<int>(word(d.Hurt - change / 4), 0, 99);
+    d.Hurt = std::clamp<int>(word(d.Hurt - change / 4), 0, ailment::maximum);
     d.CurrentHP = std::clamp<int>(d.CurrentHP + change, 0, d.MaxHP);
     if (item.AddPoi > 0)
     {
         int poison = item.AddPoi / 2 - d.DefPoi;
-        if (d.DefPoi >= 100) { poison = 0; }
+        if (d.DefPoi >= weaponPoisonImmunity) { poison = 0; }
         poison = std::max(poison, 0);
         d.Poison = word(d.Poison + poison / 2);
-        d.Poison = std::clamp<int>(d.Poison, 0, 99);
+        d.Poison = std::clamp<int>(d.Poison, 0, ailment::maximum);
     }
     return before - d.CurrentHP;
 }
@@ -249,10 +277,8 @@ static dragon_dos12::HitContext hitContext(const BattleView& inputs, int bnum1, 
     }
     for (int i = 0; i < inputs.content.maxWeaponMatch; ++i)
     {
-        if (attacker.Equip[0] == inputs.content.matchList[i][0] && mnum == inputs.content.matchList[i][1])
-        {
-            context.weaponMatch = inputs.content.matchList[i][2];
-        }
+        const auto& match = inputs.content.matchList[i];
+        if (attacker.Equip[equipment::Weapon] == match.weapon && mnum == match.magic) context.weaponMatch = match.bonus;
     }
     for (int i = 0; i < inputs.state.battle.battleRoleCount; ++i)
     {
@@ -325,7 +351,8 @@ public:
     void finishStrike(RuleExecution inputs, TRole& role, int slot) const override
     { role.MagLevel[slot] = std::min<int>(role.MagLevel[slot] + rulesRandomDraw(inputs, 2) + 1, maxProficiency); }
 
-    void finishAttack(TRole& role) const override { role.PhyPower = std::max<int>(role.PhyPower - 3, 0); }
+    void finishAttack(TRole& role) const override
+    { role.PhyPower = std::max<int>(role.PhyPower - dragon_dos12::attackStaminaCost, 0); }
 
     void resolveMagic(BattleSystem& battle, int bnum, int mnum, int level) const override
     {
@@ -386,7 +413,7 @@ public:
     void paySkillCost(RuleExecution inputs, TRole& role, BattleSkill skill) const override
     {
         // Healing owns its eligibility check and cost, including out of battle.
-        if (skill != BattleSkill::Medicine) { role.PhyPower -= 2; }
+        if (skill != BattleSkill::Medicine) { role.PhyPower -= dragon_dos12::skillStaminaCost; }
     }
 
     void awardSkillExperience(BattleSystem& battle, int actor, int, int) const override
@@ -435,11 +462,11 @@ public:
 
     MagicRuleInfo inspectMagic(const TRole* role, const TMagic& magic, int trained) const override
     {
-        int effective = magic.HurtType == MagicDamage::HitPoints && role ?
-            dragon_dos12::effectiveLevel(*role, magic, trained) :
-            trained;
-        int costTier = role ? dragon_dos12::effectiveLevel(*role, magic, trained) : trained;
-        return { effective, magic.NeedMP * (costTier / 2), 3, 0, true, false };
+        const int costTier = role ? dragon_dos12::effectiveLevel(*role, magic, trained) : trained;
+        return { .effectiveLevel = magic.HurtType == MagicDamage::HitPoints ? costTier : trained,
+            .mpCost = dragon_dos12::mpCost(magic, costTier),
+            .staminaPerAction = dragon_dos12::attackStaminaCost,
+            .reportsEffectiveLevel = true };
     }
 };
 

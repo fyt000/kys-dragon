@@ -9,9 +9,11 @@
 #include "kys_item_fields.h"
 #include "kys_queries.h"
 #include "kys_random.h"
+#include "kys_rule_execution.h"
 #include "kys_rule_loading.h"
 #include "kys_script.h"
 #include "kys_view.h"
+#include "rules/dragon_dos12.h"
 #include "test_support.h"
 
 #include <algorithm>
@@ -106,6 +108,96 @@ struct Fixture
     Campaign campaign{ *content, random, events };
 };
 
+TEST_CASE("DOS level growth follows aptitude bands and caps only the three medical and poison skills", "[rules]")
+{
+    Fixture f;
+    auto records = std::make_unique<CampaignData>();
+    records->ruleConfig.xpThresholds = { 50 };
+    records->ruleConfig.growthMode = GrowthMode::Maximum;
+    f.content->maxLevel = 2;
+    const std::pair<int, int> bands[]{ { 29, 2 }, { 30, 3 }, { 49, 3 }, { 50, 4 }, { 69, 4 }, { 70, 5 }, { 89, 5 },
+        { 90, 6 } };
+    for (int i = 0; i < std::ssize(bands); ++i)
+    {
+        auto& role = records->roles[i];
+        role.Aptitude = bands[i].first;
+        role.Exp = 50;
+        role.Level = 1;
+        role.Medicine = role.UsePoi = role.MedPoi = 99;
+        role.Sword = role.Fist = role.Knife = 99;
+        role.HidWeapon = role.Unusual = role.DefPoi = 20;
+    }
+    f.campaign.restore(std::move(*records));
+    const auto seed = f.random.state();
+    for (int i = 0; i < std::ssize(bands); ++i)
+    {
+        const auto& role = f.campaign.view().roles[i];
+        CAPTURE(role.Aptitude);
+        REQUIRE(f.campaign.advanceRoleLevels(i) == 1);
+        CHECK(role.Attack == bands[i].second);
+        CHECK(role.Medicine == 100);
+        CHECK(role.UsePoi == 100);
+        CHECK(role.MedPoi == 100);
+        CHECK(role.Sword == 101);
+        CHECK(role.Fist == 101);
+        CHECK(role.Knife == 101);
+        CHECK(role.HidWeapon == 22);
+        CHECK(role.Unusual == 20);
+        CHECK(role.DefPoi == 20);
+    }
+    CHECK(f.random.state() == seed);
+}
+
+TEST_CASE("Magic and detox preserve exactly 100 poison while direct poison stops at 99", "[rules]")
+{
+    Fixture f;
+    const RuleExecution inputs{ { f.campaign.view(), *f.content }, f.random };
+    TRole actor{ }, target{ };
+    TMagic magic{ };
+    int16_t experience = 0;
+    const auto noNoise = [](int)
+    {
+        return 0;
+    };
+    actor.UsePoi = 80;
+    actor.AttPoi = 15;
+    target.CurrentHP = 500;
+    target.Poison = 98;
+    CHECK(rules::dragon_dos12::usePoison(inputs, actor, target) == 1);
+    CHECK(target.Poison == 99);
+    rules::dragon_dos12::applyHpHit(inputs, actor, target, magic, 1, { }, experience, noNoise);
+    CHECK(target.Poison == 100);
+    CHECK(rules::dragon_dos12::detox(actor, target, noNoise) == 0);
+    CHECK(target.Poison == 100);
+    rules::dragon_dos12::applyHpHit(inputs, actor, target, magic, 1, { }, experience, noNoise);
+    CHECK(target.Poison == 99);
+}
+
+TEST_CASE("Displayed technique costs agree with the effective level and resource deductions", "[rules]")
+{
+    Fixture f;
+    const RuleView view{ f.campaign.view(), *f.content };
+    const auto& combat = battleRules(view);
+    TMagic magic{ };
+    magic.NeedMP = 8;
+    TRole role{ };
+    role.CurrentMP = 17;
+    role.PhyPower = 50;
+    const auto preview = combat.inspectMagic(&role, magic, 10);
+    CHECK(preview.effectiveLevel == 5);
+    CHECK(preview.mpCost == 16);
+    CHECK(preview.staminaPerAction == 3);
+    CHECK(preview.staminaPerStrike == 0);
+    rules::dragon_dos12::payMagicCost(role, magic, preview.effectiveLevel);
+    combat.finishAttack(role);
+    CHECK(role.CurrentMP == 1);
+    CHECK(role.PhyPower == 47);
+    magic.HurtType = MagicDamage::DrainMP;
+    const auto drain = combat.inspectMagic(&role, magic, 10);
+    CHECK(drain.effectiveLevel == 10);
+    CHECK(drain.mpCost == 0);
+}
+
 TEST_CASE("Inventory stacks compact and saturate without losing equipment", "[gameplay]")
 {
     Fixture f;
@@ -114,7 +206,7 @@ TEST_CASE("Inventory stacks compact and saturate without losing equipment", "[ga
     f.content->maxItemAmount = int(data->inventory.size());
     data->items[5].ItemType = ItemCategory::Equipment;
     data->items[5].User = 1;
-    data->roles[1].Equip[0] = 5;
+    data->roles[1].Equip[equipment::Weapon] = 5;
     f.campaign.restore(std::move(*data));
     const auto& records = f.campaign.view();
     const auto& bag = records.inventory;
@@ -126,11 +218,11 @@ TEST_CASE("Inventory stacks compact and saturate without losing equipment", "[ga
     CHECK(bag[1].Number == 2);
     CHECK(bag[1].Amount == 3);
 
-    CHECK(records.roles[1].Equip[0] == 5);
+    CHECK(records.roles[1].Equip[equipment::Weapon] == 5);
     CHECK(records.items[5].User == 1);
     f.campaign.changeItemQuantity(5, -1);
 
-    CHECK(records.roles[1].Equip[0] == -1);
+    CHECK(records.roles[1].Equip[equipment::Weapon] == -1);
     CHECK(records.items[5].User == -1);
 
     // Compact and clear spare slots.
@@ -168,9 +260,9 @@ TEST_CASE("Equipment transfers keep both role and item links consistent", "[game
     data->items[2].ItemType = data->items[3].ItemType = ItemCategory::Equipment;
     data->items[4].ItemType = ItemCategory::Consumable;
     data->items[2].User = 1;
-    data->roles[1].Equip[0] = 2;
+    data->roles[1].Equip[equipment::Weapon] = 2;
     data->items[3].User = 7;
-    data->roles[7].Equip[0] = 3;
+    data->roles[7].Equip[equipment::Weapon] = 3;
     f.campaign.restore(std::move(*data));
     const auto& records = f.campaign.view();
     const GameView view{ { live.control, records, live.scripts, live.exploration, live.battle, live.random },
@@ -196,9 +288,9 @@ TEST_CASE("Equipment transfers keep both role and item links consistent", "[game
     f.campaign.assignEquipment(2, *choices.recipient(7));
 
     CHECK(records.items[2].User == 7);
-    CHECK(records.roles[7].Equip[0] == 2);
+    CHECK(records.roles[7].Equip[equipment::Weapon] == 2);
     CHECK(records.items[3].User == -1);
-    CHECK(records.roles[1].Equip[0] == -1);
+    CHECK(records.roles[1].Equip[equipment::Weapon] == -1);
     f.campaign.removePartyMember(1);
 
     // Dismissal preserves the other party member.

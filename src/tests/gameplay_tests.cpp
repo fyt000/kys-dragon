@@ -19,6 +19,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace
 {
@@ -703,7 +704,56 @@ TEST_CASE("Script decisions resume at the next instruction or branch", "[gamepla
     CHECK(vars[21] == 42);
     CHECK(vars[22] == -2);
     CHECK(vars[23] == 3);
+}
 
+TEST_CASE("Script key choices map their visible labels to the original DOS words", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    const std::pair<const char*, int> keys[]{ { "Enter", 13 }, { "Escape", 27 }, { "Left", 154 }, { "Right", 156 },
+        { "Up", 158 }, { "Down", 152 }, { "Y", 'y' }, { "N", 'n' } };
+    for (const auto& [label, word] : keys)
+    {
+        CAPTURE(label);
+        f->start({ 50, 35, 2, 0, 0, 0, 0, 0, 7 });
+        f->advance();
+        const auto key = f->prompt<ScriptChoiceDecision>();
+        const auto& labels = std::get<ScriptChoiceDecision>(f->data.scriptContinuation.decision).options;
+        const auto option = std::ranges::find(labels, label);
+        REQUIRE(option != labels.end());
+        REQUIRE(f->machine.answer(AnswerScriptChoice{ key, int(option - labels.begin()) }).accepted);
+        CHECK(f->data.x50[2] == word);
+    }
+    f->start({ 50, 35, 3, 0, 0, 0, 0, 0, 7 });
+    f->advance();
+    const auto key = f->prompt<ScriptChoiceDecision>();
+    CHECK_FALSE(f->machine.answer(AnswerScriptKey{ key, 32768 }).accepted);
+    CHECK_FALSE(f->machine.answer(AnswerScriptKey{ key, -32769 }).accepted);
+    REQUIRE(f->machine.answer(AnswerScriptChoice{ key, -1 }).accepted);
+    CHECK(f->data.x50[3] == 27);
+}
+
+TEST_CASE("Script arithmetic keeps signed division and comparison flag semantics", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    f->start({ 50, 0, 1, -8, 0, 0, 0, 0,    // x[1] = -8
+        50, 3, 0, 3, 2, 1, 2, 0,            // Signed division
+        50, 3, 0, 5, 3, 1, 2, 0,            // Unsigned dividend
+        50, 3, 0, 4, 2, 1, 0, 0,            // A zero divisor leaves the destination unchanged.
+        50, 4, 0, 0, 1, 0, 0, 0, 7 });      // -8 < 0
+    f->advance();
+    CHECK(f->data.x50[2] == -4);
+    CHECK(f->data.x50[3] == 32764);
+    CHECK(f->data.x50[0x7000] == 0);
+    f->start({ 50, 4, 0, 3, 1, 0, 0, 0, 7 });    // 0 != 0
+    f->advance();
+    CHECK(f->data.x50[0x7000] == 1);
+}
+
+TEST_CASE("Script patches are relative and private to the current invocation", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    const auto& frames = f->data.scriptContinuation.frames;
+    const auto& vars = f->data.x50;
     f->start({ 50, 0, 5, -123, 0, 0, 0, 0, 50, 32, 0, 5, 3, 0, 0, 0, 50, 0, 6, 99, 0, 0, 0, 0, -1 });
     f->advance();
 

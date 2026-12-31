@@ -46,6 +46,20 @@ struct ScriptFrame
     std::optional<int> returnEvent;
     bool checkSceneTransition = false;
 };
+
+// DOS key words are shared by script menus and the native keyboard adapter.
+enum class ScriptKey : int16_t
+{
+    Enter = 13,
+    Escape = 27,
+    Left = 154,
+    Right = 156,
+    Up = 158,
+    Down = 152,
+    Yes = 'y',
+    No = 'n'
+};
+
 enum class ScriptChoiceEffect
 {
     Branch,

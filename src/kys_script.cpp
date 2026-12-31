@@ -15,6 +15,7 @@
 #include <cmath>
 #include <format>
 #include <stdexcept>
+#include <utility>
 
 namespace kysppc
 {
@@ -150,12 +151,8 @@ ActionResult ScriptMachine::answer(const AnswerScriptChoice& reply)
     case ScriptChoiceEffect::StoreIndex: data_.x50[decision.destination] = reply.index + 1; break;
     case ScriptChoiceEffect::YesNoFlag: data_.x50[decision.destination] = reply.index == 1 ? 0 : 1; break;
     case ScriptChoiceEffect::StoreKey:
-    {
-        // Pascal-compatible key values, independent of SDL's key constants.
-        static constexpr int keys[]{ 13, 27, 154, 156, 158, 152, 'y', 'n' };
-        data_.x50[decision.destination] = keys[reply.index < 0 ? 1 : reply.index];
+        data_.x50[decision.destination] = reply.index < 0 ? int(ScriptKey::Escape) : decision.values[reply.index];
         break;
-    }
     case ScriptChoiceEffect::Shop:
         if (reply.index >= 0)
         {
@@ -191,8 +188,7 @@ ActionResult ScriptMachine::validate(const AnswerScriptKey& reply) const
     const auto* decision = std::get_if<ScriptChoiceDecision>(&data_.scriptContinuation.decision);
     if (!decision || decision->id != reply.decision || decision->effect != ScriptChoiceEffect::StoreKey)
         return rejectAction("No matching script key decision");
-    if (reply.value < -32768 || reply.value > 32767)
-        return rejectAction("Script key is outside the signed 16-bit range");
+    if (!std::in_range<int16_t>(reply.value)) return rejectAction("Script key is outside the signed 16-bit range");
     return { };
 }
 

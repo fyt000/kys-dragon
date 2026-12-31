@@ -12,6 +12,7 @@
 #include <cstring>
 #include <format>
 #include <stdexcept>
+#include <utility>
 
 namespace kysppc
 {
@@ -68,6 +69,28 @@ enum class Extended : int16_t
     HasMagic = 52
 };
 
+enum class Arithmetic : int16_t
+{
+    Add = 0,
+    Subtract = 1,
+    Multiply = 2,
+    Divide = 3,
+    Remainder = 4,
+    DivideUnsignedDividend = 5
+};
+
+enum class Comparison : int16_t
+{
+    Less = 0,
+    LessEqual = 1,
+    Equal = 2,
+    NotEqual = 3,
+    GreaterEqual = 4,
+    Greater = 5,
+    Always = 6,
+    Never = 7
+};
+
 constexpr uint32_t address(int low, int high) { return uint16_t(low) | (uint32_t(uint16_t(high)) << 16); }
 
 void padWord(std::string& text)
@@ -120,18 +143,18 @@ void ScriptMachine::executeExtended(std::span<const int16_t> args, int& next)
     {
         auto& destination = memory.word(args[3]);
         const int left = memory.word(args[4]), right = value(5, 0);
-        switch (args[2])
+        switch (static_cast<Arithmetic>(args[2]))
         {
-        case 0: destination = left + right; break;
-        case 1: destination = left - right; break;
-        case 2: destination = left * right; break;
-        case 3:
+        case Arithmetic::Add: destination = left + right; break;
+        case Arithmetic::Subtract: destination = left - right; break;
+        case Arithmetic::Multiply: destination = left * right; break;
+        case Arithmetic::Divide:
             if (right) destination = left / right;
             break;
-        case 4:
+        case Arithmetic::Remainder:
             if (right) destination = left % right;
             break;
-        case 5:
+        case Arithmetic::DivideUnsignedDividend:
             if (right) destination = uint16_t(left) / right;
             break;
         }
@@ -143,16 +166,16 @@ void ScriptMachine::executeExtended(std::span<const int16_t> args, int& next)
         result = 0;
         const int right = value(4, 0);
         bool pass = false;
-        switch (args[2])
+        switch (static_cast<Comparison>(args[2]))
         {
-        case 0: pass = memory.word(args[3]) < right; break;
-        case 1: pass = memory.word(args[3]) <= right; break;
-        case 2: pass = memory.word(args[3]) == right; break;
-        case 3: pass = memory.word(args[3]) != right; break;
-        case 4: pass = memory.word(args[3]) >= right; break;
-        case 5: pass = memory.word(args[3]) > right; break;
-        case 6: pass = true; break;
-        case 7: break;
+        case Comparison::Less: pass = memory.word(args[3]) < right; break;
+        case Comparison::LessEqual: pass = memory.word(args[3]) <= right; break;
+        case Comparison::Equal: pass = memory.word(args[3]) == right; break;
+        case Comparison::NotEqual: pass = memory.word(args[3]) != right; break;
+        case Comparison::GreaterEqual: pass = memory.word(args[3]) >= right; break;
+        case Comparison::Greater: pass = memory.word(args[3]) > right; break;
+        case Comparison::Always: pass = true; break;
+        case Comparison::Never: break;
         }
         result = pass ? 0 : 1;
         break;
@@ -351,10 +374,29 @@ void ScriptMachine::executeExtended(std::span<const int16_t> args, int& next)
         events_.emplace_back(ScriptRectangleEvent{ value(2, 0), value(3, 1), value(4, 2), value(5, 3) });
         break;
     case Extended::Key:
-        continuation.decision = ScriptChoiceDecision{ continuation.nextDecision++, "Script key input",
-            { "Enter", "Escape", "Left", "Right", "Up", "Down", "Y", "N" }, true, ScriptChoiceEffect::StoreKey,
-            memory.destination(args[1]) };
+    {
+        static constexpr std::pair<const char*, ScriptKey> keys[]{
+            { "Enter", ScriptKey::Enter },
+            { "Escape", ScriptKey::Escape },
+            { "Left", ScriptKey::Left },
+            { "Right", ScriptKey::Right },
+            { "Up", ScriptKey::Up },
+            { "Down", ScriptKey::Down },
+            { "Y", ScriptKey::Yes },
+            { "N", ScriptKey::No },
+        };
+        ScriptChoiceDecision decision{ .id = continuation.nextDecision++,
+            .title = "Script key input",
+            .effect = ScriptChoiceEffect::StoreKey,
+            .destination = memory.destination(args[1]) };
+        for (const auto& [label, key] : keys)
+        {
+            decision.options.emplace_back(label);
+            decision.values.push_back(int(key));
+        }
+        continuation.decision = std::move(decision);
         break;
+    }
     case Extended::Confirm:
     {
         std::string content;

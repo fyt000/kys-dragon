@@ -589,10 +589,10 @@ UiTask<void> GuiSession::answerScriptChoice(ScriptChoiceDecision decision)
         int key = co_await menus.waitAnyKey();
         switch (key)
         {
-        case SDLK_LEFT: key = 154; break;
-        case SDLK_RIGHT: key = 156; break;
-        case SDLK_UP: key = 158; break;
-        case SDLK_DOWN: key = 152; break;
+        case SDLK_LEFT: key = int(ScriptKey::Left); break;
+        case SDLK_RIGHT: key = int(ScriptKey::Right); break;
+        case SDLK_UP: key = int(ScriptKey::Up); break;
+        case SDLK_DOWN: key = int(ScriptKey::Down); break;
         default: key = static_cast<int16_t>(key); break;
         }
         owner.beginAction(AnswerScriptKey{ decision.id, key });

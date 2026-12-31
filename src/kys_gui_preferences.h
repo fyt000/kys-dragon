@@ -2,6 +2,8 @@
 #include "kys_map_geometry.h"
 #include "kys_artwork_options.h"
 #include "kys_travel_camera.h"
+#include <SDL3/SDL_rect.h>
+#include <algorithm>
 #include <string>
 #include <optional>
 
@@ -53,5 +55,13 @@ struct GuiPreferences
     bool phoneMode = false;
     RendererDriver rendererDriver = RendererDriver::Automatic;
     bool touchWalk = true;
+
+    SDL_Rect gameRect(int width, int height) const
+    {
+        if (!phoneMode) return { 0, 0, width, height };
+        const int w = std::max(1, std::min(width, height * centerX / centerY));
+        const int h = std::max(1, std::min(height, width * centerY / centerX));
+        return { (width - w) / 2, (height - h) / 2, w, h };
+    }
 };
 }

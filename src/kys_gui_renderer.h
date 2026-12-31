@@ -126,6 +126,7 @@ public:
     void drawEngText(const std::string& word, int xPos, int yPos, uint32_t color);
     void drawShadowText(const std::string& word, int xPos, int yPos, uint32_t color1, uint32_t color2);
     void resizeWindow(int w, int h);
+    void updatePresentation();
     void switchFullscreen();
 
     void requestFrame()

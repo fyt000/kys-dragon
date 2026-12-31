@@ -136,7 +136,7 @@ void FpsCounter::draw(SDL_Renderer* renderer, uint64_t now)
     }
 
     int height = 0;
-    SDL_GetRenderOutputSize(renderer, nullptr, &height);
+    SDL_GetCurrentRenderOutputSize(renderer, nullptr, &height);
     const float scale = std::max(1.f, std::round(height / 450.f));
     const SDL_FRect box{ 4, 4, 8.f + SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * float(label.size()), 14 };
     float sx, sy;
@@ -221,12 +221,23 @@ void GuiRenderer::presentFrame()
 #endif
 }
 
+void GuiRenderer::updatePresentation()
+{
+    if (!preferences.phoneMode || !gui->renderer) return;
+    int w, h;
+    if (!SDL_GetRenderOutputSize(gui->renderer, &w, &h) || w <= 0 || h <= 0) return;
+    // Keep HD composition at the fitted pixel size while SDL centers the frame.
+    const auto area = preferences.gameRect(w, h);
+    if (!SDL_SetRenderLogicalPresentation(gui->renderer, area.w, area.h, SDL_LOGICAL_PRESENTATION_LETTERBOX))
+        throw std::runtime_error(SDL_GetError());
+}
+
 void GuiRenderer::resizeWindow(int w, int h)
 {
     endMapTransition();
-    auto& gui = *this->gui;
     preferences.resolutionX = w;
     preferences.resolutionY = h;
+    updatePresentation();
 }
 
 void GuiRenderer::switchFullscreen()
@@ -775,6 +786,7 @@ void GuiRenderer::initializeWindow()
 #endif
     gui->renderer = SDL_CreateRenderer(gui->window, rendererName);
     if (!gui->renderer) throw std::runtime_error(SDL_GetError());
+    updatePresentation();
     if (const char* chosen = SDL_GetRendererName(gui->renderer)) std::fprintf(stderr, "Renderer: %s\n", chosen);
     initializeSurfaces();
 }
@@ -842,7 +854,7 @@ void GuiRenderer::ensureTerrainResolution()
     if (gui->hd.enabled())
     {
         int outputWidth = preferences.resolutionX, outputHeight = preferences.resolutionY;
-        if (gui->renderer) SDL_GetRenderOutputSize(gui->renderer, &outputWidth, &outputHeight);
+        if (gui->renderer) SDL_GetCurrentRenderOutputSize(gui->renderer, &outputWidth, &outputHeight);
         outputWidth = std::max(outputWidth, outputHeight * screenWidth() / screenHeight());
         int next = std::clamp((outputWidth + screenWidth() - 1) / screenWidth(), 2, 4);
         if (gui->renderer && gui->hd.hasBase())
@@ -1481,7 +1493,7 @@ void GuiRenderer::drawMMap()
     const auto extent = worldView();
     const int w = extent.width, h = extent.height;
     int width = preferences.resolutionX, height = preferences.resolutionY;
-    if (gui->renderer) SDL_GetRenderOutputSize(gui->renderer, &width, &height);
+    if (gui->renderer) SDL_GetCurrentRenderOutputSize(gui->renderer, &width, &height);
     // The zoomed map may need a sharper mip than menus or scene terrain.
     const int density = mapScale(width, height, w, h);
     if (gui->hd.hasBase()) gui->hd.setDensity(density);
@@ -1597,7 +1609,7 @@ int GuiRenderer::mapDensity(MapView mode)
     // Compare identical depth samples with the unlit preview at any output size.
     if (mode == MapView::Preview) return gui->terrain.density;
     int width = preferences.resolutionX, height = preferences.resolutionY;
-    SDL_GetRenderOutputSize(gui->renderer, &width, &height);
+    SDL_GetCurrentRenderOutputSize(gui->renderer, &width, &height);
     return mapScale(width, height, screenWidth(), screenHeight());
 }
 

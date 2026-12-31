@@ -377,6 +377,32 @@ TEST_CASE("HD replacements preserve source placement and coverage", "[rendering]
     REQUIRE((blocks[3 * 8 + 2] == 51 && std::count(blocks.begin(), blocks.end(), 51) == 1));
 }
 
+TEST_CASE("Phone presentation keeps the game centered with black margins", "[rendering]")
+{
+    GuiPreferences settings;
+    settings.phoneMode = true;
+    for (auto size : { SDL_Point{ 200, 90 }, SDL_Point{ 160, 120 }, SDL_Point{ 160, 90 } })
+    {
+        auto screen = surface(80, 45), output = surface(size.x, size.y);
+        SDL_FillSurfaceRect(output, nullptr, 0xffff0000);
+        RendererHandle renderer;
+        renderer = SDL_CreateSoftwareRenderer(output);
+        REQUIRE(bool(renderer));
+        const auto area = settings.gameRect(size.x, size.y);
+        REQUIRE(SDL_SetRenderLogicalPresentation(renderer, area.w, area.h, SDL_LOGICAL_PRESENTATION_LETTERBOX));
+        Presenter presenter;
+        presenter.bindTarget(screen);
+        presenter.fill(screen, nullptr, 0xffffffff);
+        REQUIRE((presenter.present(renderer) && SDL_RenderPresent(renderer)));
+        for (int y = 0; y < size.y; ++y)
+            for (int x = 0; x < size.x; ++x)
+            {
+                const bool inside = x >= area.x && x < area.x + 160 && y >= area.y && y < area.y + 90;
+                REQUIRE(pixel(output, x, y) == (inside ? 0xffffffff : 0xff000000));
+            }
+    }
+}
+
 TEST_CASE("World zoom is independent of output resolution", "[rendering]")
 {
     // Same physical frame on the direct renderer, the cached page path

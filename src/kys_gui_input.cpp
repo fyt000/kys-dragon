@@ -85,8 +85,9 @@ UiTask<std::optional<UiAction>> GuiInput::nextAction(UiBindings bindings, std::c
 
 UiAction GuiInput::action(UiBindings bindings) const
 {
-    return translateUiAction(event_, bindings, float(render.screenWidth()) / preferences.resolutionX,
-        float(render.screenHeight()) / preferences.resolutionY);
+    const auto area = preferences.gameRect(preferences.resolutionX, preferences.resolutionY);
+    return translateUiAction(
+        event_, bindings, float(render.screenWidth()) / area.w, float(render.screenHeight()) / area.h);
 }
 
 std::optional<SDL_Keycode> GuiInput::releasedKey() const
@@ -167,8 +168,9 @@ SDL_FPoint GuiInput::mousePosition() const
 {
     float x, y;
     SDL_GetMouseState(&x, &y);
-    return { x * (float(render.screenWidth()) / preferences.resolutionX),
-        y * (float(render.screenHeight()) / preferences.resolutionY) };
+    const auto area = preferences.gameRect(preferences.resolutionX, preferences.resolutionY);
+    return { (x - area.x) * (float(render.screenWidth()) / area.w),
+        (y - area.y) * (float(render.screenHeight()) / area.h) };
 }
 
 TPosition GuiInput::mouseTile() const
@@ -250,11 +252,45 @@ void GuiInput::checkBasicEvent()
         return;
     }
 
+    const auto area = preferences.gameRect(preferences.resolutionX, preferences.resolutionY);
+    if (preferences.phoneMode)
+    {
+        switch (event_.type)
+        {
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            event_.button.x -= area.x;
+            event_.button.y -= area.y;
+            if (event_.button.x < 0 || event_.button.x >= area.w || event_.button.y < 0 || event_.button.y >= area.h)
+                event_ = { };
+            break;
+        case SDL_EVENT_MOUSE_MOTION:
+            event_.motion.x -= area.x;
+            event_.motion.y -= area.y;
+            break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            event_.wheel.mouse_x -= area.x;
+            event_.wheel.mouse_y -= area.y;
+            break;
+        }
+    }
     if (event_.type >= SDL_EVENT_FINGER_DOWN && event_.type <= SDL_EVENT_FINGER_CANCELED)
     {
+        auto& finger = event_.tfinger;
+        if (preferences.phoneMode)
+        {
+            finger.x = (finger.x * preferences.resolutionX - area.x) / area.w;
+            finger.y = (finger.y * preferences.resolutionY - area.y) / area.h;
+            // Still deliver releases outside the game so a drag cannot leave movement held.
+            if (event_.type == SDL_EVENT_FINGER_DOWN
+                && (finger.x < 0 || finger.x >= 1 || finger.y < 0 || finger.y >= 1))
+            {
+                event_ = { };
+                return;
+            }
+        }
         const bool repaint = touch.stickVisible();
-        event_ = touch.finger(event_.tfinger, preferences.resolutionX, preferences.resolutionY,
-            event_.type == SDL_EVENT_FINGER_DOWN && floatingStickEnabled());
+        event_ = touch.finger(finger, area.w, area.h, event_.type == SDL_EVENT_FINGER_DOWN && floatingStickEnabled());
         if (repaint || touch.stickVisible()) render.requestFrame();
     }
     if (event_.type == SDL_EVENT_WINDOW_FOCUS_LOST || event_.type == SDL_EVENT_WINDOW_RESIZED
@@ -292,7 +328,10 @@ void GuiInput::checkBasicEvent()
         render.resizeWindow(event_.window.data1, event_.window.data2);
         render.requestFrame();
         break;
-    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: render.requestFrame(); break;
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        render.updatePresentation();
+        render.requestFrame();
+        break;
     case SDL_EVENT_DID_ENTER_FOREGROUND:
     case SDL_EVENT_DID_ENTER_BACKGROUND: handleLifecycleEvent(event_.type); break;
     case SDL_EVENT_KEY_UP:

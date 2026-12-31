@@ -2064,7 +2064,7 @@ bool Presenter::holdFrame()
     {
         auto* renderer = SDL_GetRendererFromTexture(impl_->currentPage.texture);
         int w, h;
-        if (!renderer || !SDL_GetRenderOutputSize(renderer, &w, &h)
+        if (!renderer || !SDL_GetCurrentRenderOutputSize(renderer, &w, &h)
             || !impl_->renderTo(renderer, impl_->composed, w, h,
                 [&]
                 {
@@ -2084,8 +2084,18 @@ bool Presenter::holdFrame()
     return true;
 }
 
+static bool clearLetterbox(SDL_Renderer* renderer)
+{
+    SDL_RendererLogicalPresentation mode;
+    if (!SDL_GetRenderLogicalPresentation(renderer, nullptr, nullptr, &mode)) return false;
+    // Logical presentation positions the game but leaves the rest of the backbuffer untouched.
+    return mode != SDL_LOGICAL_PRESENTATION_LETTERBOX
+        || (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
+}
+
 bool Presenter::repeatFrame(SDL_Renderer* renderer)
 {
+    if (!clearLetterbox(renderer)) return false;
     if (impl_->last == &impl_->currentPage.texture) return impl_->drawPage(renderer);
     return impl_->last && *impl_->last && SDL_RenderTexture(renderer, *impl_->last, nullptr, nullptr);
 }
@@ -2164,9 +2174,9 @@ bool Presenter::drawAccelerated(SDL_Renderer* renderer, int w, int h, SurfaceHan
 
 bool Presenter::present(SDL_Renderer* renderer)
 {
-    if (impl_->commands.empty()) return false;
+    if (impl_->commands.empty() || !clearLetterbox(renderer)) return false;
     int w, h;
-    if (!SDL_GetRenderOutputSize(renderer, &w, &h) || w <= 0 || h <= 0) return false;
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &w, &h) || w <= 0 || h <= 0) return false;
     if (drawAccelerated(renderer, w, h)) return true;
     if (!impl_->output || !impl_->texture || impl_->output->w != w || impl_->output->h != h)
     {

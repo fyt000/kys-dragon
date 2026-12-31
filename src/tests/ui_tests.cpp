@@ -1710,6 +1710,20 @@ TEST_CASE_METHOD(MenuFixture, "Pinch and cancelled gestures release touch contro
     REQUIRE(gestures.mode == TouchMode::Title);
 }
 
+TEST_CASE_METHOD(MenuFixture, "Phone taps exclude black bars and follow the centered game", "[ui][menu]")
+{
+    fixture.preferences.phoneMode = true;
+    fixture.preferences.resolutionX = 1000;
+    open(menus.waitAnyKey());
+    tap(40, 110);
+    REQUIRE(ui.iterate());
+    tap(400, 110);
+    REQUIRE_FALSE(ui.iterate());
+    open(menus.commonGridMenu(100, 100, 2, 50, 2, options));
+    tap((100 + 175) * 800.f / 1000, 110);
+    REQUIRE((!ui.iterate() && result == 1));
+}
+
 TEST_CASE_METHOD(MenuFixture, "Swiping a menu scrolls without confirming a choice", "[ui][menu]")
 {
     fixture.preferences.phoneMode = true;

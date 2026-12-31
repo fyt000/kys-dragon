@@ -1,9 +1,7 @@
 #pragma once
 
 #include <asio/awaitable.hpp>
-#include <asio/bind_cancellation_slot.hpp>
 #include <asio/cancellation_signal.hpp>
-#include <asio/co_spawn.hpp>
 #include <asio/io_context.hpp>
 #include <SDL3/SDL_events.h>
 #include <chrono>
@@ -13,7 +11,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -30,7 +27,14 @@ public:
 
     struct Event
     {
-        SDL_Event value{ };
+        explicit Event(const SDL_Event& event);
+
+        // Stored events never point into a movable string. Obtain a borrowed
+        // SDL value only for the duration of a callback.
+        SDL_Event borrowed() const&;
+        SDL_Event borrowed() const&& = delete;
+
+        SDL_Event value;
         std::string text;
     };
 
@@ -57,11 +61,13 @@ public:
     void stop();
 
 private:
-    struct InputWait;
+    struct Waiter;
+    using Waiters = std::vector<std::weak_ptr<Waiter>>;
+    UiTask<std::optional<Event>> waitFor(Waiters& waiters, std::chrono::milliseconds timeout);
     asio::io_context context{ 1 };
     asio::cancellation_signal cancellation;
     std::deque<Event> events;
-    std::vector<std::weak_ptr<InputWait>> input, frames;
+    Waiters input, frames;
     std::function<void()> frameHandler;
     std::chrono::steady_clock::time_point frameTime;
     int refreshRate = 60;

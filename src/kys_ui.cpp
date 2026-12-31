@@ -1,4 +1,6 @@
 #include "kys_ui.h"
+#include <asio/bind_cancellation_slot.hpp>
+#include <asio/co_spawn.hpp>
 #include <asio/post.hpp>
 #include <asio/redirect_error.hpp>
 #include <asio/steady_timer.hpp>
@@ -9,9 +11,25 @@
 
 namespace kysppc
 {
-struct UiLoop::InputWait
+UiLoop::Event::Event(const SDL_Event& event) : value(event)
 {
-    explicit InputWait(asio::any_io_executor executor) : wake(executor) { }
+    if (value.type == SDL_EVENT_TEXT_INPUT)
+    {
+        if (value.text.text) text = value.text.text;
+        value.text.text = nullptr;
+    }
+}
+
+SDL_Event UiLoop::Event::borrowed() const&
+{
+    auto event = value;
+    if (event.type == SDL_EVENT_TEXT_INPUT) event.text.text = text.c_str();
+    return event;
+}
+
+struct UiLoop::Waiter
+{
+    explicit Waiter(asio::any_io_executor executor) : wake(executor) { }
 
     asio::steady_timer wake;
     std::optional<Event> event;
@@ -25,48 +43,34 @@ UiTask<void> UiLoop::delay(std::chrono::milliseconds duration)
     co_await timer.async_wait(asio::use_awaitable);
 }
 
-UiTask<void> UiLoop::nextFrame()
-{
-    auto executor = co_await asio::this_coro::executor;
-    if (&executor.context() != &context || !running)
-        throw std::logic_error("UI task must be launched through UiLoop::start");
-    auto wait = std::make_shared<InputWait>(executor);
-    wait->wake.expires_at(std::chrono::steady_clock::time_point::max());
-    std::erase_if(frames,
-        [](const auto& entry)
-        {
-            return entry.expired();
-        });
-    frames.push_back(wait);
-    asio::error_code error;
-    co_await wait->wake.async_wait(asio::redirect_error(asio::use_awaitable, error));
-    const auto state = co_await asio::this_coro::cancellation_state;
-    if (state.cancelled() != asio::cancellation_type::none) throw asio::system_error(asio::error::operation_aborted);
-    if (error && error != asio::error::operation_aborted) throw asio::system_error(error);
-}
+UiTask<void> UiLoop::nextFrame() { co_await waitFor(frames, std::chrono::milliseconds::max()); }
 
 UiTask<std::optional<UiLoop::Event>> UiLoop::nextEvent(std::chrono::milliseconds timeout)
+{ return waitFor(input, timeout); }
+
+UiTask<std::optional<UiLoop::Event>> UiLoop::waitFor(Waiters& waiters, std::chrono::milliseconds timeout)
 {
     auto executor = co_await asio::this_coro::executor;
     if (&executor.context() != &context || !running)
         throw std::logic_error("UI task must be launched through UiLoop::start");
-    auto wait = std::make_shared<InputWait>(executor);
+    auto wait = std::make_shared<Waiter>(executor);
     if (timeout == std::chrono::milliseconds::max())
         wait->wake.expires_at(std::chrono::steady_clock::time_point::max());
     else
         wait->wake.expires_after(std::max(timeout, std::chrono::milliseconds::zero()));
-    std::erase_if(input,
+    std::erase_if(waiters,
         [](const auto& entry)
         {
             return entry.expired();
         });
-    input.push_back(wait);
-    asio::error_code error;
-    co_await wait->wake.async_wait(asio::redirect_error(asio::use_awaitable, error));
-    const auto cancellation = co_await asio::this_coro::cancellation_state;
-    if (cancellation.cancelled() != asio::cancellation_type::none)
-        throw asio::system_error(asio::error::operation_aborted);
-    if (error && error != asio::error::operation_aborted) throw asio::system_error(error);
+    waiters.push_back(wait);
+
+    // Delivery cancels the timer too. Only task cancellation aborts the caller.
+    asio::error_code status;
+    co_await wait->wake.async_wait(asio::redirect_error(asio::use_awaitable, status));
+    const auto state = co_await asio::this_coro::cancellation_state;
+    if (state.cancelled() != asio::cancellation_type::none) throw asio::system_error(asio::error::operation_aborted);
+    if (status && status != asio::error::operation_aborted) throw asio::system_error(status);
     co_return std::move(wait->event);
 }
 
@@ -98,15 +102,15 @@ void UiLoop::stop()
     running = false;
     context.run();    // Finish cancellation before borrowed UI state is destroyed.
     events.clear();
+    input.clear();
+    frames.clear();
 }
 
 void UiLoop::enqueueEvent(const SDL_Event& event)
 {
-    Event copy{ event, event.type == SDL_EVENT_TEXT_INPUT && event.text.text ? event.text.text : "" };
-    if (event.type == SDL_EVENT_TEXT_INPUT) copy.value.text.text = nullptr;
     // SDL_AppEvent can run on the thread that pushed the event.
     asio::post(context,
-        [this, copy = std::move(copy)]() mutable
+        [this, copy = Event(event)]() mutable
         {
             const bool idle = events.empty();
             events.push_back(std::move(copy));
@@ -117,9 +121,7 @@ void UiLoop::enqueueEvent(const SDL_Event& event)
 void UiLoop::dispatchNext()
 {
     if (!running || events.empty()) return;
-    auto& event = events.front();
-    if (event.value.type == SDL_EVENT_TEXT_INPUT) event.value.text.text = event.text.c_str();
-    dispatch(event.value);
+    dispatch(events.front().borrowed());
     // Resume the input consumer before dispatching another event.
     asio::post(context,
         [this]
@@ -154,9 +156,7 @@ void UiLoop::dispatch(SDL_Event event)
         auto wait = input.back().lock();
         input.pop_back();
         if (!wait) continue;
-        wait->event.emplace(
-            Event{ event, event.type == SDL_EVENT_TEXT_INPUT && event.text.text ? event.text.text : "" });
-        if (event.type == SDL_EVENT_TEXT_INPUT) wait->event->value.text.text = nullptr;
+        wait->event.emplace(event);
         wait->wake.cancel();
         break;
     }

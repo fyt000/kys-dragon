@@ -114,10 +114,9 @@ struct Material
     std::vector<std::array<int, 2>> lights;
 };
 
+// Presence marks a wall decoration. Placement always comes from the map.
 struct Mount
 {
-    int limit{ };                          // Logical lift above the supporting wall, zero keeps the map lift.
-    std::vector<std::array<int, 3>> on;    // Supporting wall ID, horizontal offset, lift.
 };
 
 // Optional per-picture bake. Contacts and panes are measured from the

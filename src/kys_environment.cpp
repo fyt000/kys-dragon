@@ -2809,17 +2809,12 @@ void Environment::layout(
     }
 }
 
-std::optional<Environment::Hanging> Environment::wallHanging(
-    const HdRecord* support, const HdRecord* ornament, int wallHeight, int height) const
+bool Environment::wallHanging(const HdRecord* support, const HdRecord* ornament) const
 {
-    if (!active()) return { };
+    if (!active()) return false;
     const auto* wall = impl->kit.get(support, MapKind::Scene);
     const auto* art = impl->kit.get(ornament, MapKind::Scene);
-    if (!wall || wall->kind != Wall || !art || !art->surface.mount) return { };
-    const auto& mount = *art->surface.mount;
-    for (auto [id, offset, lift] : mount.on)
-        if (wall->id == id) return Hanging{ offset, wallHeight + lift };
-    return Hanging{ 0, mount.limit ? std::min(height, wallHeight + mount.limit) : height };
+    return wall && wall->kind == Wall && art && art->surface.mount;
 }
 
 void Environment::beginScene(int width, int height, int originX, int originY)

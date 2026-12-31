@@ -2524,7 +2524,7 @@ void wallProjection(Kit& kit)
     env.open(options);
     Picture frame(5, 46, 5, 10, 22);
     frame.record.y = 28;
-    require(!env.wallHanging(&wall.record, &frame.record, 4, 14), "A high anchor alone must not mount a prop");
+    require(!env.wallHanging(&wall.record, &frame.record), "A high anchor alone must not mount a prop");
     auto mounted = [&](bool show)
     {
         env.beginScene(80, 45, 0, 0);
@@ -3141,7 +3141,6 @@ void paneSurfaces(Kit& kit)
             R"({"id":6,"source":6,"family":"brick","size":[2,2],"sole":1,"contact":[1,2]})",
             R"({"id":6,"source":6,"family":"brick","size":[2,2],"sole":1,"contact":[1,1],"face":[0,1]})",
             R"({"id":3,"source":3,"family":"stone","gloss":256})", R"({"id":3,"source":3,"family":"stone","mount":{}})",
-            R"({"id":5,"source":5,"family":"hanging","mount":{"on":[[6,-14,513]]}})",
             R"({"id":3,"source":3,"family":"stone"},{"id":3,"source":3,"family":"wood"})" })
     {
         kit.surfaces(invalid);
@@ -3155,18 +3154,16 @@ void paneSurfaces(Kit& kit)
         = R"({"id":20,"source":20,"family":"chalk","size":[24,36],"sole":35,"opening":83,"pane":[0,0,24,36],
               "contact":[35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35]})";
     kit.surfaces(paper + R"(,
-             {"id":5,"source":5,"family":"hanging","mount":{"limit":7,"on":[[6,-14,11]]}},
+             {"id":5,"source":5,"family":"hanging","mount":{}},
              {"id":26,"source":26,"family":"paving","gloss":255})");
     env.open(options);
     Picture panel(20, 40, 24, 12, 18), cover(6, 40, 24, 12, 18), tile(26, 0, 0, 80, 45), room(3, 0, 0, 1, 1);
     panel.draw.hd.x = cover.draw.hd.x = 6;
     panel.draw.hd.y = cover.draw.hd.y = 18;
     Picture frame(5, 10, 10, 4, 8);
-    const auto special = env.wallHanging(&cover.record, &frame.record, 4, 20);
-    const auto regular = env.wallHanging(&panel.record, &frame.record, 4, 20);
-    require(special && special->offset == -14 && special->elevation == 15 && regular && regular->offset == 0
-            && regular->elevation == 11 && !env.wallHanging(&tile.record, &frame.record, 4, 20),
-        "Wall decoration placement ignored its support");
+    require(env.wallHanging(&cover.record, &frame.record) && env.wallHanging(&panel.record, &frame.record)
+            && !env.wallHanging(&tile.record, &frame.record),
+        "A wall decoration needs a supporting wall");
     SpriteGroup sprites(27);
     for (auto* picture : { &panel, &tile, &room, &cover }) sprites[picture->record.id].hd = &picture->record;
     int16_t tiles[6][64][64]{ };

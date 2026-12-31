@@ -1837,21 +1837,13 @@ void GuiRenderer::addSceneCell(const SceneImage& image, int x, int y)
     // 建筑层2
     if (image.tiles[scene::Upper][x][y] > 0)
     {
-        int num = image.tiles[scene::Upper][x][y] / 2;
-        int elevation = image.tiles[scene::UpperElevation][x][y], offset = 0;
-        auto layer = DrawLayer::Upper;
+        const int num = image.tiles[scene::Upper][x][y] / 2;
+        const int elevation = image.tiles[scene::UpperElevation][x][y];
         const int support = image.tiles[scene::Building][x][y] / 2;
-        if (support > 0 && size_t(support) < gui->sSprites.size() && size_t(num) < gui->sSprites.size())
-        {
-            if (auto hanging = gui->environment.wallHanging(
-                    gui->sSprites[support].hd, gui->sSprites[num].hd, image.tiles[scene::Elevation][x][y], elevation))
-            {
-                offset = hanging->offset;
-                elevation = hanging->elevation;
-                layer = DrawLayer::Mounted;
-            }
-        }
-        addSceneTile(num, pos.x + offset, pos.y - elevation, depth, layer, scene::index(x, y));
+        const bool mounted = support > 0 && size_t(support) < gui->sSprites.size() && size_t(num) < gui->sSprites.size()
+            && gui->environment.wallHanging(gui->sSprites[support].hd, gui->sSprites[num].hd);
+        addSceneTile(
+            num, pos.x, pos.y - elevation, depth, mounted ? DrawLayer::Mounted : DrawLayer::Upper, scene::index(x, y));
     }
 
     // 事件图沿用第一层建筑的高度。

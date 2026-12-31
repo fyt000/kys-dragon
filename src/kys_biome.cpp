@@ -10,6 +10,12 @@
 #include <glaze/glaze.hpp>
 #include <stdexcept>
 
+// Early v1 kits included placement overrides. Keep their wall lighting only.
+template <> struct glz::meta<kysppc::biome::Mount>
+{
+    static constexpr auto value = glz::object("limit", glz::skip{ }, "on", glz::skip{ });
+};
+
 namespace kysppc::biome
 {
 struct KitIndex
@@ -190,20 +196,9 @@ void Kit::addSurfaces(std::vector<Surface>& input, std::vector<Binding>& bank)
         if (b.id != s.id || b.source != s.source || b.surface.id >= 0 || s.family.empty() || w < 0 || w > 8192 || h < 0
             || h > 8192 || (!w) != (!h) || (w ? s.sole < 0 || s.sole >= h : s.sole != -1)
             || (s.gloss && b.kind != Floor && b.kind != Paving) || (s.opening && !pane(b.finish))
-            || (s.petals && b.kind != Tree))
+            || (s.petals && b.kind != Tree) || (s.mount && (b.kind != Object || b.radius)))
         {
             throw std::runtime_error("Invalid or duplicate surface for picture " + std::to_string(s.id));
-        }
-        if (s.mount
-            && (b.kind != Object || b.radius || s.mount->limit < 0 || s.mount->limit > 512
-                || !std::ranges::all_of(s.mount->on,
-                    [](auto rule)
-                    {
-                        return unsigned(rule[0]) < 16384 && rule[1] >= -512 && rule[1] <= 512
-                            && unsigned(rule[2]) <= 512;
-                    })))
-        {
-            throw std::runtime_error("Invalid wall mount for picture " + std::to_string(s.id));
         }
         if ((w && b.kind == Wall && s.contact.empty())
             || (!s.contact.empty()

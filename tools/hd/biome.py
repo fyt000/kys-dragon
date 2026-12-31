@@ -209,15 +209,12 @@ def thin_walls(kits):
     # mortar heights and the falloff of light under the timber beam.
     plain[51:86, 32:64] = stone[51:86, :32][:, ::-1]
     plain[51:86, 64:96] = stone[51:86, 96:][:, ::-1]
-    # Leave clearance for the scroll frames between adjacent vents on 859.
-    vented = plain.copy()
-    vent = Image.fromarray(stone[51:86, 32:96].astype(np.uint8))
-    vented[51:86, 31:83] = vent.resize((52, 35), Image.Resampling.LANCZOS)
     # Drop the orphaned roof-eave dentils (rows 0..11) so the timber rail
     # continues seamlessly from stone walls into adjoining lattice bays.
-    plain, vented = plain[12:], vented[12:]
+    # Both straight runs and corners are solid. The map supplies wall art.
+    plain = plain[12:]
     for sid, ports in HALL.items():
-        yield sid, thin_wall(vented if sid <= 860 else plain, ports)
+        yield sid, thin_wall(plain, ports)
 
     lattice = kits.face("palace-estate", 240, (128, 200))[11:]
     for sid, ports in ((870, 5), (871, 10)):

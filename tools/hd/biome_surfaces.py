@@ -266,11 +266,7 @@ def surface_record(data, pack, bank, entry, record, kind, interior, panes, relie
     item["size"] = [image.width*2//scale, image.height*2//scale]
     item.update(contact_profile(image, scale, kind, bank == "world", relief))
     if bank == "scene" and kind == "object" and sid in WALL_ART:
-        # Tall frames already include most of the hanging height in their pivot.
-        item["mount"] = {"limit": 7} if image.height >= 30*scale else {}
-        if sid == 2475:
-            # Center the narrow scroll between the vents of the preceding bay.
-            item["mount"]["on"] = [[859, -14, 11], [860, -14, 11]]
+        item["mount"] = {}
     if kind == "tree" and item["family"] == "blossoms":
         item["petals"] = True
     if finish in ("paper", "grille"):

@@ -201,13 +201,7 @@ public:
     void layout(const scene::Grid* tiles, const SpriteGroup& sprites, MapKind kind = MapKind::Scene,
         GroundMode mode = GroundMode::Open, int sceneId = -1);
 
-    struct Hanging
-    {
-        int offset, elevation;
-    };
-
-    std::optional<Hanging> wallHanging(
-        const HdRecord* support, const HdRecord* ornament, int wallHeight, int height) const;
+    bool wallHanging(const HdRecord* support, const HdRecord* ornament) const;
     void beginScene(int width, int height, int originX, int originY);
     bool hasScene() const;
     void beginView(int x, int y);

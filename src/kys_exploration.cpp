@@ -9,6 +9,7 @@
 #include "kys_packed_save.h"
 #include "kys_event.h"
 #include <queue>
+#include <ranges>
 #include <span>
 #include <algorithm>
 #include <stdexcept>
@@ -17,13 +18,58 @@ namespace kysppc
 {
 namespace
 {
-std::vector<int> tracePath(std::span<const int> previous, int start, int goal)
+// CLI travel follows the first shortest route in DOS facing order. Keep
+// distances and incoming directions together so an event approach can use
+// the same search for both choosing a neighbor and walking to it.
+template <int side> class Routes
 {
-    std::vector<int> path;
-    for (int tile = goal; tile != start; tile = previous[tile]) path.push_back(tile);
-    std::reverse(path.begin(), path.end());
-    return path;
-}
+public:
+    Routes() : distance_(side * side, -1), incoming_(side * side) { }
+
+    int distance(int x, int y) const { return distance_[x * side + y]; }
+
+    int search(TPosition start, auto reached, auto passable)
+    {
+        if (unsigned(start.x) >= side || unsigned(start.y) >= side) return -1;
+        const int origin = start.x * side + start.y;
+        std::queue<int> pending;
+        pending.push(origin);
+        distance_[origin] = 0;
+        while (!pending.empty())
+        {
+            const int tile = pending.front();
+            pending.pop();
+            const int x = tile / side, y = tile % side;
+            if (reached(x, y)) return tile;
+            for (int d = 0; d < facing::count; ++d)
+            {
+                const int nx = x + facing::offsets[d].x, ny = y + facing::offsets[d].y;
+                if (unsigned(nx) >= side || unsigned(ny) >= side) continue;
+                const int next = nx * side + ny;
+                if (distance_[next] >= 0 || !passable(x, y, nx, ny)) continue;
+                distance_[next] = distance_[tile] + 1;
+                incoming_[next] = d;
+                pending.push(next);
+            }
+        }
+        return -1;
+    }
+
+    std::vector<int> directions(int goal) const
+    {
+        std::vector<int> steps(distance_[goal]);
+        for (auto& step : std::views::reverse(steps))
+        {
+            step = incoming_[goal];
+            goal -= facing::offsets[step].x * side + facing::offsets[step].y;
+        }
+        return steps;
+    }
+
+private:
+    std::vector<int> distance_;
+    std::vector<int8_t> incoming_;
+};
 
 int openDoor(const ExplorationView& game, int x, int y)
 {
@@ -76,8 +122,7 @@ ActionResult evaluateInteraction(const ExplorationView& game, int item)
     const auto evaluation = evaluateExplorationAction(game);
     if (!evaluation.accepted) return evaluation;
     if (game.state.control.location != GameLocation::Scene) return rejectAction("Interaction requires a scene");
-    if (game.state.exploration.sceneFacing < 0 || game.state.exploration.sceneFacing > 3)
-        return rejectAction("Invalid facing");
+    if (!facing::valid(game.state.exploration.sceneFacing)) return rejectAction("Invalid facing");
     return item >= 0 ? evaluateItemUse(game, UseItemAction{ item }) : ActionResult{ };
 }
 
@@ -403,35 +448,26 @@ NavigationResult Exploration::navigateScene(int tx, int ty)
     if (view_.state.control.location != GameLocation::Scene)
         return { false, { }, { }, { }, rejectAction("Scene navigation requires a scene") };
     if (!scene::valid(tx, ty)) return { false, { }, { }, { }, rejectAction("Coordinates must be 0..63") };
-    int previous[scene::cells];
-    std::fill(std::begin(previous), std::end(previous), -1);
-    const int start = scene::index(data_.sceneX, data_.sceneY), goal = scene::index(tx, ty);
-    std::queue<int> q;
-    q.push(start);
-    previous[start] = start;
-    while (!q.empty() && previous[goal] < 0)
-    {
-        int v = q.front();
-        q.pop();
-        int x = v / scene::side, y = v % scene::side;
-        for (int d = 0; d < facing::count; ++d)
+    Routes<scene::side> routes;
+    const int goal = routes.search(
+        { data_.sceneX, data_.sceneY },
+        [&](int x, int y)
         {
-            int nx = x + facing::offsets[d].x, ny = y + facing::offsets[d].y;
-            if (!scene::valid(nx, ny)) { continue; }
-            const int n = scene::index(nx, ny);
-            if (previous[n] < 0 && canWalkInScene(view_, x, y, nx, ny))
-            {
-                previous[n] = v;
-                q.push(n);
-            }
-        }
-    }
-    if (previous[goal] < 0)
+            return x == tx && y == ty;
+        },
+        [&](int x, int y, int nx, int ny)
+        {
+            return canWalkInScene(view_, x, y, nx, ny);
+        });
+    if (goal < 0)
         return { false, { }, { }, { }, rejectAction("Destination unreachable through native path/height rules") };
-    for (int v : tracePath(previous, start, goal))
+    return followScenePath(routes.directions(goal));
+}
+
+NavigationResult Exploration::followScenePath(std::span<const int> directions)
+{
+    for (int direction : directions)
     {
-        int nx = v / scene::side, ny = v % scene::side;
-        const int direction = facing::toward(nx - data_.sceneX, ny - data_.sceneY);
         auto step = this->step(direction, StepMode::Path);
         if (!step.moved || step.transition || step.event) return { false, { }, { }, "native scene path", step.outcome };
     }
@@ -445,58 +481,35 @@ NavigationResult Exploration::navigateWorld(int tx, int ty, int destinationScene
     if (view_.state.control.location != GameLocation::World)
         return { false, { }, { }, { }, rejectAction("World navigation requires the world map") };
     if (!world::valid(tx, ty)) return { false, { }, { }, { }, rejectAction("World coordinates must be 0..479") };
-    std::vector<int> previous(world::cells, -1);
-    std::queue<int> q;
-    int start = world::index(data_.worldX, data_.worldY), goal = -1, entryFace = -1;
-    previous[start] = start;
-    q.push(start);
-    while (!q.empty())
+    int entryFace = -1;
+    auto reached = [&](int x, int y)
     {
-        int v = q.front();
-        q.pop();
-        int x = v / world::side, y = v % world::side;
-        if (destinationScene < 0 && x == tx && y == ty)
-        {
-            goal = v;
-            break;
-        }
-        if (destinationScene >= 0)
-        {
-            for (int d = 0; d < facing::count; ++d)
-            {
-                int ex = x + facing::offsets[d].x, ey = y + facing::offsets[d].y;
-                if (world::valid(ex, ey) && data_.entrance[ex][ey] == destinationScene)
-                {
-                    goal = v;
-                    entryFace = d;
-                    break;
-                }
-            }
-        }
-        if (goal >= 0) { break; }
+        if (destinationScene < 0) return x == tx && y == ty;
         for (int d = 0; d < facing::count; ++d)
         {
-            int nx = x + facing::offsets[d].x, ny = y + facing::offsets[d].y;
-            if (!world::valid(nx, ny)) { continue; }
-            int n = world::index(nx, ny);
-            // A step can enter a scene either before or after moving.
-            if (previous[n] >= 0) continue;
-            const int door = openDoor(view_, nx, ny);
-            if (door >= 0 && door != destinationScene) continue;
-            const int other = openDoor(view_, nx + facing::offsets[d].x, ny + facing::offsets[d].y);
-            if (other >= 0 && other != destinationScene) continue;
-            if (worldTilePassable(view_, nx, ny))
+            const int ex = x + facing::offsets[d].x, ey = y + facing::offsets[d].y;
+            if (world::valid(ex, ey) && data_.entrance[ex][ey] == destinationScene)
             {
-                previous[n] = v;
-                q.push(n);
+                entryFace = d;
+                return true;
             }
         }
-    }
+        return false;
+    };
+    auto passable = [&](int x, int y, int nx, int ny)
+    {
+        // A step can enter a scene either before or after moving.
+        const int door = openDoor(view_, nx, ny);
+        if (door >= 0 && door != destinationScene) return false;
+        const int beyond = openDoor(view_, nx + (nx - x), ny + (ny - y));
+        return (beyond < 0 || beyond == destinationScene) && worldTilePassable(view_, nx, ny);
+    };
+    Routes<world::side> routes;
+    const int goal = routes.search({ data_.worldX, data_.worldY }, reached, passable);
     if (goal < 0) return { false, { }, { }, { }, rejectAction("No reachable world approach") };
     int steps = 0;
-    for (int v : tracePath(previous, start, goal))
+    for (int d : routes.directions(goal))
     {
-        const int d = facing::toward(v / world::side - data_.worldX, v % world::side - data_.worldY);
         ++steps;
         auto step = this->step(d);
         if (step.transition)
@@ -524,69 +537,48 @@ NavigationResult Exploration::navigateWorld(int tx, int ty, int destinationScene
 
 InteractionReport Exploration::approachEvent(int slot, int item)
 {
+    if (slot == -1) return interact(item);
     const auto availability = evaluateInteraction(view_, item);
     if (!availability.accepted) return { false, slot, item, "approach event", availability };
-    if (view_.state.control.location != GameLocation::Scene)
-        return { false, slot, item, "approach event", rejectAction("Interaction requires a scene") };
-    if (slot < -1 || slot >= scene::eventSlots)
+    if (unsigned(slot) >= scene::eventSlots)
         return { false, slot, item, "approach event", rejectAction("Invalid event slot") };
-    if (item >= 0)
-    {
-        auto eligibility = evaluateItemUse(view_, UseItemAction{ item });
-        if (!eligibility.accepted) return { false, slot, item, "approach event", eligibility };
-    }
-    if (slot < 0) { return interact(item); }
-    // Approach the closest reachable adjacent tile, using the actual event map.
-    int best = 10000, bx = -1, by = -1, ex = -1, ey = -1;
-    // Distances come from a single BFS; no teleporting through blocked objects.
-    scene::Grid dist;
-    for (auto& row : dist) std::ranges::fill(row, -1);
-    std::queue<TPosition> q;
-    q.push({ data_.sceneX, data_.sceneY });
-    dist[data_.sceneX][data_.sceneY] = 0;
-    while (!q.empty())
-    {
-        auto p = q.front();
-        q.pop();
-        for (int d = 0; d < facing::count; ++d)
+
+    Routes<scene::side> routes;
+    routes.search(
+        { data_.sceneX, data_.sceneY },
+        [](int, int)
         {
-            int x = p.x + facing::offsets[d].x, y = p.y + facing::offsets[d].y;
-            if (!scene::valid(x, y)) { continue; }
-            if (dist[x][y] < 0 && canWalkInScene(view_, p.x, p.y, x, y))
-            {
-                dist[x][y] = dist[p.x][p.y] + 1;
-                q.push({ x, y });
-            }
-        }
-    }
+            return false;
+        },
+        [&](int x, int y, int nx, int ny)
+        {
+            return canWalkInScene(view_, x, y, nx, ny);
+        });
+    // A slot may occupy multiple tiles. Equal distances prefer the first
+    // event tile in map order, then the first side in DOS facing order.
+    const auto& events = view_.state.campaign.sceneTiles[data_.currentScene][scene::Event];
+    int best = scene::cells, goal = -1, direction = -1;
     for (int x = 0; x < scene::side; ++x)
-    {
         for (int y = 0; y < scene::side; ++y)
         {
-            if (view_.state.campaign.sceneTiles[data_.currentScene][scene::Event][x][y] == slot)
+            if (events[x][y] != slot) continue;
+            for (int d = 0; d < facing::count; ++d)
             {
-                for (int d = 0; d < facing::count; ++d)
-                {
-                    int ax = x + facing::offsets[d].x, ay = y + facing::offsets[d].y;
-                    if (!scene::valid(ax, ay)) { continue; }
-                    if (dist[ax][ay] >= 0 && dist[ax][ay] < best)
-                    {
-                        best = dist[ax][ay];
-                        bx = ax;
-                        by = ay;
-                        ex = x;
-                        ey = y;
-                    }
-                }
+                const int ax = x + facing::offsets[d].x, ay = y + facing::offsets[d].y;
+                if (!scene::valid(ax, ay)) continue;
+                const int distance = routes.distance(ax, ay);
+                if (distance < 0 || distance >= best) continue;
+                best = distance;
+                goal = scene::index(ax, ay);
+                direction = facing::opposite(d);
             }
         }
-    }
-    if (bx < 0)
+    if (goal < 0)
         return { false, slot, item, "approach event",
             rejectAction("No reachable adjacent tile through native path/height rules") };
-    auto approach = navigateScene(bx, by);
-    if (!approach.reached) { return { false, slot, item, "approach event", approach.outcome }; }
-    face(ex < data_.sceneX ? 0 : ey > data_.sceneY ? 1 : ey < data_.sceneY ? 2 : 3);
+    const auto approach = followScenePath(routes.directions(goal));
+    if (!approach.reached) return { false, slot, item, "approach event", approach.outcome };
+    face(direction);
     auto result = interact(item);
     result.interacted_slot = slot;
     result.mode = "approach event";

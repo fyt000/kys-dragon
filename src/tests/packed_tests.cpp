@@ -289,6 +289,67 @@ TEST_CASE_METHOD(PackedGame, "Entering a world door remembers the last adjacent 
     CHECK(live.exploration.worldFacing == 3 - direction);
 }
 
+TEST_CASE_METHOD(PackedGame, "Event approaches choose the nearest reachable side in map order", "[travel][script]")
+{
+    auto& tiles = records->sceneTiles[0];
+    tiles[scene::Event][6][7] = tiles[scene::Event][7][6] = 3;
+    auto& event = records->sceneEvents[0][3];
+    event[scene::EventBlocking] = 1;
+    event[scene::EventTalkScript] = 1;
+    const bool raised = GENERATE(false, true);
+    CAPTURE(raised);
+    if (raised) tiles[scene::Elevation][5][7] = 11;
+    load(GameLocation::Scene);
+
+    const auto result = game.interact(3);
+    REQUIRE(result.outcome.accepted);
+    REQUIRE(result.interacted);
+    CHECK(result.interacted_slot == 3);
+    // Both markers can be reached in one step. The first marker has two
+    // equally close sides unless its northern approach is too high.
+    CHECK(live.exploration.sceneX == (raised ? 6 : 5));
+    CHECK(live.exploration.sceneY == (raised ? 6 : 7));
+    CHECK(live.exploration.sceneFacing == (raised ? 1 : 3));
+    REQUIRE(game.advanceAutomatic().state == WorkState::Idle);
+    CHECK(live.scripts.x50[20] == 42);
+}
+
+TEST_CASE_METHOD(PackedGame, "A standing event interrupts travel before the requested conversation", "[travel][script]")
+{
+    auto& tiles = records->sceneTiles[0];
+    tiles[scene::Event][6][6] = 4;
+    records->sceneEvents[0][4][scene::EventStepScript] = 1;
+    tiles[scene::Event][8][6] = 3;
+    records->sceneEvents[0][3][scene::EventTalkScript] = 1;
+    load(GameLocation::Scene);
+    const auto result = game.interact(3);
+    CHECK_FALSE(result.interacted);
+    CHECK(result.outcome.status == ActionStatus::Interrupted);
+    CHECK(live.control.currentEvent == 4);
+    CHECK(live.exploration.sceneX == 6);
+    CHECK(live.exploration.sceneY == 6);
+    REQUIRE(game.advanceAutomatic().state == WorkState::Idle);
+    REQUIRE(game.interact(3).interacted);
+    CHECK(live.control.currentEvent == 3);
+    CHECK(live.exploration.sceneX == 7);
+}
+
+TEST_CASE_METHOD(PackedGame, "An unreachable event leaves position and facing unchanged", "[travel]")
+{
+    auto& tiles = records->sceneTiles[0];
+    tiles[scene::Event][0][0] = 3;
+    tiles[scene::Building][0][1] = tiles[scene::Building][1][0] = 1;
+    load(GameLocation::Scene);
+    for (int slot : { -2, 3, 4, scene::eventSlots })
+    {
+        CAPTURE(slot);
+        CHECK_FALSE(game.interact(slot).outcome.accepted);
+        CHECK(live.exploration.sceneX == 5);
+        CHECK(live.exploration.sceneY == 6);
+        CHECK(live.exploration.sceneFacing == 0);
+    }
+}
+
 TEST_CASE_METHOD(PackedGame, "Arrival executes the standing script before accepting another step", "[travel][script]")
 {
     records->sceneTiles[0][scene::Event][5][6] = 4;

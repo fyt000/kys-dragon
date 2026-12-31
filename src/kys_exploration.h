@@ -1,6 +1,7 @@
 #pragma once
 #include "kys_presentation_events.h"
 #include "kys_view.h"
+#include <span>
 #include <utility>
 
 namespace kysppc
@@ -31,7 +32,6 @@ public:
     bool advanceEntry(bool scriptsActive);
     ActionResult face(int direction);
     StepResult step(int direction, StepMode mode = StepMode::Keyboard);
-    InteractionReport interact(int item = -1);
     ActionResult teleport(const TeleportAction& action);
     NavigationResult navigate(int x, int y);
     NavigationResult travel(int scene);
@@ -58,6 +58,8 @@ private:
     bool beginEvent(int event, scene::EventField trigger);
     void rebuildEntrances();
     bool checkEntrance();
+    InteractionReport interact(int item);
+    NavigationResult followScenePath(std::span<const int> directions);
     NavigationResult navigateScene(int x, int y);
     NavigationResult navigateWorld(int x, int y, int destinationScene = -1);
 };

@@ -138,8 +138,10 @@ ActionResult Game::teleport(const TeleportAction& action)
     return result;
 }
 
-InteractionReport Game::finishInteraction(InteractionReport result, const ExplorationTransfer& transfer)
+InteractionReport Game::interact(int slot, int item)
 {
+    auto result = runtime_->exploration.approachEvent(slot, item);
+    const auto transfer = runtime_->exploration.takeTransfer();
     applyExploration(transfer);
     if (!result.outcome.accepted) return result;
     if (transfer.item)
@@ -152,18 +154,6 @@ InteractionReport Game::finishInteraction(InteractionReport result, const Explor
     if (!hasAutomaticWork(state()) && !needsGameInput(state()) && resolveTransition())
         result.outcome.status = ActionStatus::Interrupted;
     return result;
-}
-
-InteractionReport Game::interactOne(int item)
-{
-    auto result = runtime_->exploration.interact(item);
-    return finishInteraction(std::move(result), runtime_->exploration.takeTransfer());
-}
-
-InteractionReport Game::interact(int slot, int item)
-{
-    auto result = runtime_->exploration.approachEvent(slot, item);
-    return finishInteraction(std::move(result), runtime_->exploration.takeTransfer());
 }
 
 StateObservation Game::observe() const
@@ -317,7 +307,7 @@ ActionResult Game::beginAction(const GameAction& action)
             else if constexpr (std::is_same_v<T, FaceAction>)
                 return runtime_->exploration.face(value.direction);
             else if constexpr (std::is_same_v<T, InteractAction>)
-                return interactOne(value.item).outcome;
+                return interact(-1, value.item).outcome;
             else if constexpr (std::is_same_v<T, AnswerCharacterName>)
                 return answerCreation(value);
             else if constexpr (std::is_same_v<T, AnswerStartingStats>)

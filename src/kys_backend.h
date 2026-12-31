@@ -65,8 +65,6 @@ private:
     bool resolveTransition();
     void beginSceneEntry(bool opening = false);
     ActionResult teleport(const TeleportAction& action);
-    InteractionReport finishInteraction(InteractionReport result, const ExplorationTransfer& transfer);
-    InteractionReport interactOne(int item);
     void beginCreation(std::optional<uint32_t> seed);
     ActionResult answerCreation(const AnswerCharacterName& answer);
     ActionResult answerCreation(const AnswerStartingStats& answer);

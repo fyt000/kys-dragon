@@ -1,4 +1,5 @@
 #include "kys_draw.h"
+#include "kys_pixels.h"
 #include "kys_content.h"
 #include "kys_gui_renderer.h"
 #include "kys_gui_resources.h"
@@ -74,7 +75,7 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
     };
     for (int y = 0; y < image->h; y++)
     {
-        auto* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(image->pixels) + y * image->pitch);
+        auto* row = argbRow(image.get(), y);
         for (int x = 0; x < image->w; x++)
         {
             auto tile = mapPosition(float(x + bounds.x), float(y + bounds.y));

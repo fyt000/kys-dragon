@@ -1,4 +1,5 @@
 #include "kys_sprite.h"
+#include "kys_pixels.h"
 #include "kys_bands.h"
 #include <algorithm>
 #include <atomic>
@@ -39,8 +40,7 @@ SpriteGroup decodeSprites(std::span<const int> offsets, std::span<const uint8_t>
             sprite.coverage.resize(size_t(sprite.surface->w) * sprite.surface->h);
             for (int y = 0; y < sprite.surface->h; ++y)
             {
-                const auto* row = reinterpret_cast<const uint32_t*>(
-                    static_cast<const uint8_t*>(sprite.surface->pixels) + y * sprite.surface->pitch);
+                const auto* row = argbRow(sprite.surface, y);
                 for (int x = 0; x < sprite.surface->w; ++x)
                 {
                     sprite.coverage[y * sprite.surface->w + x] = (row[x] >> 24) != 0;
@@ -106,20 +106,6 @@ struct FilteredTile
 
 namespace
 {
-// Both the presenter and the map cache use straight ARGB. The isolated battle
-// building layer can itself be transparent, including soft shadows at its edge.
-uint32_t over(uint32_t color, uint32_t below, int opacity)
-{
-    if (opacity == 255) return color | 0xff000000u;
-    if (!opacity) return below;
-    const int behind = ((below >> 24) * (255 - opacity) + 127) / 255;
-    const int a = opacity + behind;
-    uint32_t result = uint32_t(a) << 24;
-    for (int shift : { 0, 8, 16 })
-        result |= ((((color >> shift) & 255) * opacity + ((below >> shift) & 255) * behind + a / 2) / a) << shift;
-    return result;
-}
-
 // Interpolate premultiplied colors so the RGB values of transparent texels
 // cannot draw dark outlines around a fighter. At 4x -> 2x the four taps
 // are an exact area average. A 1:1 sample bypasses this function entirely.
@@ -178,10 +164,6 @@ void executeHd(
     const float dx = h.scale / sx, dy = h.scale / sy;
     const float bx = d.blockScale / sx, by = d.blockScale / sy;
     const bool filter = dx != 1.f || dy != 1.f;
-    const auto row = [](SDL_Surface* s, int y)
-    {
-        return reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(s->pixels) + y * s->pitch);
-    };
     // A camera move usually redraws thousands of aligned tiles. A source
     // texel is already one output pixel here, including on a 2x mip page.
     // Avoid the fractional sampling math without changing alpha or sorting.
@@ -192,12 +174,12 @@ void executeHd(
         for (int y = y0; y < y1; ++y)
         {
             const int v = y - oy;
-            const auto* src
-                = raster ? raster->pixels.data() + v * raster->width : row(h.image.get(), h.source.y + v) + h.source.x;
+            const auto* src = raster ? raster->pixels.data() + v * raster->width :
+                                       argbRow(h.image.get(), h.source.y + v) + h.source.x;
             const auto* mask = !h.occlusion ? nullptr :
                 raster                      ? raster->coverage.data() + v * raster->width :
-                                              row(h.occlusion.get(), v);
-            auto* dst = row(target, y);
+                                              argbRow(h.occlusion.get(), v);
+            auto* dst = argbRow(target, y);
             for (int x = x0; x < x1; ++x)
             {
                 const int u = x - ox;
@@ -206,7 +188,7 @@ void executeHd(
                 if (!opacity) continue;
                 if (d.blocks && x < d.blockWidth && y < d.blockHeight && (mask ? int(mask[u] & 255) : opacity) >= 128)
                     const_cast<int16_t*>(d.blocks)[y * d.blockWidth + x] = int16_t(d.depth);
-                if (!d.depthOnly) dst[x] = opacity == 255 ? color : over(color, dst[x], opacity);
+                if (!d.depthOnly) dst[x] = opacity == 255 ? color : argbOver(color, dst[x], opacity);
             }
         }
         return;
@@ -216,10 +198,11 @@ void executeHd(
     {
         const float vExact = std::clamp((y + .5f) * dy - top * h.scale - .5f, 0.f, float(h.source.h - 1));
         const int v = int(vExact), fy = int((vExact - v) * 256 + .5f);
-        const auto* src = row(h.image.get(), h.source.y + v) + h.source.x;
-        const auto* next = v + 1 < h.source.h ? row(h.image.get(), h.source.y + v + 1) + h.source.x : src;
-        const auto* mask = h.occlusion ? row(h.occlusion.get(), std::min(v + int(fy >= 128), h.source.h - 1)) : nullptr;
-        auto* dst = row(target, y);
+        const auto* src = argbRow(h.image.get(), h.source.y + v) + h.source.x;
+        const auto* next = v + 1 < h.source.h ? argbRow(h.image.get(), h.source.y + v + 1) + h.source.x : src;
+        const auto* mask
+            = h.occlusion ? argbRow(h.occlusion.get(), std::min(v + int(fy >= 128), h.source.h - 1)) : nullptr;
+        auto* dst = argbRow(target, y);
         const int blockY = d.terrain ? y : int((y + .5f) * by) + d.blockY * d.blockScale;
         for (int x = x0; x < x1; ++x)
         {
@@ -260,7 +243,7 @@ void executeHd(
                     color = tint;
                 }
             }
-            dst[x] = over(color, dst[x], opacity);
+            dst[x] = argbOver(color, dst[x], opacity);
             if (d.totalPixels > 0 && ++total >= int(std::ceil(d.totalPixels * sx * sy))) return;
         }
     }
@@ -293,18 +276,14 @@ struct TileBatch::Cache
         const float ratio = h.scale / scale;
         const int left = d.x - h.x, top = d.y - h.y;
         const int ox = int(std::round(left * scale)), oy = int(std::round(top * scale));
-        const auto row = [](SDL_Surface* s, int y)
-        {
-            return reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(s->pixels) + y * s->pitch);
-        };
         for (int y = 0; y < out.height; ++y)
         {
             const float sy = std::clamp((oy + y + .5f) * ratio - top * h.scale - .5f, 0.f, float(h.source.h - 1));
             const int v = int(sy), fy = int((sy - v) * 256 + .5f);
-            const auto* a = row(h.image.get(), h.source.y + v) + h.source.x;
-            const auto* b = v + 1 < h.source.h ? row(h.image.get(), h.source.y + v + 1) + h.source.x : a;
+            const auto* a = argbRow(h.image.get(), h.source.y + v) + h.source.x;
+            const auto* b = v + 1 < h.source.h ? argbRow(h.image.get(), h.source.y + v + 1) + h.source.x : a;
             const auto* mask
-                = h.occlusion ? row(h.occlusion.get(), std::min(v + int(fy >= 128), h.source.h - 1)) : nullptr;
+                = h.occlusion ? argbRow(h.occlusion.get(), std::min(v + int(fy >= 128), h.source.h - 1)) : nullptr;
             for (int x = 0; x < out.width; ++x)
             {
                 const float sx = std::clamp((ox + x + .5f) * ratio - left * h.scale - .5f, 0.f, float(h.source.w - 1));
@@ -439,10 +418,9 @@ std::shared_ptr<SDL_Surface> halfSizeArgb(SDL_Surface* image)
     if (!out) return { };
     for (int y = 0; y < out->h; ++y)
     {
-        const auto* src = static_cast<const uint8_t*>(image->pixels) + (2 * y) * image->pitch;
-        const auto* a = reinterpret_cast<const uint32_t*>(src);
-        const auto* b = reinterpret_cast<const uint32_t*>(src + image->pitch);
-        auto* dst = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(out->pixels) + y * out->pitch);
+        const auto* a = argbRow(image, 2 * y);
+        const auto* b = argbRow(image, 2 * y + 1);
+        auto* dst = argbRow(out.get(), y);
         for (int x = 0; x < out->w; ++x) dst[x] = filtered(a, b, x * 2, x * 2 + 1, 128, 128);
     }
     return out;
@@ -499,7 +477,7 @@ static void paintAccent(const SpriteDraw& d, SDL_Surface* target, SDL_Rect clip,
             {
                 int v = int((y + .5f) * by) + d.blockY * d.blockScale;
                 if (unsigned(v) >= unsigned(d.blockHeight)) continue;
-                auto* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(target->pixels) + target->pitch * y);
+                auto* row = argbRow(target, y);
                 float dv = (y + .5f) / sy - cy;
                 for (int x = l; x < r; ++x)
                 {
@@ -653,7 +631,7 @@ void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float 
             for (int yy = std::max(clip.y, int(std::round(y * sy)));
                 yy < std::min(clip.y + clip.h, int(std::round((y + 1) * sy))); ++yy)
             {
-                auto* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(target->pixels) + yy * target->pitch);
+                auto* row = argbRow(target, yy);
                 for (int xx = std::max(clip.x, int(std::round(x * sx)));
                     xx < std::min(clip.x + clip.w, int(std::round((x + 1) * sx))); ++xx)
                 {
@@ -661,7 +639,7 @@ void executeSprite(const SpriteDraw& draw, SDL_Surface* target, float sx, float 
                     {
                         const int finalAlpha = (alpha > 0 && alpha <= 100) ? opacity * (100 - alpha) / 100 : opacity;
                         const uint32_t color = (uint32_t(finalAlpha) << 24) | (r << 16) | (g << 8) | b;
-                        row[xx] = over(color, row[xx], finalAlpha);
+                        row[xx] = argbOver(color, row[xx], finalAlpha);
                         continue;
                     }
                     uint32_t color = 0xff000000u | (r << 16) | (g << 8) | b;

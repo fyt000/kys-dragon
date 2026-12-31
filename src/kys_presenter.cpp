@@ -1,4 +1,5 @@
 #include "kys_presenter.h"
+#include "kys_pixels.h"
 #include "kys_floor_cursor.h"
 #include "kys_acrylic.h"
 #include "kys_bands.h"
@@ -600,9 +601,7 @@ struct Presenter::Impl
                 const int endV = (dy + h.scale + d.blockScale - 1) / d.blockScale;
                 for (int v = dy / d.blockScale; v < endV; ++v)
                 {
-                    const auto* px = reinterpret_cast<const uint32_t*>(
-                                         static_cast<const Uint8*>(h.image->pixels) + (h.source.y + v) * h.image->pitch)
-                        + h.source.x;
+                    const auto* px = argbRow(h.image.get(), h.source.y + v) + h.source.x;
                     for (int u = dx / d.blockScale; u < endU; ++u)
                         if (px[u] >> 24) return true;
                 }
@@ -774,9 +773,7 @@ struct Presenter::Impl
         const int sMul = 4 + shadow;
         for (int y = 0; y < ht; ++y)
         {
-            const auto* src = reinterpret_cast<const uint32_t*>(
-                                  static_cast<const Uint8*>(h.image->pixels) + (h.source.y + y) * h.image->pitch)
-                + h.source.x;
+            const auto* src = argbRow(h.image.get(), h.source.y + y) + h.source.x;
             auto* dst = upload.data() + size_t(y) * w;
             for (int x = 0; x < w; ++x)
             {
@@ -1845,8 +1842,7 @@ struct Presenter::Impl
                             {
                                 for (int y = region.y + first; y < region.y + last; ++y)
                                 {
-                                    auto* row = reinterpret_cast<Uint32*>(
-                                        static_cast<Uint8*>(target->pixels) + y * target->pitch);
+                                    auto* row = argbRow(target, y);
                                     for (int x = region.x; x < region.x + region.w; ++x)
                                     {
                                         const Uint32 old = row[x];
@@ -1861,7 +1857,7 @@ struct Presenter::Impl
                 }
                 for (int y = region.y; y < region.y + region.h; ++y)
                 {
-                    auto* row = reinterpret_cast<Uint32*>(static_cast<Uint8*>(target->pixels) + y * target->pitch);
+                    auto* row = argbRow(target, y);
                     for (int x = region.x; x < region.x + region.w; ++x)
                     {
                         int ix = int((x - dst.x) / sx), iy = int((y - dst.y) / sy);

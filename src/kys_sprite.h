@@ -26,7 +26,7 @@ struct HdSample
 // Coverage is separate from the index: every one of the 256 colors is usable.
 struct CachedSprite
 {
-    ResourceHandle<SDL_Surface, SDL_DestroySurface> surface;
+    SurfaceHandle surface;
     std::vector<uint8_t> coverage;
     int anchorX = 0, anchorY = 0;
     const HdRecord* hd = nullptr;

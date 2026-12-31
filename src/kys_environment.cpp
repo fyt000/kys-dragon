@@ -1,4 +1,5 @@
 #include "kys_environment.h"
+#include "kys_pixels.h"
 #include "kys_biome.h"
 #include "kys_interiors.h"
 #include "kys_map_overlap.h"
@@ -238,9 +239,6 @@ inline int lerp8(int a, int b, int w) { return a + ((b - a) * w >> 8); }
 inline uint32_t blend(uint32_t a, uint32_t b, int w)
 { return rgb(lerp8(red(a), red(b), w), lerp8(green(a), green(b), w), lerp8(blue(a), blue(b), w)); }
 
-inline uint32_t* row(SDL_Surface* s, int y)
-{ return reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(s->pixels) + y * s->pitch); }
-
 }    // namespace
 
 // Keep the finished distance field alive with the visible frame while
@@ -347,13 +345,14 @@ struct Imprint
     // Sample the center of a material cell, even for a downscaled atlas.
     int texel(int i) const { return (2 * i + 1) * image.scale / (2 * K); }
 
-    const uint32_t* scanline(int v) const { return row(image.image.get(), image.source.y + texel(v)) + image.source.x; }
+    const uint32_t* scanline(int v) const
+    { return argbRow(image.image.get(), image.source.y + texel(v)) + image.source.x; }
 
     const uint32_t* maskRow(const Kit& kit, int v) const
     {
         if (!binding || !binding->mask[2]) return nullptr;
         const auto [x, y, w, h] = binding->mask;
-        return row(kit.masks.get(), y + v * h / bounds.h) + x;
+        return argbRow(kit.masks.get(), y + v * h / bounds.h) + x;
     }
 
     int materialAt(const uint32_t* mask, int u) const
@@ -435,7 +434,7 @@ struct Imprint
     {
         if (window.source != WindowSource::Room || !profile) return 0;
         const auto& mask = profile->pane;
-        const int value = blue(row(kit.panes.get(), mask[1] + v)[mask[0] + u]);
+        const int value = blue(argbRow(kit.panes.get(), mask[1] + v)[mask[0] + u]);
         return uint8_t(value * window.power / 255);
     }
 };
@@ -466,7 +465,7 @@ struct Grid
         {
             const int y = top + v;
             const auto* src
-                = row(kit.accents.get(),
+                = argbRow(kit.accents.get(),
                       (index / atlas::accentSide) * atlas::accentSize + (2 * v + 1) * (atlas::accentSize / 2) / size)
                 + (index % atlas::accentSide) * atlas::accentSize;
             for (int u = start; u < end; ++u)
@@ -941,9 +940,9 @@ struct Grid
         for (int y = y0; y < y1; ++y)
         {
             const int sy = image.source.y + item.texel(y - top);
-            const auto* src = row(image.image.get(), sy) + image.source.x;
+            const auto* src = argbRow(image.image.get(), sy) + image.source.x;
             const auto* response
-                = relief ? row(kit.relief.get(), binding->relief[1] + y - top) + binding->relief[0] : nullptr;
+                = relief ? argbRow(kit.relief.get(), binding->relief[1] + y - top) + binding->relief[0] : nullptr;
             const auto* mask = item.maskRow(kit, y - top);
             auto* out = y < first ? nullptr : &pixel(0, y);
             for (int x = x0; x < x1; ++x)
@@ -1012,7 +1011,7 @@ struct Grid
                     const int above = sy - image.scale;
                     p.rimLight = above < image.source.y || unsigned(dx) >= unsigned(image.source.w) ?
                         255 :
-                        255 - (row(image.image.get(), above)[image.source.x + dx] >> 24);
+                        255 - (argbRow(image.image.get(), above)[image.source.x + dx] >> 24);
                 }
                 if (response)
                 {
@@ -1068,7 +1067,8 @@ struct Grid
         if (start >= end) return;
         for (int v = std::max(0, first - top); v < std::min(iso::tileHeight * K, last - top); ++v)
         {
-            const auto* src = row(kit.rims.get(), (slot / atlas::rimCols) * atlas::rimHeight + v * stride + stride / 2)
+            const auto* src
+                = argbRow(kit.rims.get(), (slot / atlas::rimCols) * atlas::rimHeight + v * stride + stride / 2)
                 + (slot % atlas::rimCols) * atlas::rimWidth;
             for (int u = start; u < end; ++u)
             {
@@ -2187,8 +2187,8 @@ struct PlayerPatch
         {
             const auto [l, r] = spans[y * K / scale];
             const int left = std::clamp(l * scale / K, clip.x, end), right = std::clamp(r * scale / K, clip.x, end);
-            const auto* src = row(litPage, area.y * scale + y) + area.x * scale;
-            auto* dst = row(out, y);
+            const auto* src = argbRow(litPage, area.y * scale + y) + area.x * scale;
+            auto* dst = argbRow(out, y);
             std::copy_n(src + clip.x, left - clip.x, dst + clip.x);
             std::copy_n(src + right, end - right, dst + right);
         }
@@ -3263,7 +3263,7 @@ void radial(SDL_Surface* target, SDL_Rect clip, float sx, float sy, float cx, fl
     const float ax = 1 / (rx * rx), ay = 1 / (ry * ry);
     for (int y = t; y < b; ++y)
     {
-        auto* dst = row(target, y);
+        auto* dst = argbRow(target, y);
         const float dy = y + .5f - cy, span = 1 - dy * dy * ay;
         for (int x = l; x < r; ++x)
         {
@@ -3305,7 +3305,7 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
         {
             int u = int(std::floor((x + im.x) * im.scale)), v = int(std::floor((y + im.y) * im.scale));
             return unsigned(u) < unsigned(im.source.w) && unsigned(v) < unsigned(im.source.h) ?
-                row(im.image.get(), im.source.y + v)[im.source.x + u] :
+                argbRow(im.image.get(), im.source.y + v)[im.source.x + u] :
                 0u;
         };
         const float bx = map.bearing / 8.f, by = shadowRise(map.bearing) / 32.f;
@@ -3338,7 +3338,7 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
             = std::max(centerY + tilt + footprint.bodyRadius, std::max(a[1], z[1]) + footprint.soleRadius);
         for (int y = t; y < b; ++y)
         {
-            auto* dst = row(target, y);
+            auto* dst = argbRow(target, y);
             const float ly = (y + .5f) / sy;
             const float dy = ly - actor.y;
             const bool sunRow = light.sun && shape.silhouette && dy >= z[1] + by * lift && dy < tip;
@@ -3439,7 +3439,7 @@ void Environment::Impl::contacts(SDL_Surface* target, float sx, float sy, const 
     }
     for (int v = 0; v < area.h; ++v)
     {
-        auto* dst = row(target, area.y + v) + area.x;
+        auto* dst = argbRow(target, area.y + v) + area.x;
         for (int u = 0; u < area.w; ++u)
         {
             const auto [cast, contact] = shadows[v * area.w + u];
@@ -3479,7 +3479,7 @@ void Environment::paint(SDL_Surface* target, float sx, float sy)
             if (image)
             {
                 SDL_SetSurfaceBlendMode(image.get(), SDL_BLENDMODE_NONE);
-                for (int y = 0; y < target->h; ++y) std::copy_n(row(target, y), target->w, row(image.get(), y));
+                for (int y = 0; y < target->h; ++y) std::copy_n(argbRow(target, y), target->w, argbRow(image.get(), y));
                 impl->captured = true;
             }
         }
@@ -3667,7 +3667,7 @@ void Environment::paintHorizon(SDL_Surface* target, SDL_Color sky)
                 // touched, with no material, noise or source texture samples.
                 constexpr unsigned rb = 0xff00ff, g = 0xff00;
                 const unsigned rba = (tint & rb) * a, ga = (tint & g) * a;
-                auto* dst = row(target, y);
+                auto* dst = argbRow(target, y);
                 for (int x = clip.x; x < clip.x + clip.w; ++x)
                 {
                     const unsigned c = dst[x];
@@ -3774,7 +3774,7 @@ void rainStreaks(SDL_Surface* target, float sx, float sy, SDL_Point origin, SDL_
                 const double center = (x - dy * slope) * sx - .5;
                 const int left = std::max(clip.x, int(std::ceil(center - width)));
                 const int right = std::min(clip.x + clip.w, int(std::ceil(center + width)));
-                auto* dst = row(target, v);
+                auto* dst = argbRow(target, v);
                 for (int u = left; u < right; ++u)
                 {
                     const float coverage = 1 - float(std::abs(u - center)) / width;
@@ -4041,7 +4041,7 @@ void CaveLayer::paint(SDL_Surface* target) const
             for (int j = top; j < end; ++j)
             {
                 const float v = ((j + .5f) / sy - y) / size;
-                auto* dst = row(target, j);
+                auto* dst = argbRow(target, j);
                 for (int i = l; i < r; ++i)
                 {
                     const float u = ((i + .5f) / sx - x) / size;
@@ -4111,8 +4111,8 @@ void Environment::Impl::render(SDL_Surface* target, float sx, float sy, Forecast
         const auto* filter = map.filtered.empty() ? nullptr : map.filtered.data() + iy * map.width;
         const auto* clearance = filter && map.filters.rooms ? map.clearance.data() + iy * map.width : nullptr;
         const int inStride = source->pitch / 4, outStride = target->pitch / 4;
-        const auto* src = row(source, y);
-        auto* dst = row(target, y);
+        const auto* src = argbRow(source, y);
+        auto* dst = argbRow(target, y);
         const int wobble = int(std::round(2 * std::sin(v * .39 + time * .003) + 1.5 * std::sin(v * .83 - time * .005)));
         const int sway = int(std::sin(v * .018 + time * .0015) * 3);
         int begin = left, end = right;
@@ -4919,7 +4919,7 @@ void Environment::Impl::strike(
         {
             for (int y = clip.y + first; y < clip.y + last; ++y)
             {
-                auto* dst = row(target, y);
+                auto* dst = argbRow(target, y);
                 for (int x = clip.x; x < clip.x + clip.w; ++x)
                 {
                     if (exposed(x, y)) dst[x] = screenLight(dst[x], 0xffadcfff, flash / 3);
@@ -4953,7 +4953,7 @@ void Environment::Impl::strike(
             const float mid = ax + slope * (y - ay);
             const int left = std::max(clip.x - ox, int(mid - scale * 8));
             const int right = std::min(clip.x + clip.w - ox, int(mid + scale * 8) + 1);
-            auto* dst = row(target, y + oy);
+            auto* dst = argbRow(target, y + oy);
             for (int x = left; x < right; ++x)
             {
                 if (!exposed(x + ox, y + oy)) continue;
@@ -5007,7 +5007,7 @@ void Environment::Impl::strike(
     {
         const auto shimmer = visualHash(seed + uint32_t(line / 2));
         const float glint = start + direction * reach * .12f + (int(shimmer % 17) - 8) * sx;
-        auto* dst = row(target, oy + line);
+        auto* dst = argbRow(target, oy + line);
         const int left = std::max(clip.x - ox, int(glint - 22 * sx));
         const int right = std::min(clip.x + clip.w - ox, int(glint + 22 * sx) + 1);
         for (int col = left; col < right; ++col)
@@ -5051,7 +5051,7 @@ void Environment::Impl::particles(SDL_Surface* target, float sx, float sy, Weath
         amount = amount * weight >> 8;
         for (int yy = std::max(y, clip.y); yy < std::min(clip.y + clip.h, y + radiusY); ++yy)
         {
-            auto* line = row(target, yy);
+            auto* line = argbRow(target, yy);
             for (int xx = std::max(x, clip.x); xx < std::min(clip.x + clip.w, x + radiusX); ++xx)
                 line[xx] = blend(line[xx], color, clamp8(amount));
         }
@@ -5165,7 +5165,7 @@ void Environment::Impl::particles(SDL_Surface* target, float sx, float sy, Weath
                     if (u < clip.x || v < clip.y || u >= clip.x + clip.w || v >= clip.y + clip.h) continue;
                     const int iX = viewX + int((u + .5f) * K / sx), iY = viewY + int((v + .5f) * K / sy);
                     if (!map.inside(iX, iY) || map.pixel(iX, iY).finish != p.finish) continue;
-                    auto& out = row(target, v)[u];
+                    auto& out = argbRow(target, v)[u];
                     out = blend(out, 0xffffe4ac, alpha / (1 + 3 * (a * a + b * b)));
                 }
         }
@@ -5201,7 +5201,7 @@ void Environment::Impl::particles(SDL_Surface* target, float sx, float sy, Weath
             for (int v = top; v < bottom; ++v)
             {
                 const float y = ((v + .5f) / sy - ry) * 2.35f;
-                auto* line = row(target, v);
+                auto* line = argbRow(target, v);
                 for (int u = left; u < right; ++u)
                 {
                     const float x = (u + .5f) / sx - rx;

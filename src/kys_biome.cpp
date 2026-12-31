@@ -1,4 +1,5 @@
 #include "kys_biome.h"
+#include "kys_pixels.h"
 
 #include "kys_assets.h"
 #include "kys_hd_pack.h"
@@ -58,9 +59,6 @@ template <class Index> void readIndex(const std::string& path, Index& index)
     }
 }
 
-const uint32_t* row(SDL_Surface* s, int y)
-{ return reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(s->pixels) + y * s->pitch); }
-
 Image readImage(const std::string& file, int width, int height)
 {
     SurfaceHandle input;
@@ -107,7 +105,7 @@ template <class Channel> void Fields::load(const std::string& path, std::vector<
     field.resize(T * height);
     for (int y = 0; y < height; ++y)
     {
-        const auto* src = row(image.get(), y);
+        const auto* src = argbRow(image.get(), y);
         for (int x = 0; x < T; ++x) { field[y * T + x] = Channel(src[x]); }
     }
 }
@@ -170,7 +168,7 @@ void Kit::bind(const std::vector<Material>& input, std::vector<Binding>& output,
         b.hasWater = item.kind == Water;
         for (int v = 0; v < h && !b.hasWater; ++v)
         {
-            const auto* line = row(masks.get(), y + v) + x;
+            const auto* line = argbRow(masks.get(), y + v) + x;
             b.hasWater = std::any_of(line, line + w,
                 [](uint32_t c)
                 {
@@ -271,7 +269,7 @@ Kit::Kit(std::string root)
     {
         relief = readImage(root + "relief.png", atlas::maskWidth, 0);
     }
-    const auto* codes = row(masks.get(), masks->h - 1);
+    const auto* codes = argbRow(masks.get(), masks->h - 1);
     for (int i = 0; i < Count; ++i)
     {
         if (codes[i] != (0xff000000u | uint32_t(i * 0x10101)))
@@ -281,7 +279,7 @@ Kit::Kit(std::string root)
     }
     for (int y = 0; y < masks->h - 1; ++y)
     {
-        const auto* line = row(masks.get(), y);
+        const auto* line = argbRow(masks.get(), y);
         for (int x = 0; x < masks->w; ++x)
         {
             if ((line[x] & 255) >= Count || (line[x] & 0xffffff) != (line[x] & 255) * 0x10101)

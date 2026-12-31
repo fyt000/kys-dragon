@@ -2955,7 +2955,7 @@ void windowSides()
             layout.connect();
             return layout.window(10, 10, &panel);
         };
-        cell(0).wall = &panel;
+        cell(0).scenery = &panel;
         cell(0).blocked = true;
         require(!test().power && !test().reach, "Outdoor walls must not illuminate either side");
         for (int n = 1; n <= 7; ++n) cell(n).floor = Finish::Stone;
@@ -2969,13 +2969,13 @@ void windowSides()
         require(cell(1).roomLight < cell(-1).roomLight, "Room flood crossed an opaque partition");
         cell(3).floor = Finish::Plain;
         cell(2).blocked = true;
-        cell(2).wall = &column;
+        cell(2).scenery = &column;
         require(test().power > interior.power, "Veranda columns must not turn an exterior window into a partition");
         cell(1).floor = Finish::Plain;
-        cell(2).wall = nullptr;
+        cell(2).scenery = nullptr;
         require(test().reach == 18, "A wall across a path must clip warm spill");
         const auto carpet = test().power;
-        cell(-1).wall = &lamp;
+        cell(-1).scenery = &lamp;
         require(test().power > carpet, "A real fixture must brighten its room");
         cell(-1).blocked = true;
         require(!test().power && !test().reach, "A solid wall behind the pane leaked light");

@@ -25,7 +25,10 @@ void Interiors::connectRooms()
             const auto& c = cells[at];
             if (cloth(c.floor)) { light = std::max(light, 188); }
             if (c.floor == Finish::Wood) { light = std::max(light, 164); }
-            if (c.wall && c.wall->radius && !c.wall->lantern) { light = std::max(light, c.wall->power * 7 / 8); }
+            if (c.scenery && c.scenery->radius && !c.scenery->lantern)
+            {
+                light = std::max(light, c.scenery->power * 7 / 8);
+            }
             for (int adj : { at - 64, at + 64, at - 1, at + 1 })
             {
                 if (unsigned(adj) >= 4096 || std::abs(adj % 64 - at % 64) > 1) { continue; }
@@ -43,7 +46,7 @@ void Interiors::connectRooms()
 // daylight and light escaping towards the viewer travel in opposite directions.
 Interiors::WindowLight Interiors::window(int i, int j, const Binding* panel) const
 {
-    if (!valid(i, j) || !panel || !pane(panel->finish) || cells[i * 64 + j].wall != panel) { return { }; }
+    if (!valid(i, j) || !panel || !pane(panel->finish) || cells[i * 64 + j].scenery != panel) { return { }; }
     const int di = panel->slope > 0, dj = 1 - di;
     if (!valid(i - di, j - dj) || !valid(i + di, j + dj)) { return { }; }
     const auto& back = cells[(i - di) * 64 + j - dj];
@@ -66,7 +69,7 @@ Interiors::WindowLight Interiors::window(int i, int j, const Binding* panel) con
                 break;
             }
             const auto& c = cells[(i + d * di) * 64 + j + d * dj];
-            if (c.blocked && c.wall && c.wall->surface.family == "column") { continue; }
+            if (c.blocked && c.scenery && c.scenery->surface.family == "column") { continue; }
             if (c.blocked || c.floor == Finish::Void)
             {
                 reach = 18 * (d - 1);
@@ -155,7 +158,7 @@ void Interiors::connectCaves()
     if (std::ranges::none_of(cells,
             [](const Cell& c)
             {
-                return c.wall && caveFace(c.wall->finish);
+                return c.scenery && caveFace(c.scenery->finish);
             }))
     {
         return;
@@ -190,7 +193,7 @@ void Interiors::connectCaves()
         {
             const auto& c = cells[n - 64 * d];
             if (!c.occupied && caveFloor(c.floor)) { continue; }
-            crag = c.wall && caveFace(c.wall->finish);
+            crag = c.scenery && caveFace(c.scenery->finish);
             break;
         }
         if (!crag && space[n] < 6) { continue; }

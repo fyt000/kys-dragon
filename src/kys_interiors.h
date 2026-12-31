@@ -19,7 +19,7 @@ struct Interiors
         Finish floor{ };
         bool blocked{ }, occupied{ }, naturalWater{ };
         uint8_t roomLight{ };
-        const Binding* wall{ };
+        const Binding* scenery{ };    // First layer above the floor, including walls, furniture and lamps.
 
         bool room() const { return !blocked && floor >= Finish::Stone && floor <= Finish::Hearth; }
     };
@@ -32,8 +32,8 @@ struct Interiors
 
     struct WindowLight
     {
-        int reach{ };
-        uint8_t power{ };
+        int reach{ };        // Logical pixels in front of the window. Zero blocks both directions.
+        uint8_t power{ };    // Warm light from the room behind it. Zero with positive reach admits daylight.
     };
 
     WindowLight window(int i, int j, const Binding* panel) const;

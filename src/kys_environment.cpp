@@ -2981,14 +2981,15 @@ void Environment::layout(
             if (raised && c.floor == Finish::Hearth) c.floor = Finish::Carpet;
             if (!raised && word == 0 && b && b->kind == None) c.floor = Finish::Void;
             c.occupied = tiles[1][i][j] >= 2;
-            c.wall = c.occupied ? lookup(tiles[1][i][j]) : nullptr;
-            c.blocked = c.occupied && (!c.wall || c.wall->kind == Wall || c.wall->kind == Cave || c.wall->kind == None);
+            c.scenery = c.occupied ? lookup(tiles[1][i][j]) : nullptr;
+            const auto kind = c.scenery ? c.scenery->kind : None;
+            c.blocked = c.occupied && (kind == Wall || kind == Cave || kind == None);
             if (c.floor != Finish::Void && (word > 0 || c.occupied))
             {
                 ++count;
                 snow += b && b->kind == Snow;
                 sand += b && b->kind == Sand;
-                trees += c.wall && c.wall->kind == Tree;
+                trees += kind == Tree;
             }
         }
     // A full water tile doubles as the center of a garden pond or lake.
@@ -3134,7 +3135,7 @@ HdSample Environment::place(const HdDraw& draw, int x, int y, int layer, int ord
         {
             // The grille, its sill and all hanging art share the same fill.
             // Corners can face either of the two rooms towards the camera.
-            const auto* support = item.mounted ? layout.cells[x * 64 + y].wall : b;
+            const auto* support = item.mounted ? layout.cells[x * 64 + y].scenery : b;
             if (support && support->slope >= 0 && Interiors::valid(x + 1, y))
                 item.roomLight = layout.cells[(x + 1) * 64 + y].roomLight;
             if (support && support->slope <= 0 && Interiors::valid(x, y + 1))

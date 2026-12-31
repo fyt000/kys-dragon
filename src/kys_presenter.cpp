@@ -316,36 +316,62 @@ struct Presenter::Impl
     SDL_Color pageSky{ }, heldSky{ };
     std::vector<Uint32> upload;
 
-    // The texture stays in page coordinates. Assemble only the changed
-    // rectangle into tightly packed rows (GLES otherwise repacks each
-    // pitched update). Restore the old actor from the immutable lit page.
+    // Native drivers can consume the source pitch directly. On WebGL
+    // reuse one tight buffer instead of making GLES repack each strip.
+    bool uploadRegion(SDL_Texture* texture, SDL_Rect dst, SDL_Surface* image, int x, int y)
+    {
+        const auto* pixels = argbRow(image, y) + x;
+#ifdef __EMSCRIPTEN__
+        if (image->pitch != dst.w * 4)
+        {
+            const auto count = size_t(dst.w) * dst.h;
+            if (upload.size() < count) upload.resize(count);
+            for (int i = 0; i < dst.h; ++i)
+                std::copy_n(argbRow(image, y + i) + x, dst.w, upload.data() + size_t(i) * dst.w);
+            return stats.update(texture, &dst, upload.data(), dst.w * 4);
+        }
+#endif
+        return stats.update(texture, &dst, pixels, image->pitch);
+    }
+
+    // Keep the backing page immutable. A plain pan strip or an actor-only
+    // change can be uploaded directly. Merge mixed strips in one update.
     bool updatePage(const MapPage& map, SDL_Rect area, SDL_Rect actor)
     {
         if (area.w <= 0 || area.h <= 0) return true;
-        // Keep the staging buffer bounded even for a 4x scene. Narrow
-        // pan strips and the traveller still fit in a single update.
-        const int rows = std::min(area.h, std::max(1, 1024 * 1024 / area.w));
-        const auto size = size_t(area.w) * rows;
-        if (upload.size() < size) upload.resize(size);
-        SDL_Rect part{ };
-        if (!SDL_GetRectIntersection(&actor, &area, &part)) part = { };
-        for (int first = area.y; first < area.y + area.h; first += rows)
+        constexpr int maxStripPixels = 1024 * 1024;
+        const int rows = std::max(1, maxStripPixels / area.w);
+        const int end = area.y + area.h;
+        for (int first = area.y; first < end; first += rows)
         {
-            const int count = std::min(rows, area.y + area.h - first);
-            for (int y = first; y < first + count; ++y)
-            {
-                auto* dst = upload.data() + (y - first) * area.w;
-                auto* src = static_cast<const Uint8*>(map.page->pixels) + y * map.page->pitch + area.x * 4;
-                std::memcpy(dst, src, area.w * 4);
-                if (y >= part.y && y < part.y + part.h)
-                {
-                    const auto* patch = static_cast<const Uint8*>(map.patch->pixels)
-                        + (map.source.y + y - actor.y) * map.patch->pitch + (map.source.x + part.x - actor.x) * 4;
-                    std::memcpy(dst + part.x - area.x, patch, part.w * 4);
-                }
-            }
+            const int count = std::min(rows, end - first);
+            const SDL_Rect source{ area.x, first, area.w, count };
             const SDL_Rect strip{ area.x - textureOrigin.x, first - textureOrigin.y, area.w, count };
-            if (!stats.update(pageTexture, &strip, upload.data(), area.w * 4)) return false;
+            SDL_Rect part;
+            if (!SDL_GetRectIntersection(&source, &actor, &part))
+            {
+                if (!uploadRegion(pageTexture, strip, map.page, area.x, first)) return false;
+            }
+            else if (SDL_RectsEqual(&source, &part))
+            {
+                if (!uploadRegion(
+                        pageTexture, strip, map.patch, map.source.x + part.x - actor.x, map.source.y + first - actor.y))
+                    return false;
+            }
+            else
+            {
+                const auto size = size_t(area.w) * count;
+                if (upload.size() < size) upload.resize(size);
+                for (int y = first; y < first + count; ++y)
+                    std::copy_n(argbRow(map.page, y) + area.x, area.w, upload.data() + size_t(y - first) * area.w);
+                for (int y = part.y; y < part.y + part.h; ++y)
+                {
+                    auto* dst = upload.data() + size_t(y - first) * area.w;
+                    const auto* src = argbRow(map.patch, map.source.y + y - actor.y);
+                    std::copy_n(src + (map.source.x + part.x - actor.x), part.w, dst + (part.x - area.x));
+                }
+                if (!stats.update(pageTexture, &strip, upload.data(), area.w * 4)) return false;
+            }
         }
         return true;
     }
@@ -485,22 +511,7 @@ struct Presenter::Impl
         {
             const int first = stagingTarget.y + stagingRowsDone;
             const SDL_Rect strip{ stagingTarget.x - stagingOrigin.x, first - stagingOrigin.y, stagingTarget.w, count };
-#ifdef __EMSCRIPTEN__
-            const auto size = size_t(stagingTarget.w) * count;
-            if (upload.size() < size) upload.resize(size);
-            for (int y = 0; y < count; ++y)
-            {
-                const auto* src
-                    = static_cast<const Uint8*>(req.page->pixels) + (first + y) * req.page->pitch + stagingTarget.x * 4;
-                std::memcpy(upload.data() + size_t(y) * stagingTarget.w, src, size_t(stagingTarget.w) * 4);
-            }
-            const bool updated = stats.update(stagingTexture, &strip, upload.data(), stagingTarget.w * 4);
-#else
-            const auto* src
-                = static_cast<const Uint8*>(req.page->pixels) + first * req.page->pitch + stagingTarget.x * 4;
-            const bool updated = stats.update(stagingTexture, &strip, src, req.page->pitch);
-#endif
-            if (!updated)
+            if (!uploadRegion(stagingTexture, strip, req.page, stagingTarget.x, first))
             {
                 stagingFailedRevision = req.revision;
                 stagingRevision = 0;
@@ -919,18 +930,7 @@ struct Presenter::Impl
         SDL_BlendMode blend = SDL_BLENDMODE_BLEND, SDL_Color mod = { 255, 255, 255, 255 })
     {
         const SDL_Rect area{ 0, 0, w, h };
-#ifdef __EMSCRIPTEN__
-        const size_t count = size_t(w) * h;
-        if (upload.size() < count) upload.resize(count);
-        for (int y = 0; y < h; ++y)
-        {
-            const auto* src = static_cast<const Uint8*>(spriteScratch->pixels) + y * spriteScratch->pitch;
-            std::memcpy(upload.data() + size_t(y) * w, src, size_t(w) * 4);
-        }
-        if (!stats.update(tex, &area, upload.data(), w * 4)) return false;
-#else
-        if (!stats.update(tex, &area, spriteScratch->pixels, spriteScratch->pitch)) return false;
-#endif
+        if (!uploadRegion(tex, area, spriteScratch, 0, 0)) return false;
         SDL_SetTextureBlendMode(tex, blend);
         SDL_SetTextureColorMod(tex, mod.r, mod.g, mod.b);
         SDL_SetTextureAlphaMod(tex, mod.a);
@@ -1018,12 +1018,7 @@ struct Presenter::Impl
                     renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, draw.source.w, draw.source.h);
                 if (!slot->texture) return nullptr;
             }
-            const size_t count = size_t(draw.source.w) * draw.source.h;
-            if (upload.size() < count) upload.resize(count);
-            for (int y = 0; y < draw.source.h; ++y)
-                std::copy_n(argbRow(draw.image, draw.source.y + y) + draw.source.x, draw.source.w,
-                    upload.data() + size_t(y) * draw.source.w);
-            if (!stats.update(slot->texture, nullptr, upload.data(), draw.source.w * 4)) return nullptr;
+            if (!uploadRegion(slot->texture, { 0, 0, view.w, view.h }, draw.image, view.x, view.y)) return nullptr;
         }
         if (!SDL_SetTextureScaleMode(slot->texture, draw.mode)) return nullptr;
         slot->image = draw.image;

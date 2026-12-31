@@ -1,4 +1,5 @@
 #include "kys_acrylic.h"
+#include "kys_render_stats.h"
 #include <algorithm>
 #include <cmath>
 
@@ -293,7 +294,8 @@ bool Acrylic::sample(SDL_Renderer* renderer, SDL_Rect frame)
     return SDL_SetRenderTarget(renderer, previous);
 }
 
-bool Acrylic::draw(SDL_Renderer* renderer, SDL_Rect frame, SDL_Rect dst, SDL_Rect clip, ui::PanelDraw draw)
+bool Acrylic::draw(
+    SDL_Renderer* renderer, SDL_Rect frame, SDL_Rect dst, SDL_Rect clip, ui::PanelDraw draw, RenderStats& stats)
 {
     const auto style = draw.style;
     if (dst.w <= 0 || dst.h <= 0) return true;
@@ -315,7 +317,7 @@ bool Acrylic::draw(SDL_Renderer* renderer, SDL_Rect frame, SDL_Rect dst, SDL_Rec
     auto& layer = skin(draw, dst);
     if (!layer.texture && layer.pixels)
     {
-        layer.texture = SDL_CreateTextureFromSurface(renderer, layer.pixels);
+        layer.texture = stats.textureFrom(renderer, layer.pixels);
         if (layer.texture) SDL_SetTextureScaleMode(layer.texture, SDL_SCALEMODE_LINEAR);
     }
     if (!layer.texture) return false;

@@ -1,5 +1,6 @@
 #pragma once
 #include "kys_gui_style.h"
+#include "kys_render_stats.h"
 #include "kys_sprite.h"
 #include <memory>
 
@@ -18,6 +19,7 @@ public:
     ~Presenter();
     Presenter(const Presenter&) = delete;
     Presenter& operator=(const Presenter&) = delete;
+    RenderStats stats;
     void bindTarget(const SurfaceHandle& screen);
     bool blit(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_Surface* target, SDL_Rect* targetRect);
     bool blitScaled(SDL_Surface* source, const SDL_Rect* sourceRect, SDL_Surface* target, const SDL_Rect* targetRect,

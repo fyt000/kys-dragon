@@ -467,6 +467,9 @@ struct MapScroll::Impl
 
     HdPack::Lookahead lookahead;
     int plannedX = -1, plannedY = -1;
+    // A worker reports its elapsed raster work at slice completion. It
+    // never touches the presenter's current frame or its SDL resources.
+    std::atomic<uint64_t> bakedNs{ };
     RasterJob pending;    // Join before destroying any buffers used by bake().
 
     void select(const Source& source, const Environment& kit, int density, SDL_Rect view)
@@ -548,6 +551,7 @@ struct MapScroll::Impl
     void extend(SDL_Rect view)
     {
         if (!front.page || !publishedTerrain || front.contains(view) || !front.page->contains(view)) return;
+        const auto start = SDL_GetTicksNS();
         SDL_Rect joined;
         SDL_GetRectUnion(&front.lit, &view, &joined);
         const auto a = front.pixelsFor(front.lit, scale), b = front.pixelsFor(joined, scale);
@@ -565,6 +569,7 @@ struct MapScroll::Impl
         shade({ a.x + a.w, a.y, b.x + b.w - a.x - a.w, a.h });
         SDL_SetSurfaceClipRect(front.pixels, nullptr);
         front.lit = joined;
+        bakedNs.fetch_add(SDL_GetTicksNS() - start, std::memory_order_relaxed);
     }
 
     // The in-flight job can read the published terrain, never the game,
@@ -697,7 +702,10 @@ struct MapScroll::Impl
         const auto frameStart = SDL_GetTicksNS(), now = frameStart / 1'000'000;
         const auto render = [this, frameStart](bool drain)
         {
-            return bake(drain, frameStart);
+            const auto start = SDL_GetTicksNS();
+            const bool done = bake(drain, frameStart);
+            bakedNs.fetch_add(SDL_GetTicksNS() - start, std::memory_order_relaxed);
+            return done;
         };
         if (!front.page && next.page)
         {
@@ -978,7 +986,7 @@ struct MapScroll::Impl
             pending.start(backgroundJobs, render);
             return true;
         }
-        bake(true);
+        render(true);
         setReserve(settings.fixedTime.has_value());
         publish();
         return true;
@@ -1125,6 +1133,7 @@ struct MapScroll::Impl
             return true;
         }
         const auto& settings = front.settings;
+        RasterTimer timer{ presenter.stats.rasterNs };
         auto* landscape = front.pixels.get();
         auto* pixels = kind == MapKind::World ? worldPatch(actor, visible, clip, settings, landscape) :
                                                 scenePatch(actor, visible, clip);
@@ -1190,6 +1199,7 @@ struct MapScroll::Impl
         select(source, environment, density, view);
         const auto start = SDL_GetTicksNS();
         if (!prepare(source, settings, presenter, view, cx, cy, backgroundJobs, defer)) return false;
+        presenter.stats.rasterNs += bakedNs.exchange(0, std::memory_order_relaxed);
         if (!front.page) return true;
         layerTime = settings.motionTime.value_or(settings.fixedTime.value_or(motion));
         const auto beforeActor = SDL_GetTicksNS();
@@ -1207,6 +1217,7 @@ struct MapScroll::Impl
         const SDL_Rect view{ px - width / 2, py - height / 2, width, height };
         select(source, environment, density, view);
         if (!prepare(source, settings, presenter, view, cx, cy, backgroundJobs)) return false;
+        presenter.stats.rasterNs += bakedNs.exchange(0, std::memory_order_relaxed);
         layerTime = settings.motionTime.value_or(settings.fixedTime.value_or(motion));
         auto& terrain = underlays[1 - back];
         terrain.light.beginView(view.x - terrain.bounds.x, view.y - terrain.bounds.y);

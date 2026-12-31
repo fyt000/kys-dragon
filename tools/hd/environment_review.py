@@ -99,7 +99,7 @@ def rows(folder):
 
 def identity(row):
     """Compare gameplay, camera, player, resolution and the complete scene depth digest."""
-    return {key:value for key,value in row.items() if key not in ("file", "environment", "renderer")}
+    return {key:value for key,value in row.items() if key not in ("file", "environment", "renderer", "render", "drawMs")}
 
 
 def copy_frame(folder, row, destination, records, key):

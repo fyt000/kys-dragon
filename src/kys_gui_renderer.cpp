@@ -197,6 +197,8 @@ void GuiRenderer::presentFrame()
             endMapTransition();
             return;
         }
+        static const bool trace = SDL_GetHintBoolean("KYS_RENDER_STATS", false);
+        if (trace) SDL_Log("Render %s", renderStats().json().c_str());
     }
     if (mapTransitionActive())
     {
@@ -862,6 +864,7 @@ void GuiRenderer::initializeWindow()
 
 bool GuiRenderer::initializeCaptureRenderer()
 {
+    gui->captureRequested = true;
     if (!gui->initializeVideo()) return false;
     const int w = preferences.resolutionX, h = preferences.resolutionY;
     WindowHandle window;
@@ -871,7 +874,8 @@ bool GuiRenderer::initializeCaptureRenderer()
     renderer = SDL_CreateRenderer(window, nullptr);
     if (!renderer) return false;
     const char* name = SDL_GetRendererName(renderer);
-    if (!name || std::string_view(name) == "software") return SDL_SetError("No accelerated SDL renderer available");
+    if (!name || std::string_view(name) == SDL_SOFTWARE_RENDERER)
+        return SDL_SetError("No accelerated SDL renderer available");
     int width, height;
     if (!SDL_GetRenderOutputSize(renderer, &width, &height)) return false;
     if (width != w || height != h) return SDL_SetError("Capture output is %dx%d, expected %dx%d", width, height, w, h);
@@ -895,7 +899,8 @@ int GuiRenderer::displayRefreshRate() const
 
 void GuiRenderer::initializeSurfaces()
 {
-    preferences.environment.gpuLayers = gui->renderer != nullptr;
+    gui->presenter.stats.begin(gui->renderer);
+    preferences.environment.gpuLayers = renderStats().hardware() && gui->hd.hasBase();
     gui->initializeFonts();
     gui->mutex = SDL_CreateMutex();
     if (!gui->mutex) throw std::runtime_error(SDL_GetError());
@@ -944,6 +949,8 @@ void GuiRenderer::setCaptureTime(uint64_t timeMs)
     gui->environment.setOptions(sky);
 }
 
+const RenderStats& GuiRenderer::renderStats() const { return gui->presenter.stats; }
+
 std::string_view GuiRenderer::captureFrame(SurfaceHandle& output)
 {
     const int w = preferences.resolutionX, h = preferences.resolutionY;
@@ -954,6 +961,7 @@ std::string_view GuiRenderer::captureFrame(SurfaceHandle& output)
         backend = SDL_GetRendererName(gui->renderer);
     else
     {
+        if (gui->captureRequested && !gui->renderer) gui->presenter.stats.fallback = "no-accelerator";
         if (!output || output->w != w || output->h != h || output->format != SDL_PIXELFORMAT_ARGB8888)
             output = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
         if (!output) throw std::runtime_error(SDL_GetError());
@@ -1407,6 +1415,7 @@ void GuiRenderer::repaint()
         ~Reset() { s.painting = false; }
     } reset{ display };
 
+    gui->presenter.stats.begin(gui->renderer);
     gui->waitingForWorld = false;
     gui->presenter.clear(gui->surfaces().screen);
     if (display.background) { display.background(); }
@@ -1817,6 +1826,8 @@ void GuiRenderer::initialScene(const SceneImage& image, int onlyvisible)
         for (int y = region.y; y < region.y + region.h; ++y)
             std::fill_n(gui->blockImg.begin() + y * gui->imageWidth + region.x, region.w, 0);
     }
+    // Classic writes directly to the color and depth surfaces here.
+    RasterTimer timer{ gui->presenter.stats.rasterNs, !gui->hd.hasBase() };
     const auto groundMode = expandGroundOnImg(gui->surfaces().mapGround, image.tiles, MapKind::Scene);
 
     // HD expansion already collected the non-raised ground once. Keep the
@@ -1986,6 +1997,7 @@ void GuiRenderer::blitTerrain(int x, int y, bool battle, bool buildings)
     uint64_t cacheKey = 0;
     if (gui->hd.hasBase())
     {
+        RasterTimer timer{ gui->presenter.stats.rasterNs };
         src = gui->terrain.render(gui->hd, surfaces.mapGround, battle ? surfaces.mapBuildings.get() : nullptr,
             gui->blockImg.data(), gui->aCol, src, gui->imageWidth / 2, preferences.centerY + iso::stepY,
             (!battle || preferences.environment.battles()) && gui->environment.active() ? &gui->environment : nullptr);
@@ -2119,6 +2131,7 @@ void GuiRenderer::initialBFieldImage(const BattleMapImage& map)
         // Pascal: FillChar($FF) → 每个 int16_t = -1, 表示"无建筑"(最小深度)
         memset(gui->blockImg.data(), 0xFF, gui->blockImg.size() * sizeof(int16_t));
     }
+    RasterTimer timer{ gui->presenter.stats.rasterNs, !gui->hd.hasBase() };
     const auto groundMode = expandGroundOnImg(gui->surfaces().mapGround, map.tiles, MapKind::Battle);
 
     // Pascal: diagonal order for sumi=0..126, i1=63 downto 0, i2=sumi-i1

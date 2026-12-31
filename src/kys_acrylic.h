@@ -5,6 +5,8 @@
 
 namespace kysppc
 {
+struct RenderStats;
+
 // A frame shares one pre-UI backdrop. The targets and the small nine-slice
 // decorations survive subsequent frames, independent of panel dimensions.
 class Acrylic
@@ -12,7 +14,8 @@ class Acrylic
 public:
     void beginFrame() { sampled = false; }
 
-    bool draw(SDL_Renderer* renderer, SDL_Rect frame, SDL_Rect dst, SDL_Rect clip, ui::PanelDraw draw);
+    bool draw(
+        SDL_Renderer* renderer, SDL_Rect frame, SDL_Rect dst, SDL_Rect clip, ui::PanelDraw draw, RenderStats& stats);
     void draw(SDL_Surface* target, SDL_Rect frame, SDL_Rect dst, SDL_Rect clip, ui::PanelDraw draw);
 
 private:

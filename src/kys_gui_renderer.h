@@ -137,6 +137,7 @@ public:
     void initializeSurfaces();
     void setCaptureTime(uint64_t timeMs);
     std::string_view captureFrame(SurfaceHandle& output);
+    const RenderStats& renderStats() const;
     void updateEnvironment(std::string notice = { });
     Weather currentWeather() const;
     void loadInterfaceAssets();

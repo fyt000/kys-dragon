@@ -23,6 +23,9 @@ namespace kysppc
 {
 struct Presenter::Impl
 {
+    explicit Impl(RenderStats& stats) : stats(stats) { }
+
+    RenderStats& stats;
     const SurfaceHandle* screen = nullptr;
     SDL_ScaleMode scaleMode = SDL_SCALEMODE_NEAREST;
 
@@ -327,7 +330,7 @@ struct Presenter::Impl
                 }
             }
             const SDL_Rect strip{ area.x - textureOrigin.x, first - textureOrigin.y, area.w, count };
-            if (!SDL_UpdateTexture(pageTexture, &strip, upload.data(), area.w * 4)) return false;
+            if (!stats.update(pageTexture, &strip, upload.data(), area.w * 4)) return false;
         }
         return true;
     }
@@ -476,11 +479,11 @@ struct Presenter::Impl
                     = static_cast<const Uint8*>(req.page->pixels) + (first + y) * req.page->pitch + stagingTarget.x * 4;
                 std::memcpy(upload.data() + size_t(y) * stagingTarget.w, src, size_t(stagingTarget.w) * 4);
             }
-            const bool updated = SDL_UpdateTexture(stagingTexture, &strip, upload.data(), stagingTarget.w * 4);
+            const bool updated = stats.update(stagingTexture, &strip, upload.data(), stagingTarget.w * 4);
 #else
             const auto* src
                 = static_cast<const Uint8*>(req.page->pixels) + first * req.page->pitch + stagingTarget.x * 4;
-            const bool updated = SDL_UpdateTexture(stagingTexture, &strip, src, req.page->pitch);
+            const bool updated = stats.update(stagingTexture, &strip, src, req.page->pitch);
 #endif
             if (!updated)
             {
@@ -675,7 +678,7 @@ struct Presenter::Impl
             }
         }
         TextureHandle tex;
-        tex = SDL_CreateTextureFromSurface(renderer, image.get());
+        tex = stats.textureFrom(renderer, image.get());
         if (!tex) return nullptr;
         SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
         SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
@@ -796,7 +799,7 @@ struct Presenter::Impl
         tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, ht);
         if (!tex) return nullptr;
         const SDL_Rect area{ 0, 0, w, ht };
-        if (!SDL_UpdateTexture(tex, &area, upload.data(), w * 4)) return nullptr;
+        if (!stats.update(tex, &area, upload.data(), w * 4)) return nullptr;
         SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
         SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
         auto [it, _] = tintedHdTextures.insert_or_assign(key, HdTexture{ h.image, std::move(tex), tintedUseTick });
@@ -848,9 +851,12 @@ struct Presenter::Impl
         local.clip = { 0, 0, w, ht };
         local.alpha = 0;
         local.blocks = nullptr;
-        executeSprite(local, tmp, 1.f, 1.f, true);
+        {
+            RasterTimer timer{ stats.rasterNs };
+            executeSprite(local, tmp, 1.f, 1.f, true);
+        }
         TextureHandle tex;
-        tex = SDL_CreateTextureFromSurface(renderer, tmp);
+        tex = stats.textureFrom(renderer, tmp);
         if (!tex) return nullptr;
         SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
         SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
@@ -899,9 +905,9 @@ struct Presenter::Impl
             const auto* src = static_cast<const Uint8*>(spriteScratch->pixels) + y * spriteScratch->pitch;
             std::memcpy(upload.data() + size_t(y) * w, src, size_t(w) * 4);
         }
-        if (!SDL_UpdateTexture(tex, &area, upload.data(), w * 4)) return false;
+        if (!stats.update(tex, &area, upload.data(), w * 4)) return false;
 #else
-        if (!SDL_UpdateTexture(tex, &area, spriteScratch->pixels, spriteScratch->pitch)) return false;
+        if (!stats.update(tex, &area, spriteScratch->pixels, spriteScratch->pitch)) return false;
 #endif
         SDL_SetTextureBlendMode(tex, blend);
         SDL_SetTextureColorMod(tex, mod.r, mod.g, mod.b);
@@ -951,7 +957,7 @@ struct Presenter::Impl
             std::memcpy(upload.data() + size_t(y) * draw.source.w, src, size_t(draw.source.w) * 4);
         }
         const SDL_Rect area{ 0, 0, draw.source.w, draw.source.h };
-        if (!SDL_UpdateTexture(slot->texture, &area, upload.data(), draw.source.w * 4)) return nullptr;
+        if (!stats.update(slot->texture, &area, upload.data(), draw.source.w * 4)) return nullptr;
         slot->image = draw.image;
         slot->key = draw.cacheKey;
         slot->source = draw.source;
@@ -978,7 +984,7 @@ struct Presenter::Impl
         gpuContacts.softRadial = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, S, S);
         if (!gpuContacts.softRadial) return false;
         const SDL_Rect area{ 0, 0, S, S };
-        if (!SDL_UpdateTexture(gpuContacts.softRadial, &area, px.data(), S * 4)) return false;
+        if (!stats.update(gpuContacts.softRadial, &area, px.data(), S * 4)) return false;
         SDL_SetTextureBlendMode(gpuContacts.softRadial, SDL_BLENDMODE_BLEND);
         SDL_SetTextureScaleMode(gpuContacts.softRadial, SDL_SCALEMODE_LINEAR);
         return true;
@@ -1017,7 +1023,7 @@ struct Presenter::Impl
                     SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
                 }
                 const SDL_Rect area{ 0, 0, frame.w, frame.h };
-                return SDL_UpdateTexture(tex, &area, buf.data(), frame.w * 4);
+                return stats.update(tex, &area, buf.data(), frame.w * 4);
             };
             if (!uploadMask(g.groundMask, g.maskBufG) || !uploadMask(g.sunMask, g.maskBufS)) return false;
             if (g.hasReflective && !uploadMask(g.reflectMask, g.maskBufR)) return false;
@@ -1254,7 +1260,7 @@ struct Presenter::Impl
         return true;
     }
 
-    static bool ensureLightTexture(SDL_Renderer* renderer, TextureHandle& dest, bool halo)
+    bool ensureLightTexture(SDL_Renderer* renderer, TextureHandle& dest, bool halo)
     {
         if (!dest)
         {
@@ -1277,7 +1283,7 @@ struct Presenter::Impl
             texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, size, size);
             if (!texture || !SDL_SetTextureBlendMode(texture, screenLight)
                 || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR)
-                || !SDL_UpdateTexture(texture, nullptr, pixels.data(), size * 4))
+                || !stats.update(texture, nullptr, pixels.data(), size * 4))
                 return false;
             dest = std::move(texture);
         }
@@ -1373,7 +1379,11 @@ struct Presenter::Impl
             local.blockX += clipped.x;
             local.blockY += clipped.y;
         }
-        executeSprite(local, spriteScratch, float(scale), float(scale), true);
+        {
+            ++stats.scratchSprites;
+            RasterTimer timer{ stats.rasterNs };
+            executeSprite(local, spriteScratch, float(scale), float(scale), true);
+        }
         SDL_SetSurfaceClipRect(spriteScratch, nullptr);
         const auto out = scaled(clipped, sx, sy);
         const SDL_FRect dst{ float(out.x), float(out.y), float(out.w), float(out.h) };
@@ -1407,7 +1417,7 @@ struct Presenter::Impl
             {
                 auto& glyph = glyphImage(*text, sy);
                 if (!glyph.image) continue;
-                if (!glyph.texture) glyph.texture = SDL_CreateTextureFromSurface(renderer, glyph.image);
+                if (!glyph.texture) glyph.texture = stats.textureFrom(renderer, glyph.image);
                 if (!glyph.texture)
                 {
                     if (clipped) SDL_SetRenderClipRect(renderer, nullptr);
@@ -1434,7 +1444,7 @@ struct Presenter::Impl
             }
             else if (const auto* style = std::get_if<ui::PanelDraw>(&command.operation))
             {
-                if (!acrylic.draw(renderer, frame, dst, scaled(command.clip, uiX, uiY), *style))
+                if (!acrylic.draw(renderer, frame, dst, scaled(command.clip, uiX, uiY), *style, stats))
                 {
                     if (clipped) SDL_SetRenderClipRect(renderer, nullptr);
                     return false;
@@ -1477,7 +1487,7 @@ struct Presenter::Impl
                             upload[y * dst.w + x]
                                 = ink(*panel, command.destination, int(x / sx), int(y / sy)).value_or(0);
                     const SDL_Rect area{ 0, 0, dst.w, dst.h };
-                    if (!SDL_UpdateTexture(tex, &area, upload.data(), dst.w * 4))
+                    if (!stats.update(tex, &area, upload.data(), dst.w * 4))
                     {
                         if (clipped) SDL_SetRenderClipRect(renderer, nullptr);
                         return false;
@@ -1724,7 +1734,11 @@ struct Presenter::Impl
         if (map.cave.field) map.cave.geometry(width, height, light, caveVertices, caveIndices);
         if (map.rain.terrain)
         {
-            if (!rainTexture) rainTexture = RainLayer::createTexture(renderer);
+            if (!rainTexture)
+            {
+                rainTexture = RainLayer::createTexture(renderer);
+                if (rainTexture) stats.uploaded(rainTexture->w, rainTexture->h);
+            }
             if (!rainTexture) return false;
             map.rain.geometry(width, height, light, rainVertices, rainIndices);
         }
@@ -1824,6 +1838,8 @@ struct Presenter::Impl
 
     void execute(SDL_Surface* target)
     {
+        stats.path = "cpu";
+        RasterTimer timer{ stats.rasterNs };
         acrylic.beginFrame();
         const float uiX = float(target->w) / screen->get()->w, uiY = float(target->h) / screen->get()->h;
         float sx = uiX, sy = uiY;
@@ -1975,7 +1991,7 @@ struct Presenter::Impl
     }
 };
 
-Presenter::Presenter() : impl_(std::make_unique<Impl>()) { }
+Presenter::Presenter() : impl_(std::make_unique<Impl>(stats)) { }
 
 Presenter::~Presenter() = default;
 
@@ -2206,28 +2222,44 @@ void Presenter::releaseFrame()
 bool Presenter::drawAccelerated(SDL_Renderer* renderer, int w, int h, SurfaceHandle* capture)
 {
     impl_->pageActive = false;
-    if (impl_->commands.empty()) return false;
+    const auto fail = [&](std::string_view reason)
+    {
+        stats.fallback = reason;
+        return false;
+    };
+    if (impl_->commands.empty()) return fail("empty");
     for (const auto& cmd : std::span(impl_->commands).subspan(1))
-        if (std::holds_alternative<Environment*>(cmd.operation) || std::holds_alternative<Impl::MapPage>(cmd.operation))
-            return false;
+    {
+        if (std::holds_alternative<Environment*>(cmd.operation)) return fail("direct-environment");
+        if (std::holds_alternative<Impl::MapPage>(cmd.operation)) return fail("multiple-pages");
+    }
     const auto& first = impl_->commands.front().operation;
     const auto* map = std::get_if<Impl::MapPage>(&first);
     if (map)
     {
-        if (!impl_->presentPage(renderer, *map, w, h)) return false;
+        if (!impl_->presentPage(renderer, *map, w, h)) return fail("page");
+        stats.path = "page";
     }
     else if (const auto* base = std::get_if<Impl::Blit>(&first))
     {
-        if (!impl_->presentBlit(renderer, *base, w, h)) return false;
+        if (!base->cacheKey && !base->titleTime) return fail("uncached-background");
+        if (!impl_->presentBlit(renderer, *base, w, h)) return fail("blit");
+        stats.path = "blit";
     }
-    else if (!impl_->worldTiles.end || !std::holds_alternative<Uint32>(first) || !impl_->presentWorld(renderer, w, h))
-        return false;
+    else if (impl_->worldTiles.end && std::holds_alternative<Uint32>(first))
+    {
+        if (!impl_->presentWorld(renderer, w, h)) return fail("world");
+        stats.path = "world";
+    }
+    else
+        return fail("no-cached-base");
     if (capture)
     {
         // Read before swapping the hidden back buffer. Keep SDL's surface
         // directly so encoding doesn't need a second full-frame copy.
         *capture = SDL_RenderReadPixels(renderer, nullptr);
-        if (!*capture || (*capture)->w != w || (*capture)->h != h) return false;
+        if (!*capture || (*capture)->w != w || (*capture)->h != h) return fail("readback");
+        stats.readbackBytes += uint64_t(w) * h * 4;
     }
     impl_->pageActive = map != nullptr;
     impl_->clearCommands();
@@ -2249,7 +2281,7 @@ bool Presenter::present(SDL_Renderer* renderer)
         impl_->clearText();
     }
     impl_->execute(impl_->output);
-    if (!SDL_UpdateTexture(impl_->texture, nullptr, impl_->output->pixels, impl_->output->pitch)
+    if (!stats.update(impl_->texture, nullptr, impl_->output->pixels, impl_->output->pitch)
         || !SDL_RenderTexture(renderer, impl_->texture, nullptr, nullptr))
         return false;
     impl_->last = &impl_->texture;

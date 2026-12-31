@@ -497,7 +497,7 @@ class ArtTests(unittest.TestCase):
     def test_review_rejects_ignored_controls_and_mismatched_depth(self):
         base = dict(step=3, rng=79, sceneView=dict(id=13,x=15,y=21,depthCrc=22))
         env = dict(weather="rain", light="night", reflections=False, details=True, timeMs=1250)
-        frame = dict(base, file="sample.png", environment=env, renderer="direct3d11")
+        frame = dict(base, file="sample.png", environment=env, renderer="direct3d11", render={"path":"page"}, drawMs=1.5)
         check_environment(base, "original", 0)
         check_environment(frame, "no-mirror", 1250)
         self.assertEqual(identity(frame), identity(base))

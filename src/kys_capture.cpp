@@ -226,7 +226,8 @@ public:
             const auto backend = renderer.captureFrame(surface);
             if (captureRenderer == Renderer::Gpu && backend == "cpu")
                 throw std::runtime_error(std::format(
-                    "GPU capture failed at step {}. Use --capture-renderer auto to allow software rendering.", step));
+                    "GPU capture failed at step {} ({}). Use --capture-renderer auto to allow software rendering.",
+                    step, renderer.renderStats().fallback));
             return backend;
         };
         auto capture =
@@ -247,6 +248,7 @@ public:
                    << timing;
             if (route)
                 report << std::format(",\"drawMs\":{:.3f}", std::chrono::duration<double, std::milli>(elapsed).count());
+            if (route || benchmarkFrames) report << ",\"render\":" << renderer.renderStats().json();
             if (scene)
                 report << std::format(",\"sceneView\":{{\"id\":{},\"x\":{},\"y\":{},\"depthCrc\":{}}}", scene->scene,
                     scene->cameraX, scene->cameraY, renderer.sceneDepthCrc());
@@ -395,6 +397,7 @@ public:
                 {
                     std::vector<double> samples;
                     std::string_view backend;
+                    RenderStats totals;
                     for (int n = 0; n < benchmarkFrames; ++n)
                     {
                         if (rebuild) renderer.invalidateMap();
@@ -402,13 +405,17 @@ public:
                         const auto used = draw();
                         const auto elapsed = std::chrono::steady_clock::now() - start;
                         backend = n && backend != used ? "mixed" : used;
+                        if (!n)
+                            totals = renderer.renderStats();
+                        else
+                            totals.add(renderer.renderStats());
                         samples.push_back(std::chrono::duration<double, std::milli>(elapsed).count());
                     }
                     std::ranges::sort(samples);
                     timings << std::format(
-                        "{{\"step\":{},\"rebuild\":{},\"frames\":{},\"renderer\":\"{}\",\"medianMs\":{:.3f},\"p95Ms\":{:.3f}}}\n",
+                        "{{\"step\":{},\"rebuild\":{},\"frames\":{},\"renderer\":\"{}\",\"medianMs\":{:.3f},\"p95Ms\":{:.3f},\"render\":{}}}\n",
                         step, rebuild, benchmarkFrames, backend, samples[samples.size() / 2],
-                        samples[(samples.size() * 95 - 1) / 100]);
+                        samples[(samples.size() * 95 - 1) / 100], totals.json(benchmarkFrames));
                 }
                 if (!timings) throw std::runtime_error("Cannot write capture timings");
             }

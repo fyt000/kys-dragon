@@ -181,6 +181,7 @@ namespace battle
 // Only the ground and building planes come from the map. The rest belong
 // to the live battle and must keep their original indices for scripts.
 constexpr int terrainPlanes = 2;
+using Terrain = scene::Grid[terrainPlanes];
 
 // Movement search and playback must break ties in the original order.
 constexpr std::pair<int, int> stepOffsets[]{ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };

@@ -1716,7 +1716,7 @@ TEST_CASE("Travel cameras follow map movement", "[rendering]")
                 }
     }
     {
-        int16_t height[64][64]{ };
+        scene::Grid height{ };
         const TPosition pan{ 5, -3 };
         const auto pick = [&](float dx, float dy)
         {

@@ -343,8 +343,8 @@ TEST_CASE("Weather forecasts blend across time boundaries", "[environment]")
         Picture tile(id, 0, 0, 80, 45);
         SpriteGroup sprites(2);
         sprites[1].hd = &tile.record;
-        int16_t tiles[6][64][64]{ };
-        tiles[id == 25 ? 1 : 0][32][32] = 2;
+        scene::Tiles tiles{ };
+        tiles[id == 25 ? scene::Building : scene::Ground][32][32] = 2;
         env.layout(tiles, sprites);
         env.beginMapArea(area, options, MapKind::Scene);
         env.place(tile.draw);
@@ -562,10 +562,10 @@ TEST_CASE("Scene weather stays consistent across a visit", "[environment]")
     Picture grass(4, 0, 0, 270, 125), trees(25, 215, 0, 55, 125), snow(7, 0, 0, 80, 45), sand(22, 0, 0, 80, 45);
     SpriteGroup sprites(26);
     for (auto* p : { &grass, &trees, &snow, &sand }) sprites[p->record.id].hd = &p->record;
-    int16_t tiles[6][64][64]{ };
+    scene::Tiles tiles{ };
     auto enter = [&](int ground, int scene = 1, bool battle = false)
     {
-        for (auto& row : tiles[0]) std::ranges::fill(row, int16_t(ground * 2));
+        for (auto& row : tiles[scene::Ground]) std::ranges::fill(row, int16_t(ground * 2));
         env.layout(tiles, sprites, battle ? MapKind::Battle : MapKind::Scene, GroundMode::Open, scene);
         env.beginScene(270, 125, 0, 0);
         env.place(grass.draw);
@@ -612,7 +612,7 @@ TEST_CASE("Scene weather stays consistent across a visit", "[environment]")
     UNSCOPED_INFO("Rain must adapt to snow and desert");
     REQUIRE((enter(7) == Weather::Snow && enter(22, 2) == Weather::Clear));
     env.leaveScene();
-    for (int x = 0; x < 16; ++x) std::ranges::fill(tiles[1][x], int16_t(50));
+    for (int x = 0; x < 16; ++x) std::ranges::fill(tiles[scene::Building][x], int16_t(50));
     env.setOptions(kit.options);
     UNSCOPED_INFO("Fallback climate must include trees outside the viewport");
     REQUIRE(enter(4) == Weather::Mist);
@@ -2116,8 +2116,8 @@ TEST_CASE("World details respect rendering options", "[environment]")
     Picture lake(1, 0, 0, 80, 45), plant(5, 30, 20, 8, 7), snow(7, 0, 0, 80, 45);
     SpriteGroup sprites(2);
     sprites[1].hd = &lake.record;
-    int16_t tiles[6][64][64]{ };
-    tiles[0][4][8] = 2;
+    scene::Tiles tiles{ };
+    tiles[scene::Ground][4][8] = 2;
     env.layout(tiles, sprites);
     env.beginScene(80, 45, 0, 0);
     env.place(lake.draw);
@@ -2172,8 +2172,8 @@ TEST_CASE("Toggling details refreshes cached lotus plants", "[environment]")
     env.open(kit.options);
     SpriteGroup sprites(2);
     sprites[1].hd = &pond.record;
-    int16_t tiles[6][64][64]{ };
-    tiles[0][0][0] = 2;
+    scene::Tiles tiles{ };
+    tiles[scene::Ground][0][0] = 2;
     env.layout(tiles, sprites);
     TerrainCache cache;
     cache.configure(80, 45, 2);
@@ -2323,7 +2323,7 @@ TEST_CASE("Standing actors keep contact with the ground", "[environment]")
     options.weather = Weather::Clear;
     options.reflections = false;
     env.open(options);
-    int16_t tiles[2][64][64]{ };
+    battle::Terrain tiles{ };
     env.layout(tiles, { }, MapKind::Battle);
     constexpr int w = 240, h = 128, k = 4, x = 140, y = 36;
     Picture lawn(4, 0, 0, w, h), body(2, x, y, 48, 48, 0);
@@ -2468,7 +2468,7 @@ TEST_CASE("Battle shadows respect actor coverage", "[environment]")
     kit.surfaces(R"({"id":25,"source":25,"family":"evergreen","size":[120,132],"sole":131})");
     env.open(options);
     fs::remove(kit.root / "surfaces.json");
-    int16_t tiles[2][64][64]{ };
+    battle::Terrain tiles{ };
     env.layout(tiles, { }, MapKind::Battle);
     constexpr int w = 160, h = 96;
     Picture lawn(4, 0, 0, w, h), tree(25, 86, -24, 60, 66), body(2, 100, 45, 32, 44), narrow(2, 100, 45, 8, 44);
@@ -2570,7 +2570,7 @@ TEST_CASE("Contact shadows remain grounded under overcast skies", "[environment]
     Environment env;
     auto options = kit.options;
     env.open(options);
-    int16_t tiles[2][64][64]{ };
+    battle::Terrain tiles{ };
     env.layout(tiles, { }, MapKind::Battle);
     Picture lawn(4, 0, 0, 80, 45), body(2, 45, 18, 20, 32);
     body.draw.hd.x = 10;
@@ -3097,9 +3097,9 @@ TEST_CASE("Courtyard materials follow the painted ground", "[environment]")
     Picture mixed(24, 0, 0, 30, 45), full(1, 30, 0, 25, 45), lotus(5, 40, 20, 8, 7);
     SpriteGroup sprites(25);
     for (auto* tile : { &mixed, &full, &bank }) sprites[tile->record.id].hd = &tile->record;
-    int16_t tiles[6][64][64]{ };
-    tiles[0][4][4] = 48;
-    tiles[0][4][5] = tiles[0][4][6] = 2;
+    scene::Tiles tiles{ };
+    tiles[scene::Ground][4][4] = 48;
+    tiles[scene::Ground][4][5] = tiles[scene::Ground][4][6] = 2;
     Environment env;
     env.open(options);
     env.layout(tiles, sprites);
@@ -3115,8 +3115,8 @@ TEST_CASE("Courtyard materials follow the painted ground", "[environment]")
     UNSCOPED_INFO("Natural water lost its lotus");
     REQUIRE(bool(env.place(lotus.draw, 4, 6, DrawLayer::Building).image));
 
-    tiles[0][0][4] = 48;
-    tiles[0][0][5] = 2;
+    tiles[scene::Ground][0][4] = 48;
+    tiles[scene::Ground][0][5] = 2;
     env.layout(tiles, sprites);
     env.beginScene(80, 45, 0, 0);
     env.place(bank.draw);
@@ -3127,9 +3127,9 @@ TEST_CASE("Courtyard materials follow the painted ground", "[environment]")
 
     // Reuse the layout with a diagonal bank only. A grass neighbor adds
     // a stone rim, while the water away from the rim stays calm.
-    tiles[0][4][4] = 0;
-    tiles[0][3][4] = 48;
-    tiles[0][5][5] = 8;
+    tiles[scene::Ground][4][4] = 0;
+    tiles[scene::Ground][3][4] = 48;
+    tiles[scene::Ground][5][5] = 8;
     env.layout(tiles, sprites);
     env.beginScene(80, 45, 0, 0);
     env.place(bank.draw);
@@ -3176,12 +3176,13 @@ TEST_CASE("Map geometry projects logical tiles consistently", "[environment]")
 
 TEST_CASE("Ground materials expand in deterministic flood order", "[environment]")
 {
-    int16_t tiles[2][64][64]{ }, out[64][64]{ };
-    auto& ground = tiles[0];
-    auto& walls = tiles[1];
+    battle::Terrain tiles{ };
+    scene::Grid out{ };
+    auto& ground = tiles[scene::Ground];
+    auto& walls = tiles[scene::Building];
     ground[30][31] = 6;
     ground[60][31] = 8;
-    for (int y = 0; y < 64; ++y) walls[31][y] = 2;
+    std::ranges::fill(walls[31], 2);
     UNSCOPED_INFO("Sparse exposed ground is outdoors");
     REQUIRE(expandGroundTiles(tiles, out, true) == GroundMode::Open);
     UNSCOPED_INFO("Wall crossing or mutated source");
@@ -3209,8 +3210,8 @@ TEST_CASE("Ground materials expand in deterministic flood order", "[environment]
     REQUIRE((out[31][31] == 10 && !out[32][31] && !out[28][31]));
 
     ground[60][31] = 0;
-    for (int x = 0; x < 64; ++x)
-        for (int y = 0; y < 64; ++y)
+    for (int x = 0; x < scene::side; ++x)
+        for (int y = 0; y < scene::side; ++y)
             walls[x][y]
                 = (x >= 28 && x <= 34 && y >= 28 && y <= 34 && (x == 28 || x == 34 || y == 28 || y == 34)) ? 2 : 0;
     UNSCOPED_INFO("Missed enclosed sparse floor");
@@ -3435,14 +3436,14 @@ void paneSurfaces(Kit& kit)
         && !env.wallHanging(&tile.record, &frame.record)));
     SpriteGroup sprites(27);
     for (auto* picture : { &panel, &tile, &room, &cover }) sprites[picture->record.id].hd = &picture->record;
-    int16_t tiles[6][64][64]{ };
-    tiles[1][3][3] = 40;
-    tiles[0][4][3] = 52;
+    scene::Tiles tiles{ };
+    tiles[scene::Building][3][3] = 40;
+    tiles[scene::Ground][4][3] = 52;
     auto render = [&](bool interior, bool hidden, bool reflections)
     {
         options.reflections = reflections;
         env.setOptions(options);
-        tiles[0][2][3] = interior ? 6 : 52;
+        tiles[scene::Ground][2][3] = interior ? 6 : 52;
         env.layout(tiles, sprites);
         env.beginScene(80, 45, 0, 0);
         env.place(tile.draw, 4, 3, DrawLayer::Ground);
@@ -3494,12 +3495,12 @@ void paneSurfaces(Kit& kit)
     raisedSceneArt(kit, env, panel, frame);
     UNSCOPED_INFO("A glow survived foreground cover");
     REQUIRE(render(true, true, true)[pane] == render(false, true, true)[pane]);
-    tiles[0][4][3] = 6;
-    tiles[0][6][4] = 6;
+    tiles[scene::Ground][4][3] = 6;
+    tiles[scene::Ground][6][4] = 6;
     const auto indoor = render(false, false, false);
     UNSCOPED_INFO("Adjacent window sills and solid wall faces need the same indoor fill");
     REQUIRE((indoor[sill] == render(false, true, false)[sill] && indoor[sill] != dark[sill]));
-    tiles[0][4][3] = 52;
+    tiles[scene::Ground][4][3] = 52;
     panel.record.width += 2;
     UNSCOPED_INFO("A stale canvas still used its old window mask");
     REQUIRE(render(true, false, true) == render(false, false, true));
@@ -3604,8 +3605,8 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
     SpriteGroup sprites(22);
     for (auto* p : { &zero, &room, &slate, &face, &rug, &amber, &left, &right, &partition, &outside })
         sprites[p->record.id].hd = &p->record;
-    int16_t tiles[6][64][64]{ };
-    tiles[0][1][1] = 32;
+    scene::Tiles tiles{ };
+    tiles[scene::Ground][1][1] = 32;
     {
         const SDL_Rect view{ 0, 0, 8, 8 };
         auto input = image(32, 32, 0xff000000), result = image(32, 32, 0);
@@ -3632,8 +3633,8 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
         UNSCOPED_INFO("World received cutaway shading");
         REQUIRE(pixels(input.get()) == pixels(result.get()));
     }
-    tiles[0][2][1] = tiles[0][2][2] = 36;
-    tiles[1][0][1] = 34;
+    tiles[scene::Ground][2][1] = tiles[scene::Ground][2][2] = 36;
+    tiles[scene::Building][0][1] = 34;
     auto render = [&](DrawLayer layer = DrawLayer::Ground, bool battle = false)
     {
         env.layout(tiles, sprites, battle ? MapKind::Battle : MapKind::Scene);
@@ -3715,17 +3716,17 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
     REQUIRE(hot[center] != render(DrawLayer::Event)[center]);
     UNSCOPED_INFO("A black ceiling must not catch thermal light");
     REQUIRE(hot[160 * 45 + 94] == base);
-    tiles[0][2][3] = 6;
+    tiles[scene::Ground][2][3] = 6;
     const auto carpet = render();
     UNSCOPED_INFO("Mixed edge must disable heat on the entire patch");
     REQUIRE((hot[center] != carpet[center] && hot[rim] != carpet[rim]));
-    tiles[0][2][3] = 0;
-    tiles[4][2][1] = 4;
+    tiles[scene::Ground][2][3] = 0;
+    tiles[scene::Elevation][2][1] = 4;
     UNSCOPED_INFO("An elevated floor cannot become hot rock");
     REQUIRE(render()[center] == carpet[center]);
     UNSCOPED_INFO("WMP must never read the SMP height layer");
     REQUIRE(render(DrawLayer::Ground, true) == hot);
-    tiles[4][2][1] = 0;
+    tiles[scene::Elevation][2][1] = 0;
     slate.record.source = 25;
     UNSCOPED_INFO("A stale slate record must not start a fire");
     REQUIRE(render()[center] == carpet[center]);
@@ -3743,12 +3744,12 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
     // A square of open cave centered at (32,32) projects to (0,569).
     // The original map stays fixed as the cached viewport is translated.
     for (auto& layer : tiles)
-        for (auto& line : layer) std::fill_n(line, 64, 0);
+        for (auto& line : layer) std::ranges::fill(line, 0);
     for (int i = 29; i <= 35; ++i)
-        for (int j = 29; j <= 35; ++j) tiles[0][i][j] = 32;
+        for (int j = 29; j <= 35; ++j) tiles[scene::Ground][i][j] = 32;
     auto chamber = [&](bool exposed, int dx, bool divider = false)
     {
-        tiles[1][28][32] = exposed ? 34 : 12;
+        tiles[scene::Building][28][32] = exposed ? 34 : 12;
         env.layout(tiles, sprites);
         env.beginScene(80 + dx, 45, -40 - dx, 547);
         // The uniform floor fills both cache sizes. Exposing an empty
@@ -3837,14 +3838,14 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
     // The overhead light and projected fighter shadows share a sun
     // direction. The pool itself stays attached to the chamber floor.
     for (int i = 29; i <= 35; ++i)
-        for (int j = 29; j <= 35; ++j) tiles[0][i][j] = 38;
+        for (int j = 29; j <= 35; ++j) tiles[scene::Ground][i][j] = 38;
     Picture ochre(19, 0, 0, 240, 180);
     constexpr SDL_Rect view{ -120, 422, 240, 180 };
     auto shaft = [&](Sunlight sun, bool exposed = true)
     {
         options.light = sun;
         env.setOptions(options);
-        tiles[1][28][32] = exposed ? 34 : 12;
+        tiles[scene::Building][28][32] = exposed ? 34 : 12;
         env.layout(tiles, sprites, MapKind::Battle);
         env.beginScene(view.w, view.h, view.x, view.y);
         env.place(ochre.draw, 32, 32, DrawLayer::Ground);
@@ -3939,12 +3940,13 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
         R"({"id":20,"source":20,"family":"paper","size":[2,2],"sole":1,"contact":[1,1],"pane":[0,0,2,2],"opening":96},
                     {"id":21,"source":21,"family":"paper","size":[2,2],"sole":1,"contact":[1,1],"pane":[0,0,2,2],"opening":96})");
     env.open(options);
-    for (auto& line : tiles[0]) std::fill_n(line, 64, 6);
+    for (auto& line : tiles[scene::Ground]) std::ranges::fill(line, 6);
     auto project = [&](Picture& panel, bool blocked)
     {
-        tiles[1][1][1] = int16_t(panel.record.id * 2);
-        tiles[0][0][1] = tiles[0][1][0] = 8;    // Outside on the far side of both wall orientations.
-        tiles[1][2][1] = tiles[1][1][2] = blocked ? 12 : 0;
+        tiles[scene::Building][1][1] = int16_t(panel.record.id * 2);
+        tiles[scene::Ground][0][1] = tiles[scene::Ground][1][0]
+            = 8;    // Outside on the far side of both wall orientations.
+        tiles[scene::Building][2][1] = tiles[scene::Building][1][2] = blocked ? 12 : 0;
         env.layout(tiles, sprites);
         env.beginScene(80, 45, -40, 8);
         env.place(room.draw, 1, 1, DrawLayer::Ground);

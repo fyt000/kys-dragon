@@ -1,4 +1,5 @@
 #include "kys_backend.h"
+#include "kys_event.h"
 #include "kys_observation.h"
 #include "kys_view.h"
 #include "kys_content_io.h"
@@ -73,7 +74,7 @@ void scan(const DragonGuide& guide, const Game& game)
     REQUIRE((grants == 29 && scripts.size() == 26 && groups.size() == 12));
     // Corrected Dragon data adds the head check to Xie Xun's hand-in.
     const auto xie = inspectScript(game.view(), 285, 0, 1);
-    const bool verifiesHead = xie.instructions.at(0).opcode == 4;
+    const bool verifiesHead = xie.instructions.at(0).opcode == event::IfUsingItem;
     UNSCOPED_INFO("recognize the head hand-ins present in the installed scripts");
     REQUIRE((checks.at(285) == (verifiesHead ? 219 : -1) && checks.at(303) == 219));
     UNSCOPED_INFO("recognized item handlers");
@@ -263,38 +264,40 @@ void choose(Game& game, int index)
 // multiple stories, so the guide keys off the beggars' news (K571) instead.
 struct FinalHint
 {
-    int book, scene, slot, channel, script;
+    int book, scene, slot;
+    scene::EventField channel;
+    int script;
     const char* destination;
     const char* advice;
 };
 
 constexpr FinalHint finalHints[]{
-    { 144, 24, 8, 2, 15, "苗人鳳居", "單挑" },
-    { 144, 24, 0, 4, 33, "苗人鳳居", "都在隊中" },
-    { 145, 85, 9, 2, 19, "45, 34", "開箱" },
-    { 146, 63, 18, 2, 49, "天寧寺", "大佛" },
-    { 147, 51, 25, 2, 571, "少林寺", "助喬峰" },
-    { 147, 51, 25, 4, 585, "丐幫", "揭發喬峰" },
-    { 148, 19, 27, 2, 498, "重陽宮", "王重陽" },
-    { 148, 19, 0, 2, 510, "重陽宮", "九陰真經" },
-    { 148, 19, 0, 2, 511, "重陽宮", "接受考驗" },
-    { 149, 89, 1, 2, 55, "高昌迷宮", "石門已開" },
-    { 150, 91, 2, 2, 95, "32, 104", "天書" },
-    { 151, 81, 0, 4, 908, "思過崖", "連戰兩場" },
-    { 151, 57, 1, 2, 916, "華山派", "岳不群" },
-    { 152, 38, 1, 4, 242, "恒山山麓", "助紅花會" },
-    { 152, 38, 1, 4, 243, "恒山山麓", "救張召重" },
-    { 153, 19, 24, 4, 227, "重陽宮", "硬搶" },
-    { 153, 18, 2, 2, 229, "古墓", "箱子" },
-    { 154, 74, 12, 2, 416, "俠客島", "太玄經" },
-    { 154, 74, 2, 2, 428, "俠客島", "戰勝" },
-    { 155, 11, 109, 3, 285, "光明頂", "謝遜" },
-    { 155, 28, 12, 3, 303, "少林寺", "方丈" },
-    { 156, 80, 2, 4, 346, "華山", "胡青牛" },
-    { 156, 78, 0, 2, 347, "浡泥島", "袁承志" },
-    { 156, 78, 0, 2, 348, "浡泥島", "75" },
-    { 156, 80, 14, 2, 360, "華山", "箱子" },
-    { 157, 79, 2, 2, 208, "425, 37", "鴛鴦刀" },
+    { 144, 24, 8, scene::EventTalkScript, 15, "苗人鳳居", "單挑" },
+    { 144, 24, 0, scene::EventStepScript, 33, "苗人鳳居", "都在隊中" },
+    { 145, 85, 9, scene::EventTalkScript, 19, "45, 34", "開箱" },
+    { 146, 63, 18, scene::EventTalkScript, 49, "天寧寺", "大佛" },
+    { 147, 51, 25, scene::EventTalkScript, 571, "少林寺", "助喬峰" },
+    { 147, 51, 25, scene::EventStepScript, 585, "丐幫", "揭發喬峰" },
+    { 148, 19, 27, scene::EventTalkScript, 498, "重陽宮", "王重陽" },
+    { 148, 19, 0, scene::EventTalkScript, 510, "重陽宮", "九陰真經" },
+    { 148, 19, 0, scene::EventTalkScript, 511, "重陽宮", "接受考驗" },
+    { 149, 89, 1, scene::EventTalkScript, 55, "高昌迷宮", "石門已開" },
+    { 150, 91, 2, scene::EventTalkScript, 95, "32, 104", "天書" },
+    { 151, 81, 0, scene::EventStepScript, 908, "思過崖", "連戰兩場" },
+    { 151, 57, 1, scene::EventTalkScript, 916, "華山派", "岳不群" },
+    { 152, 38, 1, scene::EventStepScript, 242, "恒山山麓", "助紅花會" },
+    { 152, 38, 1, scene::EventStepScript, 243, "恒山山麓", "救張召重" },
+    { 153, 19, 24, scene::EventStepScript, 227, "重陽宮", "硬搶" },
+    { 153, 18, 2, scene::EventTalkScript, 229, "古墓", "箱子" },
+    { 154, 74, 12, scene::EventTalkScript, 416, "俠客島", "太玄經" },
+    { 154, 74, 2, scene::EventTalkScript, 428, "俠客島", "戰勝" },
+    { 155, 11, 109, scene::EventItemScript, 285, "光明頂", "謝遜" },
+    { 155, 28, 12, scene::EventItemScript, 303, "少林寺", "方丈" },
+    { 156, 80, 2, scene::EventStepScript, 346, "華山", "胡青牛" },
+    { 156, 78, 0, scene::EventTalkScript, 347, "浡泥島", "袁承志" },
+    { 156, 78, 0, scene::EventTalkScript, 348, "浡泥島", "75" },
+    { 156, 80, 14, scene::EventTalkScript, 360, "華山", "箱子" },
+    { 157, 79, 2, scene::EventTalkScript, 208, "425, 37", "鴛鴦刀" },
 };
 
 void play(Game& game, const DragonGuide& automatic, const DragonGuide& notes, const fs::path& dir,
@@ -482,13 +485,13 @@ void fixtures(Game& game, const DragonGuide& automatic, const DragonGuide& guide
                     c.teamList[1] = 78;
                 else
                     c.inventory[17] = { 101, 1 };
-                c.sceneEvents[70][3][2] = 693;
-                c.sceneEvents[70][4][2] = 698;
-                c.sceneEvents[45][2][4] = 0;
+                c.sceneEvents[70][3][scene::EventTalkScript] = 693;
+                c.sceneEvents[70][4][scene::EventTalkScript] = 698;
+                c.sceneEvents[45][2][scene::EventStepScript] = 0;
                 // K326 and K353 both prepare the same stairs for K343.
                 c.scenes[95].EnCondition = SceneAccess::Open;
-                c.sceneTiles[95][0][48][12] = 986;
-                c.sceneEvents[95][10][2] = 343;
+                c.sceneTiles[95][scene::Ground][48][12] = 986;
+                c.sceneEvents[95][10][scene::EventTalkScript] = 343;
             });
         const auto eagle = entry(guide, game, 148), sword = entry(guide, game, 156);
         UNSCOPED_INFO("keep recruitment and fishing in 射鵰, without the shop or the cellar");
@@ -620,14 +623,16 @@ void fixtures(Game& game, const DragonGuide& automatic, const DragonGuide& guide
             {
                 // Isolate the final step from the new game's unrelated opening events.
                 for (int i = 0; i < c.sceneAmount; ++i)
-                    for (auto& event : c.sceneEvents[i]) event[2] = event[3] = event[4] = 0;
+                    for (auto& event : c.sceneEvents[i])
+                        event[scene::EventTalkScript] = event[scene::EventItemScript] = event[scene::EventStepScript]
+                            = 0;
                 c.scenes[hint.scene].EnCondition = SceneAccess::Open;
                 if (hint.scene == 89) c.scenes[87].EnCondition = SceneAccess::Open;
                 auto& trigger = c.sceneEvents[hint.scene][hint.slot];
                 trigger[hint.channel] = hint.script;
                 UNSCOPED_INFO("valid end event");
-                REQUIRE((trigger[10] >= 0 && trigger[10] < 64 && trigger[9] >= 0 && trigger[9] < 64));
-                c.sceneTiles[hint.scene][3][trigger[10]][trigger[9]] = hint.slot;
+                REQUIRE(scene::valid(trigger[scene::EventX], trigger[scene::EventY]));
+                c.sceneTiles[hint.scene][scene::Event][trigger[scene::EventX]][trigger[scene::EventY]] = hint.slot;
                 c.inventory[0] = { 219, 1 };
                 c.roles[0].Attack = 100;
                 c.roles[0].Ethics = 80;
@@ -643,15 +648,8 @@ void fixtures(Game& game, const DragonGuide& automatic, const DragonGuide& guide
         REQUIRE((
             !current.inferred && current.destination.contains(hint.destination) && current.hint.contains(hint.advice)));
     }
-    // K885 is battle-gated. Inspect its winning write and exercise K702 and
-    // K303 directly with the same two live channels on the abbot's tile.
-    const auto rescue = inspectScript(game.view(), 885, 0, 100);
-    UNSCOPED_INFO("K885 must preserve the item event. Check the installed scripts with tools/fix_shaolin.py");
-    REQUIRE((std::ranges::any_of(rescue.instructions,
-        [](const auto& op)
-        {
-            return op.pc == 271 && op.opcode == 3 && op.args[1] == 12 && op.args[4] == 886 && op.args[5] == -2;
-        })));
+    // The event integration suite plays through the battle. Here exercise
+    // the two live channels on the abbot's tile in both hand-in orders.
     for (bool deliverFirst : { false, true })
     {
         load(
@@ -660,34 +658,34 @@ void fixtures(Game& game, const DragonGuide& automatic, const DragonGuide& guide
                 c.roles[0].Ethics = 80;
                 c.roles[0].Attack = 100;
                 c.inventory[0] = { 219, 1 };
-                c.sceneEvents[28][12][2] = 702;
-                c.sceneEvents[28][12][3] = 303;
+                c.sceneEvents[28][12][scene::EventTalkScript] = 702;
+                c.sceneEvents[28][12][scene::EventItemScript] = 303;
             });
         complete(game, game.debug({ .scene = 28, .x = 28, .y = 15 }).outcome);
         const auto& abbot = game.state().campaign.sceneEvents[28][12];
         if (deliverFirst) complete(game, game.interact(12, 219).outcome);
         UNSCOPED_INFO("the hand-in leaves the conversation available");
-        REQUIRE(abbot[2] == 702);
+        REQUIRE(abbot[scene::EventTalkScript] == 702);
         complete(game, game.interact(12).outcome);
         UNSCOPED_INFO("K702 must preserve the item channel without reopening a completed hand-in");
-        REQUIRE(
-            (abbot[2] == 886 && abbot[3] == (deliverFirst ? 0 : 303) && game.state().campaign.itemQuantity(137) == 1));
+        REQUIRE((abbot[scene::EventTalkScript] == 886 && abbot[scene::EventItemScript] == (deliverFirst ? 0 : 303)
+            && game.state().campaign.itemQuantity(137) == 1));
         if (!deliverFirst) complete(game, game.interact(12, 219).outcome);
         UNSCOPED_INFO("K303 clears its own channel and exchanges one head for one book");
-        REQUIRE((
-            abbot[3] == 0 && game.state().campaign.itemQuantity(155) == 1 && !game.state().campaign.itemQuantity(219)));
+        REQUIRE((abbot[scene::EventItemScript] == 0 && game.state().campaign.itemQuantity(155) == 1
+            && !game.state().campaign.itemQuantity(219)));
     }
     load(
         [](CampaignData& c)
         {
-            c.sceneEvents[3][9][2] = 639;
+            c.sceneEvents[3][9][scene::EventTalkScript] = 639;
         });
     UNSCOPED_INFO("conflicting inn dialogue is omitted without losing an independent hint");
     REQUIRE((entry(automatic, game, 144).rumour.empty() && entry(guide, game, 144).hint.contains("田歸農")));
     load(
         [](CampaignData& c)
         {
-            c.sceneEvents[24][8][2] = 348;
+            c.sceneEvents[24][8][scene::EventTalkScript] = 348;
         });
     UNSCOPED_INFO("K348 ethics test has another path to the book");
     REQUIRE(entry(automatic, game, 156).hint.empty());
@@ -697,8 +695,8 @@ void fixtures(Game& game, const DragonGuide& automatic, const DragonGuide& guide
             [&](CampaignData& c)
             {
                 c.roles[0].Attack = attack;
-                c.sceneEvents[24][8][2] = 15;
-                for (int slot : { 9, 10, 11, 12 }) c.sceneEvents[3][slot][2] = 639;
+                c.sceneEvents[24][8][scene::EventTalkScript] = 15;
+                for (int slot : { 9, 10, 11, 12 }) c.sceneEvents[3][slot][scene::EventTalkScript] = 639;
             });
         UNSCOPED_INFO("duel warning boundary");
         REQUIRE(entry(guide, game, 144).hint.contains("100") == (attack < 100));
@@ -717,7 +715,7 @@ void fixtures(Game& game, const DragonGuide& automatic, const DragonGuide& guide
             {
                 c.teamList[1] = -1;
                 c.inventory[0] = { int16_t(game.view().content.moneyId), int16_t(money) };
-                c.sceneEvents[24][12][2] = 16;
+                c.sceneEvents[24][12][scene::EventTalkScript] = 16;
             });
         visit(24, 22, 18, 12);
         UNSCOPED_INFO("use the cave actually opened by K16");
@@ -730,7 +728,7 @@ void fixtures(Game& game, const DragonGuide& automatic, const DragonGuide& guide
             {
                 c.roles[0].Ethics = ethics;
                 c.teamList[1] = 37;
-                c.sceneEvents[63][18][2] = 49;
+                c.sceneEvents[63][18][scene::EventTalkScript] = 49;
             });
         UNSCOPED_INFO("missable extra warning");
         REQUIRE(entry(guide, game, 146).hint.contains("神照經") == (ethics < 80));
@@ -753,10 +751,10 @@ void fixtures(Game& game, const DragonGuide& automatic, const DragonGuide& guide
         load(
             [&](CampaignData& c)
             {
-                for (int i = 0; i < 3; ++i) c.sceneEvents[62][i][4] = 0;
+                for (int i = 0; i < 3; ++i) c.sceneEvents[62][i][scene::EventStepScript] = 0;
                 c.scenes[ruins].EnCondition = SceneAccess::Open;
-                c.sceneEvents[ruins][0][4] = 0;
-                c.sceneEvents[ruins][1][2] = 0;
+                c.sceneEvents[ruins][0][scene::EventStepScript] = 0;
+                c.sceneEvents[ruins][1][scene::EventTalkScript] = 0;
                 c.roles[0].Attack = 100;
                 c.inventory[0] = { 36, 1 };
             });
@@ -807,7 +805,7 @@ void fixtures(Game& game, const DragonGuide& automatic, const DragonGuide& guide
         [](CampaignData& c)
         {
             c.inventory[0] = { 202, 1 };
-            for (int slot : { 8, 9, 10, 11, 12, 14, 17 }) c.sceneEvents[28][slot][3] = 18;
+            for (int slot : { 8, 9, 10, 11, 12, 14, 17 }) c.sceneEvents[28][slot][scene::EventItemScript] = 18;
         });
     UNSCOPED_INFO("two pages of quest item uses");
     REQUIRE(entry(guide, game, 0).itemUses.size() == 7);
@@ -818,12 +816,12 @@ void fixtures(Game& game, const DragonGuide& automatic, const DragonGuide& guide
             c.inventory[0] = { 234, 1 };
             c.inventory[1] = { 202, 1 };
             // The Qingcheng opening cleared all four letter handlers.
-            c.sceneEvents[28][12][3] = 701;
-            c.sceneEvents[19][0][3] = 722;
-            c.sceneEvents[36][4][3] = 729;
-            c.sceneEvents[101][1][3] = 737;
-            c.sceneEvents[28][8][3] = c.sceneEvents[28][9][3] = 18;
-            c.sceneEvents[70][45][3] = 848;
+            c.sceneEvents[28][12][scene::EventItemScript] = 701;
+            c.sceneEvents[19][0][scene::EventItemScript] = 722;
+            c.sceneEvents[36][4][scene::EventItemScript] = 729;
+            c.sceneEvents[101][1][scene::EventItemScript] = 737;
+            c.sceneEvents[28][8][scene::EventItemScript] = c.sceneEvents[28][9][scene::EventItemScript] = 18;
+            c.sceneEvents[70][45][scene::EventItemScript] = 848;
         });
     UNSCOPED_INFO("six item destinations and a three-line objective leave room for a side tip on both pages");
     REQUIRE(
@@ -833,7 +831,7 @@ void fixtures(Game& game, const DragonGuide& automatic, const DragonGuide& guide
         [](CampaignData& c)
         {
             for (int i = 0; i < 14; ++i) c.inventory[i] = { int16_t(144 + i), 1 };
-            c.sceneEvents[70][3][2] = 693;
+            c.sceneEvents[70][3][scene::EventTalkScript] = 693;
         });
     UNSCOPED_INFO("K693 removes 北丑, so remind the player to collect the shovel before reporting");
     REQUIRE((journal().hint.contains("十四部天書已齊") && journal().hint.contains("鐵鏟")));

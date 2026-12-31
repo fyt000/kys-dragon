@@ -1,4 +1,5 @@
 #include "dragon_fixture.h"
+#include "kys_event.h"
 #include "kys_observation.h"
 #include "kys_queries.h"
 #include "kys_random.h"
@@ -17,6 +18,8 @@ using namespace dragon_test;
 
 namespace
 {
+constexpr int fullPartyMask = (1 << partyCapacity) - 1;
+
 struct TestInputs : GameplayInputs
 {
     uint32_t seed() override { return 9173; }
@@ -87,7 +90,7 @@ void formations(Game& game, const Scratch& temp, CampaignData& data)
         if (auto roster = game.battleRoster())
         {
             UNSCOPED_INFO("select full party");
-            REQUIRE(game.beginAction(AnswerBattleRoster{ roster->id, 63 }).accepted);
+            REQUIRE(game.beginAction(AnswerBattleRoster{ roster->id, fullPartyMask }).accepted);
         }
         const auto& b = game.state().battle;
         std::vector<BattlePosition> requested;
@@ -190,18 +193,18 @@ void rescue(Game& game, const Scratch& temp, CampaignData& data)
         return game.beginAction(SubmitBattleAction{ decision.id, action });
     };
     UNSCOPED_INFO("missing cultists");
-    REQUIRE((b.battleField[2][29][22] >= 0 && b.battleField[2][34][25] >= 0));
+    REQUIRE((b.actorAt(29, 22) >= 0 && b.actorAt(34, 25) >= 0));
     complete(game, command({ BattleAction::Attack, 29, 22, 0 }));
     UNSCOPED_INFO("single-target strike missed");
-    REQUIRE(b.battleField[2][29][22] == -1);
+    REQUIRE(b.actorAt(29, 22) == -1);
     UNSCOPED_INFO("a single-target strike also killed the distant cultist");
-    REQUIRE(b.battleField[2][34][25] >= 0);
+    REQUIRE(b.actorAt(34, 25) >= 0);
     // Linghu Chong occupies the fallen actor's old tile. Reordering the
     // following actor on Wait must not clear that tile, even for one tick.
     complete(game, command({ BattleAction::Move, 29, 22 }));
     complete(game, command({ BattleAction::Rest }));
     UNSCOPED_INFO("Linghu Chong did not reach the empty square");
-    REQUIRE((b.battleField[2][29][22] >= 0 && b.battleRoles[b.battleField[2][29][22]].rnum == 35));
+    REQUIRE((b.actorAt(29, 22) >= 0 && b.battleRoles[b.actorAt(29, 22)].rnum == 35));
     const auto wait = command({ BattleAction::Wait });
     UNSCOPED_INFO(wait.reason);
     REQUIRE(wait.accepted);
@@ -216,12 +219,12 @@ void ready(CampaignData& data)
     strengthen(data.roles[0]);
     data.roles[0].Ethics = 20;
     // Install the event bindings written by K255, K227, K591 and K385.
-    for (int slot = 23; slot <= 27; ++slot) data.sceneEvents[33][slot][4] = 309;
-    data.sceneEvents[60][20][0] = 1;
-    data.sceneEvents[60][20][2] = 589;
-    data.sceneEvents[60][25][5] = 2286;
-    data.sceneEvents[94][16][0] = 1;
-    data.sceneEvents[94][16][2] = 392;
+    for (int slot = 23; slot <= 27; ++slot) data.sceneEvents[33][slot][scene::EventStepScript] = 309;
+    data.sceneEvents[60][20][scene::EventBlocking] = 1;
+    data.sceneEvents[60][20][scene::EventTalkScript] = 589;
+    data.sceneEvents[60][25][scene::EventPicture] = 2286;
+    data.sceneEvents[94][16][scene::EventBlocking] = 1;
+    data.sceneEvents[94][16][scene::EventTalkScript] = 392;
 }
 
 void village(Game& game, const Scratch& temp, CampaignData& data)
@@ -237,7 +240,7 @@ void village(Game& game, const Scratch& temp, CampaignData& data)
     REQUIRE((!campaign.isPartyMember(1) && campaign.itemQuantity(202) == 0));
     const auto& spot = game.state().campaign.sceneEvents[70][59];
     UNSCOPED_INFO("future companion tile is blocked at the start");
-    REQUIRE((spot[0] == 0 && spot[2] == 0 && game.navigate(53, 17).reached));
+    REQUIRE((spot[scene::EventBlocking] == 0 && spot[scene::EventTalkScript] == 0 && game.navigate(53, 17).reached));
 
     // K465 sends Mei home if she enters Peach Blossom Island.
     data.scenes[75].EnCondition = SceneAccess::Open;
@@ -245,13 +248,13 @@ void village(Game& game, const Scratch& temp, CampaignData& data)
     loadWorld(temp, game, data);
     walkIn(game, 75);
     UNSCOPED_INFO("Mei did not return home");
-    REQUIRE((!campaign.isPartyMember(78) && spot[2] == 171 && spot[5] == 7106));
+    REQUIRE((!campaign.isPartyMember(78) && spot[scene::EventTalkScript] == 171 && spot[scene::EventPicture] == 7106));
     exitScene(game);
     walkIn(game, 70);
     interact(game, 59);
     answer(game, 1);
     UNSCOPED_INFO("recruit Mei at her spot");
-    REQUIRE((campaign.isPartyMember(78) && !campaign.isPartyMember(1) && spot[2] == 0));
+    REQUIRE((campaign.isPartyMember(78) && !campaign.isPartyMember(1) && spot[scene::EventTalkScript] == 0));
 }
 
 void standingEvents(Game& game, const Scratch& temp, CampaignData& data)
@@ -274,7 +277,8 @@ void standingEvents(Game& game, const Scratch& temp, CampaignData& data)
             // A new key press after that event must still reach the world.
             complete(game, game.navigate(42, 25).outcome);
             UNSCOPED_INFO("the Cheng residence threshold did not clear");
-            REQUIRE((pos.sceneX == 42 && pos.sceneY == 25 && game.state().campaign.sceneEvents[45][2][4] == 0));
+            REQUIRE((pos.sceneX == 42 && pos.sceneY == 25
+                && game.state().campaign.sceneEvents[45][2][scene::EventStepScript] == 0));
         }
         exitScene(game);
         UNSCOPED_INFO("arrival event changed world return");
@@ -325,8 +329,8 @@ void treasure(Game& game, const Scratch& temp, CampaignData& data, int money, in
     }
     else
     {
-        data.sceneEvents[24][12][0] = 1;
-        data.sceneEvents[24][12][2] = 16;
+        data.sceneEvents[24][12][scene::EventBlocking] = 1;
+        data.sceneEvents[24][12][scene::EventTalkScript] = 16;
         loadWorld(temp, game, data);
         walkIn(game, 24);
         interact(game, 12);
@@ -347,7 +351,7 @@ void treasure(Game& game, const Scratch& temp, CampaignData& data, int money, in
     fight(game, 6, 1);
     complete(game, game.interact(8, 202).outcome);
     UNSCOPED_INFO("sabre failed to open door");
-    REQUIRE(game.state().campaign.sceneTiles[cave][1][21][21] == 0);
+    REQUIRE(game.state().campaign.sceneTiles[cave][scene::Building][21][21] == 0);
     interact(game, 9);
     UNSCOPED_INFO("cannot collect Snowy Mountain");
     REQUIRE(campaign.itemQuantity(145) == 1);
@@ -372,7 +376,7 @@ void huo(Game& game, bool retry)
     {
         answer(game, 0);
         UNSCOPED_INFO("K589 leaves the second chance");
-        REQUIRE(game.state().campaign.sceneEvents[60][20][2] == 590);
+        REQUIRE(game.state().campaign.sceneEvents[60][20][scene::EventTalkScript] == 590);
         interact(game, 20);
         answer(game, 0);
     }
@@ -390,7 +394,7 @@ void refuse(Game& game, const Scratch& temp, CampaignData& data)
     answer(game, 0);
     answer(game, 1);
     UNSCOPED_INFO("failed ethics test invited Huo");
-    REQUIRE((events[60][20][2] == 590 && events[104][86][2] == 0));
+    REQUIRE((events[60][20][scene::EventTalkScript] == 590 && events[104][86][scene::EventTalkScript] == 0));
     exitScene(game);
     walkIn(game, 94);
     interact(game, 16);
@@ -398,7 +402,7 @@ void refuse(Game& game, const Scratch& temp, CampaignData& data)
     interact(game, 16);
     answer(game, 0);
     UNSCOPED_INFO("second refusal invited Shi");
-    REQUIRE((events[94][16][2] == 393 && events[104][43][2] == 0));
+    REQUIRE((events[94][16][scene::EventTalkScript] == 393 && events[104][43][scene::EventTalkScript] == 0));
     exitScene(game);
     walkIn(game, 99);
     complete(game, game.navigate(36, 49).outcome);
@@ -407,7 +411,7 @@ void refuse(Game& game, const Scratch& temp, CampaignData& data)
     interact(game, 0);
     answer(game, 0);
     UNSCOPED_INFO("second refusal invited Zhong");
-    REQUIRE((events[99][0][2] == 518 && events[104][67][2] == 0));
+    REQUIRE((events[99][0][scene::EventTalkScript] == 518 && events[104][67][scene::EventTalkScript] == 0));
 }
 
 void recruitment(Game& game, const Scratch& temp, CampaignData& data, bool retry, bool full, bool songFirst)
@@ -425,7 +429,8 @@ void recruitment(Game& game, const Scratch& temp, CampaignData& data, bool retry
     {
         answer(game, 0);
         UNSCOPED_INFO("Stone refusal");
-        REQUIRE((c.sceneEvents[94][16][2] == 393 && c.sceneEvents[104][43][2] == 0));
+        REQUIRE((c.sceneEvents[94][16][scene::EventTalkScript] == 393
+            && c.sceneEvents[104][43][scene::EventTalkScript] == 0));
         interact(game, 16);
     }
     answer(game, 1);
@@ -437,7 +442,8 @@ void recruitment(Game& game, const Scratch& temp, CampaignData& data, bool retry
     {
         answer(game, 0);
         UNSCOPED_INFO("Zhong refusal");
-        REQUIRE((c.sceneEvents[99][0][2] == 518 && c.sceneEvents[104][67][2] == 0));
+        REQUIRE((c.sceneEvents[99][0][scene::EventTalkScript] == 518
+            && c.sceneEvents[104][67][scene::EventTalkScript] == 0));
         interact(game, 0);
     }
     answer(game, 1);
@@ -450,17 +456,18 @@ void recruitment(Game& game, const Scratch& temp, CampaignData& data, bool retry
 
     constexpr Member members[]{ { 82, 54, 70, 983, 7040 }, { 84, 34, 86, 985, 7016 }, { 38, 16, 43, 957, 7074 },
         { 90, 53, 67, 991, 7252 } };
-    std::string missing;
     for (auto m : members)
     {
         UNSCOPED_INFO(std::format("role {} did not join or go home", m.role));
-        REQUIRE((full ? c.sceneEvents[70][m.home][2] > 0 : game.state().campaign.isPartyMember(m.role)));
+        REQUIRE((full ? c.sceneEvents[70][m.home][scene::EventTalkScript] > 0 :
+                        game.state().campaign.isPartyMember(m.role)));
         const auto& event = c.sceneEvents[104][m.slot];
-        if (event[2] != m.handler || event[5] != m.picture || c.sceneTiles[104][3][event[10]][event[9]] != m.slot)
-            missing += std::format("role {} missing from island slot {}, found K{} ", m.role, m.slot, event[2]);
+        CAPTURE(m.role, m.slot);
+        CHECK(event[scene::EventTalkScript] == m.handler);
+        CHECK(event[scene::EventPicture] == m.picture);
+        REQUIRE(scene::valid(event[scene::EventX], event[scene::EventY]));
+        CHECK(c.sceneTiles[104][scene::Event][event[scene::EventX]][event[scene::EventY]] == m.slot);
     }
-    UNSCOPED_INFO(missing);
-    REQUIRE(missing.empty());
     enter(game, 104);    // K996 clears the old party.
     for (auto m : members)
     {
@@ -469,11 +476,12 @@ void recruitment(Game& game, const Scratch& temp, CampaignData& data, bool retry
         interact(game, m.slot);
         answer(game, 0);
         UNSCOPED_INFO("refusal consumed an invitation");
-        REQUIRE(c.sceneEvents[104][m.slot][2] == m.handler);
+        REQUIRE(c.sceneEvents[104][m.slot][scene::EventTalkScript] == m.handler);
         interact(game, m.slot);
         answer(game, 1);
         UNSCOPED_INFO(std::format("island selection of {} must consume its own invitation", m.role));
-        REQUIRE((game.state().campaign.isPartyMember(m.role) && c.sceneEvents[104][m.slot][2] == 0));
+        REQUIRE(
+            (game.state().campaign.isPartyMember(m.role) && c.sceneEvents[104][m.slot][scene::EventTalkScript] == 0));
     }
 }
 
@@ -485,7 +493,7 @@ void guard(Game& game, const Scratch& temp, CampaignData& data, int script)
     strengthen(data.roles[91]);
     data.roles[27].CurrentHP = 1;    // The regression is in the post-victory scene.
     data.roles[27].Speed = 30;
-    for (int slot = 83; slot <= 85; ++slot) data.sceneEvents[26][slot][4] = script;
+    for (int slot = 83; slot <= 85; ++slot) data.sceneEvents[26][slot][scene::EventStepScript] = script;
     loadWorld(temp, game, data);
     enter(game, 26);
     interact(game, 82);    // K897 opens the gate.
@@ -493,9 +501,10 @@ void guard(Game& game, const Scratch& temp, CampaignData& data, int script)
     fight(game, 54, 7);
     interact(game, 11);
     const auto& events = game.state().campaign.sceneEvents;
-    UNSCOPED_INFO(std::format(
-        "K{} guard ran the sword event, leaders now K{} and K{}", script, events[26][0][2], events[26][1][2]));
-    REQUIRE((events[26][0][2] == 895 && events[26][1][2] == 895 && events[26][11][2] == 889));
+    UNSCOPED_INFO(std::format("K{} guard ran the sword event, leaders now K{} and K{}", script,
+        events[26][0][scene::EventTalkScript], events[26][1][scene::EventTalkScript]));
+    REQUIRE((events[26][0][scene::EventTalkScript] == 895 && events[26][1][scene::EventTalkScript] == 895
+        && events[26][11][scene::EventTalkScript] == 889));
     exitScene(game);
 }
 
@@ -512,17 +521,20 @@ void island(Game& game, const Scratch& temp, CampaignData& data)
             for (const auto& op : script.instructions)
             {
                 const auto& a = op.args;
-                if (op.opcode != 3 || a[0] != 104 || a[1] < 40 || a[1] > 87 || a[4] <= 0) continue;
-                auto& e = events[a[1]];
-                UNSCOPED_INFO(std::format("island slot {} used by K{} and K{}", a[1], e[2], a[4]));
-                REQUIRE((e[2] == 0 || e[2] == a[4]));
-                for (int field = 0; field < 11; ++field)
-                    if (a[field + 2] != -2) e[field] = a[field + 2];
+                if (op.opcode != event::EditEvent || a[0] != 104 || a[1] < 40 || a[1] > 87) continue;
+                const auto fields = event::editFields(a);
+                const int talk = fields[scene::EventTalkScript];
+                if (talk <= 0) continue;
+                auto& record = events[a[1]];
+                CAPTURE(a[1], talk, record[scene::EventTalkScript]);
+                REQUIRE((record[scene::EventTalkScript] == 0 || record[scene::EventTalkScript] == talk));
+                for (size_t field = 0; field < record.size(); ++field)
+                    if (fields[field] != event::keepField) record[field] = fields[field];
             }
             if (offset + 100 >= script.total) break;
         }
     }
-    events[91][2] = 1084;    // Qiao Feng's friendly route. Li Yuanzhi already has K1083.
+    events[91][scene::EventTalkScript] = 1084;    // Qiao Feng's friendly route. Li Yuanzhi already has K1083.
     std::map<int, int> invites;
     std::set<int> roles;
     for (int slot = 40; slot <= 91; ++slot)
@@ -530,9 +542,11 @@ void island(Game& game, const Scratch& temp, CampaignData& data)
         if (slot == 88 || slot == 89) continue;    // services
         const auto& event = events[slot];
         UNSCOPED_INFO(std::format("missing or overlapping island event {}", slot));
-        REQUIRE((event[2] > 0 && data.sceneTiles[104][3][event[10]][event[9]] == slot));
-        for (const auto& op : inspectScript(game.view(), event[2]).instructions)
-            if (op.opcode == 10)
+        REQUIRE(event[scene::EventTalkScript] > 0);
+        REQUIRE(scene::valid(event[scene::EventX], event[scene::EventY]));
+        REQUIRE(data.sceneTiles[104][scene::Event][event[scene::EventX]][event[scene::EventY]] == slot);
+        for (const auto& op : inspectScript(game.view(), event[scene::EventTalkScript]).instructions)
+            if (op.opcode == event::Join)
             {
                 const int role = op.args[0];
                 UNSCOPED_INFO("duplicate island role " + std::to_string(role));
@@ -558,7 +572,7 @@ void island(Game& game, const Scratch& temp, CampaignData& data)
     {
         complete(game, game.loadSlot(temp.dir, 2));
         std::set<int> taken;
-        for (int i = 1; i <= 5 && pick != invites.end(); ++i, ++pick)
+        for (int i = 1; i < partyCapacity && pick != invites.end(); ++i, ++pick)
         {
             const auto [slot, role] = *pick;
             interact(game, slot);
@@ -568,9 +582,9 @@ void island(Game& game, const Scratch& temp, CampaignData& data)
             taken.insert(slot);
             for (const auto& [other, expected] : invites)
             {
-                const int handler = game.state().campaign.sceneEvents[104][other][2];
+                const int handler = game.state().campaign.sceneEvents[104][other][scene::EventTalkScript];
                 UNSCOPED_INFO(std::format("selecting {} changed the invitation for {}", role, expected));
-                REQUIRE((handler == (taken.contains(other) ? 0 : events[other][2])));
+                REQUIRE((handler == (taken.contains(other) ? 0 : events[other][scene::EventTalkScript])));
             }
         }
     }
@@ -593,10 +607,10 @@ void island(Game& game, const Scratch& temp, CampaignData& data)
         interact(game, next->first);
         answer(game, 1);
         UNSCOPED_INFO("full party consumed next invitation");
-        REQUIRE(game.state().campaign.sceneEvents[104][next->first][2] != 0);
+        REQUIRE(game.state().campaign.sceneEvents[104][next->first][scene::EventTalkScript] != 0);
         interact(game, 3);
         answer(game, 1);
-        fight(game, 128 + round, 63);
+        fight(game, 128 + round, fullPartyMask);
         std::cout << "battle " << 128 + round << " checked " << game.state().battle.battleRoleCount << " actors over "
                   << game.state().battle.battleRound - 1 << " rounds\n";
     }
@@ -606,7 +620,7 @@ void island(Game& game, const Scratch& temp, CampaignData& data)
 
 void temple(Game& game, const Scratch& temp, CampaignData& data)
 {
-    data.sceneEvents[63][17][4] = 48;
+    data.sceneEvents[63][17][scene::EventStepScript] = 48;
     loadWorld(temp, game, data);
     enter(game, 63);
     fight(game, 93, 1);
@@ -615,13 +629,13 @@ void temple(Game& game, const Scratch& temp, CampaignData& data)
 void sword(Game& game, const Scratch& temp, CampaignData& data)
 {
     data.teamList[1] = 91;
-    data.sceneEvents[46][1][2] = 318;
+    data.sceneEvents[46][1][scene::EventTalkScript] = 318;
     loadWorld(temp, game, data);
     enter(game, 46);
     interact(game, 1);    // learn about the sword
     interact(game, 0);    // K320 requires Wen, then unlocks K321
     UNSCOPED_INFO("sword encounter not unlocked");
-    REQUIRE(game.state().campaign.sceneEvents[46][7][2] == 321);
+    REQUIRE(game.state().campaign.sceneEvents[46][7][scene::EventTalkScript] == 321);
     complete(game, game.dismiss(91).outcome);
     UNSCOPED_INFO("dismiss Wen before talking to He");
     REQUIRE(!game.state().campaign.isPartyMember(91));
@@ -634,8 +648,8 @@ void sword(Game& game, const Scratch& temp, CampaignData& data)
 void tiantai(Game& game)
 {
     const auto& events = game.state().campaign.sceneEvents;
-    const int abbotItem = events[28][12][3];
-    const int xieItem = events[11][109][3];
+    const int abbotItem = events[28][12][scene::EventItemScript];
+    const int xieItem = events[11][109][scene::EventItemScript];
     enter(game, 100);
     interact(game, 3);
     interact(game, 3);
@@ -645,8 +659,9 @@ void tiantai(Game& game)
     complete(game, game.interact(3, 219).outcome);
     UNSCOPED_INFO(std::format("Zhiguang interfered with the hand-in, head={}, book={}", campaign.itemQuantity(219),
         campaign.itemQuantity(155)));
-    REQUIRE((campaign.itemQuantity(219) == 1 && campaign.itemQuantity(155) == 0 && events[100][3][3] == 0
-        && events[28][12][3] == abbotItem && events[11][109][3] == xieItem));
+    REQUIRE((campaign.itemQuantity(219) == 1 && campaign.itemQuantity(155) == 0
+        && events[100][3][scene::EventItemScript] == 0 && events[28][12][scene::EventItemScript] == abbotItem
+        && events[11][109][scene::EventItemScript] == xieItem));
     exitScene(game);
 }
 
@@ -660,8 +675,9 @@ void offerSilver(Game& game, int slot, int handIn)
     const auto offer = game.interact(slot, money);
     complete(game, offer.outcome);
     UNSCOPED_INFO(std::format("K{} changed the quest or inventory when offered silver", handIn));
-    REQUIRE((offer.interacted && silver > 0 && campaign.itemQuantity(money) == silver
-        && campaign.itemQuantity(219) == heads && campaign.itemQuantity(155) == 0 && event[3] == handIn));
+    REQUIRE(
+        (offer.interacted && silver > 0 && campaign.itemQuantity(money) == silver && campaign.itemQuantity(219) == heads
+            && campaign.itemQuantity(155) == 0 && event[scene::EventItemScript] == handIn));
 }
 
 void xieXun(Game& game, const Scratch& temp, CampaignData& data)
@@ -669,22 +685,22 @@ void xieXun(Game& game, const Scratch& temp, CampaignData& data)
     // K257 opens the entrance. K281 brings Xie Xun to Bright Peak.
     data.scenes[9].EnCondition = data.scenes[11].EnCondition = data.scenes[100].EnCondition = SceneAccess::Open;
     data.roles[0].Ethics = 75;
-    data.sceneTiles[11][1][47][29] = 0;
+    data.sceneTiles[11][scene::Building][47][29] = 0;
     data.teamList[1] = 9;
     data.teamList[2] = 66;
     strengthen(data.roles[9]);
     strengthen(data.roles[66]);
     auto& xie = data.sceneEvents[11][109];
-    xie[0] = 1;
-    xie[2] = 282;
-    xie[5] = xie[6] = xie[7] = 5294;
+    xie[scene::EventBlocking] = 1;
+    xie[scene::EventTalkScript] = 282;
+    xie[scene::EventPicture] = xie[scene::EventLastFrame] = xie[scene::EventFirstFrame] = 5294;
     loadWorld(temp, game, data);
     const auto& campaign = game.state().campaign;
     const auto& trigger = game.state().campaign.sceneEvents[11][109];
     walkIn(game, 11);
     interact(game, 109);
     UNSCOPED_INFO("K282 must request the head");
-    REQUIRE((trigger[3] == 285 && campaign.itemQuantity(219) == 0));
+    REQUIRE((trigger[scene::EventItemScript] == 285 && campaign.itemQuantity(219) == 0));
     UNSCOPED_INFO("Xie Xun accepted an unowned head");
     REQUIRE(!game.interact(109, 219).outcome.accepted);
     offerSilver(game, 109, 285);
@@ -700,8 +716,8 @@ void xieXun(Game& game, const Scratch& temp, CampaignData& data)
     offerSilver(game, 109, 285);
     complete(game, game.interact(109, 219).outcome);
     UNSCOPED_INFO("K285 must exchange exactly one head for the book");
-    REQUIRE(
-        (trigger[2] == 287 && trigger[3] == 0 && campaign.itemQuantity(219) == 0 && campaign.itemQuantity(155) == 1));
+    REQUIRE((trigger[scene::EventTalkScript] == 287 && trigger[scene::EventItemScript] == 0
+        && campaign.itemQuantity(219) == 0 && campaign.itemQuantity(155) == 1));
     interact(game, 109);
     UNSCOPED_INFO("the hand-in must be one time");
     REQUIRE((!game.interact(109, 219).outcome.accepted && campaign.itemQuantity(155) == 1));
@@ -718,8 +734,8 @@ void shaolinHead(Game& game, const Scratch& temp, CampaignData& data, HandIn ord
 {
     // Start with K300's invitation and K883's inn encounter. Earn the head
     // and both of the abbot's actions through the live scripts.
-    data.sceneEvents[28][36][5] = 2286;
-    data.sceneEvents[1][15][4] = 884;
+    data.sceneEvents[28][36][scene::EventPicture] = 2286;
+    data.sceneEvents[1][15][scene::EventStepScript] = 884;
     data.teamList[1] = 38;
     data.teamList[2] = 35;
     strengthen(data.roles[38]);
@@ -737,7 +753,7 @@ void shaolinHead(Game& game, const Scratch& temp, CampaignData& data, HandIn ord
     if (order == HandIn::DuringRescue)
     {
         data.teamList[3] = 49;
-        data.sceneEvents[28][38][5] = data.sceneEvents[28][37][5] = 2286;
+        data.sceneEvents[28][38][scene::EventPicture] = data.sceneEvents[28][37][scene::EventPicture] = 2286;
     }
     loadWorld(temp, game, data);
     const auto& campaign = game.state().campaign;
@@ -755,35 +771,37 @@ void shaolinHead(Game& game, const Scratch& temp, CampaignData& data, HandIn ord
     };
     auto inn = [&]
     {
-        const int pending = abbot[3];
+        const int pending = abbot[scene::EventItemScript];
         complete(game, game.debug({ .scene = 1 }).outcome);
         complete(game, game.navigate(26, 22).outcome);
         UNSCOPED_INFO("K884 must enable the rescue");
-        REQUIRE((abbot[2] == 885 && events[1][15][4] == 0));
+        REQUIRE((abbot[scene::EventTalkScript] == 885 && events[1][15][scene::EventStepScript] == 0));
         UNSCOPED_INFO("K884 changed the hand-in");
-        REQUIRE(abbot[3] == pending);
+        REQUIRE(abbot[scene::EventItemScript] == pending);
     };
     approach();
     complete(game, game.interact(12, 234).outcome);
     UNSCOPED_INFO("K701 must enable the blade lesson");
-    REQUIRE((abbot[2] == 702 && abbot[3] == 0));
+    REQUIRE((abbot[scene::EventTalkScript] == 702 && abbot[scene::EventItemScript] == 0));
     if (order == HandIn::DuringRescue)
     {
         inn();
         gate();
         UNSCOPED_INFO("Xuzhu should leave before the other two Shaolin stories");
-        REQUIRE((!campaign.isPartyMember(49) && events[28][36][5] == 2286 && abbot[3] == 0));
+        REQUIRE((!campaign.isPartyMember(49) && events[28][36][scene::EventPicture] == 2286
+            && abbot[scene::EventItemScript] == 0));
     }
-    const int pendingTalk = abbot[2];
+    const int pendingTalk = abbot[scene::EventTalkScript];
     gate();
     if (order == HandIn::BeforeTalk)
         fight(game, 80, 1, BattleResult::Loss);
     else
         fight(game, 80, 7);
     UNSCOPED_INFO("K301 must activate both Cheng Kun and the abbot");
-    REQUIRE((events[9][0][4] == 302 && abbot[3] == 303 && events[28][36][5] == 0));
+    REQUIRE((events[9][0][scene::EventStepScript] == 302 && abbot[scene::EventItemScript] == 303
+        && events[28][36][scene::EventPicture] == 0));
     UNSCOPED_INFO("K301 changed the abbot's dialogue");
-    REQUIRE(abbot[2] == pendingTalk);
+    REQUIRE(abbot[scene::EventTalkScript] == pendingTalk);
     approach();
     UNSCOPED_INFO("abbot accepted an unowned head");
     REQUIRE(!game.interact(12, 219).outcome.accepted);
@@ -794,7 +812,7 @@ void shaolinHead(Game& game, const Scratch& temp, CampaignData& data, HandIn ord
         complete(game, game.navigate(24, 28).outcome);
         fight(game, 13, campaign.isPartyMember(35) ? 7 : 3);
         UNSCOPED_INFO("K302 must grant one head");
-        REQUIRE((events[9][0][4] == 0 && campaign.itemQuantity(219) == 1));
+        REQUIRE((events[9][0][scene::EventStepScript] == 0 && campaign.itemQuantity(219) == 1));
         UNSCOPED_INFO("save after defeating Cheng Kun");
         REQUIRE(game.saveSlot(temp.dir, 2).accepted);
         complete(game, game.loadSlot(temp.dir, 2));
@@ -806,23 +824,24 @@ void shaolinHead(Game& game, const Scratch& temp, CampaignData& data, HandIn ord
             for (int battle : { 197, 198, 199, 200 }) fight(game, battle, 0);    // Fixed rosters.
             fight(game, 81, 7);
             UNSCOPED_INFO("Tianlong finale displaced the rescue or the hand-in");
-            REQUIRE((campaign.itemQuantity(147) == 1 && abbot[2] == 885 && abbot[3] == 303));
+            REQUIRE((campaign.itemQuantity(147) == 1 && abbot[scene::EventTalkScript] == 885
+                && abbot[scene::EventItemScript] == 303));
         }
         approach();
         offerSilver(game, 12, 303);
-        const int talk = abbot[2];
+        const int talk = abbot[scene::EventTalkScript];
         complete(game, game.interact(12, 219).outcome);
         UNSCOPED_INFO("K303 must exchange the head without changing dialogue");
-        REQUIRE(
-            (abbot[2] == talk && abbot[3] == 0 && campaign.itemQuantity(219) == 0 && campaign.itemQuantity(155) == 1));
+        REQUIRE((abbot[scene::EventTalkScript] == talk && abbot[scene::EventItemScript] == 0
+            && campaign.itemQuantity(219) == 0 && campaign.itemQuantity(155) == 1));
     };
     if (order == HandIn::BeforeTalk) deliver();
     if (order != HandIn::DuringRescue)
     {
         interact(game, 12);
         UNSCOPED_INFO("K702 changed the hand-in");
-        REQUIRE((
-            campaign.itemQuantity(137) == 1 && abbot[2] == 886 && abbot[3] == (order == HandIn::BeforeTalk ? 0 : 303)));
+        REQUIRE((campaign.itemQuantity(137) == 1 && abbot[scene::EventTalkScript] == 886
+            && abbot[scene::EventItemScript] == (order == HandIn::BeforeTalk ? 0 : 303)));
         inn();
     }
     if (order == HandIn::DuringRescue) deliver();
@@ -830,7 +849,8 @@ void shaolinHead(Game& game, const Scratch& temp, CampaignData& data, HandIn ord
     interact(game, 12);
     fight(game, 218, 7);
     UNSCOPED_INFO("K885 changed the hand-in");
-    REQUIRE((events[93][26][4] == 887 && abbot[2] == 886 && abbot[3] == (order == HandIn::AfterRescue ? 303 : 0)));
+    REQUIRE((events[93][26][scene::EventStepScript] == 887 && abbot[scene::EventTalkScript] == 886
+        && abbot[scene::EventItemScript] == (order == HandIn::AfterRescue ? 303 : 0)));
     complete(game, game.debug({ .scene = 93, .x = 30, .y = 15 }).outcome);
     complete(game, game.navigate(30, 14).outcome);
     UNSCOPED_INFO("K887 must finish the rescue");
@@ -840,8 +860,9 @@ void shaolinHead(Game& game, const Scratch& temp, CampaignData& data, HandIn ord
     approach();
     interact(game, 12);
     UNSCOPED_INFO("Shaolin hand-in reopened");
-    REQUIRE((abbot[3] == 0 && events[9][0][4] == 0 && !game.interact(12, 219).outcome.accepted
-        && campaign.itemQuantity(219) == 0 && campaign.itemQuantity(155) == 1));
+    REQUIRE((abbot[scene::EventItemScript] == 0 && events[9][0][scene::EventStepScript] == 0
+        && !game.interact(12, 219).outcome.accepted && campaign.itemQuantity(219) == 0
+        && campaign.itemQuantity(155) == 1));
 }
 
 void spiders(Game& game, const Scratch& temp, CampaignData& data)
@@ -859,19 +880,19 @@ void spiders(Game& game, const Scratch& temp, CampaignData& data)
     complete(game, game.navigate(22, 19).outcome);
     UNSCOPED_INFO("approached the wrong spider");
     REQUIRE((game.state().exploration.sceneX == 22 && game.state().exploration.sceneY == 19
-        && game.state().campaign.sceneTiles[10][3][22][19] == 28));
+        && game.state().campaign.sceneTiles[10][scene::Event][22][19] == 28));
     UNSCOPED_INFO("spider trigger granted Golden Crow Blade from Purple Mist Island");
     REQUIRE(game.state().campaign.itemQuantity(141) == 0);
     for (int slot = 27; slot <= 31; ++slot)
     {
         UNSCOPED_INFO("inconsistent third spider encounter");
-        REQUIRE(game.state().campaign.sceneEvents[10][slot][4] == 222);
+        REQUIRE(game.state().campaign.sceneEvents[10][slot][scene::EventStepScript] == 222);
     }
     fight(game, 63, 1);
     for (int slot = 27; slot <= 31; ++slot)
     {
         UNSCOPED_INFO("spider trigger cleared after victory");
-        REQUIRE(game.state().campaign.sceneEvents[10][slot][4] == 0);
+        REQUIRE(game.state().campaign.sceneEvents[10][slot][scene::EventStepScript] == 0);
     }
     exitScene(game);
     enter(game, 97);

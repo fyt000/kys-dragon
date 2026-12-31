@@ -490,6 +490,38 @@ struct ScriptFixture : Fixture
     }
 };
 
+TEST_CASE("Event edits preserve untouched channels and move the map marker", "[gameplay][script]")
+{
+    auto f = std::make_unique<ScriptFixture>();
+    auto data = std::make_unique<CampaignData>();
+    data->sceneAmount = 2;
+    data->sceneEvents[1][3] = { 1, 12, 13, 14, 15, 80, 84, 78, 1, 6, 4 };
+    data->sceneTiles[1][scene::Event][4][6] = 3;
+    f->campaign.restore(std::move(*data));
+    f->map.currentScene = 1;
+    f->control.currentEvent = 3;
+    // Use the current scene and slot. Clear talk, leave item untouched,
+    // replace step and picture, then move to (9, 8) in DOS Y/X order.
+    f->start({ 3, -2, -2, -2, -2, 0, -2, 21, 100, 104, 98, 2, 8, 9, 7 });
+    f->advance();
+    const auto& record = f->campaign.view().sceneEvents[1][3];
+    const auto& map = f->campaign.view().sceneTiles[1][scene::Event];
+    CHECK(record == scene::EventRecord{ 1, 12, 0, 14, 21, 100, 104, 98, 2, 8, 9 });
+    CHECK(map[4][6] == -1);
+    CHECK(map[9][8] == 3);
+
+    // Direct invocation without a current event must not touch another slot.
+    f->control.currentEvent = -1;
+    f->start({ 3, 1, -2, 1, 0, 6, 7, 8, 9, 9, 9, 0, 8, 9, 7 });
+    f->advance();
+    CHECK(map[9][8] == 3);
+    CHECK(record[scene::EventItemScript] == 14);
+
+    f->start({ 3, 1, 200, 1, 0, 6, 7, 8, 9, 9, 9, 0, 8, 9, 7 });
+    REQUIRE_THROWS_AS(f->advance(), std::runtime_error);
+    CHECK(map[9][8] == 3);
+}
+
 TEST_CASE("Script decisions resume at the next instruction or branch", "[gameplay][script]")
 {
     auto f = std::make_unique<ScriptFixture>();

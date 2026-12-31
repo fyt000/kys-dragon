@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string>
 
 namespace kysppc
@@ -83,6 +84,14 @@ enum Opcode : int16_t
     Music = 66,
     Sound = 67
 };
+
+// EditEvent targets the current scene or slot with -2. In its following
+// record payload the same word preserves the corresponding field.
+constexpr int currentTarget = -2, keepField = -2;
+constexpr int editTargetWords = 2;
+
+// Both the interpreter and the script inspector have already validated width.
+inline auto editFields(const auto& args) { return std::span{ args }.subspan(editTargetWords); }
 
 // Length includes the opcode. Negative words terminate a frame but are
 // still individual words when disassembling a whole record.

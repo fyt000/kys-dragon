@@ -261,11 +261,18 @@ DragonGuide::DragonGuide(const GameView& game, const std::string& file)
                 }
                 if (op.pc == 0 && op.opcode == event::IfUsingItem) itemChecks_[id] = used = a[0];
                 if (op.opcode == event::ChangeInventory && a[1] == -1) consumed = a[0];
-                if (op.opcode == event::EditEvent && a[0] == -2 && a[1] == -2 && a[5] == 0 && a[7] > 0 && a[7] == a[8]
-                    && a[7] == a[9])
-                    picture = a[7];
-                // Absolute talk replacements (3) and relative advances (26).
-                if (!((op.opcode == event::EditEvent && a[4] > 0) || (op.opcode == event::OffsetScripts && a[2] > 0)))
+                // Track absolute talk replacements and relative script advances.
+                if (op.opcode == event::EditEvent)
+                {
+                    const auto fields = event::editFields(a);
+                    const int frame = fields[scene::EventPicture];
+                    if (a[0] == event::currentTarget && a[1] == event::currentTarget
+                        && fields[scene::EventItemScript] == 0 && frame > 0 && frame == fields[scene::EventLastFrame]
+                        && frame == fields[scene::EventFirstFrame])
+                        picture = frame;
+                    if (fields[scene::EventTalkScript] <= 0) continue;
+                }
+                else if (op.opcode != event::OffsetScripts || a[2] <= 0)
                     continue;
                 if (a[0] < 0 || a[0] >= scenes || a[1] < 0 || a[1] >= scene::eventSlots) continue;
                 const int talk = initial[a[0] * scene::eventSlots + a[1]][scene::EventTalkScript];

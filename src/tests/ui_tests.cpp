@@ -1284,7 +1284,7 @@ TEST_CASE_METHOD(SdlEvents, "Scene handoff keeps the opening and gate exit respo
     UNSCOPED_INFO("steering can enter a world entrance");
     REQUIRE((transitions == 3 && game.state().control.location == GameLocation::Scene));
     hold.type = SDL_EVENT_MOUSE_BUTTON_UP;
-    const int exitHeight = game.state().campaign.sceneTiles[pos.currentScene][4][39][20];
+    const int exitHeight = game.state().campaign.sceneTiles[pos.currentScene][scene::Elevation][39][20];
     hold.button.x = float(fixture.preferences.centerX - 18 + groundCenter.x) * fixture.preferences.resolutionX
         / fixture.render.screenWidth();
     hold.button.y = float(fixture.preferences.centerY + 9 + groundCenter.y - exitHeight)

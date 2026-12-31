@@ -316,7 +316,7 @@ ScriptAdvanceResult ScriptMachine::advance()
     case event::IfInParty: branch(records.isPartyMember(args[0])); break;
     case event::SetTile:
     {
-        const int sceneId = args[0] == -2 ? state.exploration.currentScene : args[0];
+        const int sceneId = args[0] == event::currentTarget ? state.exploration.currentScene : args[0];
         ScriptCampaignAccess(campaign_).sceneTiles(sceneId)[args[1]][args[3]][args[2]] = args[4];
         break;
     }
@@ -488,13 +488,13 @@ void ScriptMachine::announceItem(int inum, int amount)
 
 void ScriptMachine::editEvent(std::span<const int16_t> list)
 {
-    static_assert(event::width(event::EditEvent) == 3 + scene::EventFieldCount);
+    static_assert(event::width(event::EditEvent) == 1 + event::editTargetWords + scene::EventFieldCount);
     const ScriptCampaignAccess records(campaign_);
     const int current = view_.state.exploration.currentScene;
-    const int id = list[0] == -2 ? current : list[0];
-    const int slot = list[1] == -2 ? view_.state.control.currentEvent : list[1];
+    const int id = list[0] == event::currentTarget ? current : list[0];
+    const int slot = list[1] == event::currentTarget ? view_.state.control.currentEvent : list[1];
     // Directly invoked scripts can run without a map event to update.
-    if ((list[0] == -2 && id < 0) || (list[1] == -2 && slot < 0)) return;
+    if ((list[0] == event::currentTarget && id < 0) || (list[1] == event::currentTarget && slot < 0)) return;
     if (size_t(id) >= std::size(view_.state.campaign.sceneEvents) || unsigned(slot) >= scene::eventSlots)
         throw std::runtime_error("Invalid scene event in instruction 3");
     auto& tiles = records.sceneTiles(id)[scene::Event];
@@ -502,8 +502,9 @@ void ScriptMachine::editEvent(std::span<const int16_t> list)
     if (mods::active(view_).clearPreviousEventTile(id, current)
         && scene::valid(event[scene::EventX], event[scene::EventY]))
         tiles[event[scene::EventX]][event[scene::EventY]] = -1;
+    const auto fields = event::editFields(list);
     for (size_t i = 0; i < event.size(); ++i)
-        if (list[2 + i] != -2) event[i] = list[2 + i];
+        if (fields[i] != event::keepField) event[i] = fields[i];
     if (scene::valid(event[scene::EventX], event[scene::EventY]))
         tiles[event[scene::EventX]][event[scene::EventY]] = slot;
 }
@@ -538,7 +539,7 @@ void ScriptMachine::gameOver()
 void ScriptMachine::offsetScripts(int snum, int en, int add1, int add2, int add3)
 {
     const ScriptCampaignAccess records(campaign_);
-    if (snum == -2) { snum = view_.state.exploration.currentScene; }
+    if (snum == event::currentTarget) { snum = view_.state.exploration.currentScene; }
     auto& event = records.sceneEvents(snum)[en];
     event[scene::EventTalkScript] += add1;
     event[scene::EventItemScript] += add2;
@@ -611,7 +612,7 @@ void ScriptMachine::addEthics(int ethics)
 void ScriptMachine::replaceTile(int snum, int layernum, int oldpic, int newpic)
 {
     const ScriptCampaignAccess records(campaign_);
-    if (snum == -2) { snum = view_.state.exploration.currentScene; }
+    if (snum == event::currentTarget) { snum = view_.state.exploration.currentScene; }
     for (auto& row : records.sceneTiles(snum)[layernum])
         for (auto& tile : row)
             if (tile == oldpic) tile = newpic;

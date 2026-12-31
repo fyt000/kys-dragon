@@ -162,10 +162,10 @@ void linkedScenes(Game& game, const Scratch& temp, CampaignData& data)
 {
     // Open story barriers as K257, K783, K788, K790, K792, K802 and K353
     // would. Exercise the actual door interactions and both directions on foot.
-    data.sceneTiles[11][1][47][29] = 0;
+    data.sceneTiles[11][scene::Building][47][29] = 0;
     for (auto [x, y] : { std::pair{ 47, 30 }, { 42, 37 }, { 34, 21 }, { 34, 37 }, { 30, 29 } })
-        data.sceneTiles[55][1][x][y] = 0;
-    data.sceneTiles[95][0][48][12] = 986;
+        data.sceneTiles[55][scene::Building][x][y] = 0;
+    data.sceneTiles[95][scene::Ground][48][12] = 986;
     data.sceneEvents[95][10][scene::EventTalkScript] = 343;
     loadWorld(temp, game, data);
     const auto& pos = game.state().exploration;

@@ -21,7 +21,7 @@ struct BattleCommandResolvedEvent
 
 struct BattleMapImage
 {
-    scene::Grid tiles[battle::terrainPlanes]{ };
+    battle::Terrain tiles{ };
 };
 
 struct BattleSceneImage

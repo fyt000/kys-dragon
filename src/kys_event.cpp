@@ -23,7 +23,7 @@ std::string readTalk(const GameContent& content, int talknum)
 
 bool eventShowsPicture(ScriptStateView state, int sceneId, int slot, int picture)
 {
-    if (sceneId == -2) sceneId = state.exploration.currentScene;
+    if (sceneId == event::currentTarget) sceneId = state.exploration.currentScene;
     const auto& record = state.campaign.sceneEvents[sceneId][slot];
     return record[scene::EventPicture] == picture || record[scene::EventFirstFrame] == picture
         || record[scene::EventLastFrame] == picture;

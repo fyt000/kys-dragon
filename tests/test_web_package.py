@@ -21,6 +21,7 @@ try:
     import art_package
     import package_android
     import package_assets as pack
+    import package_windows
     import soundfont
 except ImportError as exc:
     raise unittest.SkipTest("Install web/requirements.txt to check web packages") from exc
@@ -141,14 +142,25 @@ class WebAssets(unittest.TestCase):
     # 4x3 RLE, first covered pixel is palette index zero at the diamond centre.
     world_tile = struct.pack("<4h", 4, 3, 1, 8) + bytes([5, 1, 3, 0, 3, 4, 0, 0])
 
-    def test_numbered_groups_keep_ids_and_lossless_maps_across_web_and_android(self):
+    def player_archives(self):
+        for name in pack.REQUIRED:
+            if not (self.game / name).exists():
+                self.put(name, b"fixture")
+        android, windows = self.output / "game.zip", self.output / "windows.zip"
+        package_android.package_android(self.game, android, self.game.parent / "private", {})
+        with patch.object(package_windows, "windows_files", return_value=()), \
+                patch.object(Path, "home", return_value=self.game.parent):
+            package_windows.package_windows(self.game, windows, self.engine, self.game.parent)
+        return ((android, ""), (windows, package_windows.PREFIX))
+
+    def test_numbered_groups_share_q80_art_and_lossless_masks_across_players(self):
         self.put("resource/pack.json", dict(version=2, logicalTile=[36, 18], banks={"scene": 1, "fight/8": 4}))
         self.put("resource/sdx", struct.pack("<I", 16))
         self.put("resource/smp", self.world_tile)
         tile = dict(x=0, y=7, scale=4, width=16, height=12)
         self.put("resource/smap/index.json", dict(version=1, bank="scene", sprites=[
-            dict(tile, id=0, category="trees", image="smap/0.png", occlusion="smap/masks/0.png")]))
-        self.put("resource/smap/0.png", self.png("green"))
+            dict(tile, id=0, category="trees", image="smap/0.webp", occlusion="smap/masks/0.png")]))
+        self.put("resource/smap/0.webp", pack.webp(self.png("green"))[0])
         self.put("resource/smap/index.txt", b"0: 4, 32\n")
         self.put("resource/smap/index.ka", struct.pack("<hh", 4, 32))
         self.put("resource/smap/999.png", b"unused")
@@ -169,6 +181,9 @@ class WebAssets(unittest.TestCase):
         self.put("resource/" + folder + "fightframe.ka", struct.pack("<5h", 1, 0, 0, 0, 0))
         manifest, decoded = self.bundle()
         prefix = "/game/resource/" + folder
+        expected = io.BytesIO()
+        Image.new("RGBA", (16, 12), "green").save(expected, "WEBP", quality=80)
+        self.assertEqual(decoded["/game/resource/smap/0.webp"], expected.getvalue())
         self.assertEqual(decoded["/game/resource/smp"], struct.pack("<4x4sI", b"KHD1", zlib.crc32(self.world_tile)))
         bundle = manifest["files"][prefix + "0.webp"][0]
         self.assertNotIn(bundle, manifest["startup"] + manifest["preload"])
@@ -181,19 +196,15 @@ class WebAssets(unittest.TestCase):
             with Image.open(io.BytesIO(decoded["/game/" + name.replace(".png", ".webp")])) as image:
                 self.assertEqual(image.convert("RGBA").tobytes(), Image.open(self.game / name).tobytes())
         self.assertEqual(decoded[prefix + "fightframe.ka"], struct.pack("<5h", 1, 0, 0, 0, 0))
-        for name in package_android.REQUIRED:
-            if not (self.game / name).exists():
-                self.put(name, b"fixture")
-        target = self.output / "game.zip"
-        package_android.package_android(self.game, target, self.game.parent / "private", {})
-        with ZipFile(target) as game:
-            self.assertEqual(len(game.namelist()), len(set(game.namelist())))
-            for name in ("resource/smap/999.png", "resource/private/draft.png", "list/match - copy.bin"):
-                self.assertNotIn(name, game.namelist())
-                self.assertNotIn("/game/" + name, decoded)
-            for name, content in decoded.items():
-                if name.startswith(("/game/resource/smap/", prefix, "/game/biomes/")):
-                    self.assertEqual(game.read(name.removeprefix("/game/")), content)
+        for target, base in self.player_archives():
+            with self.subTest(player=target.name), ZipFile(target) as game:
+                self.assertEqual(len(game.namelist()), len(set(game.namelist())))
+                for name in ("resource/smap/999.png", "resource/private/draft.png", "list/match - copy.bin"):
+                    self.assertNotIn(base + name, game.namelist())
+                    self.assertNotIn("/game/" + name, decoded)
+                for name, content in decoded.items():
+                    if name.startswith(("/game/resource/smap/", prefix, "/game/biomes/", "/game/resource/open.webp")):
+                        self.assertEqual(game.read(base + name.removeprefix("/game/")), content, name)
         self.put("resource/smap/index.ka", b"wrong")
         with self.assertRaisesRegex(ValueError, "offsets"):
             pack.runtime_art(self.game)
@@ -218,14 +229,7 @@ class WebAssets(unittest.TestCase):
         self.assertNotIn("/game/fight/fight008.grp", bare)
         self.assertEqual(bare[prefix + "index.ka"], struct.pack("<hh", -2, 5) * 4)
 
-        for name in pack.REQUIRED:
-            if not (self.game / name).exists():
-                self.put(name, b"fixture")
-        for base, compact in (("", True), ("KYS-Dragon/", False)):
-            target = self.output / ("android.zip" if compact else "windows.zip")
-            sources = art_package.ArtSources(self.game.parent / "private", [self.game, self.output])
-            with ZipFile(target, "w") as game:
-                pack.write_game(game, self.game, sources, {}, prefix=base, compact_images=compact)
+        for target, base in self.player_archives():
             with ZipFile(target) as game:
                 for name, content in bare.items():
                     if name.startswith(prefix):

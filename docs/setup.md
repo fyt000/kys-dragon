@@ -38,7 +38,7 @@ $env:KYS_GAME = (Resolve-Path (Read-Host '游戏副本目录')).Path
 python -B web/package_windows.py output/game-dragon output/KYS-Dragon-Windows-x64.zip
 ```
 
-发布包包含 `KYS-Dragon/` 目录、桌面程序及其 DLL、许可证、游戏数据和四个初始文件。已编码的 WebP 保留原字节，PNG 原图无损转换为 WebP。打包前的原件快照保存在 `$HOME/.kys-dragon/windows-sources/`。完整原版图库请留在开发副本。
+发布包包含 `KYS-Dragon/` 目录、桌面程序及其 DLL、许可证、游戏数据和四个初始文件。玩家包与网页和 Android 共用 WebP Q80 编码，环境数据图和遮挡图保持无损。需要原始画质时请用独立的 `KYS-Dragon-HD.zip`。打包前的原件快照保存在 `$HOME/.kys-dragon/windows-sources/`。完整原版图库请留在开发副本。
 
 ## Android 构建
 
@@ -50,7 +50,7 @@ python -m pip install -r web/requirements.txt
 & "$env:ANDROID_HOME/platform-tools/adb.exe" install -r output/KYS-Dragon-arm64-local.apk
 ```
 
-可用 `-Sdk D:\Android` 指定 SDK，`-GameData output/game-dragon` 指定已初始化的游戏副本。默认读取 `KYS_GAME` 或仓库的 `game-data/`，构建高清版，需要[高清包](artwork/README.md)的 `resource/pack.json`，也兼容旧版 `hd/pack.json`。Android 与网页共用下文的 WebP Q80 和 KHD1 打包逻辑，移除有高清替代图的原版像素，保留没有匹配替代图的在用图号。可用 `-Fighters` 和 `-Vfx` 指定额外的高清战斗包，私有原件快照保存在 `$HOME/.kys-dragon/android-sources/`。加 `-DebugBuild` 可生成调试版。脚本通过 vcpkg 安装 ARM64 依赖，SDL 的 Java 和原生库必须使用同一版本。
+可用 `-Sdk D:\Android` 指定 SDK，`-GameData output/game-dragon` 指定已初始化的游戏副本。默认读取 `KYS_GAME` 或仓库的 `game-data/`，构建高清版，需要[高清包](artwork/README.md)的 `resource/pack.json`，也兼容旧版 `hd/pack.json`。Android 与 Windows、网页共用下文的 WebP Q80 和 KHD1 打包逻辑，移除有高清替代图的原版像素，保留没有匹配替代图的在用图号。可用 `-Fighters` 和 `-Vfx` 指定额外的高清战斗包，私有原件快照保存在 `$HOME/.kys-dragon/android-sources/`。加 `-DebugBuild` 可生成调试版。脚本通过 vcpkg 安装 ARM64 依赖，SDL 的 Java 和原生库必须使用同一版本。
 
 本地安装包使用当前用户的 Android 调试证书，包名为 `com.kysgame.dragon`，仅支持 `arm64-v8a`。首次启动或资源包变更时会解压到应用私有目录。打包只读取 `save/` 下的四个初始数据文件。使用同一证书覆盖安装可保留手机存档和设置，卸载会删除它们。安装包含游戏资源，请留在本地。
 
@@ -102,11 +102,11 @@ python -B web/serve.py --development
 
 标题页不读取环境材质。选择新游戏后可在创建角色期间预读地图，取消时丢弃未开始的预测请求。读档进入地图时按需打开材质。可见界面和确定需要的资源优先，前台打开文件会立即发起或接管已有请求。后台队列根据设备内存、连接提示和实测下载速率选择 1、3 或 6 个并发请求，在途压缩数据预算分别为 2、6 或 12 MiB。超出预算的单个包可独占队列。省流量模式、极慢连接或页面隐藏时不启动预测请求，必需文件仍可正常读取。
 
-### 网页美术与原件
+### 玩家包美术与原件
 
 使用新版图包时，三个平台共用编号、偏移、动作表和 JSON。网页按需解压到相同的虚拟目录。相同内容的帧可以在同一下载包内共用字节，各自保留图号。哈希用于下载缓存、完整性校验和私有快照。供模组作者使用的原始画质图包由 `tools.hd export` 生成。
 
-网页和 Android 将 PNG 与无损彩色图转为 WebP Q80，保留透明度。已有的有损 WebP 直接复用。环境材质、光照、高度和遮挡图均使用无损 WebP，保留透明像素内的通道值。本地输入文件保持原样。
+Windows、网页和 Android 将 PNG 与无损彩色图转为 WebP Q80，保留透明度。已有的有损 WebP 直接复用。环境材质、光照、高度和遮挡图均使用无损 WebP，保留透明像素内的通道值。本地输入文件保持原样。
 
 三个平台按图库和图号匹配地图地块。旧版图库和需要原图标识的资源仍核对 CRC32。通过尺寸和偏移检查后，用 12 字节的 KHD1 记录替换已匹配的原版像素，保留索引顺序。编号战斗组使用独立的 `index.ka` 和 `fightframe.ka`，四向图、尺寸和表格全部通过检查后，发布包省去对应的原版战斗 GRP 和 IDX。缺少的招式列在 `resource/fight/MISSING.md`。已精简的发布包无法用于完整的原版画面对照。
 

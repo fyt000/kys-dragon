@@ -16,7 +16,7 @@ import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
     from tools.hd import layout, legacy
-    from tools.hd.delivery import rewrite_images, webp, webp_name
+    from tools.hd.delivery import PLAYER_WEBP_QUALITY, rewrite_images, webp, webp_name
 finally:
     sys.path.pop(0)
 
@@ -47,11 +47,11 @@ class ArtSources:
         self.entries[name] = dict(source=str(path.resolve()), sha256=sha,
                                   original=obj.as_posix(), packaged=packaged)
 
-    def snapshot(self, manifest: bytes, *, compact=True):
+    def snapshot(self, manifest: bytes):
         if not self.entries:
             return
         record = dict(manifestSha256=hashlib.sha256(manifest).hexdigest(),
-                      webpQuality=80 if compact else None, files=self.entries)
+                      webpQuality=PLAYER_WEBP_QUALITY, files=self.entries)
         data = json.dumps(record, sort_keys=True, ensure_ascii=False, indent=2).encode()
         index = self.directory / (hashlib.sha256(data).hexdigest() + ".json")
         index.write_bytes(data)
@@ -67,7 +67,7 @@ class PackagedArt:
     original_bytes: int
 
 
-def prepare_art(files: dict, sources: ArtSources, *, compact=True):
+def prepare_art(files: dict, sources: ArtSources):
     """Rewrite paths only in the shipped indexes. Mask channels must remain exact."""
     indexes = {}
     masks = set()
@@ -85,7 +85,7 @@ def prepare_art(files: dict, sources: ArtSources, *, compact=True):
         original = path.read_bytes()
         dest, data, size = name, original, None
         if name.endswith((".png", ".webp")):
-            data, size = webp(original, compact=compact, exact=name.startswith("biomes/") or name in masks)
+            data, size = webp(original, compact=True, exact=name.startswith("biomes/") or name in masks)
             if re.fullmatch(r"[^/]+/fight/fight[0-9]+/[0-9]+\.(png|webp)", name) and any(
                     n % 4 or n > 8192 for n in size):
                 raise ValueError(f"Invalid 4x fighter dimensions: {name}")

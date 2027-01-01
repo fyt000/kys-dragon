@@ -6,6 +6,8 @@ from pathlib import PurePosixPath
 
 from PIL import Image
 
+PLAYER_WEBP_QUALITY = 80
+
 
 def webp_name(name: str) -> str:
     return PurePosixPath(name).with_suffix(".webp").as_posix() if name.endswith(".png") else name
@@ -36,7 +38,7 @@ def webp(data: bytes, *, compact=False, exact=False) -> tuple[bytes, tuple[int, 
                 return data, image.size
         stream = BytesIO()
         if compact and not exact:
-            image.save(stream, "WEBP", quality=80, method=4, alpha_quality=100)
+            image.save(stream, "WEBP", quality=PLAYER_WEBP_QUALITY, method=4, alpha_quality=100)
         else:
             # RGB under transparent pixels can also carry data.
             image.convert("RGBA").save(stream, "WEBP", lossless=True, exact=True, method=4, quality=70)

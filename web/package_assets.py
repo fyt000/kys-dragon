@@ -17,7 +17,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from fontTools import subset
 from fontTools.ttLib import TTFont
-from art_package import ArtSources, compact_banks, layout, prepare_art, webp, webp_name
+from art_package import PLAYER_WEBP_QUALITY, ArtSources, compact_banks, layout, prepare_art, webp, webp_name
 
 
 REQUIRED = ("kysmod.ini", "save/ranger.idx", "save/ranger.grp", "save/allsin.grp",
@@ -339,10 +339,10 @@ def write_player_zip(assets: Path, manifest: dict, target: Path) -> None:
     print(f"Player ZIP: {target} ({target.stat().st_size:,} bytes)")
 
 
-def prepare_runtime(source: Path, overrides: dict, sources: ArtSources, *, keep_classic=False, compact_images=True):
+def prepare_runtime(source: Path, overrides: dict, sources: ArtSources, *, keep_classic=False):
     """Use identical numbered banks on desktop, web and Android."""
     files = runtime_art(source, overrides)
-    encoded, indexes = prepare_art(files, sources, compact=compact_images)
+    encoded, indexes = prepare_art(files, sources)
     compact, omitted = {}, set()
     if not keep_classic and any(f"{root}/pack.json" in files for root in ("resource", "hd", "fighters")):
         compact, omitted = compact_banks(source, encoded, indexes, stance_range(source))
@@ -358,7 +358,7 @@ def omit_original(relative: str, omitted: set[str]) -> bool:
     return relative in omitted or relative.lower() in ("resource/cloud.idx", "resource/cloud.grp")
 
 
-def runtime_payload(source, compact, omitted, sources, *, compact_images=True):
+def runtime_payload(source, compact, omitted, sources):
     """Package loose files once, preserving byte-checked classic portraits."""
     for name, path in runtime_files(source):
         raw = path.read_bytes()
@@ -369,19 +369,19 @@ def runtime_payload(source, compact, omitted, sources, *, compact_images=True):
             if (source / dest).is_file():
                 skip = True
             else:
-                data, _ = webp(raw, compact=compact_images)
+                data, _ = webp(raw, compact=True)
         if skip or name in compact or name.endswith((".png", ".webp")):
             sources.save(name, path, raw, None if skip else dest)
         if not skip:
             yield dest, data, len(raw)
 
 
-def write_game(game: ZipFile, source: Path, sources: ArtSources, overrides: dict, *, prefix="", compact_images=True):
+def write_game(game: ZipFile, source: Path, sources: ArtSources, overrides: dict, *, prefix=""):
     """Write the allowlisted HD game data into a Windows distribution or Android game.zip."""
     for name in REQUIRED:
         if not (source / name).is_file():
             raise ValueError(f"Missing {source / name}. Check the HD game data.")
-    encoded, compact, omitted = prepare_runtime(source, overrides, sources, compact_images=compact_images)
+    encoded, compact, omitted = prepare_runtime(source, overrides, sources)
     # Complete numbered strips can be the only HD bank and require no classic pixels.
     if not compact and not any(name.endswith("/fightframe.ka") for name in encoded):
         raise ValueError("No matching HD sprite banks. Check the HD pack against the game data.")
@@ -392,10 +392,10 @@ def write_game(game: ZipFile, source: Path, sources: ArtSources, overrides: dict
 
     for art in encoded.values():
         add(art.name, art.data)
-    for name, data, _ in runtime_payload(source, compact, omitted, sources, compact_images=compact_images):
+    for name, data, _ in runtime_payload(source, compact, omitted, sources):
         add(name, data)
     manifest = [(entry.filename, entry.file_size, entry.CRC) for entry in game.infolist()]
-    sources.snapshot(json.dumps(sorted(manifest)).encode(), compact=compact_images)
+    sources.snapshot(json.dumps(sorted(manifest)).encode())
 
 
 def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: bool = False,
@@ -489,7 +489,8 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
     fallback = sum(size for name, size in manifest["sizes"].items() if name.startswith("font-fallback-"))
     print(f"{file_count} files -> {len(groups)} compressed bundles")
     print(f"Game data: {original_bytes:,} source bytes -> {total - fallback:,} compressed bytes + {fallback:,} optional font bytes")
-    print(f"Title data: {sum(manifest['sizes'][name] for name in manifest['startup']):,} compressed bytes; WebP q80 saves {webp_bytes_saved:,} bytes")
+    print(f"Title data: {sum(manifest['sizes'][name] for name in manifest['startup']):,} compressed bytes; "
+          f"WebP Q{PLAYER_WEBP_QUALITY} saves {webp_bytes_saved:,} bytes")
     print(f"Chinese font subsetting saves {font_bytes_saved:,} uncompressed bytes")
 
 

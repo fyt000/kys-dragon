@@ -39,7 +39,7 @@ def package_windows(source: Path, output: Path, build: Path, vcpkg: Path):
     with ZipFile(output, "x", compression=ZIP_DEFLATED) as game:
         for name, path in windows_files(build, vcpkg):
             game.write(path, PREFIX + name)
-        write_game(game, source, sources, {}, prefix=PREFIX, compact_images=False)
+        write_game(game, source, sources, {}, prefix=PREFIX)
 
 
 if __name__ == "__main__":

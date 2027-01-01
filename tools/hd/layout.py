@@ -10,8 +10,10 @@ import struct
 SAFE_BANK = re.compile(r"(world|scene|battle|stances|head|eft|cloud|fight/[0-9]{1,4})")
 SAFE_IMAGE = re.compile(
     r"(?:art/[a-z0-9_-]+/[a-zA-Z0-9_.-]+|"
+    r"(?:mmap|smap)/[0-9]+_[0-9]|"
     r"(?:(?:mmap|smap|battle|head|item|cloud)|fight/(?:fight[0-9]{3,4}|stances)|eft/(?:eft[0-9]{3,4}|unassigned))"
     r"/(?:(?:masks|variants|connected|stances)/)?[0-9]+(?:-[a-z0-9_-]+)?)\.(?:webp|png)")
+TILE_IMAGE = re.compile(r"((?:mmap|smap)/[0-9]+)(?:_0)?(\.(?:webp|png))")
 
 
 def folder(bank):
@@ -22,8 +24,28 @@ def folder(bank):
 
 def numbered_tile(bank, row):
     """Direct map files use IDs. MMAP items and WMP stances are separate groups."""
-    return bank in ("world", "scene", "battle") and row["image"] in (
-        f"{folder(bank)}/{row['id']}.webp", f"{folder(bank)}/{row['id']}.png")
+    if bank not in ("world", "scene", "battle"):
+        return False
+    stem = f"{folder(bank)}/{row['id']}"
+    return row["image"] in (stem + ".webp", stem + ".png") or (
+        bank != "battle" and row["image"] in (stem + "_0.webp", stem + "_0.png"))
+
+
+def tile_images(name, exists):
+    """KYS-CPP prefers one base picture, then up to ten contiguous frames."""
+    match = TILE_IMAGE.fullmatch(name)
+    if not match:
+        return (name,)
+    stem, ext = match.groups()
+    if exists(stem + ext):
+        return (stem + ext,)
+    frames = []
+    for n in range(10):
+        frame = f"{stem}_{n}{ext}"
+        if not exists(frame):
+            break
+        frames.append(frame)
+    return tuple(frames) or (name,)
 
 
 def direct_fighter(bank, row):
@@ -59,8 +81,12 @@ def index_path(bank, version):
     return f"{folder(bank)}/{name}"
 
 
-def art_paths(entry):
-    for key in ("image", "grid", "occlusion"):
+def art_paths(entry, exists=None):
+    if exists:
+        yield from tile_images(entry["image"], exists)
+    else:
+        yield entry["image"]
+    for key in ("grid", "occlusion"):
         if key in entry:
             yield entry[key]
     yield from entry.get("portraits", {}).values()
@@ -116,9 +142,10 @@ def standard_files(index):
                 raise ValueError(f"Invalid numbered image path: {name}")
         path = PurePosixPath(row["image"])
         directory = str(path.parent)
-        if not path.stem.isdecimal():
+        stem = path.stem.removesuffix("_0") if numbered_tile(bank, row) else path.stem
+        if not stem.isdecimal():
             raise ValueError(f"Invalid numbered sprite {path}")
-        sid = int(path.stem)
+        sid = int(stem)
         if bank == "eft":
             valid = re.fullmatch(r"eft/eft[0-9]{3,4}", directory) or (directory == "eft/unassigned" and sid == row["id"])
         elif bank == "world" and directory == "item":
@@ -126,7 +153,7 @@ def standard_files(index):
         else:
             expected = "battle/stances" if bank == "battle" and row.get("category") == "fighters" else folder(bank)
             valid = directory == expected and sid == row["id"]
-        if not valid or path.stem != str(sid) or sid > 65535:
+        if not valid or stem != str(sid) or sid > 65535:
             raise ValueError(f"Invalid numbered sprite {path} for {bank}/{row['id']}")
         if extensions.setdefault(directory, path.suffix) != path.suffix:
             raise ValueError(f"Mixed image formats in {directory}")

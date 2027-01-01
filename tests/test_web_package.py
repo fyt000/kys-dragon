@@ -153,6 +153,33 @@ class WebAssets(unittest.TestCase):
             package_windows.package_windows(self.game, windows, self.engine, self.game.parent)
         return ((android, ""), (windows, package_windows.PREFIX))
 
+    def test_tile_sequences_are_contiguous_and_a_single_file_takes_priority(self):
+        self.put("resource/pack.json", dict(version=2, logicalTile=[36, 18], banks={"scene": 1}))
+        self.put("resource/sdx", struct.pack("<I", 16))
+        self.put("resource/smp", self.world_tile)
+        self.put("resource/smap/index.json", dict(version=1, bank="scene", sprites=[
+            dict(id=0, category="ground", x=0, y=7, scale=4, width=16, height=12, image="smap/0.png")]))
+        self.put("resource/smap/index.txt", b"0: 4, 32\n")
+        self.put("resource/smap/index.ka", struct.pack("<hh", 4, 32))
+        for i in (0, 1, 3):
+            self.put(f"resource/smap/0_{i}.png", self.png((20*i, 50, 90, 255)))
+        prefix = "/game/resource/smap/"
+        manifest, animated = self.bundle()
+        self.assertEqual(json.loads(animated[prefix + "index.json"])["sprites"][0]["image"], "smap/0_0.webp")
+        self.assertEqual(len(animated["/game/resource/smp"]), 12)
+        self.assertNotIn(prefix + "0_3.webp", animated)
+        self.assertEqual(manifest["files"][prefix + "0_0.webp"][0], manifest["files"][prefix + "0_1.webp"][0])
+        self.put("resource/smap/0.png", self.png("red"))
+        _, static = self.bundle()
+        self.assertIn(prefix + "0.webp", static)
+        self.assertNotIn(prefix + "0_0.webp", static)
+        (self.game / "resource/smap/0.png").unlink()
+        for path, folder in self.player_archives():
+            with ZipFile(path) as game:
+                for i in (0, 1):
+                    name = f"resource/smap/0_{i}.webp"
+                    self.assertEqual(game.read(folder + name), animated["/game/" + name])
+
     def test_numbered_groups_share_q80_art_and_lossless_masks_across_players(self):
         self.put("resource/pack.json", dict(version=2, logicalTile=[36, 18], banks={"scene": 1, "fight/8": 4}))
         self.put("resource/sdx", struct.pack("<I", 16))

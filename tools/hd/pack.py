@@ -1,4 +1,4 @@
-"""The portable HD format. An entry always has an independently drawable base image."""
+"""The portable HD format. Each entry represents one independently placeable sprite."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -17,7 +17,7 @@ from PIL import Image
 
 from .delivery import rewrite_images, webp, webp_name
 from .layout import (SAFE_BANK, SAFE_IMAGE, art_paths, folder as bank_folder, index_path,
-                     install_folder, numbered_sprite, numbered_tile, standard_files, validate_fighter_group)
+                     install_folder, numbered_sprite, numbered_tile, standard_files, tile_images, validate_fighter_group)
 from .legacy import GameData, Sprite, world_tile_info
 
 VERSION = 2
@@ -282,7 +282,14 @@ class Writer:
             # These filenames use a group-local ID. A numbered pack can be
             # moved or merged even when the original game isn't installed.
             stem = entry["image"].rsplit(".", 1)[0]
-        entry["image"] = copy(entry["image"], stem)
+        images = tile_images(entry["image"], lambda p: (root / p).is_file())
+        if Path(images[0]).stem.endswith("_0"):
+            for n, image in enumerate(images):
+                target = copy(image, f"{stem}_{n}")
+                if n == 0:
+                    entry["image"] = target
+        else:
+            entry["image"] = copy(images[0], stem)
         for key, subdir in (("grid", "variants"), ("occlusion", "masks")):
             if key in entry:
                 entry[key] = copy(entry[key], f"{directory}/{subdir}/{sid}")
@@ -330,6 +337,7 @@ class Pack:
         self.tilesets = {}
         self.clips = []
         self.frames = {}
+        self.sequences = {}
         self.standard = {}
         self.fighter_tables = {}
         self.files = {"pack.json"}
@@ -408,8 +416,13 @@ class Pack:
             name = entry.get(field)
             if not isinstance(name, str) or len(name) > 256 or not SAFE_IMAGE.fullmatch(name):
                 raise ValueError(f"Invalid image path {name}")
-            checked_path(self.root, name)
-            self.files.add(name)
+            paths = tile_images(name, lambda p: (self.root / p).is_file()) if field == "image" else (name,)
+            entry[field] = paths[0]
+            if len(paths) > 1:
+                self.sequences[paths[0]] = paths
+            for path in paths:
+                checked_path(self.root, path)
+                self.files.add(path)
 
     @lru_cache(maxsize=256)
     def image(self, name):
@@ -454,6 +467,8 @@ class Pack:
             size = self.image(entry["image"]).size
             if "width" in entry and size != (entry["width"], entry["height"]):
                 raise ValueError(f"Wrong sprite size for {bank}/{sid}")
+            if any(self.image(path).size != size for path in self.sequences.get(entry["image"], ())):
+                raise ValueError(f"Wrong animation size for {bank}/{sid}")
             if any(v % entry["scale"] for v in size):
                 raise ValueError(f"Fractional logical size for {bank}/{sid}")
             if "occlusion" in entry and self.image(entry["occlusion"]).size != size:
@@ -494,7 +509,7 @@ class Pack:
             ("scene", sid) in self.entries or (("battle", sid) not in self.entries and not data.raw("battle", sid))
             for sid in used)
 
-    def release_files(self, data, scratch):
+    def release_files(self, data, scratch, animations=None):
         """Stage the registered release paths without copying any artwork."""
         files = {name: checked_path(self.root, name) for name in self.files}
         banks = self.manifest["banks"].copy()
@@ -505,9 +520,30 @@ class Pack:
             write_json(files[name], index)
             banks[index["bank"]] = len(index["sprites"])
 
-        if data is not None and "world" in banks:
-            index = read_index(self.root, index_path("world", VERSION))
+        for bank in ("world", "scene"):
+            if bank not in banks:
+                continue
+            index = read_index(self.root, index_path(bank, VERSION))
             add_world_samples(index, data)
+            for row in index["sprites"]:
+                row["image"] = self.entries[bank, row["id"]]["image"]
+                if animations is None or not numbered_tile(bank, row):
+                    continue
+                stem = f"{bank_folder(bank)}/{row['id']}"
+                frames = [f"{stem}_{n}.png" for n in range(8)]
+                if not (animations / frames[0]).is_file():
+                    continue
+                # The offline baker takes a static master, never another animation.
+                if Path(row["image"]).stem != str(row["id"]):
+                    raise ValueError(f"Already animated: {stem}")
+                del files[row["image"]]
+                row["image"] = frames[0]
+                for name in frames:
+                    path = checked_path(animations, name)
+                    with Image.open(path) as image:
+                        if image.size != (row["width"], row["height"]):
+                            raise ValueError(f"Wrong animation size for {name}")
+                    files[name] = path
             publish(index)
 
         # Stock KYS-CPP tables are outputs. Only anchors.json is an input.
@@ -546,7 +582,7 @@ class Pack:
             write_json(files["pack.json"], dict(self.manifest, banks=banks))
         return files
 
-    def export(self, destination, *, biomes=None, data=None):
+    def export(self, destination, *, biomes=None, data=None, animations=None):
         # Only the manifest's transitive file set. No private input, obsolete
         # artwork, scripts or saved games can travel with a pack by accident.
         with TemporaryDirectory() as scratch:
@@ -559,7 +595,7 @@ class Pack:
             for bank in art.manifest["banks"]:
                 if bank.startswith("fight/"):
                     validate_fighter_group(read_index(art.root, index_path(bank, VERSION)))
-            files = {prefix + "/" + name: path for name, path in art.release_files(data, Path(scratch)).items()}
+            files = {prefix + "/" + name: path for name, path in art.release_files(data, Path(scratch), animations).items()}
             if prefix == "resource":
                 files["KYS-Dragon-HD.md"] = Path(__file__).resolve().parents[2] / "docs/artwork/KYS-Dragon-HD.md"
             if data is not None and art.frames:
@@ -631,9 +667,10 @@ def merge(packs: list[Pack], output: Path, label: str, data=None):
             bank, sid = key
             if key in seen:
                 other = seen[key]
-                if entry != other.entries[key] or any(
+                if (entry != other.entries[key]
+                        or other.sequences.get(entry["image"]) != pack.sequences.get(entry["image"]) or any(
                         (other.root / path).read_bytes() != (pack.root / path).read_bytes()
-                        for path in art_paths(entry)):
+                        for path in art_paths(entry, lambda p: (pack.root / p).is_file()))):
                     raise ValueError(f"Conflicting sprite {bank}/{sid}")
                 continue
             seen[key] = pack

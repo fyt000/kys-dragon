@@ -122,7 +122,7 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
             records = sorted(data["sprites"], key=lambda row: row["id"])
             records.extend(sheet["art"] for sheet in data.get("tilesets", []))
             for record in records:
-                for path in layout.art_paths(record):
+                for path in layout.art_paths(record, lambda p: (root_dir / p).is_file()):
                     if not layout.SAFE_IMAGE.fullmatch(path):
                         raise ValueError(f"Invalid HD image path: {path}")
                     # Missing replacements use the same original-ID fallback as native.

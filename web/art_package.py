@@ -111,7 +111,11 @@ def prepare_art(files: dict, sources: ArtSources):
                         raise ValueError(f"Invalid 4x fighter dimensions: {image}")
 
         def rename(path):
+            frames = layout.tile_images(path, lambda name: root + "/" + name in encoded)
+            path = frames[0]
             key = root + "/" + path
+            if len(frames) > 1 and any(encoded[root + "/" + f].size != encoded[key].size for f in frames[1:]):
+                raise ValueError(f"Wrong animation size for {path}")
             return encoded[key].name.split("/", 1)[1] if key in encoded else path
 
         rewrite_images(index, rename)

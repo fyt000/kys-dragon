@@ -41,6 +41,21 @@ python -B web/package_windows.py output/game-dragon output/KYS-Dragon-Windows-x6
 
 `merge` 可合并没有图号冲突的分包，保留已登记的动作表。旧版按原图采样的战斗图可能有重复尾帧或共享角色变体，须先整理成完整的[编号战斗组](COMBAT.md)。请保留本地修订过的高清包，原版角色表无法还原这些修订。
 
+### 地图动画
+
+场景和战场共用 `smap`，大地图使用 `mmap`。两者都优先读取单图。要把 `154.webp` 换成动画，移走单图，放入 `154_0.webp`、`154_1.webp` 等连续帧。每帧 100 毫秒，最多 10 帧。整组使用同一画布、偏移和材质标注。关闭环境效果仍播放动画。已有动画的包直接导出即可。
+
+从苍龙的 4× 静态原稿重新制作水面、瀑布、灯焰和宝箱时，先准备本地透明图集 `water.png`、`falls.png`、`flame.png` 和 `sparkle.png`。每张四列两行，按行读取。下例的 `original` 是含有 `resource/` 和 `biomes/` 的静态游戏副本。烘焙工具使用这套原稿的灯芯和水面位置，输出目录必须是新目录。
+
+```powershell
+./build/Release/kys_tile_baker.exe original assets/masters/map-animations build/tiles
+python -B -m tools.hd --game original export original/resource output/animated-HD.zip --biomes original/biomes --animations build/tiles
+```
+
+在同一机位用 `--at-ms 1600 --ambient-frames 9 --interval-ms 100` 截取一圈。加 `--no-biomes` 可单独核对动画，首尾应相同。开启环境时，灯光、天气和倒影有各自的时间周期。
+
+### 从原稿构建
+
 构建高清图片需自备 `assets/masters` 原稿、Reimagined 资源和中文字体。已有图片包可跳过第一条命令。输出使用新目录。
 
 环境标注沿用审校过的 `game-data/biomes`。新增或重画的地块须[逐图评估](PORTING.md)，直接维护对应的 JSON 记录和图集。

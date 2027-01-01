@@ -446,7 +446,7 @@ class ReplayTests(NativeGameTest):
     def test_world_backdrop_and_battle_isolation(self):
         with_kit, plain = self.root/"weather", self.root/"plain"
         opts = ["--steps", steps(self.world_step, self.battle_step), "--size", "1600x900"]
-        baseline, _ = self.invoke("--capture", plain, *opts, "--no-biomes", commands=self.actions)
+        baseline, _ = self.invoke("--capture", plain, *opts, "--no-biomes", "--at-ms", "333", commands=self.actions)
         weather, _ = self.invoke("--capture", with_kit, *opts, "--biomes", BIOMES, "--no-battle-biomes",
                                  "--ambient-frames", "2", "--interval-ms", "86400000",
                                  "--at-ms", "333", "--light", "cycle", commands=self.actions)
@@ -454,16 +454,17 @@ class ReplayTests(NativeGameTest):
         reference = capture_frames(plain)
         frames = capture_frames(with_kit)
         self.assertEqual([f["location"] for f in reference], [Location.WORLD, Location.BATTLE])
-        self.assertEqual([f["location"] for f in frames], [Location.WORLD, Location.WORLD, Location.BATTLE])
+        self.assertEqual([f["location"] for f in frames], [Location.WORLD, Location.WORLD, Location.BATTLE, Location.BATTLE])
         world, battle = [(plain / frame["file"]).read_bytes() for frame in reference]
-        lit, next_day, combat = [(with_kit / frame["file"]).read_bytes() for frame in frames]
+        lit, next_day, combat, next_battle = [(with_kit / frame["file"]).read_bytes() for frame in frames]
         self.assertNotEqual(world, lit)
         self.assertEqual(lit, next_day)
         self.assertEqual(battle, combat)
+        self.assertEqual(combat, next_battle)
         self.assertNotIn("environment", frames[-1])
         for i,args in enumerate((["--classic", "--biomes", BIOMES], ["--no-biomes", "--light", "night"],
                                  ["--no-biomes", "--light", "cycle"], ["--classic", "--light", "cycle"],
-                                 ["--weather", "sun"], ["--no-biomes", "--ambient-frames", "3"],
+                                 ["--weather", "sun"], ["--no-biomes", "--ambient-frames", "601"],
                                  ["--biomes", BIOMES, "--at-ms", "-1"])):
             self.invoke("--capture",self.root/f"bad-{i}",*args,commands=self.opening,expected=1)
 

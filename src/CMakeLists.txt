@@ -217,6 +217,8 @@ if(KYS_BUILD_MCP)
         target_link_libraries(kys_effect_baker PRIVATE kys_gui)
         add_executable(kys_fighter_baker ../tools/hd/fighter_baker.cpp)
         target_link_libraries(kys_fighter_baker PRIVATE kys_gui)
+        add_executable(kys_tile_baker ../tools/hd/tile_baker.cpp)
+        target_link_libraries(kys_tile_baker PRIVATE kys_gui glaze::glaze)
     endif()
 endif()
 

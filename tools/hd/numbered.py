@@ -102,6 +102,11 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
                 if key not in record:
                     continue
                 source = record[key]
+                if key == "image" and source in pack.sequences:
+                    for i, frame in enumerate(pack.sequences[source]):
+                        write_changed(directory / f"{name}_{i}.png", png(pack.image(frame)))
+                    record[key] = f"{name}_0.png"
+                    continue
                 record[key] = subfolder + name + ".png"
                 if source.endswith(".png") and key != "occlusion":
                     encoded = checked_path(pack.root,source).read_bytes()
@@ -238,6 +243,13 @@ def archive_numbered(root, destination):
             for key in ("image", "grid", "occlusion"):
                 if key in entry:
                     name = prefix + entry[key]
+                    if key == "image" and bank in ("world", "scene") and re.fullmatch(r"[0-9]+_0[.]png", entry[key]):
+                        for i in range(10):
+                            frame = name.removesuffix("_0.png") + f"_{i}.png"
+                            if not (root / frame).is_file():
+                                break
+                            files.add(frame)
+                        continue
                     if not re.fullmatch(r"(?:(?:masks|variants)/)?[0-9]+[.]png|connected/[0-9]+-[0-9]+[.]png",entry[key]):
                         raise ValueError(f"Invalid numbered image path {name}")
                     files.add(name)

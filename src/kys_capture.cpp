@@ -205,7 +205,6 @@ public:
         const auto& sky = gui->preferences.environment;
         const auto firstTime = environment.fixedTime.value_or(0);
         renderer.setCaptureTime(firstTime);
-        if (sky.directory.empty() && ambientFrames > 1) throw std::runtime_error("Ambient frames require a biome kit");
         std::srand(step);    // Presentation-only flashes use visualRandom().
         // Lighting and world metadata follow the rendered content, even
         // when the command has already moved the simulation to another map.
@@ -263,8 +262,18 @@ public:
                     ",\"environment\":{{\"timeMs\":{},\"weather\":\"{}\",\"light\":\"{}\",\"reflections\":{},\"details\":{}}}",
                     *sky.fixedTime, weatherName(renderer.currentWeather()), sunlightName(sky.light), sky.reflections,
                     sky.details);
+            else if (ambientFrames > 1 && (preview || gameplay))
+                report << std::format(",\"timeMs\":{}", *sky.fixedTime);
             report << "}\n";
             if (!report) throw std::runtime_error("Cannot write capture index");
+        };
+        const auto capturePreview = [&](std::string name, FrameSource source, Preview camera)
+        {
+            for (int n = 0; n < ambientFrames; ++n)
+            {
+                renderer.setCaptureTime(n ? (firstTime + uint64_t(n) * interval) % 86400000 : firstTime);
+                capture(n ? std::format("{}-ambient-{:04}", name, n) : name, source, { }, camera);
+            }
         };
         int sequence = 0;
         for (const auto& event : events)
@@ -281,7 +290,7 @@ public:
                 gui->recordBattleFrame = [&](int delay)
                 {
                     if (delay <= 0) delay = static_cast<int>(frameTiming::interval.count());
-                    if (sky.battles()) renderer.setCaptureTime((firstTime + elapsedMs) % 86400000);
+                    renderer.setCaptureTime((firstTime + elapsedMs) % 86400000);
                     auto timing = std::format(
                         ",\"timeMs\":{},\"durationMs\":{},\"kind\":\"{}\",\"event\":{},\"frame\":{},\"map\":{}",
                         elapsedMs, delay, info.kind, sequence, frame, info.scene->map);
@@ -405,7 +414,7 @@ public:
                 }
                 if (!timings) throw std::runtime_error("Cannot write capture timings");
             }
-            for (int n = 1; (state.control.location != GameLocation::Battle || sky.battles()) && n < ambientFrames; ++n)
+            for (int n = 1; n < ambientFrames; ++n)
             {
                 renderer.setCaptureTime((*sky.fixedTime + interval) % 86400000);
                 capture(std::format("-ambient-{:04}", n), FrameSource::Gameplay);
@@ -431,7 +440,7 @@ public:
                     {
                         renderer.drawScene(image, GuiRenderer::MapView::Preview);
                     });
-                capture(std::format("-scene-{:03}", id), FrameSource::ScenePreview, { },
+                capturePreview(std::format("-scene-{:03}", id), FrameSource::ScenePreview,
                     Preview{ id, image.cameraX, image.cameraY });
             }
             sceneViews = false;
@@ -455,8 +464,8 @@ public:
                         renderer.prepareBattleMap(image);
                         renderer.loadBfieldPart(image.cameraX, image.cameraY, GuiRenderer::MapView::Preview);
                     });
-                capture(std::format("-battle-{:03}", id), FrameSource::Battle, { },
-                    Preview{ id, image.cameraX, image.cameraY });
+                capturePreview(
+                    std::format("-battle-{:03}", id), FrameSource::Battle, Preview{ id, image.cameraX, image.cameraY });
             }
             battleViews = false;
         }

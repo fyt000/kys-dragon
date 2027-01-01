@@ -47,6 +47,8 @@ def parser():
             cmd.add_argument("--dragon", action="store_true", help="also include optional Dragon art")
         if name in ("numbered", "export"):
             cmd.add_argument("--biomes", type=Path, help="include matching biome metadata and textures")
+        if name == "export":
+            cmd.add_argument("--animations", type=Path, help="include eight-frame map sequences from kys_tile_baker")
         if name == "numbered":
             cmd.add_argument("--bank", action="append", default=[])
             cmd.add_argument("--ids", type=int, nargs="+")
@@ -294,7 +296,7 @@ def run(opts):
             for name, source in pack.release_files(data, scratch).items():
                 write_changed(checked_path(output, name), source.read_bytes())
     if cmd == "export":
-        pack.export(opts.destination, biomes=opts.biomes, data=data)
+        pack.export(opts.destination, biomes=opts.biomes, data=data, animations=opts.animations)
     return report
 
 

@@ -87,6 +87,7 @@ public:
     // Release pending terrain work before its bound sprite groups.
     maps::Renderer map;
     bool scrolling = false;
+    bool directAnimated = false;
     size_t travelLayer{ };
     bool waitingForWorld{ };
     std::optional<uint64_t> travelStart;

@@ -680,6 +680,33 @@ class ArtTests(unittest.TestCase):
                 self.assertEqual(pack.sprite(data, bank, 7).scale, 4)
             self.assertEqual(pack.sprite(data, "head", 7).scale, 1)
 
+    def test_animated_tile_keeps_one_id_pivot_and_static_override(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, data = Path(temp), Source()
+            writer = Writer(data, root / "src")
+            writer.add("scene", 7, Sprite(Image.new("RGBA", (4, 4), "orange"), -3, 1, 4))
+            writer.finish("test")
+            strips = root / "strips/smap"
+            strips.mkdir(parents=True)
+            for i in range(8):
+                Image.new("RGB", (4, 4), (20*i, 50, 90)).save(strips / f"7_{i}.png")
+            Pack(writer.output).export(root / "animated.zip", animations=strips.parent)
+            with ZipFile(root / "animated.zip") as z:
+                self.assertNotIn("resource/smap/7.webp", z.namelist())
+                self.assertEqual(z.read("resource/smap/index.txt"), b"7: -8, 8\n")
+                z.extractall(root / "game")
+            kit = root / "game/resource"
+            animated = Pack(kit)
+            self.assertEqual(animated.entries["scene", 7]["image"], "smap/7_0.webp")
+            self.assertEqual(animated.check(data)["mismatches"], [])
+            merge([animated], root / "merged", "test")
+            self.assertEqual(len(Pack(root / "merged").sequences["smap/7_0.webp"]), 8)
+            Image.new("RGB", (4, 4), "green").save(kit / "smap/7.webp", lossless=True)
+            Pack(kit).export(root / "static.zip")
+            with ZipFile(root / "static.zip") as z:
+                self.assertEqual(json.loads(z.read("resource/smap/index.json"))["sprites"][0]["image"], "smap/7.webp")
+                self.assertEqual([n for n in z.namelist() if n.endswith(".webp")], ["resource/smap/7.webp"])
+
     def test_battlefields_share_scene_ids_and_keep_standing_actors_separate(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

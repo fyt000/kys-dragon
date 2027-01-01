@@ -177,8 +177,11 @@ void GuiRenderer::presentFrame()
         && !preferences.environment.fixedTime && SDL_GetTicks() >= gui->nextTitleFrame)
         requestFrame();
     if (!display.frameRequested && !display.background && isMapLocation(view.state.control.location)
-        && !preferences.environment.fixedTime && gui->scrolling && gui->map.active())
-        requestFrame();
+        && !preferences.environment.fixedTime)
+    {
+        const bool due = gui->directAnimated && gui->hd.animationTick() != SDL_GetTicks() / HdPack::frameDuration;
+        if (gui->scrolling ? gui->map.active() : due) requestFrame();
+    }
     if (!display.frameRequested) return;
     display.frameRequested = false;
     // The outgoing image remains on the display while the destination
@@ -342,6 +345,7 @@ std::optional<int> GuiRenderer::drawSprite(
     if (gui->hd.hasBase() || draw.sprite->hd)
     {
         const bool world = &pictures == &gui->mSprites;
+        if (world && draw.sprite->hd && draw.sprite->hd->animationFrames > 1) gui->directAnimated = true;
         const auto dx = px - preferences.centerX, dy = py - preferences.centerY;
         const auto [i, j] = iso::cell(dx, dy);
         const auto x = i + (world ? view.state.exploration.worldX : battleCamera.x);
@@ -1523,6 +1527,9 @@ void GuiRenderer::drawMMap()
         gui->environment.leaveScene();
     if (!gui->scrolling)
     {
+        const auto lastFrame = gui->hd.animationTick();
+        gui->hd.setAnimationTime(preferences.environment.fixedTime.value_or(SDL_GetTicks()));
+        if (gui->directAnimated && lastFrame != gui->hd.animationTick()) gui->environment.invalidate();
         gui->environment.beginWorld(w, h, pos.worldX, pos.worldY, worldActorPicture(), pan.x, pan.y);
         if (auto* cached = gui->environment.worldBackdrop(width, height))
         {
@@ -1548,6 +1555,7 @@ void GuiRenderer::drawWorldTiles()
     const auto tiles = maps::worldPlacements(view.content, gui->mSprites, { cx, cy, extent.width, extent.height },
         { .actor = worldActorPicture(), .environment = gui->environment.active() ? &gui->environment : nullptr });
     gui->hd.prefetchWorld(gui->mSprites, tiles);
+    gui->directAnimated = false;
     for (const auto& tile : tiles)
     {
         const auto p = getPositionOnScreen(tile.row, tile.column, cx, cy);
@@ -1746,8 +1754,10 @@ void GuiRenderer::blitTerrain(int x, int y, bool battle)
     const SDL_Point origin{ gui->imageWidth / 2, preferences.centerY + iso::stepY };
     const bool lit = gui->environment.active() && (!battle || preferences.environment.battles());
     RasterTimer timer{ gui->presenter.stats.rasterNs };
+    gui->hd.setAnimationTime(preferences.environment.fixedTime.value_or(SDL_GetTicks()));
     const auto src = gui->terrain.render(gui->hd, battle ? MapKind::Battle : MapKind::Scene,
         animation.palette.current(), view, origin, lit ? &gui->environment : nullptr, renderStats().hardware());
+    gui->directAnimated = gui->terrain.animated();
     gui->blockScreen = { src.x / gui->terrain.density, src.y / gui->terrain.density };
     gui->presenter.terrain(gui->terrain, src);
 }

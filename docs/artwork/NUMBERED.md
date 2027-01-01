@@ -1,6 +1,6 @@
 # 按图号读取 KYS 美术资源
 
-本文介绍 `tools.hd numbered` 的全 PNG 导出，保留原图库名称，适合选取部分图号和运行 Python 示例。完整原生包的 KYS-CPP 目录见 `KYS-Dragon-HD.md`。每个图号对应一张 PNG。保留本地地图、碰撞与事件。以下示例在导出目录运行，需 Pillow。
+本文介绍 `tools.hd numbered` 的全 PNG 导出，保留原图库名称，适合选取部分图号和运行 Python 示例。完整原生包的 KYS-CPP 目录见 `KYS-Dragon-HD.md`。单图为 `图号.png`。地图动画使用 `图号_0.png`、`图号_1.png` 等连续帧，共用一个图号和偏移。Python 示例显示首帧。保留本地地图、碰撞与事件。以下示例在导出目录运行，需 Pillow。
 
 | 原始图库 | 导出目录 | 内容 |
 | --- | --- | --- |

@@ -480,7 +480,8 @@ class WebAssets(unittest.TestCase):
         fixture.update(wdx=bytes(offsets), wmp=raw)
         for name, data in fixture.items():
             self.put("resource/" + name, data)
-        checks = {name: zlib.crc32(data) for name, data in fixture.items()}
+        checks = {name: (zlib.crc32(data),) for name, data in fixture.items()}
+        checks["warfld.grp"] += (zlib.crc32(b"cleared arena"),)
         with patch.dict(art_package.DRAGON_STANCE_INPUTS, checks):
             _, decoded = self.bundle()
             ends = struct.unpack("<3002I", decoded["/game/resource/wdx"])
@@ -490,6 +491,13 @@ class WebAssets(unittest.TestCase):
             self.assertEqual(decoded["/game/resource/wmp"][12:], b"used" * 4 + b"next")
             _, classic = self.bundle(keep_classic=True)
             self.assertEqual(classic["/game/resource/wmp"], raw)
+            self.put("resource/warfld.grp", b"cleared arena")
+            _, cleared = self.bundle()
+            self.assertEqual(cleared["/game/resource/wmp"], decoded["/game/resource/wmp"])
+            self.put("resource/warfld.grp", b"custom battle")
+            _, custom = self.bundle()
+            self.assertIn(b"unused" * 4, custom["/game/resource/wmp"])
+            self.put("resource/warfld.grp", fixture["warfld.grp"])
             self.put("resource/kdef.grp", b"changed scripts")
             _, mod = self.bundle()
             self.assertIn(b"unused" * 4, mod["/game/resource/wmp"])

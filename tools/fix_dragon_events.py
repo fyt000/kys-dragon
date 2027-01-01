@@ -127,6 +127,40 @@ def patched_rescue(game: Path, battles: bytes) -> bytes:
     return battles[:position] + pack("<h", 237) + battles[position + 2:]
 
 
+def patched_mingxia(index: bytes, fields: bytes) -> bytes:
+    """W171 uses layout 26. Keep its grass and shoreline, clearing only objects."""
+    if len(index) < 27 * OFFSET.size:
+        return fields
+    start, end = unpack_from("<II", index, 25 * OFFSET.size)
+    field = fields[start:end]
+    # Limit this one-time repair to the two known layouts, leaving mods alone.
+    version = sha256(field).hexdigest()
+    if version == "5e485fa03d1ad21fa40beb0d3b111f69efdb043db2a3eccdf5fb32574ab4224a":
+        # KYS-CPP game-dragon clears the arena (including cave parts 2370–2372)
+        # and cuts paths through the reeds. Inclusive row and column ranges.
+        clear = (
+            (11, 36, 18, 37), (19, 19, 38, 38),
+            (5, 5, 36, 37), (6, 7, 11, 41), (7, 7, 10, 10),
+            (8, 29, 11, 12), (13, 13, 10, 10), (18, 19, 10, 10),
+            (28, 29, 13, 13), (30, 30, 12, 17), (31, 31, 14, 17),
+            (8, 12, 41, 42), (9, 10, 40, 40), (11, 25, 42, 43),
+            (18, 18, 41, 41), (26, 26, 42, 42), (27, 31, 42, 43),
+            (29, 29, 40, 40), (30, 31, 39, 41),
+        )
+    elif version == "26ca3690d167b5bed77f1470a8464f5655449f6bcf17bc836b2caa2a47e931d5":
+        clear = ()
+    else:
+        return fields
+    # Both editions leave a non-drawable 2373 beside rock 1487.
+    result = bytearray(fields)
+    for first, last, left, right in (*clear, (38, 38, 24, 24)):
+        for row in range(first, last + 1):
+            pos = start + 2 * (64 * 64 + row * 64 + left)
+            size = 2 * (right + 1 - left)
+            result[pos:pos + size] = bytes(size)
+    return bytes(result)
+
+
 def corrections(game: Path, *, skip_unknown: bool = False) -> dict[Path, tuple[bytes, bytes]]:
     """Plan changes before writing. Staging can skip unrecognized data independently."""
     resource = game / "resource"
@@ -154,6 +188,13 @@ def corrections(game: Path, *, skip_unknown: bool = False) -> dict[Path, tuple[b
             if not skip_unknown:
                 raise
             print(f"{exc}. Skipped rescue battle correction.")
+    layouts = resource / "warfld.grp"
+    offsets = resource / "warfld.idx"
+    if layouts.is_file() and offsets.is_file():
+        original = layouts.read_bytes()
+        corrected = patched_mingxia(offsets.read_bytes(), original)
+        if original != corrected:
+            changes[layouts] = original, corrected
     buildings = resource / "building.002"
     if buildings.is_file():
         original = buildings.read_bytes()

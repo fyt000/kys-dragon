@@ -1,5 +1,6 @@
 """Opt-in maintenance checks for the one-time Dragon DOS 1.2 repair."""
 
+from hashlib import sha256
 from itertools import accumulate
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from tools.fix_dragon_events import (CHECKED, CORRECTED, ORIGINAL, UnknownScripts, check_map,
-                                     patched_events, patched_rescue, repair, signature)
+                                     patched_events, patched_mingxia, patched_rescue, repair, signature)
 from tools.fix_shaolin import patched_scripts
 
 GAME = Path(os.getenv("KYS_GAME") or ROOT / "game-data").resolve()
@@ -121,6 +122,32 @@ class DragonEventTests(unittest.TestCase):
         self.assertEqual(first, (shifted, both))
         self.assertEqual(patched_scripts(*first), both)
         self.assertEqual(patched_events(*first), first)
+
+    def test_mingxia_only_changes_the_object_layer_of_field_26(self):
+        index = (GAME / "resource/warfld.idx").read_bytes()
+        original = (GAME / "resource/warfld.grp").read_bytes()
+        start, end = struct.unpack_from("<II", index, 25 * 4)
+        fixed = patched_mingxia(index, original)
+        self.assertEqual(fixed[:start + 8192], original[:start + 8192])
+        self.assertEqual(fixed[end:], original[end:])
+        self.assertEqual(patched_mingxia(index, fixed), fixed)
+        cells = struct.unpack_from("<4096h", fixed, start + 8192)
+        self.assertEqual(cells[16 * 64 + 25:16 * 64 + 28], (0, 0, 0))
+        self.assertEqual(cells[38 * 64 + 24:38 * 64 + 26], (0, 1487 * 2))
+        # Reinstate the one blank object to reconstruct KYS-CPP's game-dragon field.
+        stock = bytearray(fixed)
+        struct.pack_into("<h", stock, start + 8192 + 2 * (38 * 64 + 24), 2373 * 2)
+        self.assertEqual(sha256(stock[start:end]).hexdigest(),
+                         "26ca3690d167b5bed77f1470a8464f5655449f6bcf17bc836b2caa2a47e931d5")
+        resource = self.game / "resource"
+        (resource / "warfld.idx").write_bytes(index)
+        (resource / "warfld.grp").write_bytes(stock)
+        self.assertTrue(repair(self.game, self.backup))
+        self.assertEqual((self.backup / "warfld.grp").read_bytes(), stock)
+        self.assertEqual((resource / "warfld.grp").read_bytes(), fixed)
+        self.assertFalse(repair(self.game))
+        stock[start + 8192] ^= 2
+        self.assertEqual(patched_mingxia(index, bytes(stock)), stock)
 
     def test_reject_unknown_maps_scripts_and_offsets(self):
         idx, grp = self.original

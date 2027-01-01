@@ -124,11 +124,11 @@ def prepare_art(files: dict, sources: ArtSources):
 
 
 # Dragon DOS 1.2. These WMP slots are not used by the reviewed battle layouts
-# or event scripts. A different bank, script set or layout needs its own review.
+# or event scripts. Both the original and cleared Mingxia layouts are covered.
 DRAGON_STANCE_INPUTS = {
-    "wdx": 0xb6ef1d89, "wmp": 0x57dbc1a2,
-    "warfld.idx": 0xe9a0478a, "warfld.grp": 0xc36721cf,
-    "kdef.idx": 0x3d99b92b, "kdef.grp": 0x97b3743f,
+    "wdx": (0xb6ef1d89,), "wmp": (0x57dbc1a2,),
+    "warfld.idx": (0xe9a0478a,), "warfld.grp": (0xc36721cf, 0x3e50fc49),
+    "kdef.idx": (0x3d99b92b,), "kdef.grp": (0x97b3743f,),
 }
 
 
@@ -150,9 +150,9 @@ def roster_heads(source: Path) -> set[int]:
 def unused_stances(source: Path, stances: tuple[int, int]) -> set[int]:
     if stances != (2553, 4131):
         return set()
-    for name, crc in DRAGON_STANCE_INPUTS.items():
+    for name, known in DRAGON_STANCE_INPUTS.items():
         path = source / "resource" / name
-        if not path.is_file() or zlib.crc32(path.read_bytes()) != crc:
+        if not path.is_file() or zlib.crc32(path.read_bytes()) not in known:
             return set()
     used = roster_heads(source)
     if not used:

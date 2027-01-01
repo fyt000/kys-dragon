@@ -139,11 +139,19 @@ async function main() {
     await checkWheel(browser);
     if (process.argv[2] === '--wheel') return;
     for (const cores of [1,4]) await check(browser, url, cores);
-    const desktop = await browser.newPage({serviceWorkers:'block'});
+    // At 1080p, rounding the 800x450 logical canvas up to 3x used to
+    // abort HD startup. Cross the 2x and 4x thresholds in the same game.
+    const desktop = await browser.newPage({serviceWorkers:'block', viewport:{width:1920,height:1080}});
     await desktop.goto(url);
     await desktop.locator('body.ready').waitFor();
     assert(await desktop.locator('#controls').isHidden());
-    console.log('PASS desktop default');
+    for (const width of [1280, 2000, 1920]) {
+      await desktop.setViewportSize({width, height:width * 9 / 16});
+      await desktop.waitForFunction(w => Module.canvas.width === w, width);
+    }
+    await desktop.keyboard.press('Enter', {delay:80});
+    await desktop.locator('#name-input').waitFor({state:'visible'});
+    console.log('PASS desktop HD startup, resize and input');
     await desktop.addInitScript(() => Object.defineProperty(navigator, 'maxTouchPoints', {value:5}));
     await desktop.reload();
     await desktop.locator('body.ready').waitFor();

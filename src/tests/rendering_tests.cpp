@@ -2047,6 +2047,32 @@ TEST_CASE("Travel cameras follow map movement", "[rendering]")
     REQUIRE((!c.advance(1033) && !c.shift().x && !c.shift().y));
 }
 
+TEST_CASE("HD terrain starts at display sizes between 2x and 4x", "[rendering]")
+{
+    dragon_test::Scratch scratch;
+    const auto resource = scratch.dir / "resource";
+    std::filesystem::create_directories(resource);
+    std::ofstream(resource / "mmap.col", std::ios::binary) << std::string(768, '\0');
+    std::ofstream(resource / "pack.json") << R"({"version":2,"logicalTile":[36,18],"banks":{"scene":1}})";
+
+    Game game;
+    auto content = std::make_unique<GameContent>();
+    content->appPath = scratch.dir.string() + "/";
+    GuiPreferences preferences;
+    preferences.artwork = resource.string();
+    GuiDisplayState display;
+    GuiAnimationState animation;
+    GuiRenderer render({ game.view().state, *content }, display, animation, preferences);
+    render.loadInterfaceAssets();
+    for (int width : { 1600, 1680, 1920, 2000, 2400, 2560 })
+    {
+        CAPTURE(width);
+        preferences.resolutionX = width;
+        preferences.resolutionY = width * 9 / 16;
+        REQUIRE_NOTHROW(render.initializeSurfaces());
+    }
+}
+
 TEST_CASE("Standing poses keep their map anchors", "[rendering]")
 {
     namespace fs = std::filesystem;

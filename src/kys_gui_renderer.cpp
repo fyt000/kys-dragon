@@ -874,13 +874,7 @@ void GuiRenderer::ensureTerrainResolution()
     {
         int outputWidth = preferences.resolutionX, outputHeight = preferences.resolutionY;
         if (gui->renderer) SDL_GetCurrentRenderOutputSize(gui->renderer, &outputWidth, &outputHeight);
-        outputWidth = std::max(outputWidth, outputHeight * screenWidth() / screenHeight());
-        int next = std::clamp((outputWidth + screenWidth() - 1) / screenWidth(), 2, 4);
-        if (gui->renderer && gui->hd.hasBase())
-        {
-            const int limit = gui->presenter.maxTextureSide(gui->renderer);
-            next = std::min(next, std::max(2, (limit - 2) / std::max(screenWidth(), screenHeight())));
-        }
+        const int next = mapScale(outputWidth, outputHeight, screenWidth(), screenHeight());
         gui->hd.setDensity(next);
         // A standalone combat pack still filters its sprites for the display.
         // Keep the classic map dimensions and 1:1 depth coordinates in that case.
@@ -1481,13 +1475,22 @@ int GuiRenderer::mapScale(int width, int height, int w, int h)
     if (width <= 2 * w && height <= 2 * h) return 2;
     // The streamed crop needs a texel on each side for linear filtering.
     if (gui->renderer && 4 * std::max(w, h) + 2 > gui->presenter.maxTextureSide(gui->renderer)) return 2;
-    if (!preferences.environment.fixedTime && gui->environment.active() && gui->map.reduceTerrainDensity()) return 2;
 #if defined(KYS_SINGLE_THREADED) || defined(__EMSCRIPTEN__)
     if (width <= 1920 && height <= 1080) return 2;
 #else
     if (width <= 1920 && height <= 1080 && maps::availableHardwareCores() <= 2) return 2;
 #endif
     return 4;
+}
+
+int GuiRenderer::mapDensity(int scale, MapView mode)
+{
+    // Only reduce the live page. Reconfiguring the terrain cache would
+    // reset the renderer and immediately discard its performance history.
+    if (mode == MapView::Gameplay && !preferences.environment.fixedTime && gui->environment.active()
+        && gui->map.reduceTerrainDensity())
+        return 2;
+    return scale;
 }
 
 void GuiRenderer::drawMMap()
@@ -1502,7 +1505,7 @@ void GuiRenderer::drawMMap()
     int width = preferences.resolutionX, height = preferences.resolutionY;
     if (gui->renderer) SDL_GetCurrentRenderOutputSize(gui->renderer, &width, &height);
     // The zoomed map may need a sharper mip than menus or scene terrain.
-    const int density = mapScale(width, height, w, h);
+    const int density = mapDensity(mapScale(width, height, w, h));
     if (gui->hd.hasBase()) gui->hd.setDensity(density);
     gui->map.setOverlayOpen(display.hasOverlay());
     auto result = maps::DrawResult::Fallback;
@@ -1608,15 +1611,6 @@ TPosition GuiRenderer::calLtPosOnImageByCenter(int cx, int cy)
 
 void GuiRenderer::drawScene() { drawScene(sceneImage()); }
 
-int GuiRenderer::mapDensity(MapView mode)
-{
-    // Compare identical depth samples with the unlit preview at any output size.
-    if (mode == MapView::Preview) return gui->terrain.density;
-    int width = preferences.resolutionX, height = preferences.resolutionY;
-    SDL_GetCurrentRenderOutputSize(gui->renderer, &width, &height);
-    return mapScale(width, height, screenWidth(), screenHeight());
-}
-
 uint32_t GuiRenderer::sceneDepthCrc() const
 {
     // Captures have always serialized depth by column. Keep that contract
@@ -1661,7 +1655,7 @@ void GuiRenderer::drawScene(const SceneImage& image, MapView mode)
     if (gui->renderer && gui->hd.hasBase() && gui->environment.active())
     {
         const int w = screenWidth(), h = screenHeight();
-        const int density = mapDensity(mode);
+        const int density = mapDensity(gui->terrain.density, mode);
         const int pic
             = scripted && image.picture > 0 ? image.picture : view.content.walkPicture(image.face, image.step);
         const int rise
@@ -1949,7 +1943,7 @@ void GuiRenderer::loadBfieldPart(int cx, int cy, MapView mode)
     if (gui->renderer && gui->hd.hasBase() && preferences.environment.battles() && gui->environment.active())
     {
         const int w = screenWidth(), h = screenHeight();
-        const int density = mapDensity(mode);
+        const int density = mapDensity(gui->terrain.density, mode);
         gui->presenter.clear(gui->surfaces.screen);
         gui->hd.setDensity(density);
         gui->map.setOverlayOpen(display.hasOverlay());

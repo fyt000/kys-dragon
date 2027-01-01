@@ -189,7 +189,7 @@ private:
     void paintFloor();
     void drawWorldLabels();
     int mapScale(int outputW, int outputH, int viewW, int viewH);
-    int mapDensity(MapView mode);
+    int mapDensity(int scale, MapView mode = MapView::Gameplay);
     TPosition battleCamera{ };
     void blitTerrain(int x, int y, bool battle);
     void ensureTerrainResolution();

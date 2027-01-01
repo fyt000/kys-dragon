@@ -9,6 +9,9 @@
 
 #define SDL_MAIN_USE_CALLBACKS 1
 #include <SDL3/SDL_main.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 namespace
 {
@@ -24,6 +27,17 @@ struct Application
     }
 };
 
+SDL_AppResult failed(const char* reason)
+{
+#ifdef __EMSCRIPTEN__
+    // SDL_APP_FAILURE stops the game loop without triggering the WASM abort hook.
+    EM_ASM({ Module.onAbort(new Error("Game startup or execution failed: " + UTF8ToString($0))); }, reason);
+#else
+    std::fprintf(stderr, "Game startup or execution failed: %s\n", reason);
+#endif
+    return SDL_APP_FAILURE;
+}
+
 template <class Operation> SDL_AppResult checked(Operation operation)
 {
     try
@@ -31,9 +45,8 @@ template <class Operation> SDL_AppResult checked(Operation operation)
         return operation();
     } catch (const kysppc::GuiExit&) { return SDL_APP_SUCCESS; } catch (const std::exception& error)
     {
-        std::fprintf(stderr, "Game startup or execution failed: %s\n", error.what());
-    } catch (...) { std::fprintf(stderr, "Game startup or execution failed with an unknown exception\n"); }
-    return SDL_APP_FAILURE;
+        return failed(error.what());
+    } catch (...) { return failed("unknown exception"); }
 }
 }
 

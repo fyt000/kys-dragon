@@ -1069,11 +1069,12 @@ def play(run, publish):
         use(item, 76)
     rest()
     travel(25)
-    stage(25, 26, 34, "←  武道大會，十八場單挑後選六人出戰", 2)
+    stage(25, 26, 34, "←  武道大會，十八場單挑後選除胡青牛以外的五人出戰", 2)
     step(2)
     for battle in (*range(102, 113), 119, *range(113, 119)):
         fight(battle)
-    fight(133, 63, (0,) * 8 + (2,))
+    # Keep Hu Qingniu out of the front line and use black jade on the fourth turn.
+    fight(133, 55, (0, 0, 0, 2))
     run.check_books(*range(144, 158))
     stage(25, 43, 11, "面向第一個書架，使用《飛狐外傳》", 2)
     for item in range(144, 157):
@@ -1104,7 +1105,7 @@ def play(run, publish):
             use(1, 59)
             call("party_action", action="medicine", actor=0, recipient=59)
         talk(88)
-        instruction = ("Enter  決戰，選全員參戰後取消楊過，開始戰鬥，選自動並確認全攻，可看結局"
+        instruction = ("Enter  決戰，選全員參戰，開始戰鬥，選自動並確認全攻，可看結局"
                        if number == 4 else f"Enter  第{number}戰，選戰鬥，六人出戰")
         stage(104, 35, 32, instruction)
         run.require(len(run.state["party"]) == 6, "incomplete formation")
@@ -1132,18 +1133,8 @@ def play(run, publish):
     strike(8, 29, 43, (34, 43))
     strike(8, 31, 46, (35, 47))
     use(1)
-    formation(4, (45, 46, 68, 76, 51))
-    strike(8, 34, 25, (33, 29))
-    turns(5)
-    strike(8, 32, 27, (37, 27))
-    turns(5)
-    call("battle_action", action="move", x=45, y=29)
-    consume(8)
-    turns(3)
-    strike(8, 35, 31, (40, 31))
-    turns(2)
-    strike(8, 41, 32, (46, 32))
-    turns(2)
+    # Recruit Yang Guo first so the full party can win on automatic attack.
+    formation(4, (68, 45, 46, 76, 51))
     choose(2)
     run.require(run.state["where"] == 3 and run.state["xy"] == [19, 21], "ending did not run")
     run.require(any("谢谢大家" in m["text"] for m in run.messages), "missing credits")

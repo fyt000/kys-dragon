@@ -992,8 +992,7 @@ void playthroughMenu(const char* gamePath, const char* slots)
         UNSCOPED_INFO("fixed clock restarts on each load");
         REQUIRE((inputs.scriptClock() == 0 && inputs.scriptClock() == 1));
     }
-    // The final set ends in front of the formation leader. Exercise the short
-    // desktop route separately from the six-member tactical CLI replay.
+    // Play the same six-member finale as the CLI using the desktop menus.
     auto& game = fixture.game;
     if (game.state().exploration.currentScene != 104) return;
     dragon_test::complete(game, game.interact().outcome);
@@ -1004,15 +1003,11 @@ void playthroughMenu(const char* gamePath, const char* slots)
     ui.start(menuResult(fixture.menus.selectTeamMembers(), mask));
     UNSCOPED_INFO("final roster menu opens");
     REQUIRE(ui.iterate());
-    // All, then deselect Yang Guo, then start.
-    for (size_t row = 0; row <= roster.entries.size() + 1; ++row)
-    {
-        if (row) enqueue(ui, SDL_EVENT_KEY_UP, SDLK_DOWN);
-        if (!row || row > roster.entries.size() || roster.entries[row - 1].slot == 3)
-            enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);
-    }
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);    // All party members.
+    for (size_t row = 0; row <= roster.entries.size(); ++row) enqueue(ui, SDL_EVENT_KEY_UP, SDLK_DOWN);
+    enqueue(ui, SDL_EVENT_KEY_UP, SDLK_RETURN);    // Start the battle.
     UNSCOPED_INFO("final battle roster");
-    REQUIRE((!ui.iterate() && mask == 55));
+    REQUIRE((!ui.iterate() && mask == 63));
     dragon_test::complete(game, game.beginAction(AnswerBattleRoster{ roster.id, mask }));
     const auto turn = std::get<BattleCommandDecision>(game.pendingDecision());
     BattleCommand command;

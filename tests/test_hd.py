@@ -680,6 +680,45 @@ class ArtTests(unittest.TestCase):
                 self.assertEqual(pack.sprite(data, bank, 7).scale, 4)
             self.assertEqual(pack.sprite(data, "head", 7).scale, 1)
 
+    def test_battlefields_share_scene_ids_and_keep_standing_actors_separate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = Source()
+            data.battles = np.array([[[[14]], [[16]]]], dtype="<i2")
+            writer = Writer(data, root / "src")
+            for sid in (0, 7, 8):
+                tile = Sprite(Image.new("RGBA", (4, 4), "green"), 0, 1, 4)
+                writer.add("scene", sid, tile, match_battle=True, occlusion=tile.image)
+            writer.add("battle", 2553, tile, folder="fighters")
+            writer.entries["battle"][2553]["feet"] = [[1, 2]]
+            writer.finish("test")
+            # The modder replaced the scene image only. Neither the old WMP
+            # drawing nor a stale source field should override that choice.
+            updated = writer.output / "smap/7.webp"
+            Image.new("RGBA", (4, 4), "orange").save(updated, lossless=True)
+            pack = Pack(writer.output)
+            pack.export(root / "shared.zip", data=data)
+            with ZipFile(root / "shared.zip") as z:
+                self.assertFalse(any(n.startswith("resource/battle/") for n in z.namelist()))
+                self.assertEqual(z.read("resource/smap/7.webp"), updated.read_bytes())
+                self.assertEqual(json.loads(z.read("resource/pack.json"))["banks"], {"scene": 3, "stances": 1})
+                self.assertEqual({n for n in z.namelist() if "/stances/" in n},
+                                 {"resource/fight/stances/2553.webp", "resource/fight/stances/index.json"})
+                z.extractall(root / "game")
+            published = Pack(root / "game/resource")
+            self.assertEqual(published.check(data)["mismatches"], [])
+            self.assertEqual(published.entries["stances", 2553]["feet"], [[1, 2]])
+            self.assertNotIn("source", published.entries["stances", 2553])
+            self.assertIn("source", pack.entries["battle", 2553])
+
+            # A different game uses a building ID that has no SMAP drawing.
+            writer.add("battle", 9, tile)
+            writer.finish("other")
+            data.battles[0, 1, 0, 0] = 18
+            Pack(writer.output).export(root / "split.zip", data=data)
+            with ZipFile(root / "split.zip") as z:
+                self.assertIn("resource/battle/9.webp", z.namelist())
+
     def test_shared_head_keeps_numbered_timing_and_lists_only_missing_role_slots(self):
         class Cast(Source):
             def fighter_layouts(self):
@@ -706,7 +745,10 @@ class ArtTests(unittest.TestCase):
                 self.assertIn("朱丹臣 | R101 | fight101 | 4", report)
                 self.assertNotIn("R497", report)
                 prefix = "fighters/fight/fight093/"
-                self.assertEqual(z.read(prefix + "fightframe.ka"), struct.pack("<5h", 0, 1, 0, 0, 0))
+                self.assertNotIn(prefix + "fightframe.ka", z.namelist())
+                self.assertEqual(json.loads(z.read(prefix + "anchors.json"))["frames"], [0, 1, 0, 0, 0])
+                self.assertEqual(z.read(prefix + "fightframe.txt"), b"1, 1\n")
+                self.assertNotIn(prefix + "index.txt", z.namelist())
                 self.assertEqual(z.read(prefix + "index.ka"), struct.pack("<hh", -8, 8) * 4)
                 self.assertEqual(len([p for p in z.namelist() if p.endswith(".webp")]), 4)
 
@@ -780,6 +822,12 @@ class ArtTests(unittest.TestCase):
             self.assertNotIn("item/index.txt", art.files)
             self.assertEqual([art.entries["eft", i]["image"] for i in range(4)],
                              ["eft/eft000/0.webp", "eft/eft000/1.webp", "eft/eft002/0.webp", "eft/unassigned/3.webp"])
+            art.export(root / "kit.zip")
+            with ZipFile(root / "kit.zip") as z:
+                self.assertFalse(any("unassigned" in n for n in z.namelist()))
+                self.assertEqual(json.loads(z.read("resource/pack.json"))["banks"]["eft"], 3)
+                self.assertEqual(len(json.loads(z.read("resource/eft/index.json"))["sprites"]), 3)
+                self.assertIn("resource/eft/eft002/0.webp", z.namelist())
 
     def test_native_and_numbered_exports_only_include_referenced_art(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -165,6 +165,7 @@ public:
 private:
     bool initializeCaptureRenderer();
     void refreshPalette();
+    const SpriteGroup& battleTiles();
     struct SpriteOptions;
     // Classic sprites and HD poses with a zero pivot both draw successfully at height zero.
     std::optional<int> drawSprite(const SpriteGroup& pictures, int num, int px, int py, const SpriteOptions& options);

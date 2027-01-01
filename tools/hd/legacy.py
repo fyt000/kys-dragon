@@ -210,6 +210,8 @@ class GameData:
         return self.bank[name]
 
     def raw(self, bank: str, index: int):
+        if bank == "stances":
+            bank = "battle"
         group = self.fight(int(bank.split("/")[1])) if bank.startswith("fight/") else self.bank[bank]
         return group[index] if 0 <= index < len(group) else b""
 

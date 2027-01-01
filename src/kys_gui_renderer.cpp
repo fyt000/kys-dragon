@@ -1903,6 +1903,14 @@ void GuiRenderer::drawBattleActorImage(const BattleActorImage& image, int x, int
     }
 }
 
+const SpriteGroup& GuiRenderer::battleTiles()
+{
+    // Standing actors keep their WMP IDs even when both maps use SMAP.
+    const bool shared = gui->hd.usesSceneTilesForBattle();
+    ensureMapTiles(shared ? MapKind::Scene : MapKind::Battle);
+    return shared ? gui->sSprites : gui->wSprites;
+}
+
 void GuiRenderer::initialBFieldImage()
 {
     BattleMapImage map;
@@ -1917,8 +1925,7 @@ void GuiRenderer::initialBFieldImage(const BattleMapImage& map)
     gui->activeScene = -1;
     gui->mapDirty = false;
     gui->battleSnapshotPrepared = false;
-    ensureMapTiles(MapKind::Battle);
-    gui->terrain.buildBattle(map.tiles, gui->wSprites, gui->hd, gui->environment,
+    gui->terrain.buildBattle(map.tiles, battleTiles(), gui->hd, gui->environment,
         { gui->imageWidth / 2, preferences.centerY + iso::stepY }, preferences.expandGround,
         preferences.environment.battles());
 }
@@ -1938,7 +1945,7 @@ void GuiRenderer::loadBfieldPart(int cx, int cy, MapView mode)
         gui->map.setOverlayOpen(display.hasOverlay());
         gui->scrolling = gui->map.drawBattle({ gui->terrain, animation.palette.current(),
                                                  { gui->imageWidth / 2, preferences.centerY + iso::stepY } },
-                             { gui->wSprites, gui->hd, gui->environment, preferences.environment, gui->presenter },
+                             { battleTiles(), gui->hd, gui->environment, preferences.environment, gui->presenter },
                              { cx, cy, w, h, density })
             == maps::DrawResult::Ready;
         gui->hd.setDensity(gui->terrain.density);

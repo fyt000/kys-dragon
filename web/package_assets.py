@@ -63,52 +63,6 @@ def stance_range(source: Path) -> tuple[int, int]:
     return constant(b"BEGIN_BATTLE_ROLE_PIC", 2553), constant(b"ITEM_BEGIN_PIC", 3501)
 
 
-def numbered_fighter_files(root: Path, bank: str, count: int):
-    """KYS binary tables own the strip. Text mirrors and contacts are optional."""
-    folder = layout.folder(bank)
-    directory = root / folder
-    timing = (directory / "fightframe.ka").read_bytes()
-    offsets = (directory / "index.ka").read_bytes()
-    if len(timing) != 10 or len(offsets) != 4 * count:
-        raise ValueError(f"Inconsistent KYS offsets or frame counts: {directory}")
-    frames = struct.unpack("<5h", timing)
-    tables = layout.frame_files(frames)
-    if not count or 4 * sum(frames) != count:
-        raise ValueError(f"Expected four complete directions in {bank}")
-    yield f"{folder}/fightframe.ka", "fighters-index"
-    yield f"{folder}/index.ka", "fighters-index"
-    if (directory / "index.txt").is_file():
-        tables["index.txt"] = "".join(f"{i}: {x}, {y}\n" for i, (x, y) in
-                                      enumerate(struct.iter_unpack("<hh", offsets))).encode()
-    for filename in ("index.txt", "fightframe.txt"):
-        path = directory / filename
-        if path.is_file():
-            if path.read_bytes().splitlines() != tables[filename].splitlines():
-                raise ValueError(f"Inconsistent KYS offsets or frame counts: {path}")
-            yield f"{folder}/{filename}", "fighters-index"
-
-    anchors = directory / "anchors.json"
-    records = None
-    if anchors.is_file():
-        data = json.loads(anchors.read_bytes())
-        records = data["sprites"]
-        if data["version"] != 1 or data["bank"] != bank or len(records) != count:
-            raise ValueError(f"Invalid HD bank index: {anchors}")
-        if "frames" in data and data["frames"] != list(frames):
-            raise ValueError(f"Expected four complete directions matching fightframe.ka in {bank}")
-        yield f"{folder}/anchors.json", "fighters-index"
-    for sid in range(count):
-        row = records[sid] if records is not None else {}
-        stem = f"{folder}/{sid}"
-        image = row.get("image", stem + ".webp")
-        if ((records is not None and row.get("id") != sid) or row.get("scale", 4) != 4
-                or row.get("fighters") or image not in (stem + ".webp", stem + ".png")):
-            raise ValueError(f"Expected one numbered 4x frame at {bank}/{sid}")
-        if not (root / image).is_file():
-            raise ValueError(f"Missing numbered fighter frame: {root / image}")
-        yield image, f"fighters-{bank.replace('/', '-')}"
-
-
 def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[str, tuple[Path, str]]:
     """Only ship installed runtime banks and the pictures those banks reference."""
     files: dict[str, tuple[Path, str]] = {}
@@ -128,8 +82,9 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
         if root == "fighters":
             has_fight = any(b.startswith("fight/") and c > 0 for b, c in pack["banks"].items())
             has_stance = False
-            if not has_fight and pack["banks"].get("battle", 0) > 0:
-                battle_idx = root_dir / "battle/index.json"
+            poses = "stances" if "stances" in pack["banks"] else "battle"
+            if not has_fight and pack["banks"].get(poses, 0) > 0:
+                battle_idx = root_dir / layout.index_path(poses, pack["version"])
                 if battle_idx.is_file():
                     bdata = json.loads(battle_idx.read_bytes())
                     has_stance = any(first_stance <= row.get("id", -1) < stance_end for row in bdata.get("sprites", []))
@@ -144,10 +99,7 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
         for bank, count in sorted(pack["banks"].items()):
             if not layout.SAFE_BANK.fullmatch(bank):
                 raise ValueError(f"Invalid HD bank: {bank}")
-            if pack["version"] == 2 and bank.startswith("fight/"):
-                for name, group in numbered_fighter_files(root_dir, bank, count):
-                    files[f"{root}/{name}"] = (root_dir / name, group)
-                continue
+            fighter = pack["version"] == 2 and bank.startswith("fight/")
             relative = layout.index_path(bank, pack["version"])
             index_file = root_dir / relative
             index = f"{root}/{relative}"
@@ -155,11 +107,13 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
             if data["version"] != 1 or data["bank"] != bank or len(data["sprites"]) != count:
                 raise ValueError(f"Invalid HD bank index: {index}")
             group = {"head": "portraits", "eft": "vfx"}.get(bank, "hd")
-            if bank.startswith("fight/") or root == "fighters":
+            if bank == "stances" or bank.startswith("fight/") or root == "fighters":
                 group = "fighters"
             index_group = f"{group}-index" if group in ("fighters", "vfx") else "art-index"
             files[index] = (index_file, index_group)
-            if pack["version"] == 2:
+            if fighter:
+                layout.validate_fighter_group(data)
+            elif pack["version"] == 2:
                 for name, expected in layout.standard_files(data):
                     path = root_dir / name
                     if path.read_bytes() != expected:
@@ -173,6 +127,8 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
                         raise ValueError(f"Invalid HD image path: {path}")
                     # Missing replacements use the same original-ID fallback as native.
                     art_file = root_dir / path
+                    if fighter and not art_file.is_file():
+                        raise ValueError(f"Missing numbered fighter frame: {art_file}")
                     if art_file.is_file():
                         rel = f"{root}/{path}"
                         category = record.get("category", path.split("/")[1] if path.startswith("art/") else bank)
@@ -383,7 +339,7 @@ def write_game(game: ZipFile, source: Path, sources: ArtSources, overrides: dict
             raise ValueError(f"Missing {source / name}. Check the HD game data.")
     encoded, compact, omitted = prepare_runtime(source, overrides, sources)
     # Complete numbered strips can be the only HD bank and require no classic pixels.
-    if not compact and not any(name.endswith("/fightframe.ka") for name in encoded):
+    if not compact and not any(name.endswith("/anchors.json") for name in encoded):
         raise ValueError("No matching HD sprite banks. Check the HD pack against the game data.")
 
     def add(name, data):

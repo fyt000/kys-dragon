@@ -9,7 +9,7 @@
 ## 读取 biome.json
 
 1. 保留原图锚点、碰撞、高度和深度。逻辑地块 36 × 18，纹理密度 4，锚点从左上角起按逻辑像素计。
-2. 按图号 `id` 查 `world`（MMAP）、`scene`（SMP）或 `battle`（WMP）。编号图的 `source` 仅作可选的出处记录。仅当 `battle` 缺失或为空时整表借用 `scene`。WMP 无高度层。跳过缺号或尺寸不符的绑定，回退图可见像素遮挡下层效果。
+2. 按图号 `id` 查 `world`（大地图 `mmap`）或 `scene`（场景和战场共用的 `smap`）。替换编号图无需校验码。其他模组可以显式提供独立的 `battle` 材质表，整表取代战场的 `scene` 绑定。战场只用地面与建筑两层。跳过缺号或尺寸不符的绑定，回退图可见像素遮挡下层效果。
 3. `kind` 索引 `materials`。混合材质改读 `masks.webp` 中 `mask` 矩形（左、上、宽、高），尺寸与高清图一致。用最近邻采样，RGB 三通道编码相同，末行开头应为 0–15。
 
 材质 0–15 依次为 `none`、`grass`、`sand`、`snow`、`water`、`soil`、`paving`、`floor`、`cave`、`wall`、`tree`、`object`、`person`、`rock`、`road`、`lily`。0 保留原色。地板和洞穴挡雨雪，人物按脚下材质判断遮蔽。

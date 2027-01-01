@@ -35,16 +35,17 @@ def encounters(data):
 
 
 def coverage(data, pack, bindings):
+    bank = "battle" if "battle" in pack.manifest["banks"] else "scene"
     table = {b["id"] for b in (bindings.get("battle") or bindings["scene"])}
     used, fields = set(), []
     for layers in data.battles:
         ids = {int(i) for n, layer in enumerate(layers)
-               for i in np.unique(layer_ids(layer, n == 0)) if i >= 0 and drawable(data.raw("battle", i))}
+               for i in np.unique(layer_ids(layer, n == 0)) if i >= 0 and drawable(data.raw(bank, i))}
         used.update(ids)
         fields.append(sorted(ids))
     for i in used:
-        if not pack.matches(data, "battle", i) or i not in table:
-            raise ValueError(f"No matching terrain or environment binding for WMP {i}")
+        if not pack.matches(data, bank, i) or i not in table:
+            raise ValueError(f"No matching terrain or environment binding for {bank}/{i}")
     return fields, len(used)
 
 

@@ -13,7 +13,7 @@ python -B -m tools.hd check build/original-ids
 python -B -m tools.hd stage build/original-ids
 ```
 
-`stage` 将基础包放入 `game-data/resource/`，保留原版文件。独立的头像、战斗角色和特效包分别装到下表的目录。新包按原始图号命名，重复帧可单独替换。地图地块按图库和图号匹配，高清战斗动作以每组的 `fightframe.ka` 为准。旧版 `hd/pack.json` 和需要原图标识的资源仍核对原记录 CRC32。使用 `--classic` 对照原图时需要保留完整的 DOS 图库。
+`stage` 将基础包放入 `game-data/resource/`，保留原版文件。独立的头像、战斗角色和特效包分别装到下表的目录。新包按原始图号命名，重复帧可单独替换。地图地块按图库和图号匹配，高清战斗动作、定位点和脚底标注统一在每组的 `anchors.json` 中维护，导出时生成 KYS-CPP 的 `fightframe.txt` 和 `index.ka`。旧版 `hd/pack.json` 和需要原图标识的资源仍核对原记录 CRC32。使用 `--classic` 对照原图时需要保留完整的 DOS 图库。
 
 | 扩展 | 清单 | 运行参数 |
 | --- | --- | --- |

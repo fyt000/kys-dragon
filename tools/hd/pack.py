@@ -16,8 +16,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from PIL import Image
 
 from .delivery import rewrite_images, webp, webp_name
-from .layout import (SAFE_BANK, SAFE_IMAGE, art_paths, direct_fighter, folder as bank_folder, index_path,
-                     install_folder, numbered_tile, standard_files, validate_fighter_group)
+from .layout import (SAFE_BANK, SAFE_IMAGE, art_paths, folder as bank_folder, index_path,
+                     install_folder, numbered_sprite, numbered_tile, standard_files, validate_fighter_group)
 from .legacy import GameData, Sprite, world_tile_info
 
 VERSION = 2
@@ -60,7 +60,7 @@ def validate_region(area):
 def validate_combat(entry, bank):
     if "feet" in entry:
         feet = entry["feet"]
-        if (not (bank == "battle" or bank.startswith("fight/"))
+        if (not (bank in ("battle", "stances") or bank.startswith("fight/"))
                 or not isinstance(feet,list) or len(feet)>2
                 or any(not isinstance(p,list) or len(p)!=2 for p in feet)
                 or any(type(c) not in (int,float) or not math.isfinite(c) or abs(c)>64
@@ -331,6 +331,7 @@ class Pack:
         self.clips = []
         self.frames = {}
         self.standard = {}
+        self.fighter_tables = {}
         self.files = {"pack.json"}
         for bank, count in self.manifest["banks"].items():
             if not SAFE_BANK.fullmatch(bank) or type(count) is not int or count <= 0:
@@ -349,7 +350,7 @@ class Pack:
                     raise ValueError(f"Duplicate or invalid record {key}")
                 validate_combat(entry,bank)
                 self._read_art(entry, key)
-                if "source" in entry or version == 1 or not (numbered_tile(bank, entry) or direct_fighter(bank, entry)):
+                if "source" in entry or version == 1 or not numbered_sprite(bank, entry):
                     if type(entry.get("source")) is not int or not 0 <= entry["source"] < 2**32:
                         raise ValueError(f"Invalid source for {key}")
                 if version == 1:
@@ -358,7 +359,7 @@ class Pack:
                     raise ValueError(f"Invalid art category for {key}")
                 if "fighters" in entry:
                     poses = entry["fighters"]
-                    if (not (bank == "battle" or bank.startswith("fight/"))
+                    if (not (bank in ("battle", "stances") or bank.startswith("fight/"))
                             or not isinstance(poses, dict) or not poses):
                         raise ValueError(f"Invalid fighter variants for {key}")
                     for label, pose in poses.items():
@@ -385,7 +386,8 @@ class Pack:
                     self._read_art(sheet["art"], bank)
                 self.tilesets[bank] = index["tilesets"]
             if version == VERSION:
-                self.standard.update(standard_files(index))
+                tables = self.fighter_tables if bank.startswith("fight/") else self.standard
+                tables.update(standard_files(index))
                 if "frames" in index:
                     self.frames[bank] = tuple(index["frames"])
         self.files.update(self.standard)
@@ -420,7 +422,7 @@ class Pack:
         entry = self.entries.get((bank, sid))
         if not entry:
             return False
-        if self.manifest["version"] == VERSION and (numbered_tile(bank, entry) or direct_fighter(bank, entry)):
+        if self.manifest["version"] == VERSION and numbered_sprite(bank, entry):
             return True
         return entry["source"] == data.crc(bank, sid)
 
@@ -441,8 +443,7 @@ class Pack:
                 raise ValueError(f"Wrong KYS offsets or frame counts in {name}")
         mismatches = []
         for (bank, sid), entry in self.entries.items():
-            if not self.matches(data, bank, sid) or (not numbered_tile(bank, entry) and not direct_fighter(bank, entry)
-                                                    and not data.raw(bank, sid)):
+            if not self.matches(data, bank, sid) or (not numbered_sprite(bank, entry) and not data.raw(bank, sid)):
                 mismatches.append([bank, sid])
             if entry["image"].startswith("item/") and int(Path(entry["image"]).stem) != sid - data.item_start:
                 raise ValueError(f"Wrong item number for {bank}/{sid}")
@@ -482,6 +483,69 @@ class Pack:
         return {"sprites": len(self.entries), "files": len(self.files), "effects": len(seen),
                 "bytes": sum((self.root / f).stat().st_size for f in self.files), "mismatches": mismatches}
 
+    def _share_scene_tiles(self, data):
+        banks = self.manifest["banks"]
+        if data is None or not {"scene", "battle"} <= banks.keys() or "stances" in banks:
+            return False
+        # Only the two terrain layers address map tiles. Other WMP slots
+        # contain actors and UI art that can collide with scene IDs.
+        used = {int(word) // 2 for word in data.battles.flat if word > 1} | {0}
+        return not self.tilesets.get("battle") and all(
+            ("scene", sid) in self.entries or (("battle", sid) not in self.entries and not data.raw("battle", sid))
+            for sid in used)
+
+    def release_files(self, data, scratch):
+        """Stage the registered release paths without copying any artwork."""
+        files = {name: checked_path(self.root, name) for name in self.files}
+        banks = self.manifest["banks"].copy()
+
+        def publish(index):
+            name = index_path(index["bank"], VERSION)
+            files[name] = scratch / name
+            write_json(files[name], index)
+            banks[index["bank"]] = len(index["sprites"])
+
+        if data is not None and "world" in banks:
+            index = read_index(self.root, index_path("world", VERSION))
+            add_world_samples(index, data)
+            publish(index)
+
+        # Stock KYS-CPP tables are outputs. Only anchors.json is an input.
+        for name, payload in self.fighter_tables.items():
+            files[name] = scratch / name
+            write_changed(files[name], payload)
+
+        if self.clips and "eft/unassigned/index.ka" in files:
+            # Unscheduled source art has no clip-local number in KYS-CPP.
+            files = {n: p for n, p in files.items() if not n.startswith("eft/unassigned/")}
+            index = read_index(self.root, index_path("eft", VERSION))
+            index["sprites"] = [r for r in index["sprites"] if not r["image"].startswith("eft/unassigned/")]
+            publish(index)
+
+        if self._share_scene_tiles(data):
+            files = {n: p for n, p in files.items() if not n.startswith("battle/")}
+            del banks["battle"]
+
+            def move_pose(name):
+                relative = name.removeprefix("battle/").removeprefix("stances/")
+                dest = f"fight/stances/{relative}"
+                files[dest] = checked_path(self.root, name)
+                return dest
+
+            poses = [deepcopy(row) for (bank, _), row in self.entries.items()
+                     if bank == "battle" and row["category"] == "fighters"]
+            if poses:
+                for row in poses:
+                    row.pop("source", None)
+                index = dict(version=1, bank="stances", sprites=poses)
+                rewrite_images(index, move_pose)
+                publish(index)
+
+        if banks != self.manifest["banks"]:
+            files["pack.json"] = scratch / "pack.json"
+            write_json(files["pack.json"], dict(self.manifest, banks=banks))
+        return files
+
     def export(self, destination, *, biomes=None, data=None):
         # Only the manifest's transitive file set. No private input, obsolete
         # artwork, scripts or saved games can travel with a pack by accident.
@@ -495,15 +559,7 @@ class Pack:
             for bank in art.manifest["banks"]:
                 if bank.startswith("fight/"):
                     validate_fighter_group(read_index(art.root, index_path(bank, VERSION)))
-            files = {prefix + "/" + name: checked_path(art.root, name) for name in art.files}
-            if art is self and data is not None and "world" in art.manifest["banks"]:
-                # Upgrade an existing numbered pack without changing the source.
-                name = index_path("world", VERSION)
-                index = read_index(art.root, name)
-                add_world_samples(index, data)
-                path = Path(scratch) / name
-                write_json(path, index)
-                files[prefix + "/" + name] = path
+            files = {prefix + "/" + name: path for name, path in art.release_files(data, Path(scratch)).items()}
             if prefix == "resource":
                 files["KYS-Dragon-HD.md"] = Path(__file__).resolve().parents[2] / "docs/artwork/KYS-Dragon-HD.md"
             if data is not None and art.frames:
@@ -516,6 +572,8 @@ class Pack:
                 from .biome_export import MAP_BANKS, numbered_biomes
                 ids = {bank: {sid for (b, sid), row in art.entries.items() if b == bank and numbered_tile(b, row)}
                        for bank in MAP_BANKS if bank in art.manifest["banks"]}
+                if "scene" in ids and prefix + "/battle/index.json" not in files:
+                    ids["battle"] = ids["scene"]
                 kit = Path(scratch) / "biomes"
                 numbered_biomes(biomes, kit, ids, webp_output=True)
                 files.update(("biomes/" + file.name, file) for file in kit.iterdir())

@@ -152,8 +152,9 @@ def gallery(data, pack, output, audit, rows, issues, fighters):
         stance = ""
         if fighters:
             n = data.battle_start + head*4 + 1
-            sprite = fighters.entries.get(("battle", n))
-            if sprite and sprite["source"] == data.crc("battle", n) and audit["heads"][head]["owners"]:
+            poses = "stances" if "stances" in fighters.manifest["banks"] else "battle"
+            sprite = fighters.entries.get((poses, n))
+            if sprite and fighters.matches(data, poses, n) and audit["heads"][head]["owners"]:
                 if slot == "R140" and head == 140:
                     sprite = sprite.get("fighters", {}).get("feng-qingyang", sprite)
                 stance = link(fighters.root/sprite["image"])

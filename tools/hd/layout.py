@@ -7,17 +7,17 @@ import re
 import struct
 
 
-SAFE_BANK = re.compile(r"(world|scene|battle|head|eft|cloud|fight/[0-9]{1,4})")
+SAFE_BANK = re.compile(r"(world|scene|battle|stances|head|eft|cloud|fight/[0-9]{1,4})")
 SAFE_IMAGE = re.compile(
     r"(?:art/[a-z0-9_-]+/[a-zA-Z0-9_.-]+|"
-    r"(?:(?:mmap|smap|battle|head|item|cloud)|fight/fight[0-9]{3,4}|eft/(?:eft[0-9]{3,4}|unassigned))"
+    r"(?:(?:mmap|smap|battle|head|item|cloud)|fight/(?:fight[0-9]{3,4}|stances)|eft/(?:eft[0-9]{3,4}|unassigned))"
     r"/(?:(?:masks|variants|connected|stances)/)?[0-9]+(?:-[a-z0-9_-]+)?)\.(?:webp|png)")
 
 
 def folder(bank):
     if bank.startswith("fight/"):
         return f"fight/fight{int(bank[6:]):03}"
-    return {"scene": "smap", "world": "mmap"}.get(bank, bank)
+    return {"scene": "smap", "world": "mmap", "stances": "fight/stances"}.get(bank, bank)
 
 
 def numbered_tile(bank, row):
@@ -31,6 +31,10 @@ def direct_fighter(bank, row):
     return bank.startswith("fight/") and "source" not in row
 
 
+def numbered_sprite(bank, row):
+    return bank == "stances" or numbered_tile(bank, row) or direct_fighter(bank, row)
+
+
 def install_folder(banks):
     """Standalone packs can be extracted without overwriting the base manifest."""
     names = set(banks)
@@ -38,7 +42,9 @@ def install_folder(banks):
         return "portraits"
     if names == {"eft"}:
         return "vfx"
-    attacks = names - {"battle"}
+    attacks = names - {"battle", "stances"}
+    if names == {"stances"}:
+        return "fighters"
     if attacks and all(b.startswith("fight/") for b in attacks):
         return "fighters"
     return "resource"
@@ -76,21 +82,19 @@ def offsets(rows):
     return {"index.txt": "".join(text).encode("ascii"), "index.ka": bytes(binary)}
 
 
-def frame_files(counts):
-    # The text reader accepts sparse style/count pairs. Older engines index
-    # the five signed 16-bit counts directly, including empty styles.
+def frame_table(counts):
     if (not isinstance(counts, (list, tuple)) or len(counts) != 5
             or any(type(n) is not int or not 0 <= n <= 512 for n in counts)):
         raise ValueError("Invalid fighter frame counts")
     lines = "".join(f"{style}, {n}\n" for style, n in enumerate(counts) if n)
-    return {"fightframe.txt": lines.encode("ascii"), "fightframe.ka": struct.pack("<5h", *counts)}
+    return lines.encode("ascii")
 
 
 def validate_fighter_group(index):
     """Published groups use exactly one numbered 4x drawing for each frame."""
     bank = index["bank"]
     counts = index.get("frames")
-    frame_files(counts)
+    frame_table(counts)
     if not sum(counts) or len(index["sprites"]) != 4 * sum(counts):
         raise ValueError(f"Expected four complete directions in {bank}")
     for sid, row in enumerate(index["sprites"]):
@@ -101,6 +105,7 @@ def validate_fighter_group(index):
 def standard_files(index):
     """Only reference the groups declared by this index, never scan the installation."""
     bank = index["bank"]
+    counts = index.get("frames")
     if "frames" in index and not bank.startswith("fight/"):
         raise ValueError(f"Unexpected frame table in {bank}")
     groups = defaultdict(dict)
@@ -130,17 +135,21 @@ def standard_files(index):
             raise ValueError(f"Duplicate numbered sprite {path}")
         group[sid] = row
     for directory, rows in groups.items():
-        if directory in ("head", "item"):
-            continue  # UI pictures use the top left, with no group offset.
+        if directory in ("head", "item", "fight/stances"):
+            # UI images use the top left. Dragon reads standing pivots from the sidecar.
+            continue
         files = offsets(rows)
+        if bank.startswith("fight/"):
+            # Reference fighters carry binary offsets and a text action table.
+            del files["index.txt"]
         direct = any(direct_fighter(bank, row) for row in rows.values())
-        if direct and ("frames" not in index or any("source" in row for row in rows.values())):
+        if direct and (counts is None or any("source" in row for row in rows.values())):
             raise ValueError(f"Expected one complete numbered fighter group in {directory}")
-        if "frames" in index:
-            files.update(frame_files(index["frames"]))
-            if direct and len(rows) != 4 * sum(index["frames"]):
+        if counts is not None:
+            files["fightframe.txt"] = frame_table(counts)
+            if direct and len(rows) != 4 * sum(counts):
                 raise ValueError(f"Unassigned numbered fighter frames in {directory}")
-            if any(i not in rows for i in range(4 * sum(index["frames"]))):
+            if any(i not in rows for i in range(4 * sum(counts))):
                 raise ValueError(f"Incomplete fighter strip in {directory}")
         for name, data in files.items():
             yield f"{directory}/{name}", data

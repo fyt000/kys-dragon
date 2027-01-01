@@ -111,7 +111,7 @@ static SceneImage sceneView(const CampaignData& campaign, int id)
 static BattleSceneImage battleView(const GameContent& content, int id)
 {
     const auto terrain = content.battleLayout(id);
-    if (terrain.empty()) throw std::runtime_error(std::format("Invalid WMP layout {}", id));
+    if (terrain.empty()) throw std::runtime_error(std::format("Invalid battlefield layout {}", id));
     int64_t sx = 0, sy = 0, n = 0;
     auto add = [&](int x, int y)
     {

@@ -5,11 +5,12 @@ import argparse
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .layout import folder, install_folder
 from .legacy import GameData
 from .numbered import archive_numbered, numbered, village_sample
-from .pack import Pack, Writer, merge, write_json
+from .pack import Pack, Writer, checked_path, merge, write_changed, write_json
 from .usage import neighbors, usage
 
 
@@ -148,7 +149,6 @@ def bake(data, opts):
     from .surfaces import bake_ground
     from .terrain import bake_terrain
     from .village import village
-    from tempfile import TemporaryDirectory
 
     target = opts.destination
     with TemporaryDirectory() as scratch:
@@ -279,12 +279,20 @@ def run(opts):
         banks = set(pack.manifest["banks"])
         output = opts.game / install_folder(banks)
         groups = {folder(b) for b in banks}
+        if {"scene", "battle"} <= banks:
+            groups.add("fight/stances")
         if "world" in banks:
             groups.add("item")
         if output.exists() and (output.name != "resource" or (output/"pack.json").exists()
                                 or any((output / group).exists() for group in groups)):
             raise ValueError(f"Existing directory {output}. Select another pack at launch.")
-        merge([pack],output,pack.manifest.get("label","KYS Dragon"), data)
+        with TemporaryDirectory() as temp:
+            scratch = Path(temp)
+            if pack.manifest["version"] == 1:
+                merge([pack], scratch / "converted", pack.manifest.get("label", "KYS Dragon"), data)
+                pack = Pack(scratch / "converted")
+            for name, source in pack.release_files(data, scratch).items():
+                write_changed(checked_path(output, name), source.read_bytes())
     if cmd == "export":
         pack.export(opts.destination, biomes=opts.biomes, data=data)
     return report

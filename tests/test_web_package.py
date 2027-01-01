@@ -195,7 +195,10 @@ class WebAssets(unittest.TestCase):
         for name in ("biomes/masks.png", "resource/smap/masks/0.png"):
             with Image.open(io.BytesIO(decoded["/game/" + name.replace(".png", ".webp")])) as image:
                 self.assertEqual(image.convert("RGBA").tobytes(), Image.open(self.game / name).tobytes())
-        self.assertEqual(decoded[prefix + "fightframe.ka"], struct.pack("<5h", 1, 0, 0, 0, 0))
+        self.assertEqual(decoded[prefix + "fightframe.txt"], b"0, 1\n")
+        self.assertNotIn(prefix + "fightframe.ka", decoded)
+        self.assertNotIn(prefix + "index.txt", decoded)
+        self.assertEqual(json.loads(decoded[prefix + "anchors.json"])["frames"], [1, 0, 0, 0, 0])
         for target, base in self.player_archives():
             with self.subTest(player=target.name), ZipFile(target) as game:
                 self.assertEqual(len(game.namelist()), len(set(game.namelist())))
@@ -212,22 +215,23 @@ class WebAssets(unittest.TestCase):
     def numbered_fighter(self):
         group = "resource/fight/fight008/"
         self.put("resource/pack.json", dict(version=2, logicalTile=[36, 18], banks={"fight/8": 4}))
-        self.put(group + "fightframe.ka", struct.pack("<5h", 0, 1, 0, 0, 0))
-        self.put(group + "index.ka", struct.pack("<hh", -2, 5) * 4)
+        self.put(group + "anchors.json", dict(version=1, bank="fight/8", frames=[0, 1, 0, 0, 0], sprites=[
+            dict(id=i, x=-2, y=0, scale=4, image=f"fight/fight008/{i}.webp", feet=[]) for i in range(4)]))
         for i in range(4):
             Image.new("RGBA", (16, 12), "orange").save(self.game / group / f"{i}.webp")
         self.put("fight/fight008.idx", struct.pack("<I", 3))
         self.put("fight/fight008.grp", b"old")
         return group
 
-    def test_numbered_fighters_need_only_binary_tables_and_webp(self):
+    def test_numbered_fighters_need_only_anchors_and_webp_to_publish_stock_tables(self):
         group = self.numbered_fighter()
         prefix = "/game/" + group
         _, bare = self.bundle()
         self.assertEqual({k[len(prefix):] for k in bare if k.startswith(prefix)},
-                         {"0.webp", "1.webp", "2.webp", "3.webp", "fightframe.ka", "index.ka"})
+                         {"0.webp", "1.webp", "2.webp", "3.webp", "anchors.json", "fightframe.txt", "index.ka"})
         self.assertNotIn("/game/fight/fight008.grp", bare)
-        self.assertEqual(bare[prefix + "index.ka"], struct.pack("<hh", -2, 5) * 4)
+        self.assertEqual(bare[prefix + "index.ka"], struct.pack("<hh", -4, 4) * 4)
+        self.assertEqual(bare[prefix + "fightframe.txt"], b"1, 1\n")
 
         for target, base in self.player_archives():
             with ZipFile(target) as game:
@@ -239,7 +243,7 @@ class WebAssets(unittest.TestCase):
     def test_stance_overlay_keeps_numbered_attacks_and_optional_contacts(self):
         group = self.numbered_fighter()
         prefix = "/game/" + group
-        contacts = dict(version=1, bank="fight/8", sprites=[dict(id=i) for i in range(4)])
+        contacts = json.loads((self.game / group / "anchors.json").read_bytes())
         contacts["sprites"][0]["feet"] = [[1, 2]]
         self.put(group + "anchors.json", contacts)
         self.install("fighters", "battle", [dict(id=2553, image="art/poses/0.png")])
@@ -251,15 +255,46 @@ class WebAssets(unittest.TestCase):
         self.assertNotIn("/game/fight/fight008.grp", poses)
         self.assertEqual(poses[prefix + "0.webp"], (self.game / group / "0.webp").read_bytes())
         self.put(group + "index.txt", b"0: 2, 5\n")
-        with self.assertRaisesRegex(ValueError, "offsets"):
-            pack.runtime_art(self.game)
-        self.put(group + "index.txt", "".join(f"{i}: -2, 5\r\n" for i in range(4)).encode())
+        self.assertNotIn(group + "index.txt", pack.runtime_art(self.game))
         Image.new("RGBA", (15, 12)).save(self.game / group / "2.webp")
         with self.assertRaisesRegex(ValueError, "fighter dimensions"):
             self.bundle()
-        self.put(group + "index.ka", bytes(12))
-        with self.assertRaisesRegex(ValueError, "offsets"):
+        (self.game / group / "anchors.json").unlink()
+        with self.assertRaises(FileNotFoundError):
             pack.runtime_art(self.game)
+
+    def test_shared_terrain_only_omits_wmp_with_all_roster_poses(self):
+        self.put("save/ranger.idx", struct.pack("<6I", 4, 186, 186, 186, 186, 186))
+        self.put("save/ranger.grp", struct.pack("<6xh178x", 0))
+        self.put("resource/pack.json", dict(version=2, logicalTile=[36, 18], banks={"scene": 1, "stances": 4}))
+        self.put("resource/sdx", struct.pack("<I", 16))
+        self.put("resource/smp", self.world_tile)
+        self.put("resource/wdx", struct.pack("<I", 16))
+        self.put("resource/wmp", self.world_tile)
+        tile = dict(x=0, y=7, scale=4, width=16, height=12)
+        self.put("resource/smap/0.png", self.png("blue"))
+        self.put("resource/smap/index.ka", struct.pack("<hh", 4, 32))
+        self.put("resource/smap/index.txt", b"0: 4, 32\n")
+        self.put("resource/smap/index.json", dict(version=1, bank="scene", sprites=[
+            dict(tile, id=0, image="smap/0.png", category="ground", source=42)]))
+        poses = [dict(tile, id=i, image=f"fight/stances/{i}.png", category="fighters") for i in range(2553, 2557)]
+        self.put("resource/fight/stances/index.json", dict(version=1, bank="stances", sprites=poses))
+        for row in poses:
+            self.put("resource/" + row["image"], self.png("orange"))
+        _, packaged = self.bundle()
+        self.assertIn("/game/resource/fight/stances/2553.webp", packaged)
+        self.assertNotIn("/game/resource/wdx", packaged)
+        self.assertNotIn("/game/resource/wmp", packaged)
+        self.assertIn(b"KHD1", packaged["/game/resource/smp"])
+        self.put("save/ranger.grp", struct.pack("<6xh178x", 1))
+        _, partial = self.bundle()
+        self.assertEqual(partial["/game/resource/wmp"], self.world_tile)
+        self.put("save/ranger.grp", struct.pack("<6xh178x", 0))
+        for target, base in self.player_archives():
+            with ZipFile(target) as game:
+                self.assertNotIn(base + "resource/wmp", game.namelist())
+                self.assertEqual(game.read(base + "resource/fight/stances/2553.webp"),
+                                 packaged["/game/resource/fight/stances/2553.webp"])
 
     def test_numbered_fighters_replace_whole_archives_only_after_validation(self):
         self.put("resource/pack.json", dict(version=2, logicalTile=[36, 18], banks={"fight/8": 4}))
@@ -273,8 +308,9 @@ class WebAssets(unittest.TestCase):
             self.put(group + f"{i}.png", self.png("red"))
         self.put(group + "index.txt", "".join(f"{i}: 4, 4\n" for i in range(4)).encode())
         self.put(group + "index.ka", struct.pack("<hh", 4, 4) * 4)
-        self.put(group + "fightframe.txt", b"1, 1\n")
-        self.put(group + "fightframe.ka", struct.pack("<5h", *index["frames"]))
+        self.put(group + "fightframe.txt", b"4, 4\n")
+        self.put(group + "index.ka", b"stale")
+        self.put(group + "fightframe.ka", b"stale")
         self.put("fight/fight008.idx", struct.pack("<I", 3))
         self.put("fight/fight008.grp", b"old")
         _, hd = self.bundle()
@@ -283,13 +319,14 @@ class WebAssets(unittest.TestCase):
             self.assertNotIn("/game/" + file, hd)
             self.assertEqual(classic["/game/" + file], (self.game / file).read_bytes())
         self.assertEqual(hd["/game/resource/fight/MISSING.md"], b"fight101")
-        self.assertEqual(hd["/game/" + group + "fightframe.ka"], struct.pack("<5h", *index["frames"]))
+        self.assertEqual(hd["/game/" + group + "fightframe.txt"], b"1, 1\n")
+        self.assertNotIn("/game/" + group + "fightframe.ka", hd)
         self.assertEqual(len([k for k in hd if k.startswith("/game/" + group) and k.endswith(".webp")]), 4)
 
-        self.put(group + "fightframe.ka", b"wrong")
-        with self.assertRaisesRegex(ValueError, "offsets or frame counts"):
+        self.assertEqual(hd["/game/" + group + "index.ka"], struct.pack("<hh", 4, 4) * 4)
+        self.put(group + "anchors.json", dict(index, frames=[1, 2]))
+        with self.assertRaisesRegex(ValueError, "frame counts"):
             pack.runtime_art(self.game)
-        self.put(group + "fightframe.ka", struct.pack("<5h", *index["frames"]))
         self.put(group + "anchors.json", dict(index, frames=[0, 2, 0, 0, 0]))
         with self.assertRaisesRegex(ValueError, "four complete directions"):
             pack.runtime_art(self.game)

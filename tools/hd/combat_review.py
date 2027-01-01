@@ -59,10 +59,11 @@ def pair(data, pack, dest, bank, sid, variant=None):
         original = [name,source.x,source.y,1,data.crc(bank,sid)]
         if point := classic_pivot(data,bank,sid,original[4]):
             original.append(point)
-    entry = pack.entries.get((bank,sid))
+    key = "stances" if bank == "battle" and "stances" in pack.manifest["banks"] else bank
+    entry = pack.entries.get((key,sid))
     replacement = None
     if entry is not None:
-        if entry["source"] != data.crc(bank,sid):
+        if not pack.matches(data, key, sid):
             raise ValueError(f"Outdated {bank}/{sid}")
         if variant:
             entry = entry["fighters"][variant]

@@ -67,8 +67,9 @@ class FighterTests(unittest.TestCase):
             group = writer.output / "fight/fight008"
             self.assertEqual((group / "index.ka").read_bytes(), pack("<hh", -4, 16) * 8)
             self.assertEqual((group / "fightframe.txt").read_bytes(), b"0, 1\n2, 1\n")
-            self.assertEqual((group / "fightframe.ka").read_bytes(), pack("<5h", *counts))
+            self.assertFalse((group / "fightframe.ka").exists())
             anchors = json.loads((group / "anchors.json").read_bytes())
+            self.assertEqual(anchors["frames"], list(counts))
             self.assertEqual(anchors["sprites"][0]["feet"], [[0.5, 2]])
             self.assertEqual(anchors["sprites"][1]["feet"], [])
             self.assertEqual(anchors["sprites"][7]["image"], "fight/fight008/7.png")
@@ -76,13 +77,20 @@ class FighterTests(unittest.TestCase):
             numbered(art, dest)
             archive_numbered(dest, root / "png.zip")
             with ZipFile(root / "png.zip") as archive:
-                for name in ("index.txt", "index.ka", "fightframe.txt", "fightframe.ka"):
+                for name in ("index.ka", "fightframe.txt"):
                     self.assertEqual(archive.read("fight/fight008/" + name), (group / name).read_bytes())
+                self.assertNotIn("fight/fight008/index.txt", archive.namelist())
             numbered(art, root / "partial", ids=[0, 2])
             self.assertFalse((root / "partial/fight/fight008/fightframe.txt").exists())
             (group / "fightframe.txt").write_bytes(b"0, 3\n")
-            with self.assertRaisesRegex(ValueError, "frame counts"):
-                art.check(data)
+            (group / "index.ka").unlink()
+            art = Pack(writer.output)
+            self.assertEqual(art.frames["fight/8"], counts)
+            self.assertFalse(art.check(data)["mismatches"])
+            art.export(root / "kit.zip")
+            with ZipFile(root / "kit.zip") as archive:
+                self.assertEqual(archive.read("fighters/fight/fight008/fightframe.txt"), b"0, 1\n2, 1\n")
+                self.assertEqual(archive.read("fighters/fight/fight008/index.ka"), pack("<hh", -4, 16) * 8)
 
     def test_fighter_variant_keeps_its_own_registration(self):
         data = SimpleNamespace(raw=lambda bank,n:b"x",crc=lambda bank,n:51)
@@ -269,7 +277,7 @@ class FighterTests(unittest.TestCase):
                 numbered(art,out,dragon=option)
                 folder = out/"fight/fight058"
                 self.assertEqual((folder/"7.png").read_bytes(),picture())
-                self.assertEqual((folder/"index.txt").read_text(),"7: -12, 52\n")
+                self.assertFalse((folder/"index.txt").exists())
                 self.assertEqual((folder/"index.ka").read_bytes(), bytes(28) + b"\xf4\xff\x34\x00")
                 self.assertEqual("feet" in json.loads((folder/"index.json").read_text())["sprites"][0],option)
             with self.assertRaises(ValueError):

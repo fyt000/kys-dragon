@@ -2145,8 +2145,12 @@ TEST_CASE("Numbered actions use the shared head's table without a classic fighte
     std::filesystem::create_directories(folder);
     std::ofstream(resource / "mmap.col", std::ios::binary) << std::string(768, '\0');
     std::ofstream(resource / "pack.json") << R"({"version":2,"logicalTile":[36,18],"banks":{"fight/140":12}})";
-    std::ofstream(folder / "fightframe.ka", std::ios::binary).write("\0\0\0\0\1\0\0\0\2\0", 10);
-    std::ofstream(folder / "index.ka", std::ios::binary) << std::string(12 * 4, '\0');
+    std::ofstream anchors(folder / "anchors.json");
+    anchors << R"({"version":1,"bank":"fight/140","frames":[0,0,1,0,2],"sprites":[)";
+    for (int i = 0; i < 12; ++i)
+        anchors << (i ? "," : "") << R"({"id":)" << i << R"(,"x":0,"y":0,"scale":4,"feet":[]})";
+    anchors << "]}";
+    anchors.close();
 
     Game game;
     auto content = std::make_unique<GameContent>();

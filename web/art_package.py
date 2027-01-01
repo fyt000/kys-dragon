@@ -100,6 +100,10 @@ def prepare_art(files: dict, sources: ArtSources):
     for name, index in indexes.items():
         root = name.split("/")[0]
         if name.endswith("/anchors.json"):
+            # Recreate the stock files from the same records Dragon reads.
+            for path, payload in layout.standard_files(index):
+                dest = root + "/" + path
+                encoded[dest] = PackagedArt(dest, "fighters-index", payload, None, 0)
             for frame in index["sprites"]:
                 if "width" in frame or "height" in frame:
                     image = frame.get("image", f"{layout.folder(index['bank'])}/{frame['id']}.webp")
@@ -124,13 +128,7 @@ DRAGON_STANCE_INPUTS = {
 }
 
 
-def unused_stances(source: Path, stances: tuple[int, int]) -> set[int]:
-    if stances != (2553, 4131):
-        return set()
-    for name, crc in DRAGON_STANCE_INPUTS.items():
-        path = source / "resource" / name
-        if not path.is_file() or zlib.crc32(path.read_bytes()) != crc:
-            return set()
+def roster_heads(source: Path) -> set[int]:
     try:
         index = (source / "save/ranger.idx").read_bytes()
         data = (source / "save/ranger.grp").read_bytes()
@@ -142,7 +140,19 @@ def unused_stances(source: Path, stances: tuple[int, int]) -> set[int]:
     if not 0 < start < end <= len(data) or (end - start) % 182:
         return set()
     # HeadNum is the second word of TRole. Recheck it even for custom rosters.
-    used = {struct.unpack_from("<h", data, pos + 2)[0] for pos in range(start, end, 182)}
+    return {struct.unpack_from("<h", data, pos + 2)[0] for pos in range(start, end, 182)}
+
+
+def unused_stances(source: Path, stances: tuple[int, int]) -> set[int]:
+    if stances != (2553, 4131):
+        return set()
+    for name, crc in DRAGON_STANCE_INPUTS.items():
+        path = source / "resource" / name
+        if not path.is_file() or zlib.crc32(path.read_bytes()) != crc:
+            return set()
+    used = roster_heads(source)
+    if not used:
+        return set()
     unused = {30, 111, 261, 301, 302, 303, 304, 305, 307, 308, 309} - used
     return {stances[0] + head * 4 + face for head in unused for face in range(4)}
 
@@ -155,6 +165,8 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
     packs = {root: json.loads(pack.data) for root in (base, "fighters")
              if (pack := encoded.get(root + "/pack.json"))}
     numbered = {root for root, pack in packs.items() if pack["version"] == 2}
+    base_banks = packs[base]["banks"] if base in numbered else {}
+    shared = "scene" in base_banks and "battle" not in base_banks
     # A stance-only overlay does not replace the attack collection.
     overlay = packs.get("fighters", {}).get("banks", {})
     fighter_root = "fighters" if any(k.startswith("fight/") and n > 0 for k, n in overlay.items()) else base
@@ -178,7 +190,7 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
         if not (source / idx).is_file() or not (source / grp).is_file():
             continue
         if bank.startswith("fight/") and bank in attacks:
-            # Both tables and the dimensions of every numbered frame were verified.
+            # The group has a complete action table and all four directions.
             omitted.update((idx, grp))
             continue
         roots = [base]
@@ -189,15 +201,17 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
         elif bank == "head" and (base, "head") not in paths:
             roots.append("portraits")
         rows = {}
+        numbered_poses = set()
         for root in roots:
             if root in numbered and bank.startswith("fight/"):
                 continue    # Numbered groups never patch individual GRP frames.
-            records = indexes.get(paths.get((root, bank)), {}).get("sprites", [])
+            poses = bank == "battle" and (root, "stances") in paths
+            records = indexes.get(paths.get((root, "stances" if poses else bank)), {}).get("sprites", [])
             if len({r["id"] for r in records}) != len(records):
                 raise ValueError(f"Duplicate sprite ID in {root}/{bank}")
             for row in records:
                 sid = row["id"]
-                if root == "fighters" and bank == "battle" and not stances[0] <= sid < stances[1]:
+                if (poses or root == "fighters" and bank == "battle") and not stances[0] <= sid < stances[1]:
                     continue
                 if bank == "head":
                     # These roles share a number but have distinct classic faces.
@@ -214,8 +228,17 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
                         and (period in (2, 4, 8, 16, 32) if row.get("grid") else period == 1)
                         and all(sizes.get(root + "/" + v) == size for v in row.get("portraits", {}).values())):
                     rows[sid] = row
+                    if poses:
+                        numbered_poses.add(sid)
         if not rows:
             continue
+        if bank == "battle" and shared and "stances" in base_banks:
+            # SMAP draws the battlefield. Omit WMP only when every roster
+            # member has all four numbered poses, including non-attackers.
+            heads = roster_heads(source)
+            if heads and all(stances[0] + 4 * head + face in numbered_poses for head in heads for face in range(4)):
+                omitted.update((idx, grp))
+                continue
         offsets = (source / idx).read_bytes()
         raw = (source / grp).read_bytes()
         unused = unused_stances(source, stances) if bank == "battle" else set()

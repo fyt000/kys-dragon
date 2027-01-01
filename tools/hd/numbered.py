@@ -13,12 +13,12 @@ from .collections import PARTS
 from .characters import EVENT_PARTS
 from .bamboo import BRANCHES
 from .biome_export import GUIDES, MAP_BANKS, biome_images, biome_indices, numbered_biomes
-from .layout import frame_files, offsets
+from .layout import frame_table, offsets
 from .legacy import GameData, drawable
 from .world_map import depth_offset
 from .pack import PORTRAIT_KEY, Pack, checked_path, read_index, write_changed, write_json
 
-FOLDERS = {"scene": "smp", "battle": "wmp", "world": "mmap",
+FOLDERS = {"scene": "smp", "battle": "wmp", "world": "mmap", "stances": "fight/stances",
            "head": "hdgrp", "eft": "eft", "cloud": "cloud"}
 
 
@@ -73,7 +73,7 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
         directory = output / folder(bank)
         records = grouped[bank]
         available = set(records)
-        if fill:
+        if fill and bank != "stances":
             bank_data = fill.fight(int(bank.split("/")[1])) if bank.startswith("fight/") else fill.bank[bank]
             available.update(i for i, raw in enumerate(bank_data) if drawable(raw))
         if ids is not None:
@@ -176,10 +176,11 @@ def numbered(pack: Pack, output: Path, *, banks=(), fill: GameData | None = None
                 index.setdefault("tilesets", []).append(dict(sheet,
                     art=extract(sheet["art"], f"connected/{sheet['id']}-{i}")))
         sidecars = offsets(entries)
+        if bank.startswith("fight/"):
+            del sidecars["index.txt"]
         counts = pack.frames.get(bank)
         if counts and all(i in entries for i in range(4 * sum(counts))):
-            index["frames"] = counts
-            sidecars.update(frame_files(counts))
+            sidecars["fightframe.txt"] = frame_table(counts)
         for name, payload in sidecars.items():
             write_changed(directory / name, payload)
         write_json(directory / "index.json",index)
@@ -215,15 +216,17 @@ def archive_numbered(root, destination):
         if info["folder"] != folder(bank):
             raise ValueError("Inconsistent numbered folder")
         prefix = folder(bank) + "/"
-        files.update(prefix+name for name in ("index.json", "index.txt", "index.ka"))
+        files.update(prefix+name for name in ("index.json", "index.ka"))
+        if not bank.startswith("fight/"):
+            files.add(prefix + "index.txt")
+        elif (root / prefix / "fightframe.txt").is_file():
+            files.add(prefix + "fightframe.txt")
         index = read_index(root, prefix + "index.json")
-        if "frames" in index:
-            files.update(prefix+name for name in frame_files(index["frames"]))
         if any(r["kind"] != "hd" for r in index["sprites"]):
             raise ValueError("Unexpected classic fill")
         for entry in index["sprites"] + [o["art"] for o in index.get("tilesets", [])]:
             for key, pose in entry.get("fighters", {}).items():
-                if (not (bank == "battle" or bank.startswith("fight/")) or not PORTRAIT_KEY.fullmatch(key)
+                if (not (bank in ("battle", "stances") or bank.startswith("fight/")) or not PORTRAIT_KEY.fullmatch(key)
                         or type(entry["id"]) is not int or pose["image"] != f"fighters/{entry['id']}-{key}.png"):
                     raise ValueError("Invalid numbered fighter path")
                 files.add(prefix + pose["image"])

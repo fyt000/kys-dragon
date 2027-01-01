@@ -6,7 +6,7 @@
 
 1. 用 `python -B -m tools.hd context scene 2699` 查场景和事件。检查初始事件表以及 K 脚本后续对该图号的写入。原始事件图号除以二得到 SMP 编号。
 2. 对照台词、角色记录和头像变体，确认角色、朝向和剧情阶段。一个头像可能多人共用。比如游驹和风清扬都用 H140，站姿分别持长兵器和剑。
-3. 从 `resource/battle/stances/` 选用姿势。图号为 `BEGIN_BATTLE_ROLE_PIC + 4 × HeadNum + face`。苍龙起点是 2553，方向 0、1、2、3 分别为右上、右下、左上、左下。以 `battle/index.json` 中的角色变体和落脚点为准。
+3. 从 `resource/fight/stances/` 选用姿势。图号为 `BEGIN_BATTLE_ROLE_PIC + 4 × HeadNum + face`。苍龙起点是 2553，方向 0、1、2、3 分别为右上、右下、左上、左下。以 `fight/stances/index.json` 中的角色变体和落脚点为准。
 4. 在美术构建时适配原有 `smap/<id>.webp` 的尺寸和锚点。保留脚下接地点、地面高度及遮挡关系。场景中的坐姿、受伤、伪装、柜台和连续动作应保留各自的姿态。没有把握时记录待核对项。
 
 ## 首批核对点

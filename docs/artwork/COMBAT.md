@@ -4,11 +4,13 @@
 
 ## 供其他模组使用的战斗图
 
-每个 `resource/fight/fightNNN/` 是一个头像号对应的局部编号图库。独立包对应 `fighters/fight/fightNNN/`。KYS-CPP 可以直接读取 `0.webp`、`1.webp` 等文件，`index.txt` 和 `index.ka` 保存有符号的物理像素偏移。换算方式见[图包说明](KYS-Dragon-HD.md)。
+每个 `resource/fight/fightNNN/` 是一个头像号对应的局部编号图库。独立包对应 `fighters/fight/fightNNN/`。KYS-CPP 可以直接读取 `0.webp`、`1.webp` 等文件，`index.ka` 保存有符号的物理像素偏移。换算方式见[图包说明](KYS-Dragon-HD.md)。
 
-苍龙、Windows、Android 和网页版的打包工具都从 `pack.json` 的 `fight/头像号` 条目取得总张数。每组只需 `index.ka`、`fightframe.ka` 和从 `0.webp` 开始的连续编号图。两份 `.txt` 和 `anchors.json` 可以省略。单独覆盖站姿时，仍使用基础包的攻击动作。
+高清战斗组只维护一份 `anchors.json`。`frames` 依次给出 0–4 号动作槽的每方向帧数。零表示缺招，不借用别的槽。每槽四个连续方向，槽 `s`、方向 `f` 的首帧为 `4 * sum(frames[:s]) + f * frames[s]`。`sprites` 按图号排列，每张记录逻辑锚点 `x,y` 和可选脚底接触点 `feet`。角色数据决定使用哪个槽及何时播放音效。游戏、回放和捕获共用同一条时间线。
 
-苍龙加载编号包时以 `fightframe.ka` 的五个小端 16 位数为准。`fightframe.txt` 给出相同的非零槽位和每方向帧数。每槽四个连续方向，槽 `s`、方向 `f` 的首帧是 `4 * sum(counts[:s]) + f * counts[s]`。角色数据决定使用的动作槽和音效时刻。游戏、回放和捕获共用同一套动作时间线。`anchors.json` 中的 `feet` 提供可选的脚底接触点。完整高清战斗组可以脱离 `fight/fightNNN.grp` 和 `.idx` 使用。
+苍龙从 `pack.json` 的 `fight/头像号` 取得总张数。增加或删除帧时要同步更新总数。仅替换站姿时仍使用基础包的攻击动作。高清组无需原版战斗 GRP 和 IDX。
+
+导出时从同一份 JSON 生成 KYS-CPP 的 `index.ka` 和 `fightframe.txt`（每行 `动作槽, 每方向帧数`）。苍龙不读取这两个战斗表。KYS-CPP 的 4× 标注版优先用 JSON，缺少文件或老版文件仅含接地点时才用标准表。动作表损坏或引用的图号缺失时修复整组，不要手改导出的表。
 
 | 图库 | 动作槽与每方向帧数 |
 | --- | --- |
@@ -23,7 +25,7 @@
 
 ## 苍龙的四向站姿
 
-待机、移动和选取目标时，苍龙用 `battle/stances/` 中的 WMP 图号 `BEGIN_BATTLE_ROLE_PIC + 4 * HeadNum + facing`。共享造型的站姿变体登记在 `battle/index.json`。原版图库缺站姿时可用同方向首个动作的首帧。KYS-CPP 沿用自己的首帧待机规则。后续场景人物修订见[用战斗站姿校对子场景人物](SMAP-CHARACTERS.md)。
+待机、移动和选取目标时，苍龙用 `fight/stances/` 中的 WMP 图号 `BEGIN_BATTLE_ROLE_PIC + 4 * HeadNum + facing`。共享造型的站姿变体登记在 `fight/stances/index.json`。原版图库缺站姿时可用同方向首个动作的首帧。KYS-CPP 沿用自己的首帧待机规则。后续场景人物修订见[用战斗站姿校对子场景人物](SMAP-CHARACTERS.md)。
 
 ```powershell
 ./build/Release/kys-dragon.exe --mod game-data --fighters output/fighters --vfx output/vfx --biomes output/biomes

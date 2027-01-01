@@ -1,5 +1,5 @@
 #include "kys_effect_layers.h"
-#include "kys_pixels.h"
+#include <kys/map_effects/pixels.hpp>
 #include <algorithm>
 #include <cmath>
 
@@ -109,7 +109,7 @@ bool EffectLayers::draw(SDL_Renderer* renderer, RenderStats& stats, SDL_Rect are
     const SDL_FRect box{ float(area.x), float(area.y), float(area.w), float(area.h) };
     auto submit = [&](SDL_BlendMode mode)
     {
-        return stats.update(texture, &area, argbRow(pixels, area.y) + area.x, pixels->pitch)
+        return stats.update(texture, &area, maps::argbRow(pixels, area.y) + area.x, pixels->pitch)
             && SDL_SetTextureBlendMode(texture, mode) && SDL_RenderTexture(renderer, texture, &box, &box);
     };
     if (blend == Blend::Alpha) return submit(SDL_BLENDMODE_BLEND);
@@ -119,7 +119,7 @@ bool EffectLayers::draw(SDL_Renderer* renderer, RenderStats& stats, SDL_Rect are
     {
         for (int y = area.y; y < area.y + area.h; ++y)
         {
-            auto* row = argbRow(pixels, y);
+            auto* row = maps::argbRow(pixels, y);
             for (int x = area.x; x < area.x + area.w; ++x) row[x] ^= 0x00ffffff;
         }
     };

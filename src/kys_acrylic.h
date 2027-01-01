@@ -1,12 +1,10 @@
 #pragma once
 #include "kys_gui_style.h"
-#include "kys_resource_handle.h"
+#include "kys_map_rendering.h"
 #include <array>
 
 namespace kysppc
 {
-struct RenderStats;
-
 // A frame shares one pre-UI backdrop. The targets and the small nine-slice
 // decorations survive subsequent frames, independent of panel dimensions.
 class Acrylic

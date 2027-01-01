@@ -1,0 +1,3 @@
+[submodule "kys-map-effects"]
+	path = kys-map-effects
+	url = https://github.com/fyt000/kys-map-effects.git

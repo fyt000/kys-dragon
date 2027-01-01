@@ -2,6 +2,8 @@
 
 [桌面版构建](../README.md#在本地运行)可省略 `-GameData`，只编译无界面版用 `./build.ps1 -Headless`。
 
+执行 `./bootstrap.ps1` 或 `git submodule update --init --recursive` 获取仓库指定的 [kys-map-effects](https://github.com/fyt000/kys-map-effects)。无界面版只用地图几何头文件。桌面、Android 和网页的图形版均链接 `kys::map_effects`。库的独立构建、错误代码和最小接入样例见[共享库说明](https://github.com/fyt000/kys-map-effects#readme)。
+
 ## C++ 格式
 
 仓库根目录的 [`_clang-format`](../_clang-format) 基于 WebKit，使用四个空格缩进，行宽为 120 列。函数、类、结构体和枚举的定义之间保留一个空行，连续声明可以紧邻。保留原有大括号、分号和头文件顺序。
@@ -9,8 +11,8 @@
 在 PowerShell 7 中运行 [`format.ps1`](../format.ps1)，优先使用 `PATH` 中的 clang-format，Windows 下也可自动找到 Visual Studio 随附的版本。仓库全量格式化使用 clang-format 22.1.3。
 
 ```powershell
-./format.ps1 -Check src/kys_biome.cpp src/kys_biome.h
-./format.ps1 src/kys_biome.cpp src/kys_biome.h
+./format.ps1 -Check src/kys_presenter.cpp src/kys_presenter.h
+./format.ps1 src/kys_presenter.cpp src/kys_presenter.h
 ./format.ps1 -Check -All
 ./format.ps1 -All
 ```

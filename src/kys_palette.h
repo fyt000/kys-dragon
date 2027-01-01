@@ -1,22 +1,11 @@
 #pragma once
-#include <array>
-#include <cstdint>
+#include <kys/map_effects/colors.hpp>
 
 namespace kysppc
 {
-// The classic .col file is a sequence of six-bit RGB triples, indexed by a byte.
-struct DosColor
-{
-    static constexpr int maxChannel = 63;
-    static constexpr int scale = 4;
-
-    uint8_t r, g, b;
-    bool operator==(const DosColor&) const = default;
-};
-
-inline constexpr int paletteColorCount = 256;
-using DosPalette = std::array<DosColor, paletteColorCount>;
-static_assert(sizeof(DosPalette) == 768);
+using kys::map_effects::DosColor;
+using kys::map_effects::DosPalette;
+using kys::map_effects::paletteColorCount;
 
 class PaletteAnimation
 {

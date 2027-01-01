@@ -1,6 +1,6 @@
 #pragma once
 #include "kys_map_geometry.h"
-#include "kys_artwork_options.h"
+#include <kys/map_effects/options.hpp>
 #include "kys_travel_camera.h"
 #include <SDL3/SDL_rect.h>
 #include <algorithm>
@@ -9,6 +9,9 @@
 
 namespace kysppc
 {
+using maps::CombatArtwork;
+using maps::EnvironmentOptions;
+
 // Numeric codes from the RENDERER option in kysmod.ini.
 enum class RendererDriver
 {

@@ -7,6 +7,7 @@
 #include "kys_sprite.h"
 #include "kys_travel_camera.h"
 #include "kys_view.h"
+#include <SDL3_ttf/SDL_ttf.h>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -16,13 +17,9 @@
 
 namespace kysppc
 {
-enum class GroundMode;
-enum class ArtworkStatus;
-enum class Weather;
 struct BattleEffectMask;
 struct GuiBattleAim;
 struct GuiPreferences;
-struct RenderStats;
 
 enum class CaptureRenderer
 {
@@ -96,7 +93,6 @@ public:
     uint32_t sceneDepthCrc() const;
     void initialScene();
     void initialScene(const SceneImage& image);
-    TPosition calPosOnImage(int x, int y);
     TPosition calLtPosOnImageByCenter(int cx, int cy);
     void drawBattleActorImage(const BattleActorImage& image, int x, int y, int cameraX, int cameraY, int face,
         uint32_t mixColor = 0, int mixAlpha = 0, int alpha = 75, bool marked = false);
@@ -174,12 +170,8 @@ private:
     void drawMPic(int num, int px, int py);
     void drawSceneActor(int num, int px, int py, int alpha, int depth);
     void drawRoleOnScene(const SceneImage& image, int cx, int cy);
-    void addSceneCell(const SceneImage& image, int x, int y);
     int drawStandingFighter(
         const BattleActorImage& image, int face, TPosition pos, int alpha, int depth, uint32_t mixColor, int mixAlpha);
-    void addSceneTile(int num, int px, int py, int depth, DrawLayer layer = DrawLayer::Ground, int shiftedCell = -1);
-    GroundMode addGround(const scene::Grid* tiles, MapKind kind);
-    void addBattleCell(const BattleMapImage& map, int x, int y);
     int drawBattleActors(const BattleEffectMask* hitArea = nullptr, BattleTeam ownTeam = BattleTeam::Party);
     void drawProgress(const BattleSceneImage* scene = nullptr);
     void drawEPic(int num, int px, int py, int depth);

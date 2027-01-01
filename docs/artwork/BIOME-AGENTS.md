@@ -32,4 +32,11 @@ for bank, folder, png in [("scene", "smap", "smp"), ("world", "mmap", "mmap"), (
 
 例如图号 154 返回 `water [720, 288, 144, 72]` 时，在 `masks.png` 中从 `(720, 288)` 取宽 144、高 72 的矩形。先只给可见且材质值等于 4 的像素加蓝色，再把调试色换成随时间变化的水纹。用场景图 494 检查水在流动、石块静止。替换同尺寸的 154 后应仍有水纹，改错遮罩宽度则只画底图。
 
-字段、坐标和单位见 [BIOMES.md](BIOMES.md)，场景示例和检查方法见 [PORTING.md](PORTING.md)。苍龙源码中，`src/kys_biome.cpp` 的 `Kit::get` 核对绑定，`src/kys_interiors.cpp` 处理房间，`src/kys_environment.cpp` 合成光影，`src/tests/environment_tests.cpp` 提供小型测试场景。更换了轮廓或朝向的高清图要复核遮罩、接地线和灯位，原档 CRC 无法识别这些改动。
+字段、坐标和单位见 [BIOMES.md](BIOMES.md)，场景示例和检查方法见 [PORTING.md](PORTING.md)。更换了轮廓或朝向的高清图要复核遮罩、接地线和灯位，原档 CRC 无法识别这些改动。
+
+## C++ 接入
+
+1. 将 [kys-map-effects](https://github.com/fyt000/kys-map-effects) 作为 Git 子模块固定到已验证的提交，链接 `kys::map_effects`，包含 `<kys/map_effects.hpp>`。库的 README 和 `tests/api_tests.cpp` 给出接口示例。
+2. 游戏负责地图、事件、图片偏移、读包和存档。将自己的图库映射到 `MapKind::World`、`Scene`、`Battle`，用 `HdPack::numberedTile(kind, id)` 取得可选标注。使用 `Environment::open` 读取游戏目录中的 `biomes/`。通过 `RenderContext` 和 `Camera` 调用 `Renderer`，传入行、列和逻辑像素。网页可通过 `ArtworkIO` 预取或解包，复用同一条绘制路径。
+3. `DrawResult::Ready` 后绘制界面，`Pending` 保留上一帧，`Fallback` 交回游戏原绘制流程。捕获 `kys::map_effects::Error` 时按 `code()` 处理，保留 `what()` 供诊断。
+4. 在共享库的 `src/biome.cpp` 查看绑定，在 `src/interiors.cpp` 查看房间生成，在 `src/environment.cpp` 查看光影合成。苍龙的 `src/tests/environment_tests.cpp` 提供小型测试场景。

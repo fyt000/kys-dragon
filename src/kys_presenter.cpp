@@ -1,12 +1,10 @@
 #include "kys_presenter.h"
-#include "kys_pixels.h"
+#include <kys/map_effects/pixels.hpp>
 #include "kys_floor_cursor.h"
 #include "kys_acrylic.h"
-#include "kys_bands.h"
-#include "kys_environment.h"
+#include <kys/map_effects/bands.hpp>
 #include "kys_effect_layers.h"
 #include "kys_sprite_batch.h"
-#include "kys_hd_pack.h"
 #include "kys_title_dragon.h"
 #include <algorithm>
 #include <cmath>
@@ -392,14 +390,14 @@ struct Presenter::Impl
     // reuse one tight buffer instead of making GLES repack each strip.
     bool uploadRegion(SDL_Texture* texture, SDL_Rect dst, SDL_Surface* image, int x, int y)
     {
-        const auto* pixels = argbRow(image, y) + x;
+        const auto* pixels = maps::argbRow(image, y) + x;
 #ifdef __EMSCRIPTEN__
         if (image->pitch != dst.w * 4)
         {
             const auto count = size_t(dst.w) * dst.h;
             if (upload.size() < count) upload.resize(count);
             for (int i = 0; i < dst.h; ++i)
-                std::copy_n(argbRow(image, y + i) + x, dst.w, upload.data() + size_t(i) * dst.w);
+                std::copy_n(maps::argbRow(image, y + i) + x, dst.w, upload.data() + size_t(i) * dst.w);
             return stats.update(texture, &dst, upload.data(), dst.w * 4);
         }
 #endif
@@ -435,11 +433,12 @@ struct Presenter::Impl
                 const auto size = size_t(area.w) * count;
                 if (upload.size() < size) upload.resize(size);
                 for (int y = first; y < first + count; ++y)
-                    std::copy_n(argbRow(map.page, y) + area.x, area.w, upload.data() + size_t(y - first) * area.w);
+                    std::copy_n(
+                        maps::argbRow(map.page, y) + area.x, area.w, upload.data() + size_t(y - first) * area.w);
                 for (int y = part.y; y < part.y + part.h; ++y)
                 {
                     auto* dst = upload.data() + size_t(y - first) * area.w;
-                    const auto* src = argbRow(map.patch, map.source.y + y - actor.y);
+                    const auto* src = maps::argbRow(map.patch, map.source.y + y - actor.y);
                     std::copy_n(src + (map.source.x + part.x - actor.x), part.w, dst + (part.x - area.x));
                 }
                 if (!stats.update(currentPage.texture, &strip, upload.data(), area.w * 4)) return false;
@@ -633,7 +632,7 @@ struct Presenter::Impl
                 const int endV = (dy + h.scale + d.blockScale - 1) / d.blockScale;
                 for (int v = dy / d.blockScale; v < endV; ++v)
                 {
-                    const auto* px = argbRow(h.image.get(), h.source.y + v) + h.source.x;
+                    const auto* px = maps::argbRow(h.image.get(), h.source.y + v) + h.source.x;
                     for (int u = dx / d.blockScale; u < endU; ++u)
                         if (px[u] >> 24) return true;
                 }
@@ -660,7 +659,7 @@ struct Presenter::Impl
             return false;
         };
         if (!d.coarseBlocks || d.coarseWidth <= 0 || d.coarseHeight <= 0) return overlaps(x0, y0, x1, y1);
-        constexpr int side = depthBlockSide;
+        constexpr int side = maps::depthBlockSide;
         for (int cy = y0 / side; cy <= (y1 - 1) / side; ++cy)
         {
             const auto* row = d.coarseBlocks + size_t(cy) * d.coarseWidth;
@@ -814,7 +813,7 @@ struct Presenter::Impl
         const int sMul = 4 + shadow;
         for (int y = 0; y < ht; ++y)
         {
-            const auto* src = argbRow(h.image.get(), h.source.y + y) + h.source.x;
+            const auto* src = maps::argbRow(h.image.get(), h.source.y + y) + h.source.x;
             auto* dst = upload.data() + size_t(y) * w;
             for (int x = 0; x < w; ++x)
             {
@@ -1218,29 +1217,8 @@ struct Presenter::Impl
 
     bool ensureLightTexture(SDL_Renderer* renderer, TextureHandle& dest, bool halo)
     {
-        if (!dest)
-        {
-            // Cubic falloff for sparks, quartic for window and lamp halos.
-            // Vertex colors supply the intensity and tint of each source.
-            constexpr int size = 128;
-            std::vector<Uint32> pixels(size * size);
-            for (int y = 0; y < size; ++y)
-                for (int x = 0; x < size; ++x)
-                {
-                    const float u = (2 * x + 1) / float(size) - 1, v = (2 * y + 1) / float(size) - 1;
-                    const float f = std::max(0.f, 1 - u * u - v * v);
-                    pixels[y * size + x]
-                        = 0xff000000u | Uint32(std::lround(f * f * f * (halo ? f : 1.f) * 255)) * 0x010101u;
-                }
-            TextureHandle texture;
-            texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, size, size);
-            if (!texture || !SDL_SetTextureBlendMode(texture, RendererBlends::screen)
-                || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR)
-                || !stats.update(texture, nullptr, pixels.data(), size * 4))
-                return false;
-            dest = std::move(texture);
-        }
-        return true;
+        if (!dest) dest = makeLightTexture(renderer, halo, stats);
+        return dest.get() != nullptr;
     }
 
     bool drawAccent(SDL_Renderer* renderer, const SpriteDraw& d, bool sparks, SDL_Rect frame, float sx, float sy)
@@ -1509,29 +1487,7 @@ struct Presenter::Impl
         if (!sky.a) return true;
         int w, h;
         if (!SDL_GetCurrentRenderOutputSize(renderer, &w, &h)) return false;
-        constexpr int bands = 16;
-        SDL_Vertex vertices[(bands + 1) * 2]{ };
-        int indices[bands * 6];
-        for (int i = 0; i <= bands; ++i)
-        {
-            const float d = 1 - float(i) / bands;
-            const SDL_FColor color{ sky.r / 255.f, sky.g / 255.f, sky.b / 255.f,
-                sky.a * opacity / (255.f * 255.f) * d * d * (3 - 2 * d) };
-            for (int j = 0; j < 2; ++j) vertices[2 * i + j] = { { float(j * w), h * .31f * i / bands }, color, { } };
-            if (i < bands)
-            {
-                const int n = 2 * i;
-                const int quad[] = { n, n + 1, n + 2, n + 2, n + 1, n + 3 };
-                std::copy_n(quad, 6, indices + 6 * i);
-            }
-        }
-        SDL_BlendMode previous;
-        if (!SDL_GetRenderDrawBlendMode(renderer, &previous)
-            || !SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND))
-            return false;
-        const bool ok = SDL_RenderGeometry(renderer, nullptr, vertices, (bands + 1) * 2, indices, bands * 6);
-        SDL_SetRenderDrawBlendMode(renderer, previous);
-        return ok;
+        return maps::drawHorizon(renderer, sky, { 0, 0, float(w), float(h) }, opacity);
     }
 
     bool drawPage(SDL_Renderer* renderer, const MapPage* localLights = nullptr)
@@ -1829,12 +1785,12 @@ struct Presenter::Impl
                     if (!keep)
                         SDL_FillSurfaceRect(target, &region, 0xff000000u);
                     else
-                        rasterBands(region.h, 32,
+                        maps::rasterBands(region.h, 32,
                             [&](int first, int last)
                             {
                                 for (int y = region.y + first; y < region.y + last; ++y)
                                 {
-                                    auto* row = argbRow(target, y);
+                                    auto* row = maps::argbRow(target, y);
                                     for (int x = region.x; x < region.x + region.w; ++x)
                                     {
                                         const Uint32 old = row[x];
@@ -1849,7 +1805,7 @@ struct Presenter::Impl
                 }
                 for (int y = region.y; y < region.y + region.h; ++y)
                 {
-                    auto* row = argbRow(target, y);
+                    auto* row = maps::argbRow(target, y);
                     for (int x = region.x; x < region.x + region.w; ++x)
                     {
                         int ix = int((x - dst.x) / sx), iy = int((y - dst.y) / sy);
@@ -1953,10 +1909,10 @@ void Presenter::environment(Environment& effect, SDL_Point viewport)
     impl_->commands.push_back({ { }, impl_->bounds(), &effect, viewport });
 }
 
-void Presenter::mapPage(SDL_Surface* page, SDL_Rect view, SDL_Surface* patch, SDL_Rect source, SDL_Rect destination,
-    uint64_t revision, SDL_Color sky, uint64_t patchRevision, const RainLayer* rain, const NightLights* lights,
-    SDL_Rect lightView, const CaveLayer* cave)
+void Presenter::submit(const maps::PageView& frame)
 {
+    const auto& [page, view, patch, source, destination, revision, sky, patchRevision, rain, lights, lightView, cave]
+        = frame;
     if (!impl_->commands.empty()) impl_->softwareReason = "multiple-pages";
     const SDL_Rect screen{ 0, 0, impl_->screen->get()->w, impl_->screen->get()->h };
     impl_->commands.push_back({ screen, impl_->bounds(),

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.20)
 option(KYS_BUILD_GUI "Build the SDL game frontend" ON)
 option(BUILD_TESTING "Build native test suites" ON)
 option(KYS_INTEGRATION_TESTS "Include integration tests that require local Dragon archives" OFF)
@@ -48,6 +48,11 @@ endif()
 
 file(TO_CMAKE_PATH "${MLCC_DIR}" MLCC_DIR)
 message(STATUS "Using mlcc from: ${MLCC_DIR}")
+
+set(KYS_MAP_EFFECTS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../kys-map-effects")
+if(NOT EXISTS "${KYS_MAP_EFFECTS_DIR}/include/kys/map_effects/geometry.hpp")
+    message(FATAL_ERROR "Missing kys-map-effects. Run git submodule update --init --recursive or ./bootstrap.ps1")
+endif()
 
 # --- 源文件 ---
 add_library(kys_backend STATIC
@@ -108,6 +113,7 @@ dragon_table(kys_backend dragon_portraits)
 
 target_include_directories(kys_backend PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${KYS_MAP_EFFECTS_DIR}/include"
     "${MLCC_DIR}"
 )
 
@@ -130,6 +136,7 @@ if(KYS_BUILD_GUI)
     find_package(SDL3_image CONFIG REQUIRED)
     find_package(SDL3_ttf REQUIRED)
     find_package(SDL3_mixer REQUIRED)
+    add_subdirectory("${KYS_MAP_EFFECTS_DIR}" kys-map-effects)
     add_library(kys_ui STATIC kys_ui.cpp)
     target_link_libraries(kys_ui PUBLIC asio::asio SDL3::SDL3)
     target_include_directories(kys_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -143,18 +150,16 @@ if(KYS_BUILD_GUI)
     add_library(kys_gui STATIC
         kys_frontend.cpp kys_gui_context.cpp kys_gui_resources.cpp kys_gui_renderer.cpp
         kys_gui_input.cpp kys_touch.cpp kys_gui_menus.cpp kys_gui_settings.cpp kys_gui_exploration.cpp kys_gui_travel.cpp
-        kys_draw.cpp kys_main.cpp kys_presenter.cpp kys_floor_cursor.cpp kys_title_dragon.cpp kys_acrylic.cpp kys_palette.cpp kys_sprite.cpp kys_hd_pack.cpp
-        kys_biome.cpp kys_interiors.cpp kys_environment.cpp kys_world.cpp kys_render_stats.cpp kys_effect_layers.cpp
-        kys_sprite_batch.cpp
+        kys_draw.cpp kys_main.cpp kys_presenter.cpp kys_floor_cursor.cpp kys_title_dragon.cpp kys_acrylic.cpp
+        kys_palette.cpp kys_sprite.cpp kys_effect_layers.cpp kys_sprite_batch.cpp
         kys_audio.cpp kys_assets.cpp kys_gui_utils.cpp mods/dragon_fighters.cpp mods/dragon_portraits.cpp
         mods/dragon_guide.cpp kys_gui_guide.cpp)
     # The offline combat atlas reads the same zero-based points as the renderer.
     dragon_table(kys_gui dragon_pivots)
     dragon_table(kys_gui dragon_speakers)
-    target_link_libraries(kys_gui PUBLIC kys_backend kys_ui SDL3::SDL3 SDL3_image::SDL3_image SDL3_ttf::SDL3_ttf SDL3_mixer::SDL3_mixer)
+    target_link_libraries(kys_gui PUBLIC kys_backend kys_ui kys::map_effects SDL3::SDL3 SDL3_image::SDL3_image SDL3_ttf::SDL3_ttf SDL3_mixer::SDL3_mixer)
     target_link_libraries(kys_gui PRIVATE glaze::glaze)
     if(ANDROID)
-        target_sources(kys_gui PRIVATE kys_worker_bands.cpp)
         add_library(kys SHARED main.cpp)
         set_target_properties(kys PROPERTIES OUTPUT_NAME main)
     else()
@@ -171,10 +176,7 @@ if(KYS_BUILD_GUI)
         set(web_name kys-dragon)
         if(KYS_WEB_THREADS)
             set(web_name kys-dragon-mt)
-            target_sources(kys_gui PRIVATE kys_worker_bands.cpp)
             target_link_options(kys PRIVATE -pthread "-sPTHREAD_POOL_SIZE=Math.min(navigator.hardwareConcurrency||2,4)")
-        else()
-            target_compile_definitions(kys_gui PRIVATE KYS_SINGLE_THREADED)
         endif()
         target_link_libraries(kys_gui PUBLIC bz2 brotlidec brotlicommon)
         target_link_directories(kys PRIVATE "${WASM_DEPS_DIR}/lib")
@@ -185,7 +187,7 @@ if(KYS_BUILD_GUI)
             set(web_compile -O3)
             set(web_link -O3)
         endif()
-        foreach(target IN ITEMS kys_backend kys_gui kys_ui kys)
+        foreach(target IN ITEMS kys_backend kys_gui kys_ui kys_map_effects kys)
             target_compile_options(${target} PRIVATE ${web_compile} -fexceptions)
         endforeach()
         target_link_options(kys PRIVATE

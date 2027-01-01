@@ -7,6 +7,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+git -C $PSScriptRoot submodule update --init --recursive -- kys-map-effects
+if ($LASTEXITCODE) { throw 'Could not initialize kys-map-effects' }
 $revision = '4e1975c8a8ca4b270c14ca3b7eb250ecb4d87521'
 if (-not (Test-Path -LiteralPath $MlccDir)) {
     git clone --no-checkout https://github.com/scarsty/mlcc.git $MlccDir

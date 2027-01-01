@@ -1,6 +1,5 @@
 #pragma once
-#include "kys_render_stats.h"
-#include "kys_resource_handle.h"
+#include "kys_map_rendering.h"
 #include <array>
 #include <vector>
 

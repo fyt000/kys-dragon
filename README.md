@@ -12,7 +12,7 @@ Windows 需安装 PowerShell 7、Git、Python 3.11+、CMake、Ninja 和 Visual S
 ./build/Release/kys-dragon.exe --mod game-data
 ```
 
-首次运行需自备游戏数据。初始化脚本下载 `mlcc`，将数据复制到 `game-data/`，跳过玩家存档。[网页构建](docs/setup.md#网页构建)默认使用高清包。
+首次运行需自备游戏数据。初始化脚本下载 `mlcc`，初始化 [kys-map-effects](https://github.com/fyt000/kys-map-effects) 子模块，将数据复制到 `game-data/`，跳过玩家存档。已有工作目录更新代码后，运行 `git submodule update --init --recursive` 取得对应版本。[网页构建](docs/setup.md#网页构建)默认使用高清包。
 
 在大地图和场景中，单击鼠标左键可自动寻路，路程相同时优先选择转弯较少的路线。按住左键约 0.16 秒后，角色会朝鼠标方向持续行走。移动鼠标可转向，移到角色脚边可暂停，松开左键即停止。切换地图后需重新按住左键。
 

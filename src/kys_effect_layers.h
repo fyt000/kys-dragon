@@ -1,6 +1,5 @@
 #pragma once
-#include "kys_environment.h"
-#include "kys_render_stats.h"
+#include "kys_map_rendering.h"
 
 namespace kysppc
 {

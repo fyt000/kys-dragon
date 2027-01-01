@@ -36,7 +36,7 @@ static_assert(sizeof(WeaponMatch) == 6);
 
 // Baseline maps, script bytecode and resolved content configuration.
 // Scripts mutate records owned by Campaign.
-struct GameContent
+struct GameContent : WorldMap
 {
     std::string appPath, appPathCommon{ };
     std::string saveDirectory;
@@ -77,11 +77,6 @@ struct GameContent
     int novelBook = 144;
     int maxHeadNum = 189;
     int beginWalkPic = walk::firstPicture;
-    world::Grid earth{ };
-    world::Grid surface{ };
-    world::Grid building{ };
-    world::Grid buildX{ };
-    world::Grid buildY{ };
     int16_t leaveList[100] = { };
     int16_t effectList[200] = { };
     int16_t levelUpList[100] = { };

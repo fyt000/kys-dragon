@@ -1,5 +1,5 @@
 #include "kys_draw.h"
-#include "kys_pixels.h"
+#include <kys/map_effects/pixels.hpp>
 #include "kys_content.h"
 #include "kys_gui_renderer.h"
 #include "kys_gui_resources.h"
@@ -76,7 +76,7 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
     };
     for (int y = 0; y < image->h; y++)
     {
-        auto* row = argbRow(image.get(), y);
+        auto* row = maps::argbRow(image.get(), y);
         for (int x = 0; x < image->w; x++)
         {
             auto tile = mapPosition(float(x + bounds.x), float(y + bounds.y));
@@ -89,6 +89,6 @@ void WorldMapOverview::draw(GuiRenderer& renderer) const
     draw();
 }
 
-int calBlock(int x, int y) { return 128 * (x + y) + y; }
+int calBlock(int x, int y) { return scene::depth(x, y); }
 
 }    // namespace kysppc

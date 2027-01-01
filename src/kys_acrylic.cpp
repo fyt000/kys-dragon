@@ -1,5 +1,4 @@
 #include "kys_acrylic.h"
-#include "kys_render_stats.h"
 #include <algorithm>
 #include <cmath>
 

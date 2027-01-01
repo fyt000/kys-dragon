@@ -1,3 +1,4 @@
+#include <kys/map_effects/cli.hpp>
 #include "kys_capture.h"
 #include "kys_frame_timing.h"
 #include "kys_battle_control.h"
@@ -6,7 +7,6 @@
 #include "kys_gui_context.h"
 #include "kys_frontend.h"
 #include "kys_presentation.h"
-#include "kys_render_stats.h"
 #include "kys_failure_reporting.h"
 #include "mods/dragon_portraits.h"
 
@@ -634,9 +634,9 @@ int runDesktopCli(int argc, char** argv)
                 observer.playback = options = true;
             else if (key == "--bmp")
                 observer.bmp = options = true;
-            else if (observer.combat.parse(i, argc, argv))
+            else if (maps::cli::parse(observer.combat, i, argc, argv))
                 options = true;
-            else if (observer.environment.parse(i, argc, argv))
+            else if (maps::cli::parse(observer.environment, i, argc, argv))
                 options = true;
             else if (key == "--ambient-frames" && i + 1 < argc)
             {
@@ -692,8 +692,8 @@ int runDesktopCli(int argc, char** argv)
                 if (key == "--help")
                     std::cout
                         << "Desktop CLI accepts --capture NEW_DIRECTORY [--capture-renderer auto|gpu|cpu] [--steps 3,6,11] [--size 1600x900] [--motion | --battle-playback [--bmp]] [--item-sheets] [--portrait-sheets] [--hd DIRECTORY | --classic] "
-                        << "[--world-view wide|standard|close] " << CombatArtwork::usage << " "
-                        << EnvironmentOptions::usage
+                        << "[--world-view wide|standard|close] " << maps::cli::combatUsage << " "
+                        << maps::cli::environmentUsage
                         << " [--ambient-frames N --interval-ms N] [--scene-views[=0,16] [--scene-at X,Y]] [--battle-views[=0,28]] [--benchmark-frames N | --benchmark-route]\n";
                 argv[kept++] = argv[i];
             }

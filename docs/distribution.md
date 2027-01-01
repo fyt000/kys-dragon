@@ -6,6 +6,7 @@
 
 ## 第三方组件
 
+- [kys-map-effects](https://github.com/fyt000/kys-map-effects) · [MIT](https://github.com/fyt000/kys-map-effects/blob/main/LICENSE)
 - [mlcc](https://github.com/scarsty/mlcc) · [BSD 三条款](licenses/mlcc.txt)
 - [移植自 vcpkg 的构建脚本](../web/ports) · [MIT](licenses/vcpkg.txt)
 - [FluidSynth](../web/ports/fluidsynth/vcpkg.json) · LGPL-2.1-or-later

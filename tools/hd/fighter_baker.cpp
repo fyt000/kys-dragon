@@ -1,6 +1,6 @@
 // Register calibrated poses and private redraw sheets on the Dragon 36 x 18 grid.
 // Produce complete four-facing PNGs so other engines need no mirror support.
-#include "kys_bands.h"
+#include <kys/map_effects/bands.hpp>
 #include "kys_sprite.h"
 #include <SDL3_image/SDL_image.h>
 #include <array>
@@ -270,7 +270,7 @@ int main(int argc, char** argv)
         jobs.push_back(job);
     }
     if (!std::cin.eof() || jobs.empty()) return 1;
-    rasterBands(int(jobs.size()), 4,
+    maps::rasterBands(int(jobs.size()), 4,
         [&](int begin, int end)
         {
             for (int i = begin; i < end; ++i)

@@ -3,11 +3,9 @@
 #include "kys_gui_renderer.h"
 #include "kys_presentation_events.h"
 #include "kys_presenter.h"
-#include "kys_hd_pack.h"
-#include "kys_world.h"
+#include "kys_assets.h"
 #include <SDL3/SDL.h>
 #include "kys_chinese_conversion.h"
-#include "kys_resource_handle.h"
 #include <SDL3_ttf/SDL_ttf.h>
 #include <map>
 #include <mutex>
@@ -81,13 +79,13 @@ public:
     TPosition blockScreen;
 
     PaletteHandle palette;
-    HdPack hd;
+    HdPack hd{ artworkIO() };
     Environment environment;
     TerrainCache terrain;
     SpriteGroup mSprites, sSprites, wSprites, eSprites, hSprites;
     SpriteGroup fSprites[1000];
     // Release pending terrain work before its bound sprite groups.
-    MapScroll map;
+    maps::Renderer map;
     bool scrolling = false;
     size_t travelLayer{ };
     bool waitingForWorld{ };
@@ -100,7 +98,6 @@ public:
     std::vector<uint8_t> headBytes;
     std::vector<std::pair<int, std::string>> progressHeads;
 
-    scene::Grid extendedGround{ };    // 用来使场景边缘的显示效果改善
     int imageWidth = 0, imageHeight = 0;
 };
 

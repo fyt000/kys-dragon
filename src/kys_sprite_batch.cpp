@@ -1,5 +1,5 @@
 #include "kys_sprite_batch.h"
-#include "kys_pixels.h"
+#include <kys/map_effects/pixels.hpp>
 #include <algorithm>
 
 namespace kysppc

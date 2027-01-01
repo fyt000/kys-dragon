@@ -1,5 +1,5 @@
 #include "kys_audio.h"
-#include "kys_resource_handle.h"
+#include <kys/map_effects/resource.hpp>
 #include "filefunc.h"
 #include <SDL3_mixer/SDL_mixer.h>
 #include <array>
@@ -14,8 +14,8 @@
 
 namespace kysppc
 {
-using AudioHandle = ResourceHandle<MIX_Audio, MIX_DestroyAudio>;
-using MixerHandle = ResourceHandle<MIX_Mixer, MIX_DestroyMixer>;
+using AudioHandle = kys::map_effects::ResourceHandle<MIX_Audio, MIX_DestroyAudio>;
+using MixerHandle = kys::map_effects::ResourceHandle<MIX_Mixer, MIX_DestroyMixer>;
 
 #ifdef __EMSCRIPTEN__
 extern "C" EMSCRIPTEN_KEEPALIVE void web_audio_focus(MIX_Mixer* mixer, int active)

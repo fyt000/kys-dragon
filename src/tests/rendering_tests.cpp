@@ -1,10 +1,9 @@
 #include "kys_presenter.h"
 #include "kys_gui_resources.h"
 #include "kys_gui_preferences.h"
-#include "kys_hd_pack.h"
 #include "kys_sprite.h"
 #include "kys_travel_camera.h"
-#include "kys_map_overlap.h"
+#include <kys/map_effects/overlap.hpp>
 #include "kys_content_io.h"
 #include "test_support.h"
 #include "kys_backend.h"
@@ -28,6 +27,10 @@
 #include <vector>
 
 using namespace kysppc;
+using maps::HdRule;
+using maps::HdTileset;
+using maps::MapDamage;
+using maps::PageTurns;
 
 uint32_t pixel(SDL_Surface* s, int x, int y)
 { return reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(s->pixels) + y * s->pitch)[x]; }
@@ -340,14 +343,14 @@ TEST_CASE("HD replacements preserve source placement and coverage", "[rendering]
     SDL_Rect first{ 0, 0, 1, 1 }, second{ 2, 0, 2, 2 };
     SDL_FillSurfaceRect(image, &first, 0xffff0000);
     SDL_FillSurfaceRect(image, &second, 0xff00ff00);
-    auto reduced = halfSizeArgb(image);
+    auto reduced = maps::halfSizeArgb(image);
     UNSCOPED_INFO("A transparent blue gutter must not tint a red edge");
     REQUIRE((reduced && pixel(reduced.get(), 0, 0) == 0x40ff0000));
     UNSCOPED_INFO("Half size preserves an opaque frame");
     REQUIRE(pixel(reduced.get(), 1, 0) == 0xff00ff00);
     auto odd = surface(3, 2);
     UNSCOPED_INFO("A mip cannot split the last column");
-    REQUIRE(!halfSizeArgb(odd));
+    REQUIRE(!maps::halfSizeArgb(odd));
 
     auto target = surface(8, 8);
     SDL_FillSurfaceRect(target, nullptr, 0xff010203);
@@ -437,7 +440,7 @@ TEST_CASE("World zoom is independent of output resolution", "[rendering]")
         if (pass == 0)
             presenter.fill(screen, nullptr, 0xff000000);
         else
-            presenter.mapPage(page, { 0, 0, 128, 72 }, page, { 0, 0, 8, 8 }, { 0, 0, 8, 8 });
+            presenter.submit({ page, { 0, 0, 128, 72 }, page, { 0, 0, 8, 8 }, { 0, 0, 8, 8 } });
         if (pass != 2) presenter.sprite(sprite, screen, extent);
         presenter.mapCursor({ 36, 20 }, extent);
         const SDL_Rect hud{ 68, 40, 2, 2 };
@@ -474,7 +477,7 @@ TEST_CASE("World zoom is independent of output resolution", "[rendering]")
     for (bool cached : { false, true })
     {
         if (cached)
-            presenter.mapPage(page, { 0, 0, 128, 72 }, nullptr, { }, { });
+            presenter.submit({ page, { 0, 0, 128, 72 }, nullptr, { }, { } });
         else
             presenter.fill(screen, nullptr, 0xff000000);
         presenter.sprite(sprite, screen);
@@ -513,7 +516,7 @@ TEST_CASE("World texture uploads preserve cached content", "[rendering]")
         const SDL_Rect src{ 2, 3, dest.w, dest.h };
         SDL_FillSurfaceRect(patch, nullptr, 0xff008800u + frame);
         if (frame == 7) SDL_FillSurfaceRect(page, nullptr, 0xff224455);
-        presenter.mapPage(page, view, patch, src, dest, frame < 7 ? 1 : 2);
+        presenter.submit({ page, view, patch, src, dest, frame < 7 ? 1u : 2u });
         UNSCOPED_INFO("Present moving crop");
         REQUIRE((presenter.present(renderer) && SDL_RenderPresent(renderer)));
         const auto compare = [&]
@@ -630,7 +633,7 @@ TEST_CASE("Wide map pages keep the camera inside the cache", "[rendering]")
     {
         const SDL_Rect view{ x, 1, 3200, 340 }, dst{ 1596, 323, 8, 6 };
         p.stats.begin(renderer);
-        p.mapPage(page, view, actor, crop, dst, revision);
+        p.submit({ page, view, actor, crop, dst, revision });
         UNSCOPED_INFO("Rebase a scrolling texture");
         REQUIRE((p.present(renderer) && SDL_RenderPresent(renderer)));
         for (int v = 0; v < view.h; ++v)
@@ -679,7 +682,7 @@ TEST_CASE("Map labels scale with the viewport", "[rendering]")
     p.bindTarget(screen);
     const auto labels = [&]
     {
-        p.mapPage(page, { 0, 0, 160, 90 }, page, { 0, 0, 2, 2 }, { 0, 0, 2, 2 }, 1);
+        p.submit({ page, { 0, 0, 160, 90 }, page, { 0, 0, 2, 2 }, { 0, 0, 2, 2 }, 1 });
         p.rectangle({ -7, 5, 35, 25 }, 0, 0xffdcd0ae, 50, true);
         p.rectangle({ 42, 29, 48, 22 }, 0x563421, 0xffbfa184, 75, true);
     };
@@ -747,13 +750,13 @@ TEST_CASE("Acrylic panels preserve background and alpha", "[rendering]")
     SDL_FillSurfaceRect(bust.image.get(), &bust.source, 0xff994020);
     const SDL_Rect transparent{ 4, 4, 3, 3 };
     SDL_FillSurfaceRect(bust.image.get(), &transparent, 0);
-    const auto overlays = [&](bool blit, int revision)
+    const auto overlays = [&](bool blit, uint64_t revision)
     {
         const SDL_Rect viewport{ 0, 0, screen->w, screen->h };
         if (blit)
             p.blitScaled(page, nullptr, screen, &viewport, true, revision);
         else
-            p.mapPage(page, { 0, 0, 640, 360 }, nullptr, { }, { }, revision);
+            p.submit({ page, { 0, 0, 640, 360 }, nullptr, { }, { }, revision });
         const SDL_Rect clip{ 15, 10, 110, 160 };
         SDL_SetSurfaceClipRect(screen, &clip);
         p.panel({ 4, 20, 110, 140 }, ui::Panel::Window);
@@ -905,7 +908,7 @@ TEST_CASE("Scene transitions preserve frame order", "[rendering]")
     REQUIRE((previous == 0 && p.holdFrame()));
     auto world = surface(64, 48);
     SDL_FillSurfaceRect(world, nullptr, 0xff00ff00);
-    p.mapPage(world, { 0, 0, 64, 48 }, world, { 0, 0, 4, 4 }, { 0, 0, 4, 4 });
+    p.submit({ world, { 0, 0, 64, 48 }, world, { 0, 0, 4, 4 }, { 0, 0, 4, 4 } });
     UNSCOPED_INFO("world map destination");
     REQUIRE(p.present(renderer));
     p.blendHeldFrame(renderer, 255);
@@ -1104,7 +1107,7 @@ TEST_CASE("Tinting preserves the software fallback", "[rendering]")
         actor.mixAlpha = tint;
         SDL_FillSurfaceRect(expected, nullptr, 0xff182432);
         executeSprite(actor, expected, 2, 2);
-        p.mapPage(page, { 0, 0, 64, 48 }, nullptr, { }, { }, 1);
+        p.submit({ page, { 0, 0, 64, 48 }, nullptr, { }, { }, 1 });
         p.sprite(actor, screen);
         UNSCOPED_INFO("Unsupported tint blend must keep the page resident");
         REQUIRE((renderer && p.present(renderer) && p.canStagePage() && SDL_RenderPresent(renderer)));
@@ -1182,7 +1185,7 @@ void acceleratedEffects(const char* driver)
         UNSCOPED_INFO("Hardware effects differ from the reference");
         REQUIRE(maxDiff <= 8);
     };
-    p.mapPage(page, { 0, 0, 128, 96 }, nullptr, { }, { }, 1, { }, 0, nullptr, &lamps, view);
+    p.submit({ page, { 0, 0, 128, 96 }, nullptr, { }, { }, 1, { }, 0, nullptr, &lamps, view });
     p.sprite(s, screen);
     p.sprite(actor, screen);
     SurfaceHandle capture;
@@ -1196,13 +1199,13 @@ void acceleratedEffects(const char* driver)
     // Dissolving to another scene must retain exactly one copy of its lights.
     SDL_FillSurfaceRect(reference, nullptr, 0xff182432);
     lamps.paint(reference, view);
-    p.mapPage(page, { 0, 0, 128, 96 }, nullptr, { }, { }, 1, { }, 0, nullptr, &lamps, view);
+    p.submit({ page, { 0, 0, 128, 96 }, nullptr, { }, { }, 1, { }, 0, nullptr, &lamps, view });
     UNSCOPED_INFO("Present a lit night map");
     REQUIRE((p.present(renderer) && p.canStagePage()));
     verify();
     UNSCOPED_INFO("Freeze a night map for a transition");
     REQUIRE(p.holdFrame());
-    p.mapPage(page, { 0, 0, 128, 96 }, nullptr, { }, { }, 2);
+    p.submit({ page, { 0, 0, 128, 96 }, nullptr, { }, { }, 2 });
     UNSCOPED_INFO("Present the next scene");
     REQUIRE(p.present(renderer));
     p.blendHeldFrame(renderer, 255);
@@ -1221,7 +1224,7 @@ void acceleratedEffects(const char* driver)
     s.alpha = 100;
     blocks[49 * 128 + 65] = 10;
     executeSprite(s, reference, 2, 2);
-    p.mapPage(page, { 0, 0, 128, 96 }, nullptr, { }, { }, 2);
+    p.submit({ page, { 0, 0, 128, 96 }, nullptr, { }, { }, 2 });
     p.sprite(s, screen);
     UNSCOPED_INFO("Present a partially occluded HD effect");
     REQUIRE((p.present(renderer) && p.canStagePage()));
@@ -1622,7 +1625,7 @@ TEST_CASE_METHOD(ArtworkPacks, "Fighter overlays keep distinct roots and respect
     REQUIRE((installedIdle[1].hd && !noEffects[1].hd));
     verifySword(installed, installedIdle[1]);
     UNSCOPED_INFO("An unrelated WMP tile does not constitute a fighter pack");
-    REQUIRE_THROWS_AS(HdPack{ }.open("", root.string(), { overlay.string() }, 2, 3), std::runtime_error);
+    REQUIRE_THROWS_AS(HdPack{ }.open("", root.string(), { overlay.string() }, 2, 3), maps::Error);
     HdPack unrelated;
     unrelated.open(mod, std::nullopt, { }, 2, 3);
     UNSCOPED_INFO("Ignore an unrelated optional WMP pack");
@@ -1690,10 +1693,10 @@ TEST_CASE_METHOD(ArtworkPacks, "Portrait variants remain bound to the original r
     explicitFaces.open(mod, root.string(), selection);
     verifyFaces(explicitFaces);
     UNSCOPED_INFO("Classic mode must reject explicit portrait art");
-    REQUIRE_THROWS_AS(selection.validate(std::string{ }), std::runtime_error);
+    REQUIRE_THROWS_AS(selection.validate(std::string{ }), maps::Error);
     selection.portraits = root.string();
     UNSCOPED_INFO("An explicit portrait pack needs a head bank");
-    REQUIRE_THROWS_AS(HdPack{ }.open(mod, std::nullopt, selection), std::runtime_error);
+    REQUIRE_THROWS_AS(HdPack{ }.open(mod, std::nullopt, selection), maps::Error);
 }
 
 TEST_CASE_METHOD(ArtworkPacks, "Installed fighter and effect packs can be disabled independently", "[rendering][packs]")
@@ -1729,7 +1732,7 @@ TEST_CASE_METHOD(ArtworkPacks, "Suppressing combat in a combined pack keeps terr
     CHECK_FALSE(bind(pack, "fight/8")[1].hd);
     CHECK_FALSE(bind(pack, "eft")[1].hd);
     suppressed.extras = CombatArtwork::VfxExtras::Required;
-    REQUIRE_THROWS_AS(suppressed.validate(std::nullopt), std::runtime_error);
+    REQUIRE_THROWS_AS(suppressed.validate(std::nullopt), maps::Error);
 }
 
 TEST_CASE_METHOD(

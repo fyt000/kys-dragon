@@ -1,6 +1,5 @@
 #include "kys_assets.h"
 
-#include <SDL3_image/SDL_image.h>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
@@ -44,13 +43,10 @@ bool assetReady(const std::string&) { return true; }
 ArtworkStatus requestAssetFiles(const std::string&, bool) { return ArtworkStatus::Ready; }
 #endif
 
-SDL_Surface* loadSurfaceFromFile(const std::string& filename) { return IMG_Load(filename.c_str()); }
-
-SDL_Surface* loadSurfaceFromMem(const char* p, int len)
+ArtworkIO artworkIO()
 {
-    SDL_IOStream* io = SDL_IOFromMem((void*)p, len);
-    if (!io) { return nullptr; }
-    return IMG_Load_IO(io, true);
+    if (!usesAssetBundles()) return { };
+    return { .request = requestAssetFiles, .ready = assetReady, .readAhead = canReadAhead };
 }
 
 }    // namespace kysppc

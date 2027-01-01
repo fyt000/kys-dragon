@@ -1,21 +1,16 @@
 #pragma once
-#include <SDL3/SDL.h>
-#include <string>
+#include <kys/map_effects/artwork_io.hpp>
 
 namespace kysppc
 {
-SDL_Surface* loadSurfaceFromFile(const std::string& filename);
-SDL_Surface* loadSurfaceFromMem(const char* bytes, int length);
+using kys::map_effects::ArtworkIO;
+using kys::map_effects::ArtworkStatus;
+
+ArtworkIO artworkIO();
 // Scheduling hints only. A normal open remains authoritative and retries
 // files even if a speculative bundle request has failed.
 bool usesAssetBundles();
 bool canReadAhead();
 bool assetReady(const std::string& path);
-enum class ArtworkStatus
-{
-    Ready,
-    Loading,
-    Failed
-};
 ArtworkStatus requestAssetFiles(const std::string& paths, bool speculative = false);
 }

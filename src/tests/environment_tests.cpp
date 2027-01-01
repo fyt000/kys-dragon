@@ -1,10 +1,8 @@
 // Self-contained fixture for the native optional biome layer. No game archives.
-#include "kys_environment.h"
+#include <kys/map_effects/cli.hpp>
 #include "test_support.h"
-#include "kys_hd_pack.h"
-#include "kys_interiors.h"
+#include <kys/map_effects/interiors.hpp>
 #include "kys_presenter.h"
-#include "kys_world.h"
 #include "kys_content.h"
 #include <SDL3_image/SDL_image.h>
 #include <algorithm>
@@ -16,6 +14,13 @@
 #include <stdexcept>
 
 using namespace kysppc;
+namespace biome = maps::biome;
+using maps::GroundMode;
+using maps::LightningPath;
+using maps::RainMask;
+using maps::WorldTileInfo;
+using maps::WorldWeather;
+using maps::expandGroundTiles;
 namespace fs = std::filesystem;
 
 namespace
@@ -57,6 +62,19 @@ template <class T> bool sameRaster(const std::vector<T>& a, const std::vector<T>
     const auto i = left - a.begin();
     UNSCOPED_INFO("First mismatch at (" << i % width << ", " << i / width << ") " << *left << " vs " << *right);
     return false;
+}
+
+void requireMapError(maps::ErrorCode expected, auto operation)
+{
+    try
+    {
+        operation();
+        FAIL("Expected a map effects error");
+    } catch (const maps::Error& error)
+    {
+        UNSCOPED_INFO(error.what());
+        REQUIRE(error.code() == expected);
+    }
 }
 
 struct Kit
@@ -188,12 +206,12 @@ TEST_CASE("Biome arguments validate time and lighting options", "[environment]")
     standalone.validate();
     int at = 2;
     UNSCOPED_INFO("Parse an explicit day/night cycle");
-    REQUIRE(standalone.parse(at, int(argv.size()), argv.data()));
-    REQUIRE_THROWS_AS(standalone.validate(), std::runtime_error);
+    REQUIRE(maps::cli::parse(standalone, at, int(argv.size()), argv.data()));
+    REQUIRE_THROWS_AS(standalone.validate(), maps::Error);
     for (int i = 0; i < int(argv.size()); ++i)
     {
         UNSCOPED_INFO("Recognize environment arguments");
-        REQUIRE(options.parse(i, int(argv.size()), argv.data()));
+        REQUIRE(maps::cli::parse(options, i, int(argv.size()), argv.data()));
     }
     options.validate();
     UNSCOPED_INFO("Parse all options");
@@ -203,18 +221,18 @@ TEST_CASE("Biome arguments validate time and lighting options", "[environment]")
     std::array<char*, 2> flags{ args[4].data(), storm.data() };
     int index = 0;
     UNSCOPED_INFO("Storm must round-trip through CLI and capture metadata");
-    REQUIRE((options.parse(index, 2, flags.data()) && options.weather == Weather::Storm
+    REQUIRE((maps::cli::parse(options, index, 2, flags.data()) && options.weather == Weather::Storm
         && weatherName(options.weather) == "storm"));
     options.directory.clear();
-    REQUIRE_THROWS_AS(options.validate(), std::runtime_error);
+    REQUIRE_THROWS_AS(options.validate(), maps::Error);
     for (std::string input : { "-1", "4.2", "86400001", "" })
     {
         int i = 0;
         std::array<char*, 2> bad{ args[8].data(), input.data() };
-        REQUIRE_THROWS_AS(options.parse(i, 2, bad.data()), std::runtime_error);
+        REQUIRE_THROWS_AS(maps::cli::parse(options, i, 2, bad.data()), maps::Error);
     }
     int i = 0;
-    REQUIRE_THROWS_AS(options.parse(i, 1, argv.data()), std::runtime_error);
+    REQUIRE_THROWS_AS(maps::cli::parse(options, i, 1, argv.data()), maps::Error);
 }
 
 TEST_CASE("Biome discovery respects installed and explicit paths", "[environment]")
@@ -243,7 +261,7 @@ TEST_CASE("Biome discovery respects installed and explicit paths", "[environment
     options.discover(game, true);
     UNSCOPED_INFO("Explicit kit takes priority");
     REQUIRE((options.directory == game && options.battles()));
-    REQUIRE_THROWS_AS(options.discover(game, false), std::runtime_error);
+    REQUIRE_THROWS_AS(options.discover(game, false), maps::Error);
     options = { };
     options.enabled = false;
     options.discover(game, true);
@@ -268,11 +286,25 @@ TEST_CASE("Malformed biome kits are rejected", "[environment]")
         auto changed = kit.manifest;
         changed.replace(changed.find(before), before.size(), after);
         kit.write(changed);
-        REQUIRE_THROWS_AS(env.open(kit.options), std::runtime_error);
+        requireMapError(maps::ErrorCode::InvalidMetadata,
+            [&]
+            {
+                env.open(kit.options);
+            });
     }
+    kit.write(R"({"version":2})");
+    requireMapError(maps::ErrorCode::UnsupportedVersion,
+        [&]
+        {
+            env.open(kit.options);
+        });
     kit.write(kit.manifest);
     kit.mask(false);
-    REQUIRE_THROWS_AS(env.open(kit.options), std::runtime_error);
+    requireMapError(maps::ErrorCode::InvalidImage,
+        [&]
+        {
+            env.open(kit.options);
+        });
     kit.mask();
 }
 
@@ -816,7 +848,7 @@ TEST_CASE("Atmospheric effects respect weather and sunlight", "[environment]")
     renderer = SDL_CreateSoftwareRenderer(display.get());
     Presenter presenter;
     presenter.bindTarget(screen);
-    presenter.mapPage(terrain.get(), { 12, 4, 320, 180 }, actor.get(), { 0, 0, 32, 32 }, { 100, 0, 32, 32 }, 1, sky);
+    presenter.submit({ terrain.get(), { 12, 4, 320, 180 }, actor.get(), { 0, 0, 32, 32 }, { 100, 0, 32, 32 }, 1, sky });
     UNSCOPED_INFO("Render the world horizon");
     REQUIRE((renderer && presenter.present(renderer) && SDL_RenderPresent(renderer)));
     const auto shown = pixels(display.get());
@@ -834,7 +866,7 @@ TEST_CASE("Atmospheric effects respect weather and sunlight", "[environment]")
     auto shower = [&](uint64_t tick)
     {
         RainLayer rain{ &mask, &cover, mask.bounds, false, Weather::Rain, tick };
-        presenter.mapPage(terrain.get(), { 12, 4, 320, 180 }, nullptr, { }, { }, 2, { }, 0, &rain);
+        presenter.submit({ terrain.get(), { 12, 4, 320, 180 }, nullptr, { }, { }, 2, { }, 0, &rain });
         UNSCOPED_INFO("Present rain over cached terrain");
         REQUIRE((presenter.present(renderer) && SDL_RenderPresent(renderer)));
         const auto result = pixels(display.get());
@@ -1108,7 +1140,11 @@ TEST_CASE("Shoreline patches follow the coast", "[environment]")
     Environment underlay;
     underlay.shareKit(page);
     UNSCOPED_INFO("An invalid actor crop must fail before copying any samples");
-    REQUIRE_THROWS_AS(underlay.copyMapArea(page, beyond), std::out_of_range);
+    requireMapError(maps::ErrorCode::InvalidArgument,
+        [&]
+        {
+            underlay.copyMapArea(page, beyond);
+        });
     const SDL_Rect crop{ area.x - 4, area.y - 4, area.w + 8, area.h + 8 };
     underlay.copyMapArea(page, crop);
     auto out = image(canvas.w * 4, canvas.h * 4, base);
@@ -1211,12 +1247,14 @@ TEST_CASE("World buildings respect ground foundations", "[environment]")
     UNSCOPED_INFO("A water neighbor cannot provide dry ground");
     REQUIRE(ground() == 0);
     bx = by = 0;
-    const auto classic = worldPlacements(*content, sprites, 100, 100, 640, 360, 2, false);
-    const auto lit = worldPlacements(*content, sprites, 100, 100, 640, 360, 2, false, 0, 0, &env);
+    const auto classic
+        = maps::worldPlacements(*content, sprites, { 100, 100, 640, 360 }, { .actor = 2, .ground = false });
+    const auto lit = maps::worldPlacements(
+        *content, sprites, { 100, 100, 640, 360 }, { .actor = 2, .ground = false, .environment = &env });
     UNSCOPED_INFO("Preserve classic anchor replacement");
-    REQUIRE((classic.size() == 1 && classic.front().b == 2));
+    REQUIRE((classic.size() == 1 && classic.front().id == 2));
     UNSCOPED_INFO("Keep the landmark at a walkable anchor");
-    REQUIRE((lit.size() == 2 && lit.front().b == 9 && lit.back().b == 2));
+    REQUIRE((lit.size() == 2 && lit.front().id == 9 && lit.back().id == 2));
 
     // A compact KHD1 archive binds the HD records without allocating classic surfaces.
     for (int id : { 2, 9 })
@@ -1230,13 +1268,14 @@ TEST_CASE("World buildings respect ground foundations", "[environment]")
         records[id].x = 17;
         records[id].y = 16;
     }
-    const auto packed = worldPlacements(*content, sprites, 100, 100, 640, 360, 2, false, 0, 0, &env);
+    const auto packed = maps::worldPlacements(
+        *content, sprites, { 100, 100, 640, 360 }, { .actor = 2, .ground = false, .environment = &env });
     UNSCOPED_INFO("HD-only maps retain both the landmark and traveller at the same anchor");
-    REQUIRE((packed.size() == 2 && packed[0].b == 9 && packed[0].c == lit[0].c && packed[1].b == 2));
+    REQUIRE((packed.size() == 2 && packed[0].id == 9 && packed[0].depth == lit[0].depth && packed[1].id == 2));
     records[9].y = 25;
-    const auto raised = worldPlacements(*content, sprites, 100, 100, 640, 360, -1, false);
+    const auto raised = maps::worldPlacements(*content, sprites, { 100, 100, 640, 360 }, { .ground = false });
     UNSCOPED_INFO("Convert HD pivots to one-based depth keys");
-    REQUIRE((raised.size() == 1 && raised[0].c == lit[0].c - 1024));
+    REQUIRE((raised.size() == 1 && raised[0].depth == lit[0].depth - 1024));
     bx = by = 100;
     content->earth[101][100] = 8;
     records[9].world = std::make_shared<WorldTileInfo>();
@@ -1263,11 +1302,12 @@ TEST_CASE("Depth ties preserve world rendering order", "[environment]")
     content->building[102][100] = 6;
     for (int width : { 800, 640, 512 })
     {
-        const auto draws = worldPlacements(*content, sprites, 100, 100, width, width * 9 / 16, 4, false);
+        const auto draws = maps::worldPlacements(
+            *content, sprites, { 100, 100, width, width * 9 / 16 }, { .actor = 4, .ground = false });
         const size_t start = width == 800 ? 1 : 0;
         UNSCOPED_INFO("Culling must preserve the original depth tie order");
-        REQUIRE(
-            (draws.size() == start + 3 && draws[start].b == 2 && draws[start + 1].b == 3 && draws[start + 2].b == 4));
+        REQUIRE((
+            draws.size() == start + 3 && draws[start].id == 2 && draws[start + 1].id == 3 && draws[start + 2].id == 4));
     }
 }
 
@@ -1357,14 +1397,25 @@ TEST_CASE_METHOD(TravelCamera, "Scrolling through a scene preserves rendered ter
         terrain.finish();
     };
     update(false, 0);
-    MapScroll scroll(false);
-    const auto walk = [&](MapScroll& cache, int k, TPosition shift, int rise, int x, int y)
+    maps::Renderer scroll(false);
+    const auto walk = [&](maps::Renderer& cache, int k, TPosition shift, int rise, int x, int y)
     {
         auto result = image(w * k, h * k, 0);
         UNSCOPED_INFO("HD scene travel unavailable");
-        REQUIRE(cache.drawScene(
-            terrain, sprites, art, lighting, options, presenter, origin, palette, x, y, 2, 9, rise, shift, w, h, k));
+        REQUIRE(cache.drawScene({ terrain, palette, origin }, { sprites, art, lighting, options, presenter },
+                    { x, y, w, h, k, shift }, { 2, 9, rise })
+            == maps::DrawResult::Ready);
         presenter.execute(result.get());
+        const auto crop = cache.previewDepth(w * k, h * k);
+        if (crop)
+        {
+            REQUIRE(crop->stride >= w * k);
+            CHECK(crop->samples.size() == size_t(h * k - 1) * crop->stride + w * k);
+        }
+        else
+        {
+            CHECK(crop.error() == maps::ErrorCode::NotReady);
+        }
         return pixels(result.get());
     };
     const auto draw = [&](int k, TPosition shift, int rise)
@@ -1397,7 +1448,7 @@ TEST_CASE_METHOD(TravelCamera, "Scrolling through a scene preserves rendered ter
         actor.blockHeight = area.h;
         actor.blockScale = k;
         actor.depth = 9;
-        actor.alpha = sceneActorAlpha(actor.x, actor.y, 9, blocks.data(), area.w, area.h, k);
+        actor.alpha = maps::sceneActorAlpha(actor.x, actor.y, 9, blocks.data(), area.w, area.h, k);
         UNSCOPED_INFO("Scene wall must reveal only the covered torso");
         REQUIRE((actor.alpha == (shift.x || offset.x ? 100 : 42)));
         if (!noPlayer)
@@ -1421,8 +1472,9 @@ TEST_CASE_METHOD(TravelCamera, "Scrolling through a scene preserves rendered ter
         {
             auto result = image(w * k, h * k, 0);
             UNSCOPED_INFO("Scripted camera must retain the map");
-            REQUIRE(scroll.drawScene(terrain, sprites, art, lighting, options, presenter, origin, palette, 32, 32,
-                picture, 9, 0, { }, w, h, k, position));
+            REQUIRE(scroll.drawScene({ terrain, palette, origin }, { sprites, art, lighting, options, presenter },
+                        { 32, 32, w, h, k }, { picture, 9, 0, position })
+                == maps::DrawResult::Ready);
             presenter.execute(result.get());
             return pixels(result.get());
         };
@@ -1461,7 +1513,7 @@ TEST_CASE_METHOD(TravelCamera, "Scrolling through a scene preserves rendered ter
              { { 32, 40 }, { 24, 40 }, { 24, 32 }, { 32, 32 }, { 32, 24 }, { 40, 24 }, { 40, 32 }, { 32, 32 } } })
     {
         update(true, offset);
-        MapScroll freshPage(false);
+        maps::Renderer freshPage(false);
         UNSCOPED_INFO("Scrolled scene, mask or character differs from a freshly rendered page");
         REQUIRE(sameRaster(walk(scroll, 2, { }, 3, x, y), walk(freshPage, 2, { }, 3, x, y), w * 2));
         offset += 17;
@@ -1527,7 +1579,7 @@ TEST_CASE_METHOD(TravelCamera, "Battle camera travel preserves terrain and light
     terrain.add({ &sprites[1], cx, cy, 0, false, false, DrawLayer::Ground });
     terrain.add({ &sprites[6], cx + 4, cy + 2, 128, true, true, DrawLayer::Building });
     terrain.finish();
-    MapScroll scroll(false);
+    maps::Renderer scroll(false);
 
     struct Frame
     {
@@ -1542,23 +1594,21 @@ TEST_CASE_METHOD(TravelCamera, "Battle camera travel preserves terrain and light
         const auto& [camera, pose, depth, withContacts, accent] = frame;
         presenter.clear(screen);
         UNSCOPED_INFO("HD battle travel unavailable");
-        REQUIRE(scroll.drawBattle(
-            terrain, sprites, art, lighting, options, presenter, origin, palette, camera.x, camera.y, w, h, k));
-        const auto depthInfo = scroll.battleDepth();
-        UNSCOPED_INFO("Battle scroll must expose full-page depth mask");
-        REQUIRE((depthInfo.blocks && depthInfo.scale == k));
+        REQUIRE(scroll.drawBattle({ terrain, palette, origin }, { sprites, art, lighting, options, presenter },
+                    { camera.x, camera.y, w, h, k })
+            == maps::DrawResult::Ready);
         SpriteDraw actor;
+        UNSCOPED_INFO("Battle actors need full and coarse depth for the same page");
+        REQUIRE(scroll.hasBattleDepth());
+        REQUIRE(scroll.bindBattleDepth(actor));
+        REQUIRE((actor.blocks && actor.coarseBlocks && actor.blockScale == k));
+        CHECK(actor.coarseWidth == (actor.blockWidth + maps::depthBlockSide - 1) / maps::depthBlockSide);
+        CHECK(actor.coarseHeight == (actor.blockHeight + maps::depthBlockSide - 1) / maps::depthBlockSide);
         actor.sprite = &sprites[2];
         actor.hd = art.sample(*actor.sprite);
         actor.x = pose.x;
         actor.y = pose.y;
         actor.clip = { 0, 0, w, h };
-        actor.blocks = depthInfo.blocks;
-        actor.blockWidth = depthInfo.width;
-        actor.blockHeight = depthInfo.height;
-        actor.blockScale = depthInfo.scale;
-        actor.blockX = depthInfo.offset.x;
-        actor.blockY = depthInfo.offset.y;
         actor.depth = depth;
         actor.alpha = 75;
         actor.accent = accent;
@@ -1722,7 +1772,7 @@ TEST_CASE("Battle effect lights and contact shadows stay local", "[environment][
         Presenter layers;
         layers.bindTarget(frame);
         const SDL_Rect viewport{ 0, 0, 160, 90 };
-        layers.mapPage(page.get(), viewport, nullptr, { }, { }, 1);
+        layers.submit({ page.get(), viewport, nullptr, { }, { }, 1 });
         UNSCOPED_INFO("Prime the contact page");
         REQUIRE((driver && layers.present(driver) && SDL_RenderPresent(driver)));
         Picture fighter(2, 20, 22, 10, 16);
@@ -1731,7 +1781,7 @@ TEST_CASE("Battle effect lights and contact shadows stay local", "[environment][
         lighting.fighter(fighter.draw, std::array<std::array<float, 2>, 1>{ { { 0, 0 } } });
         lighting.paintContacts(reference.get(), 1, 1, options, viewport);
         layers.stats.begin(driver);
-        layers.mapPage(page.get(), viewport, nullptr, { }, { }, 1);
+        layers.submit({ page.get(), viewport, nullptr, { }, { }, 1 });
         layers.setBattleContacts(&lighting, options);
         UNSCOPED_INFO("Local contacts must not transfer the whole frame");
         REQUIRE((layers.present(driver) && SDL_RenderPresent(driver) && layers.canStagePage()
@@ -1764,13 +1814,13 @@ void TravelCamera::worldTravel(bool backgroundJobs)
     picture(3, 4, 36, 18, 9, 0xff42832e);
     auto content = std::make_unique<GameContent>();
     content->building[101][101] = 4;
-    MapScroll scroll(backgroundJobs);
-    using WorldDraw = MapScroll::WorldDraw;
+    maps::Renderer scroll(backgroundJobs);
+    using WorldDraw = maps::DrawResult;
     auto draw = [&](int x, int y, TPosition shift)
     {
         auto surface = image(2 * w, 2 * h, 0);
         UNSCOPED_INFO("Padded map render");
-        REQUIRE(scroll.drawWorld(*content, sprites, art, lighting, options, presenter, x, y, 1, shift, w, h, 2)
+        REQUIRE(scroll.drawWorld(*content, { sprites, art, lighting, options, presenter }, { x, y, w, h, 2, shift }, 1)
             == WorldDraw::Ready);
         presenter.execute(surface.get());
         return surface;
@@ -1782,13 +1832,13 @@ void TravelCamera::worldTravel(bool backgroundJobs)
     // shoulder is still visible. Replay the entire map for a pixel oracle.
     auto full = image(2 * w, 2 * h, 0);
     lighting.beginWorld(w, h, 100, 100, 1);
-    for (const auto& tile : worldPlacements(*content, sprites, 100, 100, w, h, 1, true))
+    for (const auto& tile : maps::worldPlacements(*content, sprites, { 100, 100, w, h }, { .actor = 1 }))
     {
         SpriteDraw d;
-        d.sprite = &sprites[tile.b];
-        d.hd = art.sample(*d.sprite, tile.x, tile.y, true);
-        d.x = w / 2 + (tile.y - tile.x) * 18;
-        d.y = h / 2 + (tile.x + tile.y - 200) * 9;
+        d.sprite = &sprites[tile.id];
+        d.hd = art.sample(*d.sprite, tile.row, tile.column, true);
+        d.x = w / 2 + (tile.column - tile.row) * 18;
+        d.y = h / 2 + (tile.row + tile.column - 200) * 9;
         d.clip = { 0, 0, w, h };
         lighting.place(d);
         executeSprite(d, full.get(), 2, 2);
@@ -1805,7 +1855,7 @@ void TravelCamera::worldTravel(bool backgroundJobs)
     REQUIRE((red(pixel(first.get(), 500, 300)) && !red(pixel(first.get(), 512, 300))));
     auto hovered = image(2 * w, 2 * h, 0);
     UNSCOPED_INFO("Reuse the world page under a floor cursor");
-    REQUIRE(scroll.drawWorld(*content, sprites, art, lighting, options, presenter, 100, 100, 1, { }, w, h, 2)
+    REQUIRE(scroll.drawWorld(*content, { sprites, art, lighting, options, presenter }, { 100, 100, w, h, 2 }, 1)
         == WorldDraw::Ready);
     presenter.mapCursor({ 256, 153 });
     presenter.execute(hovered.get());
@@ -1825,8 +1875,8 @@ void TravelCamera::worldTravel(bool backgroundJobs)
     {
         auto frame = image(2 * width, 2 * height, 0);
         UNSCOPED_INFO("Keep the fast renderer at every world zoom");
-        REQUIRE(
-            scroll.drawWorld(*content, sprites, art, lighting, options, presenter, 100, 100, 1, { }, width, height, 2)
+        REQUIRE(scroll.drawWorld(
+                    *content, { sprites, art, lighting, options, presenter }, { 100, 100, width, height, 2 }, 1)
             == WorldDraw::Ready);
         presenter.execute(frame.get());
         return frame;
@@ -1870,12 +1920,13 @@ void TravelCamera::worldTravel(bool backgroundJobs)
     {
         UNSCOPED_INFO("Enter a subscene from the world");
         REQUIRE(scroll.drawScene(
-            scene, sprites, art, lighting, options, presenter, { }, palette, 32, 32, 1, 9, 0, { }, w, h, 2));
+                    { scene, palette }, { sprites, art, lighting, options, presenter }, { 32, 32, w, h, 2 }, { 1, 9 })
+            == maps::DrawResult::Ready);
         presenter.execute(full.get());
     };
     auto stepReturn = [&](int x, int y)
     {
-        return scroll.drawWorld(*content, sprites, art, lighting, options, presenter, x, y, 1, { }, w, h, 2, true);
+        return scroll.drawWorld(*content, { sprites, art, lighting, options, presenter }, { x, y, w, h, 2 }, 1, true);
     };
     auto returnWorld = [&](int x, int y)
     {
@@ -1916,7 +1967,8 @@ void TravelCamera::worldTravel(bool backgroundJobs)
     // Seed the last visible motion time, then let the live clock resume it.
     // Neither time in battle nor time spent advancing the job should leak in.
     UNSCOPED_INFO("Enter battle from the world");
-    REQUIRE(scroll.drawBattle(scene, sprites, art, lighting, options, presenter, { }, palette, 32, 32, w, h, 2));
+    REQUIRE(scroll.drawBattle({ scene, palette }, { sprites, art, lighting, options, presenter }, { 32, 32, w, h, 2 })
+        == maps::DrawResult::Ready);
     presenter.clear(screen);
     options.motionTime.reset();
     const auto resumed = returnWorld(100, 100);
@@ -2049,7 +2101,7 @@ void TravelCamera::worldTravel(bool backgroundJobs)
     scroll.reset();
     sprites[0].hd = nullptr;
     UNSCOPED_INFO("A missing replacement must use the ordinary fallback renderer");
-    REQUIRE(scroll.drawWorld(*content, sprites, art, lighting, options, presenter, 100, 100, 1, { }, w, h, 2)
+    REQUIRE(scroll.drawWorld(*content, { sprites, art, lighting, options, presenter }, { 100, 100, w, h, 2 }, 1)
         == WorldDraw::Fallback);
 }
 
@@ -2074,6 +2126,19 @@ TEST_CASE("Numbered biome tiles use the bank and ID and require matching geometr
     CHECK_FALSE(materials.get(&tile, MapKind::World));
     ++tile.width;
     CHECK_FALSE(materials.get(&tile, MapKind::Scene));
+
+    // A loose 4x bank has no dimensions in its index. Check the 2x
+    // decoded sample against the relief before reading any atlas pixels.
+    HdRecord mountain;
+    mountain.id = 8;
+    mountain.numberedTile = true;
+    mountain.scale = 4;
+    HdSample sample{ image(60, 40, 0xff325643), nullptr, { 0, 0, 60, 40 }, 0, 0, 2 };
+    const auto* binding = materials.get(&mountain, MapKind::World);
+    REQUIRE(binding);
+    CHECK(materials.get(&mountain, MapKind::World, &sample) == binding);
+    sample.source.w -= 2;
+    CHECK_FALSE(materials.get(&mountain, MapKind::World, &sample));
 }
 
 TEST_CASE("Environmental layers retain the correct tile owners", "[environment]")
@@ -3453,7 +3518,11 @@ void paneSurfaces(Kit& kit)
             R"({"id":3,"source":3,"family":"stone"},{"id":3,"source":3,"family":"wood"})" })
     {
         kit.surfaces(invalid);
-        REQUIRE_THROWS_AS(env.open(options), std::runtime_error);
+        requireMapError(maps::ErrorCode::InvalidMetadata,
+            [&]
+            {
+                env.open(options);
+            });
     }
     const std::string paper
         = R"({"id":20,"source":20,"family":"chalk","size":[24,36],"sole":35,"opening":83,"pane":[0,0,24,36],
@@ -3550,7 +3619,7 @@ void paneSurfaces(Kit& kit)
     };
     for (std::string_view invalid :
         { R"({"stone":-1})", R"({"wood":256})", R"({"carpet":1.5})", R"({"partition":9999999999})" })
-        REQUIRE_THROWS_AS(tune(invalid), std::runtime_error);
+        REQUIRE_THROWS_AS(tune(invalid), maps::Error);
     tune(R"({"wood":0})");
     UNSCOPED_INFO("A partial override changed an unrelated room");
     REQUIRE(render(true, false, true) == lit);
@@ -3614,7 +3683,11 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
         std::ofstream(path) << R"({"version":1,"scene":[)" << list << "]}";
     };
     manifest(R"({"id":3,"source":3,"finish":"stone"})");
-    REQUIRE_THROWS_AS(env.open(options), std::runtime_error);
+    requireMapError(maps::ErrorCode::NotFound,
+        [&]
+        {
+            env.open(options);
+        });
     kit.save("embers", image(512, 512, 0xff962023));
     for (const auto* name : { "slate", "ochre", "crag" }) kit.save(name, image(512, 512, 0xff454d56));
     for (std::string_view bad : { R"({"id":999,"finish":"slate"})", R"({"id":16,"source":16,"finish":"stone"})",
@@ -3623,7 +3696,11 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
              R"({"id":3,"source":3,"finish":"wood"},{"id":3,"source":3,"finish":"carpet"})" })
     {
         manifest(bad);
-        REQUIRE_THROWS_AS(env.open(options), std::runtime_error);
+        requireMapError(maps::ErrorCode::InvalidMetadata,
+            [&]
+            {
+                env.open(options);
+            });
     }
     manifest(R"({"id":3,"finish":"stone"},
                 {"id":16,"source":15,"finish":"slate"},
@@ -3930,8 +4007,8 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
     auto show = [&](CaveLayer layer, uint64_t tick, bool gpu = true)
     {
         layer.tick = tick;
-        presenter.mapPage(
-            page.get(), { 0, 0, view.w, view.h }, nullptr, { }, { }, 1, { }, 0, nullptr, nullptr, view, &layer);
+        presenter.submit(
+            { page.get(), { 0, 0, view.w, view.h }, nullptr, { }, { }, 1, { }, 0, nullptr, nullptr, view, &layer });
         if (gpu)
         {
             UNSCOPED_INFO("Render live skylight");
@@ -3963,7 +4040,8 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
     auto combined = image(view.w, view.h, base);
     lamps.paint(combined.get(), view);
     noon.paint(combined.get());
-    presenter.mapPage(page.get(), { 0, 0, view.w, view.h }, nullptr, { }, { }, 1, { }, 0, nullptr, &lamps, view, &noon);
+    presenter.submit(
+        { page.get(), { 0, 0, view.w, view.h }, nullptr, { }, { }, 1, { }, 0, nullptr, &lamps, view, &noon });
     presenter.execute(display.get());
     UNSCOPED_INFO("Deferred lamps and cave light must compose once");
     REQUIRE(pixels(display.get()) == pixels(combined.get()));

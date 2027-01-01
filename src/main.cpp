@@ -1,3 +1,4 @@
+#include <kys/map_effects/cli.hpp>
 #include "kys_main.h"
 #include "kys_random.h"
 #include "kys_gui_context.h"
@@ -67,9 +68,9 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
                     artwork = "";
                 else if (option == "--world-view" && i + 1 < argc && !zoom)
                     zoom = kysppc::parseWorldZoom(argv[++i]);
-                else if (combat.parse(i, argc, argv))
+                else if (kys::map_effects::cli::parse(combat, i, argc, argv))
                     continue;
-                else if (environment.parse(i, argc, argv))
+                else if (kys::map_effects::cli::parse(environment, i, argc, argv))
                     continue;
                 else if (option == "--touch" || option == "phone")
                     phoneMode = true;
@@ -77,8 +78,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
                     throw std::runtime_error(
                         std::string(
                             "Usage: kys-dragon [--mod DIRECTORY] [--guide [FILE]] [--touch] [--hd DIRECTORY | --classic] ")
-                        + "[--save-dir DIRECTORY] [--seed UINT32] [--world-view wide|standard|close] " + combat.usage
-                        + " " + environment.usage);
+                        + "[--save-dir DIRECTORY] [--seed UINT32] [--world-view wide|standard|close] "
+                        + kys::map_effects::cli::combatUsage + " " + kys::map_effects::cli::environmentUsage);
             }
             combat.validate(artwork);
             if (artwork && artwork->empty() && !environment.directory.empty())

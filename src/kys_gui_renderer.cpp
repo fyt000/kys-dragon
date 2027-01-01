@@ -1,6 +1,6 @@
 #include "kys_gui_renderer.h"
 #include "kys_frame_timing.h"
-#include <kys/map_effects/bands.hpp>
+#include <kys/map_effects/renderer.hpp>
 #include "kys_battle_gui.h"
 #include "kys_gui_preferences.h"
 #include "kys_gui_resources.h"
@@ -1466,21 +1466,10 @@ void GuiRenderer::drawMapCursor(TPosition tile)
     gui->presenter.mapCursor(center, viewport);
 }
 
-// Match the 2x material grid to a whole number of art pixels on both
-// maps. SDL scales the composited crop just once at the display boundary.
-// On low-core, single-threaded, or WebGL hosts avoid the 4x supersampling
-// cliff at 1080p where 4x software rasterization quadruples CPU and upload cost.
 int GuiRenderer::mapScale(int width, int height, int w, int h)
 {
-    if (width <= 2 * w && height <= 2 * h) return 2;
-    // The streamed crop needs a texel on each side for linear filtering.
-    if (gui->renderer && 4 * std::max(w, h) + 2 > gui->presenter.maxTextureSide(gui->renderer)) return 2;
-#if defined(KYS_SINGLE_THREADED) || defined(__EMSCRIPTEN__)
-    if (width <= 1920 && height <= 1080) return 2;
-#else
-    if (width <= 1920 && height <= 1080 && maps::availableHardwareCores() <= 2) return 2;
-#endif
-    return 4;
+    const int limit = gui->renderer ? gui->presenter.maxTextureSide(gui->renderer) : 0;
+    return maps::terrainDensity({ width, height }, { w, h }, limit);
 }
 
 int GuiRenderer::mapDensity(int scale, MapView mode)

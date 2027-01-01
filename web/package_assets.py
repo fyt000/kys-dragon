@@ -13,31 +13,35 @@ import re
 import shutil
 import struct
 import sys
-from zipfile import ZIP_STORED, ZipFile, ZipInfo
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from fontTools import subset
 from fontTools.ttLib import TTFont
-from art_package import ArtSources, compact_banks, layout, prepare_art, webp
+from art_package import ArtSources, compact_banks, layout, prepare_art, webp, webp_name
 
 
+REQUIRED = ("kysmod.ini", "save/ranger.idx", "save/ranger.grp", "save/allsin.grp",
+            "save/alldef.grp", "resource/chinese.ttf", "resource/eng.ttf",
+            "resource/kdef.grp", "list/effect.bin")
 PACK_ROOTS = ("hd", "portraits", "fighters", "vfx")
 RUNTIME = ("kysmod.ini", "cc/*.txt", "list/leave.bin", "list/levelup.bin", "list/effect.bin",
            "list/match.bin", "list/*.txt", "resource/*", "music/*.mid", "music/*.mp3",
-           "music/*.sf2", "sound/*.wav", "fight/*.grp", "fight/*.idx", "head/*.png",
-           "item/*.png", "save/ranger.idx", "save/ranger.grp", "save/allsin.grp", "save/alldef.grp")
+           "music/*.sf2", "sound/*.wav", "fight/*.grp", "fight/*.idx", "head/*.png", "head/*.webp",
+           "item/*.png", "item/*.webp", "save/ranger.idx", "save/ranger.grp", "save/allsin.grp", "save/alldef.grp")
 BIOME_FIELDS = ("masks relief panes rims lotus accents meadow dunes powder waves canopy cloud "
                 "glints mist ridges frost foam puddles embers slate ochre crag basalt").split()
 
 
 def biome_group(name: str) -> str:
     # Keep stable boundaries so changing a material only invalidates its family.
-    if name == "relief.png":
+    name = Path(name).stem
+    if name == "relief":
         return "biomes-relief"
-    if name in ("interiors.json", "surfaces.json", "panes.png", "embers.png", "slate.png", "ochre.png", "crag.png", "basalt.png"):
+    if name in ("interiors", "surfaces", "panes", "embers", "slate", "ochre", "crag", "basalt"):
         return "biomes-interiors"
-    if name in ("meadow.png", "dunes.png", "powder.png", "canopy.png", "ridges.png", "frost.png"):
+    if name in ("meadow", "dunes", "powder", "canopy", "ridges", "frost"):
         return "biomes-ground"
-    if name in ("waves.png", "cloud.png", "glints.png", "mist.png", "foam.png", "puddles.png"):
+    if name in ("waves", "cloud", "glints", "mist", "foam", "puddles"):
         return "biomes-weather"
     return "biomes-base"
 
@@ -57,6 +61,52 @@ def stance_range(source: Path) -> tuple[int, int]:
         match = re.search(rb"(?im)^\s*" + key + rb"\s*=\s*(\d+)", settings)
         return int(match[1]) if match else default
     return constant(b"BEGIN_BATTLE_ROLE_PIC", 2553), constant(b"ITEM_BEGIN_PIC", 3501)
+
+
+def numbered_fighter_files(root: Path, bank: str, count: int):
+    """KYS binary tables own the strip. Text mirrors and contacts are optional."""
+    folder = layout.folder(bank)
+    directory = root / folder
+    timing = (directory / "fightframe.ka").read_bytes()
+    offsets = (directory / "index.ka").read_bytes()
+    if len(timing) != 10 or len(offsets) != 4 * count:
+        raise ValueError(f"Inconsistent KYS offsets or frame counts: {directory}")
+    frames = struct.unpack("<5h", timing)
+    tables = layout.frame_files(frames)
+    if not count or 4 * sum(frames) != count:
+        raise ValueError(f"Expected four complete directions in {bank}")
+    yield f"{folder}/fightframe.ka", "fighters-index"
+    yield f"{folder}/index.ka", "fighters-index"
+    if (directory / "index.txt").is_file():
+        tables["index.txt"] = "".join(f"{i}: {x}, {y}\n" for i, (x, y) in
+                                      enumerate(struct.iter_unpack("<hh", offsets))).encode()
+    for filename in ("index.txt", "fightframe.txt"):
+        path = directory / filename
+        if path.is_file():
+            if path.read_bytes().splitlines() != tables[filename].splitlines():
+                raise ValueError(f"Inconsistent KYS offsets or frame counts: {path}")
+            yield f"{folder}/{filename}", "fighters-index"
+
+    anchors = directory / "anchors.json"
+    records = None
+    if anchors.is_file():
+        data = json.loads(anchors.read_bytes())
+        records = data["sprites"]
+        if data["version"] != 1 or data["bank"] != bank or len(records) != count:
+            raise ValueError(f"Invalid HD bank index: {anchors}")
+        if "frames" in data and data["frames"] != list(frames):
+            raise ValueError(f"Expected four complete directions matching fightframe.ka in {bank}")
+        yield f"{folder}/anchors.json", "fighters-index"
+    for sid in range(count):
+        row = records[sid] if records is not None else {}
+        stem = f"{folder}/{sid}"
+        image = row.get("image", stem + ".webp")
+        if ((records is not None and row.get("id") != sid) or row.get("scale", 4) != 4
+                or row.get("fighters") or image not in (stem + ".webp", stem + ".png")):
+            raise ValueError(f"Expected one numbered 4x frame at {bank}/{sid}")
+        if not (root / image).is_file():
+            raise ValueError(f"Missing numbered fighter frame: {root / image}")
+        yield image, f"fighters-{bank.replace('/', '-')}"
 
 
 def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[str, tuple[Path, str]]:
@@ -88,9 +138,16 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
         if root == "vfx" and pack["banks"].get("eft", 0) <= 0:
             raise ValueError(f"No EFT bank in {root_dir}")
         files[manifest] = (root_dir / "pack.json", "art-index")
+        missing = root_dir / "fight/MISSING.md"
+        if missing.is_file() and any(b.startswith("fight/") for b in pack["banks"]):
+            files[f"{root}/fight/MISSING.md"] = (missing, "fighters-index")
         for bank, count in sorted(pack["banks"].items()):
             if not layout.SAFE_BANK.fullmatch(bank):
                 raise ValueError(f"Invalid HD bank: {bank}")
+            if pack["version"] == 2 and bank.startswith("fight/"):
+                for name, group in numbered_fighter_files(root_dir, bank, count):
+                    files[f"{root}/{name}"] = (root_dir / name, group)
+                continue
             relative = layout.index_path(bank, pack["version"])
             index_file = root_dir / relative
             index = f"{root}/{relative}"
@@ -127,9 +184,12 @@ def runtime_art(source: Path, overrides: dict[str, Path] | None = None) -> dict[
                             group_name = f"{group}-{category}"
                         files.setdefault(rel, (art_file, group_name))
     if f"{base}/pack.json" in files and (source / "biomes/biome.json").is_file():
-        # The v1 kit uses fixed file names. Do not publish arbitrary PNGs from
-        # this folder, or run material-channel and mask values through lossy WebP.
-        for name in ["biome.json", "interiors.json", "surfaces.json", *(f"{field}.png" for field in BIOME_FIELDS)]:
+        # Only declared channels are public. Both the packer and renderer prefer WebP.
+        names = ["biome.json", "interiors.json", "surfaces.json"]
+        for field in BIOME_FIELDS:
+            suffix = ".webp" if (source / "biomes" / (field + ".webp")).is_file() else ".png"
+            names.append(field + suffix)
+        for name in names:
             biome_file = source / "biomes" / name
             if biome_file.is_file():
                 files[f"biomes/{name}"] = (biome_file, biome_group(name))
@@ -279,12 +339,12 @@ def write_player_zip(assets: Path, manifest: dict, target: Path) -> None:
     print(f"Player ZIP: {target} ({target.stat().st_size:,} bytes)")
 
 
-def prepare_runtime(source: Path, overrides: dict, sources: ArtSources, *, keep_classic: bool = False):
-    """Use identical HD replacements and original-ID fallbacks on web and Android."""
+def prepare_runtime(source: Path, overrides: dict, sources: ArtSources, *, keep_classic=False, compact_images=True):
+    """Use identical numbered banks on desktop, web and Android."""
     files = runtime_art(source, overrides)
-    encoded, indexes = prepare_art(files, sources)
+    encoded, indexes = prepare_art(files, sources, compact=compact_images)
     compact, omitted = {}, set()
-    if ("resource/pack.json" in files or "hd/pack.json" in files) and not keep_classic:
+    if not keep_classic and any(f"{root}/pack.json" in files for root in ("resource", "hd", "fighters")):
         compact, omitted = compact_banks(source, encoded, indexes, stance_range(source))
     if compact:
         omitted.update({"resource/title.grp", "resource/title.idx"})
@@ -294,8 +354,48 @@ def prepare_runtime(source: Path, overrides: dict, sources: ArtSources, *, keep_
 
 
 def omit_original(relative: str, omitted: set[str]) -> bool:
-    # The weather field in biomes/cloud.png is independent of the retired DOS overlay.
+    # The weather field in biomes/ is independent of the retired DOS overlay.
     return relative in omitted or relative.lower() in ("resource/cloud.idx", "resource/cloud.grp")
+
+
+def runtime_payload(source, compact, omitted, sources, *, compact_images=True):
+    """Package loose files once, preserving byte-checked classic portraits."""
+    for name, path in runtime_files(source):
+        raw = path.read_bytes()
+        dest, data = name, compact.get(name, raw)
+        skip = omit_original(name, omitted)
+        if not skip and name.endswith(".png") and name not in {"head/93.png", "head/111.png", "head/140.png"}:
+            dest = webp_name(name)
+            if (source / dest).is_file():
+                skip = True
+            else:
+                data, _ = webp(raw, compact=compact_images)
+        if skip or name in compact or name.endswith((".png", ".webp")):
+            sources.save(name, path, raw, None if skip else dest)
+        if not skip:
+            yield dest, data, len(raw)
+
+
+def write_game(game: ZipFile, source: Path, sources: ArtSources, overrides: dict, *, prefix="", compact_images=True):
+    """Write the allowlisted HD game data into a Windows distribution or Android game.zip."""
+    for name in REQUIRED:
+        if not (source / name).is_file():
+            raise ValueError(f"Missing {source / name}. Check the HD game data.")
+    encoded, compact, omitted = prepare_runtime(source, overrides, sources, compact_images=compact_images)
+    # Complete numbered strips can be the only HD bank and require no classic pixels.
+    if not compact and not any(name.endswith("/fightframe.ka") for name in encoded):
+        raise ValueError("No matching HD sprite banks. Check the HD pack against the game data.")
+
+    def add(name, data):
+        method = ZIP_STORED if name.endswith((".webp", ".png")) else ZIP_DEFLATED
+        game.writestr(prefix + name, data, compress_type=method)
+
+    for art in encoded.values():
+        add(art.name, art.data)
+    for name, data, _ in runtime_payload(source, compact, omitted, sources, compact_images=compact_images):
+        add(name, data)
+    manifest = [(entry.filename, entry.file_size, entry.CRC) for entry in game.infolist()]
+    sources.snapshot(json.dumps(sorted(manifest)).encode(), compact=compact_images)
 
 
 def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: bool = False,
@@ -321,15 +421,10 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
     original_bytes = add_art(encoded, groups)
     webp_bytes_saved = sum(art.original_bytes - len(art.data) for art in encoded.values() if art.size)
     font_bytes_saved = 0
-    for relative, path in runtime_files(source):
-        data = path.read_bytes()
-        original_bytes += len(data)
-        skip = omit_original(relative, omitted)
-        if skip or relative in compact or path.suffix.lower() in (".png", ".webp"):
-            sources.save(relative, path, data, None if skip else relative)
-        if skip:
-            continue
-        data = compact.get(relative, data)
+    for relative, data, original_size in runtime_payload(source, compact, omitted, sources):
+        original_bytes += original_size
+        if relative.endswith(".webp"):
+            webp_bytes_saved += original_size - len(data)
         if relative == "resource/chinese.ttf":
             groups["font-fallback"].append(("/game/resource/chinese-full.ttf", data))
             selected = web_font(data, source)
@@ -340,12 +435,6 @@ def package(source: Path, output: Path, player_zip: Path | None = None, *, sf3: 
         if sf3 and relative == "music/mid.sf2":
             from soundfont import convert_sf2
             data = convert_sf2(data)
-        # The classic Dragon portrait fallback checks these three loose
-        # files byte for byte before borrowing or suppressing a picture.
-        if path.suffix.lower() == ".png" and relative.lower() not in {"head/93.png", "head/111.png", "head/140.png"}:
-            converted, _ = webp(data)
-            webp_bytes_saved += len(data) - len(converted)
-            data = converted
         groups[group(relative)].append(("/game/" + relative, data))
     manifest = {"files": {}, "bundles": {}, "sizes": {}, "hashes": {}}
     if compact:

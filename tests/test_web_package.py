@@ -124,13 +124,14 @@ class WebAssets(unittest.TestCase):
             self.assertIn("/game/" + path, decoded)
             self.assertNotIn(manifest["files"]["/game/" + path][0], manifest["startup"])
         for path in pictures:
+            img = Image.open(io.BytesIO(decoded["/game/" + path.replace(".png", ".webp")]))
+            self.assertEqual((img.format, img.size, img.getchannel("A").getextrema()),
+                             ("WEBP", (16, 12), (124, 124)))
             if path.startswith("biomes/") or path.endswith("cover.png"):
-                self.assertEqual(decoded["/game/" + path], (self.game / path).read_bytes())
-            else:
-                img = Image.open(io.BytesIO(decoded["/game/" + path.replace(".png", ".webp")]))
-                self.assertEqual((img.format, img.size, img.getchannel("A").getextrema()),
-                                 ("WEBP", (16, 12), (124, 124)))
+                self.assertEqual(img.getpixel((0, 0)), (80, 120, 90, 124))
+        self.assertFalse(any(path.endswith(".png") for path in decoded))
         index = json.loads(decoded["/game/hd/world/index.json"])
+        self.assertEqual(index["sprites"][0]["occlusion"], "art/trees/cover.webp")
         self.assertEqual(index["tilesets"][0]["art"]["image"], "art/trees/sheet.webp")
         fighter = json.loads(decoded["/game/fighters/fight/140/index.json"])["sprites"][0]
         self.assertEqual(fighter["fighters"]["feng-qingyang"]["image"], "art/cast/sword.webp")
@@ -176,8 +177,10 @@ class WebAssets(unittest.TestCase):
         poses = json.loads(decoded[prefix + "anchors.json"])["sprites"]
         self.assertEqual([p["image"] for p in poses], [f"{folder}{i}.webp" for i in range(4)])
         self.assertEqual(poses[0]["feet"], [[1, 2]])
-        for name in ("biomes/masks.png", "resource/smap/masks/0.png", "resource/" + folder + "fightframe.ka"):
-            self.assertEqual(decoded["/game/" + name], (self.game / name).read_bytes())
+        for name in ("biomes/masks.png", "resource/smap/masks/0.png"):
+            with Image.open(io.BytesIO(decoded["/game/" + name.replace(".png", ".webp")])) as image:
+                self.assertEqual(image.convert("RGBA").tobytes(), Image.open(self.game / name).tobytes())
+        self.assertEqual(decoded[prefix + "fightframe.ka"], struct.pack("<5h", 1, 0, 0, 0, 0))
         for name in package_android.REQUIRED:
             if not (self.game / name).exists():
                 self.put(name, b"fixture")
@@ -194,6 +197,105 @@ class WebAssets(unittest.TestCase):
         self.put("resource/smap/index.ka", b"wrong")
         with self.assertRaisesRegex(ValueError, "offsets"):
             pack.runtime_art(self.game)
+
+    def numbered_fighter(self):
+        group = "resource/fight/fight008/"
+        self.put("resource/pack.json", dict(version=2, logicalTile=[36, 18], banks={"fight/8": 4}))
+        self.put(group + "fightframe.ka", struct.pack("<5h", 0, 1, 0, 0, 0))
+        self.put(group + "index.ka", struct.pack("<hh", -2, 5) * 4)
+        for i in range(4):
+            Image.new("RGBA", (16, 12), "orange").save(self.game / group / f"{i}.webp")
+        self.put("fight/fight008.idx", struct.pack("<I", 3))
+        self.put("fight/fight008.grp", b"old")
+        return group
+
+    def test_numbered_fighters_need_only_binary_tables_and_webp(self):
+        group = self.numbered_fighter()
+        prefix = "/game/" + group
+        _, bare = self.bundle()
+        self.assertEqual({k[len(prefix):] for k in bare if k.startswith(prefix)},
+                         {"0.webp", "1.webp", "2.webp", "3.webp", "fightframe.ka", "index.ka"})
+        self.assertNotIn("/game/fight/fight008.grp", bare)
+        self.assertEqual(bare[prefix + "index.ka"], struct.pack("<hh", -2, 5) * 4)
+
+        for name in pack.REQUIRED:
+            if not (self.game / name).exists():
+                self.put(name, b"fixture")
+        for base, compact in (("", True), ("KYS-Dragon/", False)):
+            target = self.output / ("android.zip" if compact else "windows.zip")
+            sources = art_package.ArtSources(self.game.parent / "private", [self.game, self.output])
+            with ZipFile(target, "w") as game:
+                pack.write_game(game, self.game, sources, {}, prefix=base, compact_images=compact)
+            with ZipFile(target) as game:
+                for name, content in bare.items():
+                    if name.startswith(prefix):
+                        self.assertEqual(game.read(base + name.removeprefix("/game/")), content)
+                self.assertNotIn(base + "fight/fight008.grp", game.namelist())
+
+    def test_stance_overlay_keeps_numbered_attacks_and_optional_contacts(self):
+        group = self.numbered_fighter()
+        prefix = "/game/" + group
+        contacts = dict(version=1, bank="fight/8", sprites=[dict(id=i) for i in range(4)])
+        contacts["sprites"][0]["feet"] = [[1, 2]]
+        self.put(group + "anchors.json", contacts)
+        self.install("fighters", "battle", [dict(id=2553, image="art/poses/0.png")])
+        self.put("fighters/art/poses/0.png", self.png("green"))
+        _, poses = self.bundle()
+        self.assertEqual(json.loads(poses[prefix + "anchors.json"]), contacts)
+        self.assertIn("/game/fighters/art/poses/0.webp", poses)
+        self.assertNotIn("/game/fight/fight008.idx", poses)
+        self.assertNotIn("/game/fight/fight008.grp", poses)
+        self.assertEqual(poses[prefix + "0.webp"], (self.game / group / "0.webp").read_bytes())
+        self.put(group + "index.txt", b"0: 2, 5\n")
+        with self.assertRaisesRegex(ValueError, "offsets"):
+            pack.runtime_art(self.game)
+        self.put(group + "index.txt", "".join(f"{i}: -2, 5\r\n" for i in range(4)).encode())
+        Image.new("RGBA", (15, 12)).save(self.game / group / "2.webp")
+        with self.assertRaisesRegex(ValueError, "fighter dimensions"):
+            self.bundle()
+        self.put(group + "index.ka", bytes(12))
+        with self.assertRaisesRegex(ValueError, "offsets"):
+            pack.runtime_art(self.game)
+
+    def test_numbered_fighters_replace_whole_archives_only_after_validation(self):
+        self.put("resource/pack.json", dict(version=2, logicalTile=[36, 18], banks={"fight/8": 4}))
+        self.put("resource/fight/MISSING.md", b"fight101")
+        group = "resource/fight/fight008/"
+        frames = [dict(id=i, image=f"fight/fight008/{i}.png", x=0, y=0, scale=4, width=16, height=12,
+                       category="fighters", feet=[]) for i in range(4)]
+        index = dict(version=1, bank="fight/8", frames=[0, 1, 0, 0, 0], sprites=frames)
+        self.put(group + "anchors.json", index)
+        for i in range(4):
+            self.put(group + f"{i}.png", self.png("red"))
+        self.put(group + "index.txt", "".join(f"{i}: 4, 4\n" for i in range(4)).encode())
+        self.put(group + "index.ka", struct.pack("<hh", 4, 4) * 4)
+        self.put(group + "fightframe.txt", b"1, 1\n")
+        self.put(group + "fightframe.ka", struct.pack("<5h", *index["frames"]))
+        self.put("fight/fight008.idx", struct.pack("<I", 3))
+        self.put("fight/fight008.grp", b"old")
+        _, hd = self.bundle()
+        _, classic = self.bundle(keep_classic=True)
+        for file in ("fight/fight008.grp", "fight/fight008.idx"):
+            self.assertNotIn("/game/" + file, hd)
+            self.assertEqual(classic["/game/" + file], (self.game / file).read_bytes())
+        self.assertEqual(hd["/game/resource/fight/MISSING.md"], b"fight101")
+        self.assertEqual(hd["/game/" + group + "fightframe.ka"], struct.pack("<5h", *index["frames"]))
+        self.assertEqual(len([k for k in hd if k.startswith("/game/" + group) and k.endswith(".webp")]), 4)
+
+        self.put(group + "fightframe.ka", b"wrong")
+        with self.assertRaisesRegex(ValueError, "offsets or frame counts"):
+            pack.runtime_art(self.game)
+        self.put(group + "fightframe.ka", struct.pack("<5h", *index["frames"]))
+        self.put(group + "anchors.json", dict(index, frames=[0, 2, 0, 0, 0]))
+        with self.assertRaisesRegex(ValueError, "four complete directions"):
+            pack.runtime_art(self.game)
+        self.put(group + "anchors.json", index)
+        (self.game / group / "3.png").unlink()
+        with self.assertRaisesRegex(ValueError, "Missing numbered fighter frame"):
+            pack.runtime_art(self.game)
+        Image.new("RGBA", (12, 16)).save(self.game / group / "3.png")
+        with self.assertRaisesRegex(ValueError, "fighter dimensions"):
+            self.bundle()
 
     def test_android_uses_web_hd_banks_without_classic_duplicates_or_saves(self):
         for name in package_android.REQUIRED:
@@ -261,12 +363,13 @@ class WebAssets(unittest.TestCase):
     def test_legacy_clouds_are_archived_but_weather_field_ships(self):
         self.install("hd", "world", [])
         self.put("biomes/biome.json", dict(version=1))
-        self.put("biomes/cloud.png", b"weather channels")
+        self.put("biomes/cloud.png", self.png((5, 7, 101, 0)))
         self.put("resource/cloud.idx", b"offsets")
         self.put("resource/cloud.grp", b"old clouds")
         archive = self.game.parent / "private"
         _, decoded = self.bundle(source_archive=archive)
-        self.assertEqual(decoded["/game/biomes/cloud.png"], b"weather channels")
+        with Image.open(io.BytesIO(decoded["/game/biomes/cloud.webp"])) as image:
+            self.assertEqual(image.getpixel((0, 0)), (5, 7, 101, 0))
         files = json.loads(next(archive.glob("*.json")).read_bytes())["files"]
         for name in ("resource/cloud.idx", "resource/cloud.grp"):
             self.assertNotIn("/game/" + name, decoded)
@@ -335,11 +438,11 @@ class WebAssets(unittest.TestCase):
         self.put("head/0.png", self.png("orange"))
         self.put("head/1.png", self.png("red"))
         _, decoded = self.bundle()
-        self.assertNotIn("/game/head/0.png", decoded)
-        self.assertIn("/game/head/1.png", decoded)
+        self.assertNotIn("/game/head/0.webp", decoded)
+        self.assertIn("/game/head/1.webp", decoded)
         self.assertEqual(decoded["/game/resource/hdgrp.grp"][12:], raw)
         _, classic = self.bundle(keep_classic=True)
-        self.assertIn("/game/head/0.png", classic)
+        self.assertIn("/game/head/0.webp", classic)
         self.assertEqual(classic["/game/resource/hdgrp.grp"], raw * 2)
 
     def test_classic_installation_and_versioned_modules(self):
@@ -388,7 +491,7 @@ class WebAssets(unittest.TestCase):
         self.put("resource/kdef.idx", b"event index")
         self.install("hd", "world", [])
         self.put("biomes/biome.json", dict(version=1))
-        self.put("biomes/relief.png", b"mask")
+        self.put("biomes/relief.png", self.png("red"))
         manifest, _ = self.bundle()
         def name(path):
             return manifest["files"]["/game/" + path][0]
@@ -510,8 +613,8 @@ class WebAssets(unittest.TestCase):
         self.put("fighters/art/fighters/f.png", self.png("green"))
         self.put("vfx/art/eft/e.png", self.png("yellow"))
         manifest, decoded = self.bundle()
-        self.assertEqual(decoded["/game/fighters/art/fighters/f.webp"], pack.webp(self.png("green"))[0])
-        self.assertEqual(decoded["/game/vfx/art/eft/e.webp"], pack.webp(self.png("yellow"))[0])
+        self.assertEqual(decoded["/game/fighters/art/fighters/f.webp"], pack.webp(self.png("green"), compact=True)[0])
+        self.assertEqual(decoded["/game/vfx/art/eft/e.webp"], pack.webp(self.png("yellow"), compact=True)[0])
         self.assertTrue(manifest["files"]["/game/fighters/art/fighters/f.webp"][0].startswith("fighters-fight-8-"))
         self.assertTrue(manifest["files"]["/game/fighters/fight/8/index.json"][0].startswith("fighters-index-"))
         self.assertTrue(manifest["files"]["/game/vfx/eft/index.json"][0].startswith("vfx-index-"))
@@ -539,8 +642,8 @@ class WebAssets(unittest.TestCase):
             for p, off, sz in manifest2["bundles"][bname]:
                 if p == path:
                     return raw[off:off+sz]
-        self.assertEqual(read_entry("/game/fighters/art/fighters/f.webp"), pack.webp(self.png("red"))[0])
-        self.assertEqual(read_entry("/game/vfx/art/eft/e.webp"), pack.webp(self.png("blue"))[0])
+        self.assertEqual(read_entry("/game/fighters/art/fighters/f.webp"), pack.webp(self.png("red"), compact=True)[0])
+        self.assertEqual(read_entry("/game/vfx/art/eft/e.webp"), pack.webp(self.png("blue"), compact=True)[0])
 
         # Missing or wrong-bank explicit overrides must fail loudly.
         with self.assertRaises(ValueError):

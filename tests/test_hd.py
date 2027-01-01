@@ -1,6 +1,7 @@
 """Regression fixtures for the portable graphics pipeline. No game assets required."""
 from __future__ import annotations
 
+from io import BytesIO
 import json
 from pathlib import Path
 import struct
@@ -24,6 +25,7 @@ from tools.hd.characters import paint_group, scene_redraws
 from tools.hd.collections import bake_collections, gate_image, gate_pieces, scene_cutout
 from tools.hd.biome import HALL, structures, thin_walls
 from tools.hd.biome_export import KINDS, biome_images, biome_indices
+from tools.hd.delivery import webp
 from tools.hd.environment_review import check_environment, identity
 from tools.hd.legacy import GameData, HEADER, Sprite, decode, drawable, header
 from tools.hd.numbered import archive_numbered, grouped_parts, numbered
@@ -560,6 +562,22 @@ class ArtTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_environment(frame, "no-mirror", 2300)
 
+    def test_lossless_channels_and_no_lossy_recompression(self):
+        rgba = Image.new("RGBA", (3, 1))
+        rgba.putdata([(127, 255, 36, 0), (90, 12, 154, 1), (4, 27, 63, 255)])
+        stream = BytesIO()
+        rgba.save(stream, "PNG")
+        exact, size = webp(stream.getvalue(), compact=True, exact=True)
+        self.assertEqual(size, rgba.size)
+        with Image.open(BytesIO(exact)) as decoded:
+            self.assertEqual(decoded.tobytes(), rgba.tobytes())
+        self.assertEqual(webp(exact, exact=True)[0], exact)
+        lossy, _ = webp(exact, compact=True)
+        self.assertEqual(webp(lossy, compact=True)[0], lossy)
+        self.assertEqual(webp(lossy)[0], lossy)
+        with self.assertRaisesRegex(ValueError, "lossless"):
+            webp(lossy, exact=True)
+
     def test_numbered_biomes_follow_the_exported_bank_and_id(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -590,7 +608,9 @@ class ArtTests(unittest.TestCase):
                 self.assertIn("biomes/AGENTS.md", z.namelist())
                 self.assertNotIn("biomes/private.002", z.namelist())
                 self.assertIn("resource/smap/7.webp", z.namelist())
-                self.assertEqual(z.read("biomes/masks.png"), (kit / "masks.png").read_bytes())
+                self.assertFalse(any(path.endswith(".png") for path in z.namelist()))
+                with Image.open(BytesIO(z.read("biomes/masks.webp"))) as mask:
+                    self.assertEqual(mask.convert("RGBA").tobytes(), tile.image.tobytes())
                 self.assertEqual([r["id"] for r in json.loads(z.read("biomes/biome.json"))["scene"]], [7, 8])
 
             subset = root / "subset"
@@ -659,6 +679,36 @@ class ArtTests(unittest.TestCase):
             for bank in ("scene", "world", "battle"):
                 self.assertEqual(pack.sprite(data, bank, 7).scale, 4)
             self.assertEqual(pack.sprite(data, "head", 7).scale, 1)
+
+    def test_shared_head_keeps_numbered_timing_and_lists_only_missing_role_slots(self):
+        class Cast(Source):
+            def fighter_layouts(self):
+                return [(93, 93, "李沅芷", [0, 0, 10, 0, 0]), (93, 497, "忍者", [0, 10, 0, 0, 0]),
+                        (101, 101, "朱丹臣", [0, 0, 0, 0, 10])]
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = Cast()
+            writer = Writer(data, root / "src")
+            writer.frames["fight/93"] = (0, 1, 0, 0, 0)
+            for i in range(4):
+                writer.add("fight/93", i, Sprite(Image.new("RGBA", (4, 4), "green"), -3, 1, 4),
+                           folder="fighters")
+                del writer.entries["fight/93"][i]["source"]
+            writer.finish("test")
+            merge([Pack(writer.output)], root / "merged", "test", data)
+            pack = Pack(root / "merged")
+            self.assertEqual(pack.check(data)["mismatches"], [])
+            pack.export(root / "kit.zip", data=data)
+            with ZipFile(root / "kit.zip") as z:
+                report = z.read("fighters/fight/MISSING.md").decode()
+                self.assertIn("李沅芷 | R93 | fight093 | 2", report)
+                self.assertIn("朱丹臣 | R101 | fight101 | 4", report)
+                self.assertNotIn("R497", report)
+                prefix = "fighters/fight/fight093/"
+                self.assertEqual(z.read(prefix + "fightframe.ka"), struct.pack("<5h", 0, 1, 0, 0, 0))
+                self.assertEqual(z.read(prefix + "index.ka"), struct.pack("<hh", -8, 8) * 4)
+                self.assertEqual(len([p for p in z.namelist() if p.endswith(".webp")]), 4)
 
     def test_migration_materializes_each_id_and_keeps_signed_offsets(self):
         with tempfile.TemporaryDirectory() as temp:

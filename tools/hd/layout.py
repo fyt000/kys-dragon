@@ -26,6 +26,11 @@ def numbered_tile(bank, row):
         f"{folder(bank)}/{row['id']}.webp", f"{folder(bank)}/{row['id']}.png")
 
 
+def direct_fighter(bank, row):
+    """Complete numbered strips are independent of the old archive positions."""
+    return bank.startswith("fight/") and "source" not in row
+
+
 def install_folder(banks):
     """Standalone packs can be extracted without overwriting the base manifest."""
     names = set(banks)
@@ -81,6 +86,18 @@ def frame_files(counts):
     return {"fightframe.txt": lines.encode("ascii"), "fightframe.ka": struct.pack("<5h", *counts)}
 
 
+def validate_fighter_group(index):
+    """Published groups use exactly one numbered 4x drawing for each frame."""
+    bank = index["bank"]
+    counts = index.get("frames")
+    frame_files(counts)
+    if not sum(counts) or len(index["sprites"]) != 4 * sum(counts):
+        raise ValueError(f"Expected four complete directions in {bank}")
+    for sid, row in enumerate(index["sprites"]):
+        if row["id"] != sid or row.get("scale") != 4 or row.get("fighters"):
+            raise ValueError(f"Expected one numbered 4x frame at {bank}/{sid}")
+
+
 def standard_files(index):
     """Only reference the groups declared by this index, never scan the installation."""
     bank = index["bank"]
@@ -116,8 +133,13 @@ def standard_files(index):
         if directory in ("head", "item"):
             continue  # UI pictures use the top left, with no group offset.
         files = offsets(rows)
+        direct = any(direct_fighter(bank, row) for row in rows.values())
+        if direct and ("frames" not in index or any("source" in row for row in rows.values())):
+            raise ValueError(f"Expected one complete numbered fighter group in {directory}")
         if "frames" in index:
             files.update(frame_files(index["frames"]))
+            if direct and len(rows) != 4 * sum(index["frames"]):
+                raise ValueError(f"Unassigned numbered fighter frames in {directory}")
             if any(i not in rows for i in range(4 * sum(index["frames"]))):
                 raise ValueError(f"Incomplete fighter strip in {directory}")
         for name, data in files.items():

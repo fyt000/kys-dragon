@@ -2,7 +2,7 @@
 
 ## 安装高清包
 
-完整包直接解压到游戏副本。桌面、WASM 和 Android 共用 `resource/pack.json`、编号图、锚点和可选的 `biomes/`。其他模组可直接复制 `smap/0.webp`、`fight/fight008/0.png` 等编号图和标准索引。见[图包说明](KYS-Dragon-HD.md)和[环境移植步骤](BIOME-AGENTS.md)。
+完整包直接解压到游戏副本。桌面、WASM 和 Android 共用 `resource/pack.json`、编号图、锚点和可选的 `biomes/`。其他模组可直接复制 `smap/0.webp`、`fight/fight008/0.webp` 等编号图和标准索引。见[图包说明](KYS-Dragon-HD.md)和[环境移植步骤](BIOME-AGENTS.md)。
 
 将 `build/original-ids` 换成包含 `pack.json` 的目录。游戏路径可用 `KYS_GAME` 或在子命令前加 `--game PATH` 指定。
 
@@ -13,7 +13,7 @@ python -B -m tools.hd check build/original-ids
 python -B -m tools.hd stage build/original-ids
 ```
 
-`stage` 将基础包放入 `game-data/resource/`，保留原版文件。独立的头像、战斗角色和特效包分别装到下表的目录。新包按原始图号命名，重复帧可单独替换。地图地块按图库和图号匹配。旧版 `hd/pack.json` 和其他类型的资源仍核对原记录 CRC32。用 `--classic` 跳过高清资源。
+`stage` 将基础包放入 `game-data/resource/`，保留原版文件。独立的头像、战斗角色和特效包分别装到下表的目录。新包按原始图号命名，重复帧可单独替换。地图地块按图库和图号匹配，高清战斗动作以每组的 `fightframe.ka` 为准。旧版 `hd/pack.json` 和需要原图标识的资源仍核对原记录 CRC32。使用 `--classic` 对照原图时需要保留完整的 DOS 图库。
 
 | 扩展 | 清单 | 运行参数 |
 | --- | --- | --- |
@@ -25,19 +25,21 @@ python -B -m tools.hd stage build/original-ids
 
 ## 构建和导出
 
-已有旧版分包时，以下命令创建一份独立游戏副本和只含美术资源的 ZIP。把最后一个输入换成本地特效包路径，缺少的分包可省略。`merge` 直接复制图片字节，不重新编码。按源游戏的物品起始号、特效长度和角色动作表生成标准编号。
+先用已审校的 `KYS-Dragon-HD.zip` 准备干净的游戏副本。原始游戏目录留作原图对照。独立旧版 `fighters/` 会优先于基础包加载，升级时使用新目录。
 
 ```powershell
 python -B -m tools.stage_game game-data output/game-dragon
-python -B -m tools.hd merge output/game-dragon/resource game-data/hd game-data/fighters game-data/portraits output/vfx
-python -B -m tools.hd export output/game-dragon/resource output/KYS-Dragon-HD.zip --biomes game-data/biomes
 python -B -m zipfile -e output/KYS-Dragon-HD.zip output/game-dragon
+python -B -m tools.hd --game output/game-dragon check output/game-dragon/resource
 ./build/Release/kys-dragon.exe --mod output/game-dragon
+python -B web/package_windows.py output/game-dragon output/KYS-Dragon-Windows-x64.zip
 ./web/build.ps1 -GameData output/game-dragon
 ./android/build.ps1 -GameData output/game-dragon
 ```
 
-`export` 先验证图号、尺寸、偏移和动作表。清单只包含引用的文件。环境包按图库和图号过滤，附有 `biomes/AGENTS.md`。网页的 `KYS-Dragon-assets.zip` 供启动器按需读取，分发给其他模组用 `KYS-Dragon-HD.zip`。
+修改已审校的编号图后，可在新位置导出 `python -B -m tools.hd --game output/game-dragon export output/game-dragon/resource output/updated-HD.zip --biomes output/game-dragon/biomes`。导出时验证尺寸、图号、偏移和四向动作表，清单只包含引用的文件。环境包按图库和图号过滤，附有 `biomes/AGENTS.md`。网页的 `KYS-Dragon-assets.zip` 供启动器按需读取，分发给其他模组用 `KYS-Dragon-HD.zip`。
+
+`merge` 可合并没有图号冲突的分包，保留已登记的动作表。旧版按原图采样的战斗图可能有重复尾帧或共享角色变体，须先整理成完整的[编号战斗组](COMBAT.md)。请保留本地修订过的高清包，原版角色表无法还原这些修订。
 
 构建高清图片需自备 `assets/masters` 原稿、Reimagined 资源和中文字体。已有图片包可跳过第一条命令。输出使用新目录。
 
@@ -56,6 +58,8 @@ python -B -m tools.hd numbered build/original-ids output/numbered --biomes game-
 墙体取色来自 Reimagined v5 的 `mountain-sect` 406、`palace-estate` 240、`mountain-cave` 48、49，环境包另用 50。轮廓和锚点沿用苍龙原图。`bake --dragon` 加入村庄细节。
 
 ### 子场景人物补图
+
+下一轮校对见[用战斗站姿校对子场景人物](SMAP-CHARACTERS.md)，其中列出了多人共用图号的场景和脚本。
 
 `bake` 会在原稿目录中查找以下可选的透明 PNG。缺少某张补图时，对应图号仍用原图集。按从左到右、从上到下的顺序切格，镜像在按各自的 SMP 锚点和尺寸对齐前完成。
 

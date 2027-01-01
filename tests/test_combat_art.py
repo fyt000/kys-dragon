@@ -96,9 +96,10 @@ class FighterTests(unittest.TestCase):
             writer.finish("test")
             art = Pack(writer.output)
             self.assertEqual(art.check(data)["mismatches"],[])
-            art.export(dest/"pack.zip")
-            with ZipFile(dest/"pack.zip") as archive:
-                self.assertIn("fighters/"+image,archive.namelist())
+            # An isolated legacy variant is usable for art review only.
+            with self.assertRaisesRegex(ValueError, "fighter frame counts"):
+                art.export(dest/"pack.zip")
+            self.assertFalse((dest/"pack.zip").exists())
             for dragon in (True,False):
                 folder = dest/str(dragon)
                 numbered(art, folder, dragon=dragon)

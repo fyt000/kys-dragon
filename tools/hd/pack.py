@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import lru_cache
 from io import BytesIO
@@ -14,8 +15,9 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from PIL import Image
 
-from .layout import (SAFE_BANK, SAFE_IMAGE, art_paths, folder as bank_folder, index_path,
-                     install_folder, numbered_tile, standard_files)
+from .delivery import rewrite_images, webp, webp_name
+from .layout import (SAFE_BANK, SAFE_IMAGE, art_paths, direct_fighter, folder as bank_folder, index_path,
+                     install_folder, numbered_tile, standard_files, validate_fighter_group)
 from .legacy import GameData, Sprite, world_tile_info
 
 VERSION = 2
@@ -117,6 +119,21 @@ def write_changed(path: Path, data: bytes):
 
 def write_json(path, content):
     write_changed(path, (json.dumps(content, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def missing_attacks(data, frames):
+    """List missing role slots for artists without inventing playable frames."""
+    rows = []
+    for head, role, name, counts in data.fighter_layouts():
+        installed = frames.get(f"fight/{head}", (0,) * 5)
+        for style, count in enumerate(counts):
+            if count and not installed[style]:
+                rows.append(f"| {name} | R{role} | fight{head:03} | {style} |")
+    if not rows:
+        return ""
+    return "\n".join(["# 缺少攻击动作 · Missing attacks", "",
+                      "保留四向站姿。下列角色缺少对应招式的战斗帧，空槽不播放动作。", "",
+                      "| 角色 | Role | Group | Missing slot |", "| --- | --- | --- | --- |", *rows, ""])
 
 
 def add_world_samples(index, data):
@@ -332,7 +349,7 @@ class Pack:
                     raise ValueError(f"Duplicate or invalid record {key}")
                 validate_combat(entry,bank)
                 self._read_art(entry, key)
-                if "source" in entry or version == 1 or not numbered_tile(bank, entry):
+                if "source" in entry or version == 1 or not (numbered_tile(bank, entry) or direct_fighter(bank, entry)):
                     if type(entry.get("source")) is not int or not 0 <= entry["source"] < 2**32:
                         raise ValueError(f"Invalid source for {key}")
                 if version == 1:
@@ -403,7 +420,7 @@ class Pack:
         entry = self.entries.get((bank, sid))
         if not entry:
             return False
-        if self.manifest["version"] == VERSION and numbered_tile(bank, entry):
+        if self.manifest["version"] == VERSION and (numbered_tile(bank, entry) or direct_fighter(bank, entry)):
             return True
         return entry["source"] == data.crc(bank, sid)
 
@@ -424,7 +441,8 @@ class Pack:
                 raise ValueError(f"Wrong KYS offsets or frame counts in {name}")
         mismatches = []
         for (bank, sid), entry in self.entries.items():
-            if not self.matches(data, bank, sid) or (not numbered_tile(bank, entry) and not data.raw(bank, sid)):
+            if not self.matches(data, bank, sid) or (not numbered_tile(bank, entry) and not direct_fighter(bank, entry)
+                                                    and not data.raw(bank, sid)):
                 mismatches.append([bank, sid])
             if entry["image"].startswith("item/") and int(Path(entry["image"]).stem) != sid - data.item_start:
                 raise ValueError(f"Wrong item number for {bank}/{sid}")
@@ -474,6 +492,9 @@ class Pack:
                 root = Path(scratch) / prefix
                 merge([self], root, self.manifest.get("label", "KYS Dragon"), data)
                 art = Pack(root)
+            for bank in art.manifest["banks"]:
+                if bank.startswith("fight/"):
+                    validate_fighter_group(read_index(art.root, index_path(bank, VERSION)))
             files = {prefix + "/" + name: checked_path(art.root, name) for name in art.files}
             if art is self and data is not None and "world" in art.manifest["banks"]:
                 # Upgrade an existing numbered pack without changing the source.
@@ -485,20 +506,38 @@ class Pack:
                 files[prefix + "/" + name] = path
             if prefix == "resource":
                 files["KYS-Dragon-HD.md"] = Path(__file__).resolve().parents[2] / "docs/artwork/KYS-Dragon-HD.md"
+            if data is not None and art.frames:
+                missing = missing_attacks(data, art.frames)
+                if missing:
+                    path = Path(scratch) / "MISSING.md"
+                    path.write_text(missing, encoding="utf-8")
+                    files[prefix + "/fight/MISSING.md"] = path
             if biomes:
                 from .biome_export import MAP_BANKS, numbered_biomes
                 ids = {bank: {sid for (b, sid), row in art.entries.items() if b == bank and numbered_tile(b, row)}
                        for bank in MAP_BANKS if bank in art.manifest["banks"]}
                 kit = Path(scratch) / "biomes"
-                numbered_biomes(biomes, kit, ids)
+                numbered_biomes(biomes, kit, ids, webp_output=True)
                 files.update(("biomes/" + file.name, file) for file in kit.iterdir())
+            def encode(name):
+                data = files[name].read_bytes()
+                if name.endswith(("/index.json", "/anchors.json")):
+                    index = json.loads(data)
+                    rewrite_images(index, webp_name)
+                    data = json.dumps(index, separators=(",", ":")).encode()
+                elif name.endswith((".png", ".webp")):
+                    data, _ = webp(data, exact="/masks/" in name or name.startswith("biomes/"))
+                return webp_name(name), data
+
+            if len({webp_name(name) for name in files}) != len(files):
+                raise ValueError("Conflicting WebP art paths")
             destination.parent.mkdir(parents=True, exist_ok=True)
-            with ZipFile(destination, "w") as archive:
-                for name, path in sorted(files.items()):
+            with ZipFile(destination, "w") as archive, ThreadPoolExecutor(max_workers=6) as workers:
+                for name, data in workers.map(encode, sorted(files)):
                     item = ZipInfo(name)
-                    if not name.endswith((".png", ".webp")):
+                    if not name.endswith(".webp"):
                         item.compress_type = ZIP_DEFLATED
-                    archive.writestr(item, path.read_bytes())
+                    archive.writestr(item, data)
 
     def baseline(self, output: Path, data=None):
         """A native pack with one independently drawable image per original ID."""

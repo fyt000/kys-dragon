@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import json
+from io import BytesIO
 from pathlib import Path
 
+from PIL import Image
+
+from .delivery import webp, webp_name
 from .pack import checked_path, read_index, write_changed, write_json
 
 # The numeric order is part of the public mask format. Only mixed-material
@@ -63,7 +67,7 @@ def biome_images(indices):
     return [name + ".png" for name in names]
 
 
-def numbered_biomes(root, dest, tile_ids):
+def numbered_biomes(root, dest, tile_ids, *, webp_output=False):
     indices = biome_indices(root)
     materials = indices["biome.json"]
     shared = not materials.get("battle")
@@ -94,6 +98,19 @@ def numbered_biomes(root, dest, tile_ids):
         write = write_surfaces if name == "surfaces.json" else write_json
         write(dest / name, index)
     for name in biome_images(indices):
-        write_changed(dest / name, checked_path(root, name).read_bytes())
+        source = checked_path(root, webp_name(name))
+        if not source.is_file():
+            source = checked_path(root, name)
+        data = source.read_bytes()
+        if webp_output:
+            name = webp_name(name)
+            data, _ = webp(data, exact=True)
+        elif source.suffix == ".webp":
+            # The standalone Python example intentionally remains an all-PNG export.
+            stream = BytesIO()
+            with Image.open(BytesIO(data)) as image:
+                image.save(stream, "PNG")
+            data = stream.getvalue()
+        write_changed(dest / name, data)
     write_guides(dest)
     return counts

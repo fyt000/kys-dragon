@@ -1,10 +1,9 @@
-"""Private art source snapshots and HD-only sprite archives for the web build."""
+"""Private art source snapshots and HD-only sprite archives for all platforms."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
-import io
 import json
 from pathlib import Path
 import re
@@ -14,11 +13,10 @@ from tempfile import NamedTemporaryFile
 from threading import Lock
 import zlib
 
-from PIL import Image
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
     from tools.hd import layout, legacy
+    from tools.hd.delivery import rewrite_images, webp, webp_name
 finally:
     sys.path.pop(0)
 
@@ -49,22 +47,15 @@ class ArtSources:
         self.entries[name] = dict(source=str(path.resolve()), sha256=sha,
                                   original=obj.as_posix(), packaged=packaged)
 
-    def snapshot(self, manifest: bytes):
+    def snapshot(self, manifest: bytes, *, compact=True):
         if not self.entries:
             return
         record = dict(manifestSha256=hashlib.sha256(manifest).hexdigest(),
-                      webpQuality=80, files=self.entries)
+                      webpQuality=80 if compact else None, files=self.entries)
         data = json.dumps(record, sort_keys=True, ensure_ascii=False, indent=2).encode()
         index = self.directory / (hashlib.sha256(data).hexdigest() + ".json")
         index.write_bytes(data)
         print(f"Private art sources: {index} ({len(self.entries):,} originals)")
-
-
-def webp(data: bytes) -> tuple[bytes, tuple[int, int]]:
-    with Image.open(io.BytesIO(data)) as image:
-        stream = io.BytesIO()
-        image.save(stream, "WEBP", quality=80, method=4, alpha_quality=100)
-        return stream.getvalue(), image.size
 
 
 @dataclass
@@ -76,7 +67,7 @@ class PackagedArt:
     original_bytes: int
 
 
-def prepare_art(files: dict, sources: ArtSources):
+def prepare_art(files: dict, sources: ArtSources, *, compact=True):
     """Rewrite paths only in the shipped indexes. Mask channels must remain exact."""
     indexes = {}
     masks = set()
@@ -93,9 +84,12 @@ def prepare_art(files: dict, sources: ArtSources):
         path, group = files[name]
         original = path.read_bytes()
         dest, data, size = name, original, None
-        if name.endswith((".png", ".webp")) and not name.startswith("biomes/") and name not in masks:
-            data, size = webp(original)
-            dest = Path(name).with_suffix(".webp").as_posix()
+        if name.endswith((".png", ".webp")):
+            data, size = webp(original, compact=compact, exact=name.startswith("biomes/") or name in masks)
+            if re.fullmatch(r"[^/]+/fight/fight[0-9]+/[0-9]+\.(png|webp)", name) and any(
+                    n % 4 or n > 8192 for n in size):
+                raise ValueError(f"Invalid 4x fighter dimensions: {name}")
+            dest = webp_name(name)
             if dest != name and dest in files:
                 raise ValueError(f"Conflicting WebP art paths: {name} and {dest}")
         sources.save(name, path, original, dest)
@@ -105,18 +99,18 @@ def prepare_art(files: dict, sources: ArtSources):
         encoded = dict(zip(files, pool.map(encode, files)))
     for name, index in indexes.items():
         root = name.split("/")[0]
+        if name.endswith("/anchors.json"):
+            for frame in index["sprites"]:
+                if "width" in frame or "height" in frame:
+                    image = frame.get("image", f"{layout.folder(index['bank'])}/{frame['id']}.webp")
+                    if encoded[root + "/" + image].size != (frame.get("width"), frame.get("height")):
+                        raise ValueError(f"Invalid 4x fighter dimensions: {image}")
 
         def rename(path):
             key = root + "/" + path
             return encoded[key].name.split("/", 1)[1] if key in encoded else path
 
-        for row in [*index["sprites"], *(s["art"] for s in index.get("tilesets", []))]:
-            for art in (row, *row.get("fighters", {}).values()):
-                art["image"] = rename(art["image"])
-                if art.get("grid"):
-                    art["grid"] = rename(art["grid"])
-            for key, portrait in row.get("portraits", {}).items():
-                row["portraits"][key] = rename(portrait)
+        rewrite_images(index, rename)
         encoded[name].data = json.dumps(index, separators=(",", ":")).encode()
     return encoded, indexes
 
@@ -158,7 +152,13 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
     sizes = {art.name: art.size for art in encoded.values() if art.size}
     paths = {(name.partition("/")[0], index["bank"]): name for name, index in indexes.items()}
     base = "resource" if "resource/pack.json" in encoded else "hd"
-    numbered = json.loads(encoded[base + "/pack.json"].data)["version"] == 2
+    packs = {root: json.loads(pack.data) for root in (base, "fighters")
+             if (pack := encoded.get(root + "/pack.json"))}
+    numbered = {root for root, pack in packs.items() if pack["version"] == 2}
+    # A stance-only overlay does not replace the attack collection.
+    overlay = packs.get("fighters", {}).get("banks", {})
+    fighter_root = "fighters" if any(k.startswith("fight/") and n > 0 for k, n in overlay.items()) else base
+    attacks = packs[fighter_root]["banks"] if fighter_root in numbered else {}
     banks = {
         "world": ("resource/mmap.idx", "resource/mmap.grp"),
         "scene": ("resource/sdx", "resource/smp"),
@@ -170,11 +170,16 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
         if re.fullmatch(r"fight[0-9]+", path.stem):
             banks["fight/" + str(int(path.stem[5:]))] = ("fight/" + path.name, "fight/" + path.stem + ".grp")
     compact = {}
+    omitted = set()
     removed_heads = set()
     dropped = 0
     count = 0
     for bank, (idx, grp) in banks.items():
         if not (source / idx).is_file() or not (source / grp).is_file():
+            continue
+        if bank.startswith("fight/") and bank in attacks:
+            # Both tables and the dimensions of every numbered frame were verified.
+            omitted.update((idx, grp))
             continue
         roots = [base]
         if bank == "battle" or bank.startswith("fight/"):
@@ -185,6 +190,8 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
             roots.append("portraits")
         rows = {}
         for root in roots:
+            if root in numbered and bank.startswith("fight/"):
+                continue    # Numbered groups never patch individual GRP frames.
             records = indexes.get(paths.get((root, bank)), {}).get("sprites", [])
             if len({r["id"] for r in records}) != len(records):
                 raise ValueError(f"Duplicate sprite ID in {root}/{bank}")
@@ -223,7 +230,7 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
                 raise ValueError(f"Invalid sprite offset in {idx}")
             record = raw[start:end]
             row = rows.get(sid)
-            if record and row and ((numbered and layout.numbered_tile(bank, row))
+            if record and row and ((base in numbered and layout.numbered_tile(bank, row))
                                    or zlib.crc32(record) == row.get("source")):
                 info = legacy.world_tile_info(record, row) if bank == "world" else None
                 if info is not None:
@@ -254,4 +261,5 @@ def compact_banks(source: Path, encoded: dict, indexes: dict, stances: tuple[int
     if not {93, 111, 140} <= removed_heads:
         removed_heads.difference_update({93, 111, 140})
     print(f"Removed {count:,} replaced classic sprites and {dropped} unused battle poses")
-    return compact, {f"head/{i}.png" for i in removed_heads}
+    omitted.update(f"head/{i}.{suffix}" for i in removed_heads for suffix in ("png", "webp"))
+    return compact, omitted

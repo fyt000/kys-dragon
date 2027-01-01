@@ -30,6 +30,16 @@ $env:KYS_GAME = (Resolve-Path (Read-Host '游戏副本目录')).Path
 ./build/Release/kys-dragon.exe --mod $env:KYS_GAME
 ```
 
+## Windows 高清包
+
+运行 `./build.ps1` 并准备一份已解压[编号美术包](artwork/README.md#构建和导出)的游戏副本。设置 `VCPKG_ROOT` 后，在仓库根目录执行以下命令。目标 ZIP 需使用新文件名。
+
+```powershell
+python -B web/package_windows.py output/game-dragon output/KYS-Dragon-Windows-x64.zip
+```
+
+发布包包含 `KYS-Dragon/` 目录、桌面程序及其 DLL、许可证、游戏数据和四个初始文件。已编码的 WebP 保留原字节，PNG 原图无损转换为 WebP。打包前的原件快照保存在 `$HOME/.kys-dragon/windows-sources/`。完整原版图库请留在开发副本。
+
 ## Android 构建
 
 在 Windows 上完成上述初始化，设置 `VCPKG_ROOT`、`JAVA_HOME`（JDK 17）和 `ANDROID_HOME`。Android SDK 需安装平台 35、Build Tools 34.0.0、NDK 30.0.14904198 和 CMake 4.1.2。安装到设备还需 Platform Tools。在仓库根目录运行：
@@ -96,7 +106,9 @@ python -B web/serve.py --development
 
 使用新版图包时，三个平台共用编号、偏移、动作表和 JSON。网页按需解压到相同的虚拟目录。相同内容的帧可以在同一下载包内共用字节，各自保留图号。哈希用于下载缓存、完整性校验和私有快照。供模组作者使用的原始画质图包由 `tools.hd export` 生成。
 
-网页打包时将高清包中的彩色贴图转为 WebP Q80，保留透明度。环境材质和遮挡图按原字节打包。本地输入文件保持原样。编号版地图图块按图库和图号匹配，其他资源与旧包仍核对原图 CRC32。通过尺寸和偏移检查后，用 12 字节的 KHD1 记录替换原版像素，保留索引顺序。没有匹配高清图的在用角色仍使用原版图。已替换的图号在网页端没有低清副本可回退。
+网页和 Android 将 PNG 与无损彩色图转为 WebP Q80，保留透明度。已有的有损 WebP 直接复用。环境材质、光照、高度和遮挡图均使用无损 WebP，保留透明像素内的通道值。本地输入文件保持原样。
+
+三个平台按图库和图号匹配地图地块。旧版图库和需要原图标识的资源仍核对 CRC32。通过尺寸和偏移检查后，用 12 字节的 KHD1 记录替换已匹配的原版像素，保留索引顺序。编号战斗组使用独立的 `index.ka` 和 `fightframe.ka`，四向图、尺寸和表格全部通过检查后，发布包省去对应的原版战斗 GRP 和 IDX。缺少的招式列在 `resource/fight/MISSING.md`。已精简的发布包无法用于完整的原版画面对照。
 
 大地图按高清图的逻辑尺寸和锚点计算建筑绘制顺序。打包时会核对原图的尺寸和锚点，在高清索引中保留缩略地图的色号和建筑覆盖的地格。若模组改变了裁切或锚点，则保留对应的原版记录。地图中不绘制的 1×1 占位图通常留空，参与大地图深度排序的占位图保留锚点和空行。
 

@@ -347,6 +347,14 @@ class ReplayTests(NativeGameTest):
                 self.assertEqual([f["picture"] for f in attack],list(range(offset,offset+count)))
                 self.assertTrue(any(f.get("effect")==effect and f.get("actor")==first["actor"]
                                     and f["event"]==first["event"]+1 for f in frames))
+                if head in (93, 140) and f"fight/{head}" in INSTALLED:
+                    hd = self.root/f"numbered-{battle}"
+                    self.invoke("--debug", "--verify", journal, "--capture", hd, "--battle-playback",
+                                "--bmp", "--steps", str(len(commands)), "--size", "320x180")
+                    poses = [f["picture"] for f in capture_frames(hd) if f.get("head")==head and f["kind"]=="fight"]
+                    # The polearm follows four facings of the sword. The ninja starts at zero.
+                    first_pose = offset + (40 if head == 140 else 0)
+                    self.assertEqual(poses, list(range(first_pose, first_pose + count)))
 
     @needs_renderer
     def test_repaired_beiming_replay(self):
@@ -358,20 +366,25 @@ class ReplayTests(NativeGameTest):
         affected = result[-1]["effects"][0]["affected"]
         self.assertEqual(affected[0]["after"]["name"],"段譽")
         self.assertGreater(affected[0]["after"]["mp"][0],affected[0]["before"]["mp"][0])
-        folder = self.root/"beiming"
         actions = example("beiming")
         attack = steps(first_step(actions, "battle_action", action="move"),
                        first_step(actions, "battle_action", action="attack"))
-        seen, _ = self.invoke("--debug", "--verify", self.record, "--capture", folder,
-                              "--battle-playback", "--steps", attack, "--size", "320x180")
-        self.assertEqual(seen, [{"verified": True, "steps": len(actions)}])
-        frames = capture_frames(folder)
-        mine = [f for f in frames if f.get("head")==53]
-        self.assertEqual(mine[0]["kind"],"move")
-        self.assertEqual([f["picture"] for f in mine if f["kind"]=="fight"],list(range(112,129)))
-        self.assertEqual([f["effect"] for f in mine if f["kind"]=="eft"],[6]*17)
-        self.assertEqual([frame["kind"] for frame in mine], ["move"] + ["fight"] * 17 + ["eft"] * 17)
-        self.assertFalse(any("attackSound" in f for f in mine))
+        cases = [("classic", ["--classic"], 112)]
+        if "fight/53" in INSTALLED:
+            # Restoring three sword frames in each direction moves slot 4 by twelve.
+            cases.append(("numbered", [], 124))
+        for name, flags, first in cases:
+            with self.subTest(art=name):
+                folder = self.root/name
+                seen, _ = self.invoke("--debug", "--verify", self.record, *flags, "--capture", folder,
+                                      "--battle-playback", "--steps", attack, "--size", "320x180")
+                self.assertEqual(seen, [{"verified": True, "steps": len(actions)}])
+                mine = [f for f in capture_frames(folder) if f.get("head")==53]
+                self.assertEqual(mine[0]["kind"],"move")
+                self.assertEqual([f["picture"] for f in mine if f["kind"]=="fight"],list(range(first,first+17)))
+                self.assertEqual([f["effect"] for f in mine if f["kind"]=="eft"],[6]*17)
+                self.assertEqual([frame["kind"] for frame in mine], ["move"] + ["fight"] * 17 + ["eft"] * 17)
+                self.assertFalse(any("attackSound" in f for f in mine))
 
     @needs_renderer
     def test_native_capture_matches_replay(self):

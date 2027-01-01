@@ -9,6 +9,15 @@
 namespace kysppc
 {
 
+ActionTimeline actionTimeline(std::span<const int16_t, animationGroups> frames, int style, int face, int soundDelay)
+{
+    if (unsigned(style) >= frames.size() || !facing::valid(face) || frames[style] <= 0) return { };
+    const int preceding = std::accumulate(frames.begin(), frames.begin() + style, 0);
+    const int first = preceding * facing::count + face * frames[style];
+    if (first < 0) return { };
+    return { first, first + frames[style] - 1, first + soundDelay - 1 };
+}
+
 EffectTimeline effectTimeline(const GameContent& content, const BattleEffectEvent& effect)
 {
     const auto& lengths = content.effectList;

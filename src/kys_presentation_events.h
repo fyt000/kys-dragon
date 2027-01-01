@@ -42,7 +42,7 @@ struct BattleCaptionEvent
 struct BattleActionAnimationEvent
 {
     BattleSceneImage scene;
-    int actor, begin, end, soundAt, sound;
+    int actor, style, sound;
 };
 
 struct BattleEffectCell

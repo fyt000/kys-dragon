@@ -8,6 +8,7 @@
 #include "kys_exploration.h"
 #include "kys_item_fields.h"
 #include "kys_observation.h"
+#include "kys_presentation.h"
 #include "kys_queries.h"
 #include "kys_random.h"
 #include "kys_rule_execution.h"
@@ -909,11 +910,20 @@ TEST_CASE("Attack animations use the first affected enemy and each preceding gro
     CHECK(actor.Face == facing::PositiveX);
     REQUIRE(f->events.size() == 1);
     const auto& animation = std::get<BattleActionAnimationEvent>(f->events.front());
-    CHECK(animation.begin == 35);    // 20 preceding frames, then three five-frame directions.
-    CHECK(animation.end == 39);
-    CHECK(animation.soundAt == 37);
+    REQUIRE(animation.style == 4);
+    const auto& recorded = animation.scene.actors.at(animation.actor).role;
+    const auto classic = actionTimeline(recorded.AmiFrameNum, animation.style, actor.Face, recorded.SoundDelay[4]);
+    CHECK(classic.begin == 35);    // 20 preceding frames, then three five-frame directions.
+    CHECK(classic.end == 39);
+    CHECK(classic.soundAt == 37);
     CHECK(animation.sound == 73);
-    CHECK(actor.Pic == animation.end);
+    CHECK(actor.Pic == classic.end);
+    const std::array<int16_t, animationGroups> numbered{ 0, 0, 10, 0, 10 };
+    const auto hd = actionTimeline(numbered, animation.style, actor.Face, recorded.SoundDelay[4]);
+    CHECK(hd.begin == 70);
+    CHECK(hd.end == 79);
+    CHECK(hd.soundAt == 72);
+    CHECK(actionTimeline(numbered, 1, actor.Face, 0).end == -1);
 
     enemy.Dead = 1;
     f->battle.prepareBattleActionAnimation(0, 1);

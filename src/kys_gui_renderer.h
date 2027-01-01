@@ -152,6 +152,7 @@ public:
     void beginBattlePresentation();
     void endBattlePresentation();
     void prepareBattleAssets(const BattleSceneImage& scene);
+    ActionTimeline battleAction(const BattleActionAnimationEvent& action) const;
     void advanceMapAnimation(uint64_t now);
     void invalidateMap();
     void resetMapVisit();

@@ -2137,6 +2137,49 @@ TEST_CASE("Standing poses keep their map anchors", "[rendering]")
     REQUIRE(capture(1, 0) == 0);
 }
 
+TEST_CASE("Numbered actions use the shared head's table without a classic fighter archive", "[rendering]")
+{
+    dragon_test::Scratch scratch;
+    const auto resource = scratch.dir / "resource";
+    const auto folder = resource / "fight/fight140";
+    std::filesystem::create_directories(folder);
+    std::ofstream(resource / "mmap.col", std::ios::binary) << std::string(768, '\0');
+    std::ofstream(resource / "pack.json") << R"({"version":2,"logicalTile":[36,18],"banks":{"fight/140":12}})";
+    std::ofstream(folder / "fightframe.ka", std::ios::binary).write("\0\0\0\0\1\0\0\0\2\0", 10);
+    std::ofstream(folder / "index.ka", std::ios::binary) << std::string(12 * 4, '\0');
+
+    Game game;
+    auto content = std::make_unique<GameContent>();
+    content->appPath = scratch.dir.string() + "/";
+    GuiPreferences preferences;
+    GuiDisplayState display;
+    GuiAnimationState animation;
+    GuiRenderer render({ game.view().state, *content }, display, animation, preferences);
+    render.loadInterfaceAssets();
+    render.initializeSurfaces();
+
+    BattleActionAnimationEvent action{ };
+    action.scene.actors.resize(2);
+    auto& actor = action.scene.actors[0];
+    actor.role.HeadNum = 140;
+    actor.role.AmiFrameNum[4] = 10;
+    actor.role.SoundDelay[4] = 2;
+    actor.actor.Face = 3;
+    action.scene.actors[1].role.HeadNum = 101;
+    action.scene.actors[1].role.AmiFrameNum[4] = 10;
+    render.prepareBattleAssets(action.scene);
+    action.style = 4;
+    const auto motion = render.battleAction(action);
+    CHECK(motion.begin == 10);
+    CHECK(motion.end == 11);
+    CHECK(motion.soundAt == 11);
+    action.style = 1;
+    CHECK(render.battleAction(action).end == -1);
+    action.actor = 1;
+    action.style = 4;
+    CHECK(render.battleAction(action).end == -1);
+}
+
 TEST_CASE("Frame counters report elapsed frames", "[rendering]")
 {
     auto output = surface(800, 450);

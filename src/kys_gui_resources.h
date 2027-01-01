@@ -83,7 +83,7 @@ public:
     Environment environment;
     TerrainCache terrain;
     SpriteGroup mSprites, sSprites, wSprites, eSprites, hSprites;
-    SpriteGroup fSprites[1000];
+    maps::FighterGroup fighters[1000];
     // Release pending terrain work before its bound sprite groups.
     maps::Renderer map;
     bool scrolling = false;

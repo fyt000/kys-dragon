@@ -69,7 +69,7 @@ void GuiRenderer::clearBattlePortraits()
 {
     gui->presenter.clear(gui->surfaces.screen);
     gui->progressHeads.clear();
-    for (auto& group : gui->fSprites) { group.clear(); }
+    for (auto& group : gui->fighters) { group = { }; }
     gui->mapDirty = true;
 }
 
@@ -252,11 +252,21 @@ void GuiRenderer::switchFullscreen()
     requestFrame();
 }
 
+static std::string looseImagePath(std::string png)
+{
+    if (png.ends_with(".png"))
+    {
+        auto webp = png.substr(0, png.size() - 4) + ".webp";
+        if (filefunc::fileExist(webp)) return webp;
+    }
+    return png;
+}
+
 void GuiRenderer::displayImage(const char* fileName, int x, int y)
 {
     std::string name(fileName);
     auto [entry, inserted] = gui->surfaces.images.try_emplace(name);
-    if (inserted) { entry->second = maps::loadSurfaceFromFile(view.content.resourcePath(name)); }
+    if (inserted) { entry->second = maps::loadSurfaceFromFile(looseImagePath(view.content.resourcePath(name))); }
     SDL_Surface* img = entry->second;
     if (!img) { return; }
     if (x < 0) { x = preferences.centerX - img->w / 2; }
@@ -715,7 +725,7 @@ void GuiRenderer::prepareBattleAssets(const BattleSceneImage& scene)
     }
     // Captures prepare successive action and effect snapshots. Keep only
     // banks shared by the current roster instead of decoding them per event.
-    std::array<bool, std::extent_v<decltype(gui->fSprites)>> used{ };
+    std::array<bool, std::extent_v<decltype(gui->fighters)>> used{ };
     gui->progressHeads.clear();
     if (scene.progress) gui->progressHeads.reserve(scene.actors.size());
     for (const auto& image : scene.actors)
@@ -723,21 +733,38 @@ void GuiRenderer::prepareBattleAssets(const BattleSceneImage& scene)
         const int head = image.role.HeadNum;
         if (scene.progress)
             gui->progressHeads.emplace_back(head, view.content.portraitVariant(image.actor.rnum, image.role));
-        // Only the original HeadNum selects a fight archive.
-        if (head < 0 || head >= int(std::size(gui->fSprites))) continue;
+        if (size_t(head) >= used.size() || used[head]) continue;
         used[head] = true;
-        if (gui->fSprites[head].empty())
+        auto& group = gui->fighters[head];
+        if (group.sprites.empty())
         {
-            const auto path = std::format("{}fight/fight{:03d}", view.content.appPath, head);
-            gui->fSprites[head]
-                = loadSprites(path + ".idx", path + ".grp", gui->palette, gui->hd, "fight/" + std::to_string(head));
+            if (gui->hd.hasNumberedFighters())
+                group = gui->hd.numberedFighters(head);
+            else
+            {
+                const auto path = std::format("{}fight/fight{:03d}", view.content.appPath, head);
+                group.sprites
+                    = loadSprites(path + ".idx", path + ".grp", gui->palette, gui->hd, "fight/" + std::to_string(head));
+            }
         }
-        gui->hd.prefetchGroup(gui->fSprites[head]);
+        gui->hd.prefetchGroup(group.sprites);
     }
     for (size_t i = 0; i < used.size(); ++i)
-        if (!used[i]) gui->fSprites[i].clear();
+        if (!used[i]) gui->fighters[i] = { };
     ensureEffects();
     gui->hd.prefetchGroup(gui->eSprites);
+}
+
+ActionTimeline GuiRenderer::battleAction(const BattleActionAnimationEvent& action) const
+{
+    const auto& image = action.scene.actors.at(action.actor);
+    const int head = image.role.HeadNum;
+    if (size_t(head) >= std::size(gui->fighters) || unsigned(action.style) >= animationGroups) return { };
+    const auto& group = gui->fighters[head];
+    if (group.sprites.empty()) return { };
+    std::span<const int16_t, animationGroups> frames = image.role.AmiFrameNum;
+    if (gui->hd.hasNumberedFighters()) frames = group.frames;
+    return actionTimeline(frames, action.style, image.actor.Face, image.role.SoundDelay[action.style]);
 }
 
 void GuiRenderer::initializeWindow()
@@ -1012,7 +1039,7 @@ static const std::shared_ptr<SDL_Surface>& looseImage(
     auto [it, fresh] = cache.try_emplace(num);
     if (fresh)
     {
-        const auto file = std::format("{}{}/{}.png", path, folder, num);
+        const auto file = looseImagePath(std::format("{}{}/{}.png", path, folder, num));
         if (filefunc::fileExist(file)) it->second.reset(maps::loadSurfaceFromFile(file), SDL_DestroySurface);
     }
     return it->second;
@@ -1118,7 +1145,8 @@ void GuiRenderer::headPicture(int num, int px, int py, std::string_view variant,
     {
         if (usesAssetBundles() && !gui->surfaces.headSurface.contains(id))
         {
-            const auto status = requestAssetFiles(std::format("{}head/{}.png", view.content.appPath, id));
+            const auto status
+                = requestAssetFiles(looseImagePath(std::format("{}head/{}.png", view.content.appPath, id)));
             if (status == ArtworkStatus::Failed) return false;
             if (status == ArtworkStatus::Loading)
             {
@@ -1174,7 +1202,7 @@ void GuiRenderer::drawIPic(int num, int px, int py, Uint64* decodeDeadline)
     {
         auto& cache = gui->surfaces.itemSurface;
         const auto status = usesAssetBundles() && !cache.contains(num) ?
-            requestAssetFiles(std::format("{}item/{}.png", view.content.appPath, num)) :
+            requestAssetFiles(looseImagePath(std::format("{}item/{}.png", view.content.appPath, num))) :
             ArtworkStatus::Ready;
         if (status == ArtworkStatus::Loading) return artworkIndicator(bounds, status);
         if (status == ArtworkStatus::Ready)
@@ -1230,14 +1258,14 @@ int GuiRenderer::drawFighter(
     const BattleActorImage& image, int num, TPosition pos, int alpha, int depth, uint32_t mixColor, int mixAlpha)
 {
     const int head = image.role.HeadNum;
-    if (size_t(head) >= std::size(gui->fSprites)) return 0;
-    return drawSprite(gui->fSprites[head], num, pos.x, pos.y,
+    if (size_t(head) >= std::size(gui->fighters)) return 0;
+    return drawSprite(gui->fighters[head].sprites, num, pos.x, pos.y,
         { .useDepth = true,
             .depth = depth,
             .alpha = alpha,
             .mixColor = mixColor,
             .mixAlpha = mixAlpha,
-            .fighter = mods::dragonFighterVariant(image) })
+            .fighter = gui->hd.hasNumberedFighters() ? std::string_view{ } : mods::dragonFighterVariant(image) })
         .value_or(0);
 }
 
@@ -1838,6 +1866,7 @@ int GuiRenderer::drawStandingFighter(
                 .fighter = mods::dragonFighterVariant(image) });
         if (height) return *height;
     }
+    if (gui->hd.hasNumberedFighters()) return 0;
     int frame = 0;
     for (int count : image.role.AmiFrameNum)
         if (count > 0)

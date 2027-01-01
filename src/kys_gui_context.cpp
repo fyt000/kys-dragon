@@ -444,15 +444,17 @@ UiTask<void> GuiSession::battleFrame(int milliseconds)
 
 UiTask<void> GuiSession::playBattleAction(const BattleActionAnimationEvent& action)
 {
-    int frame = action.begin;
+    const auto timeline = render.battleAction(action);
+    if (timeline.end < timeline.begin) co_return;
+    int frame = timeline.begin;
     auto frameBackground = render.background(
         [&]
         {
             render.drawBattleSnapshot(action.scene, { .actionActor = action.actor, .actionFrame = frame });
         });
-    for (; frame <= action.end; ++frame)
+    for (; frame <= timeline.end; ++frame)
     {
-        if (!recordBattleFrame && frame == action.soundAt && action.sound >= 0) audio.playAttackSound(action.sound);
+        if (!recordBattleFrame && frame == timeline.soundAt && action.sound >= 0) audio.playAttackSound(action.sound);
         co_await battleFrame(preferences.battleSpeed);
     }
 }

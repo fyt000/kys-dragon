@@ -1379,6 +1379,44 @@ struct TravelCamera
     void worldTravel(bool backgroundJobs);
 };
 
+TEST_CASE_METHOD(TravelCamera, "Cached pages follow their map and terrain", "[environment][camera]")
+{
+    open("world", 4, Weather::Clear);
+    picture(0, 1, 36, 18, 9, base);
+    picture(2, 6, 4, 36, 36, 0xff1e52df);
+    auto first = std::make_unique<GameContent>();
+    auto second = std::make_unique<GameContent>();
+    first->building[101][101] = 4;
+    TerrainCache a, b;
+    for (auto* terrain : { &a, &b })
+    {
+        terrain->begin(false);
+        terrain->add({ &sprites[terrain == &a ? 2 : 0], 0, 32 * 18, 0, false, false, DrawLayer::Ground });
+        terrain->finish();
+    }
+    REQUIRE(a.layoutRevision() == b.layoutRevision());
+    maps::Renderer scroll(false);
+    const maps::RenderContext context{ sprites, art, lighting, options, presenter };
+    const auto world = [&](const GameContent& map)
+    {
+        REQUIRE(scroll.drawWorld(map, context, { 100, 100, w, h, 2 }) == maps::DrawResult::Ready);
+        presenter.execute(screen.get());
+        return scroll.usesSprite(sprites[2]);
+    };
+    const auto scene = [&](TerrainCache& terrain)
+    {
+        REQUIRE(scroll.drawScene({ terrain, palette }, context, { 32, 32, w, h, 2 }) == maps::DrawResult::Ready);
+        presenter.execute(screen.get());
+        return scroll.usesSprite(sprites[2]);
+    };
+    CHECK(world(*first));
+    CHECK_FALSE(world(*second));
+    CHECK(world(*first));
+    CHECK(scene(a));
+    CHECK_FALSE(scene(b));
+    CHECK_FALSE(world(*second));    // The parked page belongs to the first world.
+}
+
 TEST_CASE_METHOD(TravelCamera, "Scrolling through a scene preserves rendered terrain", "[environment][camera]")
 {
     open("scene", 26, Weather::Rain);

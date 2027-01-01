@@ -2,6 +2,7 @@
 #include "kys_battle_control.h"
 #include "kys_campaign.h"
 #include "kys_event.h"
+#include "kys_presentation.h"
 #include "kys_queries.h"
 #include "kys_rule_execution.h"
 #include "kys_rules.h"
@@ -416,15 +417,12 @@ void BattleSystem::prepareBattleActionAnimation(int bnum, int mode, int mnum)
     const int dx = x - data_.battleCursorX, dy = y - data_.battleCursorY;
     if (dx || dy) actor.Face = facing::toward(dx, dy);
 
-    const int frames = role.AmiFrameNum[mode];
-    if (frames <= 0) return;
-    int begin = actor.Face * frames;
-    for (int i = 0; i < mode; ++i) begin += role.AmiFrameNum[i] * facing::count;
-    int end = begin + frames - 1;
-    if (begin < 0) begin = end = 0;
-    actor.Pic = end;
-    events_.emplace_back(BattleActionAnimationEvent{ captureBattleScene(), bnum, begin, end,
-        begin + role.SoundDelay[mode] - 1, mnum >= 0 ? campaign.magics[mnum].SoundNum : -1 });
+    // The packed actor keeps its DOS picture number. Presentation selects the
+    // same skill slot in the mounted collection, whose strips may be longer.
+    if (role.AmiFrameNum[mode] <= 0) return;
+    actor.Pic = actionTimeline(role.AmiFrameNum, mode, actor.Face, role.SoundDelay[mode]).end;
+    events_.emplace_back(BattleActionAnimationEvent{
+        captureBattleScene(), bnum, mode, mnum >= 0 ? campaign.magics[mnum].SoundNum : -1 });
 }
 
 void BattleSystem::useSkill(int actor, BattleSkill skill, bool targeted)

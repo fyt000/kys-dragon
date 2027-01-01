@@ -295,9 +295,10 @@ public:
                     }
                     if (const auto* action = std::get_if<BattleActionAnimationEvent>(&event))
                     {
-                        const int picture = action->begin + frame;
+                        const auto timeline = renderer.battleAction(*action);
+                        const int picture = timeline.begin + frame;
                         timing += std::format(",\"picture\":{}", picture);
-                        if (action->sound >= 0 && picture == action->soundAt)
+                        if (action->sound >= 0 && picture == timeline.soundAt)
                             timing += std::format(",\"attackSound\":{}", action->sound);
                     }
                     if (const auto* effect = std::get_if<BattleEffectEvent>(&event))
@@ -315,7 +316,8 @@ public:
             if (const auto* action = std::get_if<BattleActionAnimationEvent>(&event))
             {
                 renderer.prepareBattleAssets(action->scene);
-                for (int f = action->begin; f <= action->end; ++f)
+                const auto timeline = renderer.battleAction(*action);
+                for (int f = timeline.begin; f <= timeline.end; ++f)
                 {
                     auto layer = renderer.background(
                         [&]

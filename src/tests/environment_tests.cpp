@@ -4035,6 +4035,28 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
     };
     UNSCOPED_INFO("The upper shaft did not follow the solar bearing");
     REQUIRE((direction(golden) > 0 && direction(noon) < 0));
+    // The shaft crosses a prop and a person at adjacent mesh vertices.
+    // Check the atmospheric layer alone, before any actor tint is added.
+    Picture prop(5, 115, 145, 4, 5), cutout(2, 119, 145, 5, 5);
+    env.beginScene(view.w, view.h, view.x, view.y);
+    env.place(ochre.draw, 32, 32, DrawLayer::Ground);
+    env.place(prop.draw);
+    env.place(cutout.draw);
+    env.beginView(0, 0);
+    const auto overActor = env.caveLayer(options, view, 2300);
+    auto moving = noon;
+    moving.actor = &env;
+    auto nightOptions = options;
+    nightOptions.light = Sunlight::Night;
+    REQUIRE(!env.caveLayer(nightOptions, view, 2300, &env).field);
+    auto at4x = image(view.w * 4, view.h * 4, 0xff000000);
+    overActor.paint(at4x.get());
+    for (int y = 144 * 4; y < 151 * 4; ++y)
+        for (int x = 114 * 4; x < 125 * 4; ++x)
+        {
+            CAPTURE(x, y);
+            REQUIRE(pixel(at4x.get(), x, y) > 0xff000000);
+        }
     auto page = image(view.w, view.h, base), display = image(view.w, view.h, 0);
     SurfaceHandle screen;
     screen = SDL_CreateSurface(view.w, view.h, SDL_PIXELFORMAT_ARGB8888);
@@ -4060,6 +4082,9 @@ TEST_CASE("Interior masks and light sources respect scene geometry", "[environme
         return result;
     };
     const auto lit = show(noon, 2300);
+    const auto projected = show(overActor, 2300);
+    REQUIRE((projected[146 * view.w + 116] > base && projected[146 * view.w + 120] > base));
+    REQUIRE(show(moving, 2300)[146 * view.w + 120] == lit[146 * view.w + 120]);
     UNSCOPED_INFO("Drifting light must preserve fixed-time playback");
     REQUIRE((lit != show(noon, 3100) && lit == show(noon, 2300)));
     UNSCOPED_INFO("Hold the illuminated cave");
